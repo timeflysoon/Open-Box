@@ -1,6 +1,7 @@
 package contentfilter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -22,6 +23,10 @@ func (s *Service) BackupRaw(ctx context.Context) (json.RawMessage, error) {
 }
 
 func parseBackup(raw json.RawMessage) (*file, error) {
+	// 511:备份里的 contentFilter 必须是数组;{} / null 等形状一律不合法(不能按空集合放行)。
+	if t := bytes.TrimSpace(raw); len(t) == 0 || t[0] != '[' {
+		return nil, &InputError{Msg: "内容过滤数据格式不对"}
+	}
 	var f file
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, &InputError{Msg: "内容过滤数据格式不对"}
