@@ -11,6 +11,13 @@ import (
 // parseLink 解析一条分享链接。返回节点,或返回「没能导入」的说明(二者必有其一)。
 func parseLink(line string) (*Node, *Skipped) {
 	i := strings.Index(line, "://")
+	if i < 0 {
+		name := nameOf(line)
+		if name == "" {
+			name = strings.TrimSpace(line)
+		}
+		return nil, &Skipped{Name: name, Type: "", Reason: ReasonInvalid}
+	}
 	scheme := strings.ToLower(line[:i])
 	var (
 		n   *Node

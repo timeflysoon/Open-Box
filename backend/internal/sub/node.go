@@ -61,8 +61,8 @@ type Node struct {
 // Skipped 是没能导入的条目。
 type Skipped struct {
 	Name   string `json:"name"`
-	Type   string `json:"type"`
 	Reason string `json:"reason,omitempty"`
+	Type   string `json:"type"`
 	Detail string `json:"detail,omitempty"`
 }
 

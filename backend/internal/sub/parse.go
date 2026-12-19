@@ -31,12 +31,12 @@ func Parse(content []byte) (*Result, error) {
 		}
 		return finish(res)
 	}
-	if strings.Contains(text, "://") {
+	if startsWithShareLink(text) {
 		return finish(parseLinks(text, FormatLinks))
 	}
 	if decoded, ok := decodeBase64(text); ok {
 		dt := strings.TrimSpace(decoded)
-		if strings.Contains(dt, "://") {
+		if startsWithShareLink(dt) {
 			return finish(parseLinks(dt, FormatBase64))
 		}
 		if looksLikeClash(dt) {
@@ -48,6 +48,26 @@ func Parse(content []byte) (*Result, error) {
 		}
 	}
 	return nil, ErrUnrecognized
+}
+
+// startsWithShareLink 按 462/511 口径:取首个非空、非 # / // 注释行,只认支持的分享链接协议开头。
+func startsWithShareLink(text string) bool {
+	for _, ln := range strings.Split(strings.ReplaceAll(text, "\r", "\n"), "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "//") {
+			continue
+		}
+		i := strings.Index(ln, "://")
+		if i < 0 {
+			return false
+		}
+		switch strings.ToLower(ln[:i]) {
+		case "ss", "ssr", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls", "socks", "socks5", "socks5h", "socks4", "socks4a", "http", "https":
+			return true
+		}
+		return false
+	}
+	return false
 }
 
 func finish(res *Result) (*Result, error) {
@@ -86,9 +106,6 @@ func parseLinks(text, format string) *Result {
 	for _, line := range strings.Split(strings.ReplaceAll(text, "\r", "\n"), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
-			continue
-		}
-		if !strings.Contains(line, "://") {
 			continue
 		}
 		node, skip := parseLink(line)
