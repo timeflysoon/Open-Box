@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/httpx"
@@ -144,7 +145,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("/api/openbox/subscriptions", httpx.Methods(map[string]http.HandlerFunc{
 		http.MethodGet: h.list, http.MethodPost: h.create,
 	}))
-	mux.HandleFunc("/api/openbox/subscriptions/preview", httpx.Methods(map[string]http.HandlerFunc{http.MethodPost: h.preview}))
+	mux.HandleFunc("/api/openbox/subscriptions/preview", httpx.Methods(map[string]http.HandlerFunc{http.MethodPost: h.preview, http.MethodPut: h.patch}))
 	mux.HandleFunc("/api/openbox/subscriptions/login", httpx.Methods(map[string]http.HandlerFunc{http.MethodPost: h.login}))
 	mux.HandleFunc("/api/openbox/subscriptions/node-share", httpx.Methods(map[string]http.HandlerFunc{http.MethodPost: h.nodeShare}))
 	mux.HandleFunc("/api/openbox/subscriptions/updates", httpx.Methods(map[string]http.HandlerFunc{http.MethodGet: h.updates}))
@@ -576,6 +577,11 @@ func (h *handlers) login(w http.ResponseWriter, r *http.Request) {
 func (h *handlers) patch(w http.ResponseWriter, r *http.Request) {
 	// 511:先确认订阅存在(不存在直接 404 subscription not found),再看请求体。
 	id := r.PathValue("id")
+	if id == "" {
+		// PUT /subscriptions/preview 这类字面路径被动态 {id} 更新捕获时,511 把字面词当 id(缺失→404 subscription not found)。
+		id = strings.TrimPrefix(r.URL.Path, "/api/openbox/subscriptions/")
+		id = strings.Trim(id, "/")
+	}
 	recs, err := h.s.List(r.Context())
 	if err != nil {
 		httpx.Error(w, http.StatusInternalServerError, "读取订阅失败: "+err.Error())

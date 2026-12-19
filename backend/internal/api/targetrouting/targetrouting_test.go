@@ -146,8 +146,8 @@ func TestGetErrors(t *testing.T) {
 	if rec := call(mux, http.MethodGet, q("target", "a.com", "type", "domain"), ""); rec.Code != 503 {
 		t.Errorf("核心不可用应 503,得到 %d", rec.Code)
 	}
-	if rec := call(mux, http.MethodPut, q("target", "a.com"), "{}"); rec.Code != http.StatusNotFound {
-		t.Errorf("PUT 应 404,得到 %d", rec.Code)
+	if rec := call(mux, http.MethodPut, q("target", "a.com"), "{}"); rec.Code != 400 {
+		t.Errorf("PUT 空体应 400 Invalid destination or routing policy,得到 %d", rec.Code)
 	}
 }
 

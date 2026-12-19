@@ -38,6 +38,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("/api/openbox/profile/target-routing", httpx.Methods(map[string]http.HandlerFunc{
 		http.MethodGet:    h.get,
 		http.MethodPost:   h.post,
+		http.MethodPut:    h.post, // 511:PUT 与 POST 同一校验/处理(空体→400 Invalid destination or routing policy)
 		http.MethodDelete: h.del,
 	}))
 }
