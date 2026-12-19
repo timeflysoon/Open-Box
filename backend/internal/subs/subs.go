@@ -1052,6 +1052,22 @@ func shareFetchError(raw string, err error) string {
 }
 
 // Create 新增订阅:拉取并解析成功才保存(拉不下来时按 511 留 0 节点占位记录)。
+// ValidateCreateSource 供接口层按 511 的创建顺序先校验 name 与来源 URL/内容(在 renameOptions/autoUpdate/nodeDns 之前)。
+func ValidateCreateSource(name *string, src Source) error {
+	if name == nil {
+		return bad("name is required")
+	}
+	if _, err := validateName(*name); err != nil {
+		return err
+	}
+	if src.LoginID == "" {
+		if _, err := normalizeSource(src); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 	if in.Source == nil {
 		return nil, bad("url or content is required")

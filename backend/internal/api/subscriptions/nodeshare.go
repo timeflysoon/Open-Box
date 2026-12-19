@@ -25,7 +25,7 @@ func (h *handlers) nodeShare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	in, src, ok := parse(w, raw)
+	in, src, ok := parse(w, raw, false)
 	if !ok {
 		return
 	}

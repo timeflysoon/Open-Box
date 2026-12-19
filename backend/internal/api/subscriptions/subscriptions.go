@@ -220,7 +220,7 @@ func obj(raw map[string]any, k string) (m map[string]any, set bool, ok bool) {
 }
 
 // parse 把原始 JSON 转成 subs.Input 和预览用的来源。
-func parse(w http.ResponseWriter, raw map[string]any) (subs.Input, subs.Source, bool) {
+func parse(w http.ResponseWriter, raw map[string]any, create bool) (subs.Input, subs.Source, bool) {
 	fail := func(msg string) (subs.Input, subs.Source, bool) {
 		httpx.Error(w, http.StatusBadRequest, msg)
 		return subs.Input{}, subs.Source{}, false
@@ -297,29 +297,7 @@ func parse(w http.ResponseWriter, raw map[string]any) (subs.Input, subs.Source, 
 		in.Source = &cp
 	}
 	var ok bool
-	if in.Rename, _, ok = obj(raw, "renameOptions"); !ok {
-		return fail("renameOptions 必须是对象")
-	}
-	if in.AutoUpdate, in.AutoSet, ok = obj(raw, "autoUpdate"); !ok {
-		return fail("autoUpdate 必须是对象或 null")
-	}
-	if in.NodeDNS, in.NodeDNSSet, ok = obj(raw, "nodeDns"); !ok {
-		return fail("nodeDns must be an object")
-	}
-	if v, has := raw["nodeDnsAuto"]; has && v != nil {
-		b, isBool := v.(bool)
-		if !isBool {
-			return fail("nodeDnsAuto 必须是布尔值")
-		}
-		in.NodeDNSAuto = &b
-	}
-	if v, has := raw["enabled"]; has && v != nil {
-		b, isBool := v.(bool)
-		if !isBool {
-			return fail("enabled 必须是布尔值")
-		}
-		in.Enabled = &b
-	}
+	// 511 创建口径:直连开关类型 → name/来源 → renameOptions/autoUpdate/nodeDns/其它开关。
 	for _, k := range []string{"directWebsite", "directSubscription", "directNodes"} {
 		v, has := raw[k]
 		if !has || v == nil {
@@ -337,6 +315,35 @@ func parse(w http.ResponseWriter, raw map[string]any) (subs.Input, subs.Source, 
 		default:
 			in.DirectNodes = &b
 		}
+	}
+	if in.NodeDNS, in.NodeDNSSet, ok = obj(raw, "nodeDns"); !ok {
+		return fail("nodeDns must be an object")
+	}
+	if create && in.Source != nil {
+		if err := subs.ValidateCreateSource(in.Name, src); err != nil {
+			return fail(err.Error())
+		}
+	}
+	// 511:renameOptions 非对象按未传处理(预览同样宽松),不在这里 400。
+	if m, isObj := raw["renameOptions"].(map[string]any); isObj {
+		in.Rename = m
+	}
+	if in.AutoUpdate, in.AutoSet, ok = obj(raw, "autoUpdate"); !ok {
+		return fail("autoUpdate 必须是对象或 null")
+	}
+	if v, has := raw["nodeDnsAuto"]; has && v != nil {
+		b, isBool := v.(bool)
+		if !isBool {
+			return fail("nodeDnsAuto 必须是布尔值")
+		}
+		in.NodeDNSAuto = &b
+	}
+	if v, has := raw["enabled"]; has && v != nil {
+		b, isBool := v.(bool)
+		if !isBool {
+			return fail("enabled 必须是布尔值")
+		}
+		in.Enabled = &b
 	}
 	if v, has := raw["bandwidthCheck"]; has && v != nil {
 		b, isBool := v.(bool)
@@ -421,7 +428,7 @@ func (h *handlers) create(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	in, _, ok := parse(w, raw)
+	in, _, ok := parse(w, raw, true)
 	if !ok {
 		return
 	}
@@ -602,7 +609,7 @@ func (h *handlers) patch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	in, _, ok := parse(w, raw)
+	in, _, ok := parse(w, raw, false)
 	if !ok {
 		return
 	}
