@@ -27,7 +27,7 @@ const (
 	defaultTemplate     = "{region}-{feature}-{seq}"
 	defaultUnknownLabel = "其他"
 	defaultSeqPad       = 2
-	maxSeqPad           = 6
+	maxSeqPad           = 100
 )
 
 type regionEntry struct {
@@ -174,7 +174,7 @@ func parseRenameOpts(m map[string]any) renameOpts {
 	if s, ok := m["unknownLabel"].(string); ok && strings.TrimSpace(s) != "" {
 		o.unknownLabel = strings.TrimSpace(s)
 	}
-	if f, ok := m["seqPad"].(float64); ok && f >= 1 && !math.IsInf(f, 0) {
+	if f, ok := m["seqPad"].(float64); ok && f >= 0 && !math.IsInf(f, 0) && !math.IsNaN(f) {
 		o.seqPad = int(math.Min(math.Floor(f), maxSeqPad))
 	}
 	o.regions = regionList(m)
