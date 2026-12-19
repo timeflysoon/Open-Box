@@ -98,38 +98,83 @@ func strList(v any) []string {
 	return out
 }
 
-// featureList 读特征关键词:featureKeywords 有内容就用它,否则把旧的 featureDict([{label, keywords}])扁平化,
-// 都没有才用默认值。
+// featureList 读特征关键词:featureKeywords 按显式值优先(数组即使为空/全无效也不回落);
+// 否则扁平化旧 featureDict([{label, keywords}]);都没有/均为假值才用默认值。
 func featureList(m map[string]any) []string {
-	if l := strList(m["featureKeywords"]); len(l) > 0 {
-		return l
+	truthy := func(v any) bool {
+		if v == nil {
+			return false
+		}
+		switch x := v.(type) {
+		case bool:
+			return x
+		case float64:
+			return x != 0
+		case string:
+			return x != ""
+		}
+		return true
 	}
-	var flat []string
-	if a, ok := m["featureDict"].([]any); ok {
+	if v, has := m["featureKeywords"]; has && truthy(v) {
+		if a, ok := v.([]any); ok {
+			return strList(a)
+		}
+		return nil
+	}
+	if v, has := m["featureDict"]; has && truthy(v) {
+		a, ok := v.([]any)
+		if !ok {
+			return nil
+		}
+		out := []string{}
 		for _, e := range a {
 			switch t := e.(type) {
 			case string:
 				if s := strings.TrimSpace(t); s != "" {
-					flat = append(flat, s)
+					out = append(out, s)
 				}
 			case map[string]any:
-				flat = append(flat, strList(t["keywords"])...)
+				out = append(out, coerceStrList(t["keywords"])...)
 			}
 		}
-	}
-	if len(flat) > 0 {
-		return flat
-	}
-	// 显式给了空数组就是「不加特征」,只有字段缺失才回落到默认
-	if _, has := m["featureKeywords"]; has {
-		if a, ok := m["featureKeywords"].([]any); ok && len(a) == 0 {
-			return nil
-		}
-	}
-	if _, has := m["featureDict"]; has {
-		return nil
+		return out
 	}
 	return append([]string(nil), defaultFeatureKeywords...)
+}
+
+func coerceStrList(v any) []string {
+	a, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := []string{}
+	for _, e := range a {
+		var s string
+		switch x := e.(type) {
+		case string:
+			s = strings.TrimSpace(x)
+		case bool:
+			s = strconv.FormatBool(x)
+		case float64:
+			s = strconv.FormatFloat(x, 'f', -1, 64)
+		}
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func scalarText(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case bool:
+		return strconv.FormatBool(x)
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	}
+	return ""
 }
 
 func regionList(m map[string]any) []regionEntry {
@@ -162,10 +207,8 @@ func regionList(m map[string]any) []regionEntry {
 			continue
 		}
 		r := regionEntry{keywords: strList(em["keywords"])}
-		r.code, _ = em["code"].(string)
-		r.code = strings.ToUpper(strings.TrimSpace(r.code))
-		r.name, _ = em["name"].(string)
-		r.name = strings.TrimSpace(r.name)
+		r.code = strings.ToUpper(scalarText(em["code"]))
+		r.name = scalarText(em["name"])
 		if len(r.keywords) == 0 {
 			continue
 		}
@@ -282,12 +325,12 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 		if orig == "" {
 			orig = n.Tag
 		}
-		if hitsKeyword(orig, opts.excludeKeywords) {
-			res.Excluded = append(res.Excluded, orig)
-			continue
-		}
 		if opts.disabled[orig] {
 			res.Disabled = append(res.Disabled, orig)
+			continue
+		}
+		if hitsKeyword(orig, opts.excludeKeywords) {
+			res.Excluded = append(res.Excluded, orig)
 			continue
 		}
 		lower := strings.ToLower(orig)
@@ -333,8 +376,11 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 				tag = t
 			}
 		}
-		if opts.usePrefix && strings.TrimSpace(subName) != "" {
-			tag = strings.TrimSpace(subName) + " | " + tag
+		if prefix := strings.TrimSpace(subName); opts.usePrefix && prefix != "" {
+			mark := prefix + " | "
+			if !strings.HasPrefix(tag, mark) {
+				tag = mark + tag
+			}
 		}
 		if dedup {
 			tag = unique(tag, used, taken)
