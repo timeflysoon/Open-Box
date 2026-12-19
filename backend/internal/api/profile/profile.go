@@ -2,6 +2,7 @@
 package profile
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,14 +15,49 @@ import (
 
 const maxPatchBody = 1 << 20 // 1 MiB
 
-// Deps 是本分组的依赖。
-type Deps struct{ Profile *profile.Service }
+// ApplyResult 是一次在线热更新(hotapply.Service.RunNow)的返回摘要。
+type ApplyResult struct {
+	OK      bool
+	Changed int
+	Skipped string
+	Message string
+}
 
-type handlers struct{ p *profile.Service }
+// ApplyFunc 对应 462 api/profile.mjs 的 applyNow:patch 触及出站相关键时同步热更新。
+type ApplyFunc func(ctx context.Context) ApplyResult
+
+// PendingFunc 返回最终是否仍待重启及原因(511 增量)。
+type PendingFunc func(ctx context.Context) (bool, []string)
+
+// Deps 是本分组的依赖。
+type Deps struct {
+	Profile *profile.Service
+	Apply   ApplyFunc
+	Pending PendingFunc
+}
+
+type handlers struct {
+	p       *profile.Service
+	apply   ApplyFunc
+	pending PendingFunc
+}
+
+type pendingRestart struct {
+	Pending bool     `json:"pending"`
+	Reasons []string `json:"reasons"`
+}
+
+type applied struct {
+	Changed        int            `json:"changed"`
+	OK             bool           `json:"ok"`
+	Skipped        string         `json:"skipped,omitempty"`
+	Message        string         `json:"message,omitempty"`
+	PendingRestart pendingRestart `json:"pendingRestart"`
+}
 
 // Register 把本分组的接口挂到 mux 上。
 func Register(mux *http.ServeMux, d Deps) {
-	h := &handlers{p: d.Profile}
+	h := &handlers{p: d.Profile, apply: d.Apply, pending: d.Pending}
 	mux.HandleFunc("/api/openbox/profile", httpx.Methods(map[string]http.HandlerFunc{
 		http.MethodGet: h.get,
 		http.MethodPut: h.put,
@@ -62,6 +98,24 @@ func (h *handlers) get(w http.ResponseWriter, r *http.Request) {
 }
 
 // put 把请求体当作补丁深度合并进档案(前端每次只发有改动的部分)。
+func (h *handlers) appliedFor(ctx context.Context) *applied {
+	if h.apply == nil {
+		return nil
+	}
+	ap := applied{OK: true}
+	r := h.apply(ctx)
+	ap.OK, ap.Changed, ap.Skipped, ap.Message = r.OK, r.Changed, r.Skipped, r.Message
+	pending, reasons := false, []string{}
+	if h.pending != nil {
+		pending, reasons = h.pending(ctx)
+		if reasons == nil {
+			reasons = []string{}
+		}
+	}
+	ap.PendingRestart = pendingRestart{Pending: pending, Reasons: reasons}
+	return &ap
+}
+
 func (h *handlers) put(w http.ResponseWriter, r *http.Request) {
 	var patch map[string]any
 	if !httpx.DecodeJSONObject(w, r, &patch, maxPatchBody, "patch must be an object") {
@@ -87,7 +141,17 @@ func (h *handlers) put(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusInternalServerError, "保存档案失败: "+err.Error())
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"profile": withLegacyTopLevel(p)})
+	resp := map[string]any{"profile": withLegacyTopLevel(p)}
+	// 462/511:patch 触及出站相关键(chainProxies/testUrl/testExpectedStatus/routing)时同步热更新并带 applied。
+	for _, k := range []string{"chainProxies", "testUrl", "testExpectedStatus", "routing"} {
+		if _, ok := patch[k]; ok {
+			if ap := h.appliedFor(r.Context()); ap != nil {
+				resp["applied"] = ap
+			}
+			break
+		}
+	}
+	httpx.JSON(w, http.StatusOK, resp)
 }
 
 // regionDefaults 同时服务两个前端调用(fetchProfileDefaults 读 defaults,

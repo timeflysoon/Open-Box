@@ -777,7 +777,6 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 	profileSvc := profile.New(st, coreAPI, log)
 	subsSvc := subs.New(st, nil)
-	profileapi.Register(srv.Mux(), profileapi.Deps{Profile: profileSvc})
 	groupsSvc := nodegroups.New(st, groupsCore, subsSvc, nodegroups.ChainsFromProfile(profileSvc))
 	profileSvc.SetNameGuard(func(ctx context.Context, next map[string]any) error {
 		nodes, err := subsSvc.PoolNodes(ctx)
@@ -1036,6 +1035,15 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		_, statErr := os.Stat(cfg.KernelConfigFile())
 		return running, statErr == nil
 	}
+	// 档案 PUT 触及 chainProxies / testUrl / testExpectedStatus / routing 时同步热更新并回带 applied(462/511)。
+	profileapi.Register(srv.Mux(), profileapi.Deps{
+		Profile: profileSvc,
+		Apply: func(ctx context.Context) profileapi.ApplyResult {
+			r := hotSvc.RunNow(ctx)
+			return profileapi.ApplyResult{OK: r.OK, Changed: r.Changed, Skipped: r.Skipped, Message: r.Message}
+		},
+		Pending: pendingRestart,
+	})
 	// 列表接口要算「本订阅有多少节点还没进内核」:直接从**已部署的配置文件**解析出站 tag。
 	// 不用 KernelProxies(那个要问正在运行的内核的 Clash API,内核没在跑就读不到,而
 	// 「节点没同步进内核」恰恰就是内核没跟上配置的场景)。
