@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -63,6 +64,22 @@ func Default() Settings {
 
 // ParseSettings 按 511 实测的 PUT /dns-filter 口径校验并规整设置。
 // 提示语与 JSON 解析错误都对齐 511;allowDomains 保持原样(511 不转小写、允许 IP 和通配符)。
+// autoInt 接受整数数字或数字字符串(511 实测 days:"1" 也接受)。
+func autoInt(v any) (int, bool) {
+	switch x := v.(type) {
+	case float64:
+		if x == math.Trunc(x) {
+			return int(x), true
+		}
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(x))
+		if err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
 func ParseSettings(raw []byte) (Settings, error) {
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return Settings{}, errors.New("dns.filter must be an object")
@@ -97,15 +114,15 @@ func ParseSettings(raw []byte) (Settings, error) {
 			out.AutoUpdate.Enabled = b
 		}
 		if vv, has := au["days"]; has {
-			f, ok := vv.(float64)
-			if !ok || f != math.Trunc(f) || f < 1 || f > 30 {
+			f, ok := autoInt(vv)
+			if !ok || f < 1 || f > 30 {
 				return Settings{}, errors.New("dns.filter.autoUpdate.days must be an integer 1-30")
 			}
 			out.AutoUpdate.Days = int(f)
 		}
 		if vv, has := au["hour"]; has {
-			f, ok := vv.(float64)
-			if !ok || f != math.Trunc(f) || f < 0 || f > 23 {
+			f, ok := autoInt(vv)
+			if !ok || f < 0 || f > 23 {
 				return Settings{}, errors.New("dns.filter.autoUpdate.hour must be an integer 0-23")
 			}
 			out.AutoUpdate.Hour = int(f)

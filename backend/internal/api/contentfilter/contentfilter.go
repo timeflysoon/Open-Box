@@ -109,9 +109,25 @@ func (h *handlers) save(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "invalid content filter payload")
 		return
 	}
-	if strings.TrimSpace(string(raw)) == "" || json.Unmarshal(raw, &b) != nil {
+	if strings.TrimSpace(string(raw)) == "" {
 		httpx.Error(w, http.StatusBadRequest, "invalid content filter payload")
 		return
+	}
+	// 字段类型不符按「没传」处理(如 arguments:[] 由服务报规则文件为空),顶层不是对象仍 invalid payload。
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid content filter payload")
+		return
+	}
+	b.ID, _ = m["id"].(string)
+	b.Name, _ = m["name"].(string)
+	b.Dialect, _ = m["dialect"].(string)
+	b.SourceURL, _ = m["sourceUrl"].(string)
+	if t, ok := m["text"].(string); ok {
+		b.Text = &t
+	}
+	if a, ok := m["arguments"].(map[string]any); ok {
+		b.Arguments = a
 	}
 	l, err := h.s.Save(r.Context(), cf.SaveInput{
 		ID: b.ID, Name: b.Name, Dialect: b.Dialect, SourceURL: b.SourceURL, Text: b.Text, Arguments: b.Arguments,

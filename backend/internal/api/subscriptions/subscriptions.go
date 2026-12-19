@@ -326,7 +326,7 @@ func parse(w http.ResponseWriter, raw map[string]any) (subs.Input, subs.Source, 
 		}
 		b, isBool := v.(bool)
 		if !isBool {
-			return fail(k + " 必须是布尔值")
+			return fail(k + " must be a boolean")
 		}
 		switch k {
 		case "directWebsite":
