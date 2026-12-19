@@ -236,6 +236,10 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 		}
 		lower := strings.ToLower(orig)
 		region := matchRegion(lower, opts.regions)
+		if region == nil {
+			// 462/511:自定义词典没识别到时回落内置国家目录,排序排在自定义地区之后。
+			region = matchRegion(lower, fallbackRegionDict)
+		}
 
 		tag := orig
 		if ov, ok := opts.overrides[orig]; ok {

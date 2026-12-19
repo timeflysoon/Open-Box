@@ -84,10 +84,10 @@ func TestRenameFeatureOptions(t *testing.T) {
 }
 
 func TestRenameRegionDictOptions(t *testing.T) {
-	// 显式空 regionDict:全部归到「其他」,但不报错
+	// 显式空 regionDict:回落到内置国家目录(511/462),识别 HK/US 并按目录顺序
 	a := run(t, map[string]any{"regionDict": []any{}}, "", "HK-1", "US-1")
-	if !reflect.DeepEqual(tags(a), []string{"其他-01", "其他-02"}) || a.Preview[0].RegionCode != "" {
-		t.Fatalf("%q", tags(a))
+	if !reflect.DeepEqual(tags(a), []string{"香港-01", "美国-01"}) || a.Preview[0].RegionCode != "HK" || a.Preview[1].RegionCode != "US" {
+		t.Fatalf("%q %+v", tags(a), a.Preview)
 	}
 	// 顺序即优先级;没填国家代码的地区也能命名,只是没有 regionCode
 	d := []any{
