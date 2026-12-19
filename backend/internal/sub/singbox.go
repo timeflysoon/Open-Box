@@ -28,20 +28,19 @@ func parseSingBox(data []byte) (*Result, error) {
 	var outs []any
 	var top any
 	if err := json.Unmarshal(data, &top); err != nil {
-		// 上游 engine/singbox-in.mjs 对坏 JSON 返回空集,不抛错。
-		return &Result{Format: FormatSingBox, Nodes: []Node{}, Skipped: []Skipped{}}, nil
+		return nil, ErrUnrecognized
 	}
 	var hints []string
-	switch v := top.(type) {
-	case map[string]any:
-		// 只有 endpoints(比如纯 wireguard)的配置也要认;两样都没有才算认不出。
-		if arr, ok := v["outbounds"].([]any); ok {
-			outs = arr
-		}
-		hints = singboxDNSHints(v)
-	case []any:
-		outs = v
+	v, ok := top.(map[string]any)
+	if !ok {
+		return nil, ErrUnrecognized
 	}
+	arr, ok := v["outbounds"].([]any)
+	if !ok {
+		return nil, ErrUnrecognized
+	}
+	outs = arr
+	hints = singboxDNSHints(v)
 	res := &Result{Format: FormatSingBox, Nodes: []Node{}, Skipped: []Skipped{}, DNSHints: hints}
 	for _, o := range outs {
 		m, ok := o.(map[string]any)
@@ -61,7 +60,7 @@ func parseSingBox(data []byte) (*Result, error) {
 		pf, _ := m["server_port"].(float64)
 		port := int(pf)
 		if strings.TrimSpace(server) == "" || port < 1 || port > 65535 {
-			res.Skipped = append(res.Skipped, Skipped{Name: tag, Type: typ, Reason: ReasonInvalid, Detail: "缺少服务器地址或端口"})
+			res.Skipped = append(res.Skipped, Skipped{Name: tag, Type: typ, Reason: ReasonInvalid})
 			continue
 		}
 		if t, ok := m["transport"].(map[string]any); ok {
@@ -89,7 +88,7 @@ func parseSingBox(data []byte) (*Result, error) {
 			break
 		}
 	}
-	if v, ok := top.(map[string]any); ok && len(res.Nodes) < MaxNodes {
+	if len(res.Nodes) < MaxNodes {
 		parseSingBoxEndpoints(v, res)
 	}
 	return res, nil
@@ -118,7 +117,7 @@ func parseSingBoxEndpoints(doc map[string]any, res *Result) {
 		pf, _ := peer["port"].(float64)
 		port := int(pf)
 		if strings.TrimSpace(server) == "" || port < 1 || port > 65535 {
-			res.Skipped = append(res.Skipped, Skipped{Name: tag, Type: "wireguard", Reason: ReasonInvalid, Detail: "缺少服务器地址或端口"})
+			res.Skipped = append(res.Skipped, Skipped{Name: tag, Type: "wireguard", Reason: ReasonInvalid})
 			continue
 		}
 		local := []any{}

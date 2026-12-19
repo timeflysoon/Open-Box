@@ -441,6 +441,9 @@ func (s *Service) fetchAndParse(ctx context.Context, rawURL, ua string) (*sub.Fe
 		if err == nil && len(res.Nodes) > 0 {
 			return f, res, nil
 		}
+		if err == nil {
+			err = errors.New(describeEmpty(res))
+		}
 		lastErr = err
 		if parseErr == nil {
 			if errors.Is(err, sub.ErrEmpty) {

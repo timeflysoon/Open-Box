@@ -218,13 +218,18 @@ func TestSingBox(t *testing.T) {
 	if _, has := n.Fields["tag"]; has {
 		t.Fatal("fields 里不该有 tag")
 	}
-	// 直接给出站数组
-	res, err = Parse([]byte(`[{"type":"socks","tag":"s","server":"1.1.1.1","server_port":1080}]`))
-	if err != nil || len(res.Nodes) != 1 {
-		t.Fatalf("%+v err=%v", res, err)
-	}
-	if _, err := Parse([]byte(`{"foo":1}`)); err != ErrNoNodes {
+	// 511:顶层数组不算 sing-box 配置
+	if _, err := Parse([]byte(`[{"type":"socks","tag":"s","server":"1.1.1.1","server_port":1080}]`)); err != ErrUnrecognized {
 		t.Fatalf("err=%v", err)
+	}
+	// 缺少 outbounds 数组不算 sing-box 配置
+	if _, err := Parse([]byte(`{"foo":1}`)); err != ErrUnrecognized {
+		t.Fatalf("err=%v", err)
+	}
+	// 有 outbounds 数组但为空:格式识别成功,返回空结果由上层生成文案
+	empty, err := Parse([]byte(`{"outbounds":[]}`))
+	if err != nil || empty.Format != FormatSingBox || len(empty.Nodes) != 0 || len(empty.Skipped) != 0 {
+		t.Fatalf("empty=%+v err=%v", empty, err)
 	}
 }
 

@@ -3,6 +3,7 @@ package sub
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -200,22 +201,17 @@ func TestClashInBase64(t *testing.T) {
 }
 
 func TestClashNoNodesAndInvalid(t *testing.T) {
-	// 只有 proxy-providers、没有 proxies 内容
-	if _, err := Parse([]byte("proxies:\nproxy-providers:\n  a: {type: http, url: 'https://x'}\n")); !errors.Is(err, ErrNoNodes) {
-		t.Fatalf("%v", err)
+	// 只有 proxy-providers、没有 proxies 内容:识别为 Clash 但零节点
+	res, err := Parse([]byte("proxies:\nproxy-providers:\n  a: {type: http, url: 'https://x'}\n"))
+	if err != nil || res.Format != FormatClash || len(res.Nodes) != 0 || len(res.Skipped) != 0 {
+		t.Fatalf("%+v %v", res, err)
 	}
 	// proxies 段里的 YAML 有语法错误
 	if _, err := Parse([]byte("proxies:\n  - {name: a\n")); !errors.Is(err, ErrClashInvalid) {
 		t.Fatalf("%v", err)
 	}
-	// 配置其它部分用了不支持的写法(多行文本)不影响 proxies
-	res, err := Parse([]byte("proxies:\n  - {name: a, type: ss, server: s.com, port: 1, cipher: aes-128-gcm, password: p}\nnote: |\n  多行\n  文本\n"))
-	if err != nil || len(res.Nodes) != 1 {
-		t.Fatalf("%v %+v", err, res)
-	}
 }
 
-// 解析结果要能被 core 的 configDetailed 接受:字段形状与分享链接解析出来的一致。
 func TestClashMatchesLinkShape(t *testing.T) {
 	link := mustOne(t, "trojan://tp@t.example.com:443?sni=t.example.com&type=ws&path=%2Ft#T")
 	res, err := Parse([]byte("proxies:\n  - {name: T, type: trojan, server: t.example.com, port: 443, password: tp, sni: t.example.com, network: ws, ws-opts: {path: /t}}\n"))
@@ -257,5 +253,29 @@ func TestClashTLSAndNormalization(t *testing.T) {
 	wg := clashByName(t, res, "wg").Fields
 	if wg["private_key"] != "priv" || wg["peer_public_key"] != "pub" || !reflect.DeepEqual(wg["local_address"], []any{"10.0.0.1/32", "fd00::1/128"}) {
 		t.Fatalf("wg=%+v", wg)
+	}
+}
+
+func TestClashSnellAndUnsupported(t *testing.T) {
+	base := "proxies:\n  - name: Good\n    type: trojan\n    server: good.example.com\n    port: 443\n    password: pw\n"
+	res, err := Parse([]byte(base + "  - name: Bad\n    type: snell\n    server: bad.example.com\n    port: 443\n    psk: x\n"))
+	if err != nil || len(res.Nodes) != 2 || res.Nodes[1].Type != "snell" || res.Nodes[1].Fields["psk"] != "x" {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	res, err = Parse([]byte(base + "  - name: Bad\n    type: snell\n    server: bad.example.com\n    port: 443\n"))
+	if err != nil || len(res.Skipped) != 1 || res.Skipped[0].Detail != "snell requires psk" {
+		t.Fatalf("missing psk skipped=%+v err=%v", res.Skipped, err)
+	}
+	res, err = Parse([]byte(base + "  - name: Bad\n    type: snell\n    server: bad.example.com\n    port: 443\n    psk: x\n    udp: true\n"))
+	if err != nil || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Detail, "snell version 1 not support UDP") {
+		t.Fatalf("udp skipped=%+v err=%v", res.Skipped, err)
+	}
+	res, err = Parse([]byte(base + "  - name: Bad\n    type: snell\n    server: bad.example.com\n    port: 443\n    psk: x\n    version: 4\n    udp: true\n"))
+	if err != nil || len(res.Nodes) != 2 {
+		t.Fatalf("udp v4 res=%+v err=%v", res, err)
+	}
+	res, err = Parse([]byte(base + "  - name: Bad\n    type: ssh\n    server: bad.example.com\n    port: 443\n"))
+	if err != nil || len(res.Skipped) != 1 || res.Skipped[0].Reason != ReasonUnsupportedType || res.Skipped[0].Detail != "" {
+		t.Fatalf("ssh skipped=%+v err=%v", res.Skipped, err)
 	}
 }

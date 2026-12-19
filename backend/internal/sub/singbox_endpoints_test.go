@@ -2,10 +2,13 @@ package sub
 
 import "testing"
 
-// 对应 v0.1.462 engine/singbox-in.mjs:endpoints 里的 wireguard 也采成节点,
-// 只有 endpoints、没有 outbounds 的配置同样能解析。
+// 对应 511:endpoints 里的 wireguard 也采成节点,但顶层必须带 outbounds 数组;
+// 只有 endpoints、没有 outbounds 的配置按无法识别处理。
 func TestSingBoxWireGuardEndpoints(t *testing.T) {
-	cfg := `{"endpoints":[{"type":"wireguard","tag":"WG","address":["10.0.0.2/32"],
+	if _, err := Parse([]byte(`{"endpoints":[{"type":"wireguard","tag":"WG","peers":[{"address":"wg.com","port":51820,"public_key":"PUB="}]}]}`)); err != ErrUnrecognized {
+		t.Fatalf("endpoints-only err=%v", err)
+	}
+	cfg := `{"outbounds":[],"endpoints":[{"type":"wireguard","tag":"WG","address":["10.0.0.2/32"],
 	  "private_key":"PRIV=","peers":[{"address":"wg.com","port":51820,"public_key":"PUB=","pre_shared_key":"PSK="}]},
 	  {"type":"wireguard","tag":"bad","peers":[{"port":0}]}]}`
 	res, err := Parse([]byte(cfg))

@@ -17,7 +17,7 @@ func Parse(content []byte) (*Result, error) {
 		return nil, ErrEmpty
 	}
 
-	if text[0] == '{' || text[0] == '[' {
+	if text[0] == '{' {
 		res, err := parseSingBox([]byte(text))
 		if err != nil {
 			return nil, err
@@ -71,8 +71,8 @@ func startsWithShareLink(text string) bool {
 }
 
 func finish(res *Result) (*Result, error) {
-	if res == nil || (len(res.Nodes) == 0 && len(res.Skipped) == 0) {
-		return nil, ErrNoNodes
+	if res == nil {
+		return nil, ErrUnrecognized
 	}
 	if len(res.Nodes) > MaxNodes {
 		res.Nodes = res.Nodes[:MaxNodes]

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ErrClashInvalid 表示内容像 Clash 配置,但 proxies 部分的 YAML 读不懂(语法错误、用了不支持的写法)。
@@ -147,6 +148,55 @@ func toAny(ss []string) []any {
 
 // ---- 节点 ----
 
+func yamlScalarString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(x)
+	case bool:
+		if x {
+			return "true"
+		}
+		return "false"
+	default:
+		return strings.TrimSpace(fmt.Sprint(x))
+	}
+}
+
+func clashFieldTruthy(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		s := strings.ToLower(strings.TrimSpace(x))
+		if s == "true" || s == "on" {
+			return true
+		}
+		if s == "" || s == "false" || s == "no" || s == "off" {
+			return false
+		}
+		if n, err := strconv.ParseFloat(s, 64); err == nil {
+			return n != 0
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func rawClashFields(m map[string]any) map[string]any {
+	fields := map[string]any{}
+	for k, v := range m {
+		switch k {
+		case "name", "type", "server", "port":
+			continue
+		}
+		fields[k] = v
+	}
+	return fields
+}
+
 func clashNode(m map[string]any) (*Node, *Skipped) {
 	name := cstr(m, "name")
 	typ := strings.ToLower(cstr(m, "type"))
@@ -209,16 +259,25 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 			}
 			fields["tls"] = tls
 		}
-	default:
-		// 511:未知协议仍保留为节点(如 snell),字段原样带过去;必要时在生成配置阶段再处理。
-		fields = map[string]any{}
-		for k, v := range m {
-			switch k {
-			case "name", "type", "server", "port":
-				continue
-			}
-			fields[k] = v
+	case "snell":
+		// 511 把 snell 当可保留的未知协议节点:字段原样带过去,并做最小校验(psk 必填;version<3 不支持 UDP)。
+		if cstr(m, "psk") == "" {
+			return nil, skip(ReasonInvalid, "snell requires psk")
 		}
+		version := 1
+		if raw := yamlScalarString(m["version"]); raw != "" {
+			if n, e := strconv.Atoi(raw); e == nil {
+				version = n
+			}
+		}
+		if clashFieldTruthy(m["udp"]) && version < 3 {
+			ts := time.Now().UTC().Format(time.RFC3339Nano)
+			return nil, skip(ReasonInvalid, fmt.Sprintf(`time="%s" level=error msg="proxy 0: snell version %d not support UDP"`, ts, version))
+		}
+		fields = rawClashFields(m)
+	default:
+		// 511:未知协议跳过为 unsupported-type(只保留 snell)。
+		return nil, skip(ReasonUnsupportedType, "")
 	}
 	if err != nil {
 		var ue *unsupportedError
