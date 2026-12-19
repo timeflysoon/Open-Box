@@ -98,30 +98,31 @@ func strList(v any) []string {
 	return out
 }
 
+func isTruthy(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch x := v.(type) {
+	case bool:
+		return x
+	case float64:
+		return x != 0
+	case string:
+		return x != ""
+	}
+	return true
+}
+
 // featureList 读特征关键词:featureKeywords 按显式值优先(数组即使为空/全无效也不回落);
 // 否则扁平化旧 featureDict([{label, keywords}]);都没有/均为假值才用默认值。
 func featureList(m map[string]any) []string {
-	truthy := func(v any) bool {
-		if v == nil {
-			return false
-		}
-		switch x := v.(type) {
-		case bool:
-			return x
-		case float64:
-			return x != 0
-		case string:
-			return x != ""
-		}
-		return true
-	}
-	if v, has := m["featureKeywords"]; has && truthy(v) {
+	if v, has := m["featureKeywords"]; has && isTruthy(v) {
 		if a, ok := v.([]any); ok {
 			return strList(a)
 		}
 		return nil
 	}
-	if v, has := m["featureDict"]; has && truthy(v) {
+	if v, has := m["featureDict"]; has && isTruthy(v) {
 		a, ok := v.([]any)
 		if !ok {
 			return nil
@@ -206,7 +207,7 @@ func regionList(m map[string]any) []regionEntry {
 		if !ok {
 			continue
 		}
-		r := regionEntry{keywords: strList(em["keywords"])}
+		r := regionEntry{keywords: coerceStrList(em["keywords"])}
 		r.code = strings.ToUpper(scalarText(em["code"]))
 		r.name = scalarText(em["name"])
 		if len(r.keywords) == 0 {
@@ -267,17 +268,21 @@ func parseRenameOpts(m map[string]any) renameOpts {
 			o.template = fmt.Sprint(v)
 		}
 	}
-	if s, ok := m["unknownLabel"].(string); ok && strings.TrimSpace(s) != "" {
-		o.unknownLabel = strings.TrimSpace(s)
+	if v, has := m["unknownLabel"]; has && isTruthy(v) {
+		o.unknownLabel = fmt.Sprint(v)
 	}
 	if v, has := m["seqPad"]; has {
 		o.seqPad = parseSeqPad(v)
 	}
 	o.regions = regionList(m)
 	o.featureKeywords = featureList(m)
-	// 过滤关键词:显式给了空数组就是「不过滤」,字段缺失才用默认(默认值保守,只有三个没歧义的词)
-	if _, has := m["excludeKeywords"]; has {
-		o.excludeKeywords = strList(m["excludeKeywords"])
+	// 过滤关键词:假值/null 回默认;真值数组(含空数组)按数组内容(非字符串转文本);真值非数组不过滤。
+	if v, has := m["excludeKeywords"]; has && isTruthy(v) {
+		if a, ok := v.([]any); ok {
+			o.excludeKeywords = coerceStrList(a)
+		} else {
+			o.excludeKeywords = nil
+		}
 	} else {
 		o.excludeKeywords = append([]string(nil), defaultExcludeKeywords...)
 	}
@@ -291,8 +296,8 @@ func parseRenameOpts(m map[string]any) renameOpts {
 			}
 		}
 	}
-	if b, ok := m["usePrefix"].(bool); ok {
-		o.usePrefix = b
+	if v, has := m["usePrefix"]; has {
+		o.usePrefix = isTruthy(v)
 	}
 	return o
 }
