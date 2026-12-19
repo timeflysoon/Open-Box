@@ -771,9 +771,6 @@ func (s *Service) previewResolved(ctx context.Context, r *resolved, name string,
 		return nil, err
 	}
 	ap := apply(res.Nodes, parseRenameOpts(rename), name, nil)
-	// 511:预览里的 nodes / preview / groups 按新 tag 升序排列(与输入顺序无关)。
-	sort.SliceStable(ap.Nodes, func(i, j int) bool { return ap.Nodes[i].Tag < ap.Nodes[j].Tag })
-	sort.SliceStable(ap.Preview, func(i, j int) bool { return ap.Preview[i].NewTag < ap.Preview[j].NewTag })
 	report(ctx, Progress{Stage: "vetting", Nodes: len(ap.Nodes)})
 	dropped := s.vetApplied(ctx, &ap)
 	skipped := append(nonNilSkipped(res.Skipped), dropped...)

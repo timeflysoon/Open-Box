@@ -3,6 +3,7 @@ package subs
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -37,7 +38,7 @@ type regionEntry struct {
 
 // 与前端 rename-defaults.ts 的默认值一致:前端在没存过规则时用它们预填编辑器,后端对缺失的项用同一份。
 var (
-	defaultRegionDict = fallbackRegionDict
+	defaultRegionDict = buildDefaultRegionDict()
 	// 与面板 rename-defaults.ts 同一份,词表和顺序都照上游 v0.1.488
 	defaultFeatureKeywords = []string{"iepl", "iplc", "ipv6", "专线", "家宽", "2x",
 		"tud", "vm", "ALi", "AnGe", "zo", "org", "yy", "RN", "0.5"}
@@ -56,6 +57,33 @@ type renameOpts struct {
 	disabled        map[string]bool
 	overrides       map[string]string
 	usePrefix       bool
+}
+
+// buildDefaultRegionDict:前 9 个与上游 v0.1.462 DEFAULT_REGION_DICT 同序(US,HK,JP,SG,TW,KR,GB,DE,CN),
+// 其余国家按 fallbackRegionDict 顺序补在后面,保证识别覆盖和排序口径与 511 一致。
+func buildDefaultRegionDict() []regionEntry {
+	first := []regionEntry{
+		{"US", "美国", []string{"us", "united states", "america", "美国", "美國", "洛杉矶", "洛杉磯", "硅谷", "圣何塞", "西雅图", "纽约"}},
+		{"HK", "香港", []string{"hk", "hong kong", "hongkong", "香港", "深港"}},
+		{"JP", "日本", []string{"jp", "japan", "日本", "东京", "東京", "大阪"}},
+		{"SG", "新加坡", []string{"sg", "singapore", "新加坡", "狮城", "獅城"}},
+		{"TW", "台湾", []string{"tw", "taiwan", "台湾", "台灣", "臺灣", "台北"}},
+		{"KR", "韩国", []string{"kr", "korea", "韩国", "韓國", "首尔", "首爾"}},
+		{"GB", "英国", []string{"uk", "gb", "united kingdom", "britain", "英国", "英國", "伦敦", "倫敦"}},
+		{"DE", "德国", []string{"de", "germany", "德国", "德國", "法兰克福", "法蘭克福"}},
+		{"CN", "中国", []string{"cn", "china", "中国", "中國", "回国", "回國", "back to china"}},
+	}
+	seen := map[string]bool{}
+	for _, r := range first {
+		seen[r.code] = true
+	}
+	out := append([]regionEntry{}, first...)
+	for _, r := range fallbackRegionDict {
+		if !seen[r.code] {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func strList(v any) []string {
@@ -251,6 +279,47 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 		}
 		res.Nodes = append(res.Nodes, n)
 		res.Preview = append(res.Preview, PreviewEntry{OriginalTag: orig, NewTag: tag, RegionCode: code})
+	}
+	if opts.enabled && len(res.Nodes) > 1 {
+		// 462/511:按地区词典顺序稳定排序(未识别垫底),组内保持原始顺序;关闭改名时保持原顺序。
+		rank := func(orig string) int {
+			lower := strings.ToLower(orig)
+			if r := matchRegion(lower, opts.regions); r != nil {
+				for i := range opts.regions {
+					if &opts.regions[i] == r {
+						return i
+					}
+				}
+			}
+			if r := matchRegion(lower, fallbackRegionDict); r != nil {
+				for i := range fallbackRegionDict {
+					if &fallbackRegionDict[i] == r {
+						return len(opts.regions) + i
+					}
+				}
+			}
+			return 1 << 20
+		}
+		idx := make([]int, len(res.Nodes))
+		for i := range idx {
+			idx[i] = i
+		}
+		sort.SliceStable(idx, func(a, b int) bool {
+			ra, rb := rank(res.Nodes[idx[a]].OriginalTag), rank(res.Nodes[idx[b]].OriginalTag)
+			if ra != rb {
+				return ra < rb
+			}
+			return idx[a] < idx[b]
+		})
+		nodes := make([]sub.Node, len(res.Nodes))
+		prev := make([]PreviewEntry, len(res.Preview))
+		for i, k := range idx {
+			nodes[i] = res.Nodes[k]
+			if k < len(res.Preview) {
+				prev[i] = res.Preview[k]
+			}
+		}
+		res.Nodes, res.Preview = nodes, prev
 	}
 	return res
 }
