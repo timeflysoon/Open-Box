@@ -776,8 +776,8 @@ func TestNodeShare(t *testing.T) {
 		t.Fatalf("%d %v", code, m)
 	}
 
-	// newTag 空:用服务端算出来的名字(关了改名规则时是原名,重名的第二个会被去重成「Dup-2」)
-	if m["name"] != "Dup-2" {
+	// newTag 空:用服务端算出来的名字(511 预览/node-share 不去重,重名的第二个仍是「Dup」)
+	if m["name"] != "Dup" {
 		t.Fatalf("name = %v", m["name"])
 	}
 	code, m = e.do("POST", path, base(map[string]any{"originalTag": "Other", "renameOptions": map[string]any{"enabled": false, "usePrefix": true}}))

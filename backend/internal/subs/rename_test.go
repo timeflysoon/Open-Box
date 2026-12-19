@@ -112,9 +112,15 @@ func TestRenameExclude(t *testing.T) {
 }
 
 func TestRenameUniqueAcrossSubscriptions(t *testing.T) {
+	// 保存/刷新路径(taken 非 nil)遇到已有名称仍追加 -2
 	a := apply(mk("HK-1", "HK-2"), parseRenameOpts(nil), "", map[string]bool{"香港-01": true})
 	if !reflect.DeepEqual(tags(a), []string{"香港-01-2", "香港-02"}) {
 		t.Fatalf("%q", tags(a))
+	}
+	// 预览/node-share 路径(taken nil)不做去重,511 允许模板/手工改名重复
+	b := apply(mk("HK-1", "HK-2"), parseRenameOpts(map[string]any{"overrides": map[string]any{"HK-1": "X", "HK-2": "X"}}), "", nil)
+	if !reflect.DeepEqual(tags(b), []string{"X", "X"}) {
+		t.Fatalf("%q", tags(b))
 	}
 }
 

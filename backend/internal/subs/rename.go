@@ -27,7 +27,7 @@ const (
 	defaultTemplate     = "{region}-{feature}-{seq}"
 	defaultUnknownLabel = "其他"
 	defaultSeqPad       = 2
-	maxSeqPad           = 100
+	maxSeqPad           = 100000
 )
 
 type regionEntry struct {
@@ -133,9 +133,27 @@ func featureList(m map[string]any) []string {
 }
 
 func regionList(m map[string]any) []regionEntry {
-	a, ok := m["regionDict"].([]any)
-	if !ok {
+	v, has := m["regionDict"]
+	if !has || v == nil {
 		return defaultRegionDict
+	}
+	switch x := v.(type) {
+	case string:
+		if x == "" {
+			return defaultRegionDict
+		}
+	case bool:
+		if !x {
+			return defaultRegionDict
+		}
+	case float64:
+		if x == 0 {
+			return defaultRegionDict
+		}
+	}
+	a, ok := v.([]any)
+	if !ok {
+		return []regionEntry{}
 	}
 	out := []regionEntry{}
 	for _, e := range a {
@@ -156,6 +174,33 @@ func regionList(m map[string]any) []regionEntry {
 	return out
 }
 
+func parseSeqPad(v any) int {
+	if v == nil {
+		return defaultSeqPad
+	}
+	var n float64
+	switch x := v.(type) {
+	case float64:
+		n = x
+	case string:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
+			n = f
+		}
+	case bool:
+		if x {
+			n = 1
+		}
+	}
+	if math.IsNaN(n) || math.IsInf(n, 0) || n <= 0 {
+		return 0
+	}
+	f := math.Floor(n)
+	if f > maxSeqPad {
+		f = maxSeqPad
+	}
+	return int(f)
+}
+
 func parseRenameOpts(m map[string]any) renameOpts {
 	o := renameOpts{
 		enabled: true, disabled: map[string]bool{}, overrides: map[string]string{},
@@ -164,18 +209,26 @@ func parseRenameOpts(m map[string]any) renameOpts {
 	if b, ok := m["enabled"].(bool); ok {
 		o.enabled = b
 	}
-	// 511:template 给非 null 值就按 fmt.Sprint 转成字符串用(数字/布尔/数组/对象都生效);
-	// null 或空串才回默认模板。
+	// 511:template 为 null/空串/false/数字 0 时用默认模板;其余非空值按 fmt.Sprint 原样使用(不裁剪空白)。
 	if v, has := m["template"]; has && v != nil {
-		if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
-			o.template = s
+		keep := true
+		switch x := v.(type) {
+		case string:
+			keep = x != ""
+		case bool:
+			keep = x
+		case float64:
+			keep = x != 0 && !math.IsNaN(x)
+		}
+		if keep {
+			o.template = fmt.Sprint(v)
 		}
 	}
 	if s, ok := m["unknownLabel"].(string); ok && strings.TrimSpace(s) != "" {
 		o.unknownLabel = strings.TrimSpace(s)
 	}
-	if f, ok := m["seqPad"].(float64); ok && f >= 0 && !math.IsInf(f, 0) && !math.IsNaN(f) {
-		o.seqPad = int(math.Min(math.Floor(f), maxSeqPad))
+	if v, has := m["seqPad"]; has {
+		o.seqPad = parseSeqPad(v)
 	}
 	o.regions = regionList(m)
 	o.featureKeywords = featureList(m)
@@ -219,6 +272,9 @@ type PreviewEntry struct {
 // apply 依次做:过滤关键词 → 逐条禁用 → 识别地区 / 特征 → 手工改名或按模板命名 → 订阅名前缀 → 去重。
 func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]bool) Applied {
 	res := Applied{Nodes: []sub.Node{}, Preview: []PreviewEntry{}}
+	// taken 只在保存/刷新路径传入(非 nil):那里需要避免与已有节点重名;
+	// 预览/node-share 传 nil,511 预览不做重名去重。
+	dedup := taken != nil
 	used := map[string]bool{}
 	seqs := map[string]int{}
 	for _, n := range nodes {
@@ -247,12 +303,7 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 		} else if opts.enabled {
 			label := opts.unknownLabel
 			if region != nil {
-				if label = region.name; label == "" {
-					label = region.code
-				}
-				if label == "" {
-					label = opts.unknownLabel
-				}
+				label = region.name
 			}
 			features := []string{}
 			for _, kw := range opts.featureKeywords {
@@ -285,8 +336,10 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 		if opts.usePrefix && strings.TrimSpace(subName) != "" {
 			tag = strings.TrimSpace(subName) + " | " + tag
 		}
-		tag = unique(tag, used, taken)
-		used[tag] = true
+		if dedup {
+			tag = unique(tag, used, taken)
+			used[tag] = true
+		}
 		n.OriginalTag = orig
 		n.Tag = tag
 		n.RegionCode, n.RegionName = "", ""
@@ -353,31 +406,42 @@ func padSeq(n, pad int) string {
 // renderTemplate 把 {region} {feature} {seq} 代入模板。值为空的记号连同相邻的一个「-」去掉,
 // 免得出现「美国--01」。
 func renderTemplate(tpl, region, feature, seq string) string {
-	for _, t := range []struct{ tok, val string }{{"{region}", region}, {"{feature}", feature}, {"{seq}", seq}} {
-		if t.val == "" {
-			tpl = dropToken(tpl, t.tok)
-			continue
-		}
-		tpl = strings.ReplaceAll(tpl, t.tok, t.val)
+	// 511:每个占位符只替换首次出现;只有 {feature} 为空时连相邻分隔符一起去掉;
+	// {region}/{seq} 为空直接替换为空,不裁剪模板空白。
+	if feature == "" {
+		tpl = dropToken(tpl, "{feature}")
+	} else {
+		tpl = strings.Replace(tpl, "{feature}", feature, 1)
 	}
-	return strings.TrimSpace(tpl)
+	tpl = strings.Replace(tpl, "{region}", region, 1)
+	tpl = strings.Replace(tpl, "{seq}", seq, 1)
+	return tpl
 }
 
 func dropToken(tpl, tok string) string {
-	for {
-		i := strings.Index(tpl, tok)
-		if i < 0 {
-			return tpl
+	i := strings.Index(tpl, tok)
+	if i < 0 {
+		return tpl
+	}
+	end := i + len(tok)
+	isSep := func(b byte) bool {
+		switch b {
+		case '-', '_', '/', ' ', '\t', '\n', '\r', '\v', '\f':
+			return true
 		}
-		end := i + len(tok)
-		switch {
-		case i > 0 && tpl[i-1] == '-':
-			tpl = tpl[:i-1] + tpl[end:]
-		case strings.HasPrefix(tpl[end:], "-"):
-			tpl = tpl[:i] + tpl[end+1:]
-		default:
-			tpl = tpl[:i] + tpl[end:]
-		}
+		return false
+	}
+	left := i > 0 && isSep(tpl[i-1])
+	right := end < len(tpl) && isSep(tpl[end])
+	switch {
+	case left && right:
+		return tpl[:i] + tpl[end+1:]
+	case left:
+		return tpl[:i-1] + tpl[end:]
+	case right:
+		return tpl[:i] + tpl[end+1:]
+	default:
+		return tpl[:i] + tpl[end:]
 	}
 }
 
