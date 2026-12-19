@@ -210,7 +210,15 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 			fields["tls"] = tls
 		}
 	default:
-		return nil, skip(ReasonUnsupportedType, "")
+		// 511:未知协议仍保留为节点(如 snell),字段原样带过去;必要时在生成配置阶段再处理。
+		fields = map[string]any{}
+		for k, v := range m {
+			switch k {
+			case "name", "type", "server", "port":
+				continue
+			}
+			fields[k] = v
+		}
 	}
 	if err != nil {
 		var ue *unsupportedError

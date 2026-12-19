@@ -254,14 +254,28 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 					label = opts.unknownLabel
 				}
 			}
-			feature := ""
+			features := []string{}
 			for _, kw := range opts.featureKeywords {
 				if hasKeyword(lower, strings.ToLower(kw)) {
-					feature = strings.ToUpper(kw)
-					break
+					shown := strings.ToUpper(kw)
+					seen := false
+					for _, x := range features {
+						if x == shown {
+							seen = true
+							break
+						}
+					}
+					if !seen {
+						features = append(features, shown)
+					}
 				}
 			}
-			key := label + "\x00" + feature
+			feature := strings.Join(features, "-")
+			keyFeature := ""
+			if len(features) > 0 {
+				keyFeature = features[0]
+			}
+			key := label + "\x00" + keyFeature
 			seqs[key]++
 			seq := padSeq(seqs[key], opts.seqPad)
 			if t := renderTemplate(opts.template, label, feature, seq); t != "" {

@@ -833,6 +833,17 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 	if coreClient != nil && cfg.SingBox != "" {
 		subsSvc.SetVetter(func(ctx context.Context, nodes []subpkg.Node) ([]subs.NodeRejection, string, error) {
+			// 511:只让内核校验它认识的协议类型;不认识的(如 snell)原样保留。
+			known := make([]subpkg.Node, 0, len(nodes))
+			for _, n := range nodes {
+				if subpkg.SupportedBySingBox(n.Type) {
+					known = append(known, n)
+				}
+			}
+			nodes = known
+			if len(nodes) == 0 {
+				return nil, "", nil
+			}
 			var out struct {
 				Outbounds []map[string]any `json:"outbounds"`
 				Endpoints []map[string]any `json:"endpoints"`

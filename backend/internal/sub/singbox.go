@@ -12,6 +12,12 @@ var singBoxNodeTypes = map[string]bool{
 	"tuic": true, "anytls": true, "socks": true, "http": true,
 }
 
+// SupportedBySingBox 报告节点类型是否由 sing-box 出站生成器认识。
+// 订阅预览/save 的内核校验只校验这些类型:511 对不认识的类型(如 snell)保留、不交给内核剔掉。
+func SupportedBySingBox(typ string) bool {
+	return typ == "wireguard" || singBoxNodeTypes[typ]
+}
+
 // 不是节点的内置出站类型,直接忽略(不算「没能导入」)。
 var singBoxNonNode = map[string]bool{
 	"direct": true, "block": true, "dns": true, "selector": true, "urltest": true,
@@ -48,7 +54,7 @@ func parseSingBox(data []byte) (*Result, error) {
 			continue
 		}
 		if !singBoxNodeTypes[typ] {
-			res.Skipped = append(res.Skipped, Skipped{Name: tag, Type: typ, Reason: ReasonUnsupportedType})
+			res.Skipped = append(res.Skipped, Skipped{Name: tag, Type: typ})
 			continue
 		}
 		server, _ := m["server"].(string)

@@ -15,7 +15,7 @@ import "errors"
 const (
 	FormatLinks   = "sharelink" // 一行一个分享链接
 	FormatBase64  = "sharelink" // 整份内容是 base64 编码的分享链接
-	FormatSingBox = "sing-box"  // sing-box 配置的 outbounds
+	FormatSingBox = "singbox"   // sing-box 配置的 outbounds(511 输出值)
 	FormatClash   = "clash"     // Clash / Mihomo 的 proxies
 )
 

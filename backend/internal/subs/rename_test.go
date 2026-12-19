@@ -78,7 +78,7 @@ func TestRenameFeatureOptions(t *testing.T) {
 		t.Fatalf("%q", tags(a))
 	}
 	// 只取列表里第一个命中的词
-	if a := run(t, map[string]any{"featureKeywords": []any{"ipv6", "iepl"}}, "", "HK IEPL ipv6"); tags(a)[0] != "香港-IPV6-01" {
+	if a := run(t, map[string]any{"featureKeywords": []any{"ipv6", "iepl"}}, "", "HK IEPL ipv6"); tags(a)[0] != "香港-IPV6-IEPL-01" {
 		t.Fatalf("%q", tags(a))
 	}
 }
