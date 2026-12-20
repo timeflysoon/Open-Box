@@ -185,6 +185,15 @@ func splitURI(raw string) (*parsed, error) {
 	return p, nil
 }
 
+func (p *parsed) qRaw(keys ...string) string {
+	for _, k := range keys {
+		if v := p.query.Get(k); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func (p *parsed) q(keys ...string) string {
 	for _, k := range keys {
 		if v := strings.TrimSpace(p.query.Get(k)); v != "" {
@@ -346,7 +355,7 @@ func transportFrom(netType, host, path, serviceName string) (map[string]any, err
 	switch strings.ToLower(netType) {
 	case "", "tcp", "raw":
 		return nil, nil
-	case "ws", "websocket":
+	case "ws":
 		t := map[string]any{"type": "ws"}
 		if path != "" {
 			t["path"] = path
@@ -389,7 +398,14 @@ func transportFrom(netType, host, path, serviceName string) (map[string]any, err
 		}
 		return t, nil
 	case "quic":
-		return map[string]any{"type": "quic"}, nil
+		t := map[string]any{"type": "quic"}
+		if host != "" {
+			t["host"] = host
+		}
+		if path != "" {
+			t["path"] = path
+		}
+		return t, nil
 	}
 	return nil, &unsupportedError{reason: ReasonUnsupportedTransport, detail: "unsupported transport: " + netType}
 }
@@ -420,7 +436,9 @@ func parseVLESS(raw string) (*Node, error) {
 	}
 	fallback := server
 	if tr != nil {
-		if h, ok := tr["headers"].(map[string]any); ok {
+		if host := p.q("host"); host != "" {
+			fallback = host
+		} else if h, ok := tr["headers"].(map[string]any); ok {
 			if host := cstr(h, "Host", "host"); host != "" {
 				fallback = host
 			}
@@ -436,6 +454,9 @@ func parseTrojan(raw string) (*Node, error) {
 	p, err := splitURI(raw)
 	if err != nil {
 		return nil, err
+	}
+	if nt := strings.ToLower(p.q("type")); nt == "xhttp" || nt == "splithttp" {
+		return nil, &unsupportedError{reason: ReasonUnsupportedTransport, detail: "unsupported transport: " + nt}
 	}
 	pw := p.user
 	if p.hasPass {
@@ -455,7 +476,9 @@ func parseTrojan(raw string) (*Node, error) {
 	}
 	fallback := server
 	if tr != nil {
-		if h, ok := tr["headers"].(map[string]any); ok {
+		if host := p.q("host"); host != "" {
+			fallback = host
+		} else if h, ok := tr["headers"].(map[string]any); ok {
 			if host := cstr(h, "Host", "host"); host != "" {
 				fallback = host
 			}
@@ -526,7 +549,7 @@ func parseHysteria2(raw string) (*Node, error) {
 	}
 	if o := p.q("obfs"); o != "" && !strings.EqualFold(o, "none") {
 		obfs := map[string]any{"type": o}
-		if op := p.q("obfs-password", "obfs_password"); op != "" {
+		if op := p.qRaw("obfs-password", "obfs_password"); op != "" {
 			obfs["password"] = op
 		}
 		f["obfs"] = obfs
@@ -557,7 +580,7 @@ func parseTUIC(raw string) (*Node, error) {
 		return nil, err
 	}
 	f := map[string]any{"uuid": p.user, "password": p.pass}
-	if cc := p.q("congestion_control", "congestion-control"); cc != "" {
+	if cc := p.qRaw("congestion_control"); cc != "" {
 		f["congestion_control"] = cc
 	}
 	if tls := tlsFrom(p, "tls", true, server); tls != nil {

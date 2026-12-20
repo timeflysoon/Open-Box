@@ -394,7 +394,7 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 	skip := func(reason, detail string) *Skipped {
 		return &Skipped{Name: name, Type: rawType, Reason: reason, Detail: detail}
 	}
-	if netw := strings.ToLower(cstr(m, "network")); (netw == "xhttp" || netw == "splithttp") && typ != "vless" {
+	if netw := strings.ToLower(cstr(m, "network")); (netw == "xhttp" || netw == "splithttp") && (typ == "vmess" || typ == "trojan") {
 		return nil, skip(ReasonUnsupportedTransport, "unsupported transport: "+netw)
 	}
 	switch typ {

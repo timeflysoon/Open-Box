@@ -92,9 +92,13 @@ func parseSingBox(data []byte) (*Result, error) {
 				fields[k] = v
 			}
 		}
-		// 511:sing-box 的 xhttp transport 只保留 type(不保留 host/path 等选项)。
+		// 511:sing-box 的 xhttp transport 只保留 type(不保留 host/path 等选项),且仅 VLESS 可用。
 		if tr, ok := fields["transport"].(map[string]any); ok {
 			if tt, _ := tr["type"].(string); tt == "xhttp" {
+				if typ != "vless" {
+					res.Skipped = append(res.Skipped, Skipped{Name: tag, Type: typ, Reason: ReasonInvalid})
+					continue
+				}
 				fields["transport"] = map[string]any{"type": "xhttp"}
 			}
 		}

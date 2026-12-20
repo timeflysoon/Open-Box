@@ -221,7 +221,7 @@ func transportParts(tr map[string]any) (typ, host, path, service string, err err
 		}
 		return "xhttp", host, fstr(tr, "path"), "", nil
 	case "quic":
-		return "quic", "", "", "", nil
+		return "quic", fstr(tr, "host"), fstr(tr, "path"), "", nil
 	default:
 		host := fstr(tr, "host")
 		if host == "" {
