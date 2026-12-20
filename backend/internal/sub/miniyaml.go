@@ -409,6 +409,9 @@ func yamlPlain(s string) any {
 	}
 	s = strings.TrimPrefix(s, "!!str ")
 	if s != "" {
+		if _, err := strconv.ParseInt(s, 0, 64); err == nil {
+			return yamlNumber(s)
+		}
 		if _, err := strconv.ParseFloat(s, 64); err == nil {
 			return yamlNumber(s)
 		}

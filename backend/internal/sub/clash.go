@@ -224,6 +224,52 @@ func clashPortValue(raw any) (int, bool) {
 	return 0, false
 }
 
+func yamlNumberText(s string) string {
+	s = strings.TrimSpace(s)
+	if n, err := strconv.ParseInt(s, 0, 64); err == nil {
+		return strconv.FormatInt(n, 10)
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	return s
+}
+
+func clashValueText(v any) string {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case yamlNumber:
+		return yamlNumberText(string(x))
+	case bool:
+		return strconv.FormatBool(x)
+	}
+	return ""
+}
+
+// clashRawScalar 保留 YAML 标量类型(yamlNumber→float64, bool/string 原样)。
+func clashRawScalar(v any) any {
+	switch x := v.(type) {
+	case yamlNumber:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(string(x)), 64); err == nil {
+			return f
+		}
+	case string, bool:
+		return x
+	}
+	return nil
+}
+
+func clashRawFirst(v any) any {
+	if a, ok := v.([]any); ok {
+		if len(a) > 0 {
+			return clashRawScalar(a[0])
+		}
+		return nil
+	}
+	return clashRawScalar(v)
+}
+
 // ---- 节点 ----
 
 func yamlScalarString(v any) string {
@@ -447,10 +493,10 @@ func clashTLS(m map[string]any, on, fixed, quic bool) map[string]any {
 	}
 	if reality != nil {
 		r := map[string]any{"enabled": true}
-		if pk := cstr(reality, "public-key"); pk != "" {
+		if pk := clashValueText(reality["public-key"]); pk != "" {
 			r["public_key"] = pk
 		}
-		if sid := cstr(reality, "short-id"); sid != "" {
+		if sid := clashValueText(reality["short-id"]); sid != "" {
 			if norm, ok := normalizeRealityShortID(sid); ok {
 				r["short_id"] = norm
 			}
@@ -522,14 +568,16 @@ func clashTransport(m map[string]any) (map[string]any, error) {
 			if h := headerFold(headers, "Host"); h != "" {
 				t["host"] = h
 			}
-			if p := cstr(o, "path"); p != "" {
-				t["path"] = p
+			if v := clashRawFirst(o["path"]); v != nil {
+				t["path"] = v
 			}
 			return t, nil
 		}
 		t := map[string]any{"type": "ws"}
-		if p := cstr(o, "path"); p != "" {
-			t["path"] = p
+		if v, ok := o["path"]; ok && v != nil {
+			if p := strings.TrimSpace(fmt.Sprint(v)); p != "" {
+				t["path"] = p
+			}
 		}
 		if len(headers) > 0 {
 			t["headers"] = headers
@@ -566,8 +614,8 @@ func clashTransport(m map[string]any) (map[string]any, error) {
 		if host != "" {
 			t["headers"] = map[string]any{"Host": host}
 		}
-		if p := clist(o, "path"); len(p) > 0 {
-			t["path"] = p[0]
+		if v := clashRawFirst(o["path"]); v != nil {
+			t["path"] = v
 		}
 		if me := cstr(o, "method"); me != "" {
 			t["method"] = me
