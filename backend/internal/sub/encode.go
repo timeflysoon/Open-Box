@@ -101,10 +101,8 @@ func flist(m map[string]any, k string) []string {
 	return nil
 }
 
-// esc 做 URL 组件转义,空格写 %20(parseLink 用 PathUnescape / ParseQuery 读,两者都认)。
-func esc(s string) string {
-	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
-}
+// pathEsc 做 URL 路径/用户信息/fragment 转义,对齐 511 的 url.PathEscape。
+func pathEsc(s string) string { return url.PathEscape(s) }
 
 // hostPort 拼 host:port,IPv6 加方括号。
 func hostPort(server string, port int) string {
@@ -141,7 +139,7 @@ func fragment(tag string) string {
 	if strings.TrimSpace(tag) == "" {
 		return ""
 	}
-	return "#" + esc(tag)
+	return "#" + pathEsc(tag)
 }
 
 // addTLS 把 tls 字段写成 security / sni / alpn / fp / pbk / sid / allowInsecure。
@@ -193,7 +191,7 @@ func transportParts(tr map[string]any) (typ, host, path, service string, err err
 	case "grpc":
 		return "grpc", "", "", fstr(tr, "service_name"), nil
 	case "http":
-		return "h2", strings.Join(flist(tr, "host"), ","), fstr(tr, "path"), "", nil
+		return "http", strings.Join(flist(tr, "host"), ","), fstr(tr, "path"), "", nil
 	case "httpupgrade":
 		return "httpupgrade", fstr(tr, "host"), fstr(tr, "path"), "", nil
 	default:
@@ -223,7 +221,7 @@ func encodeVLESS(n Node, f map[string]any) (string, error) {
 	q.add("host", host)
 	q.add("path", path)
 	q.add("serviceName", service)
-	return "vless://" + esc(uuid) + "@" + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
+	return "vless://" + pathEsc(uuid) + "@" + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
 }
 
 func encodeTrojan(n Node, f map[string]any) (string, error) {
@@ -244,7 +242,7 @@ func encodeTrojan(n Node, f map[string]any) (string, error) {
 	q.add("host", host)
 	q.add("path", path)
 	q.add("serviceName", service)
-	return "trojan://" + esc(pw) + "@" + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
+	return "trojan://" + pathEsc(pw) + "@" + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
 }
 
 func encodeAnyTLS(n Node, f map[string]any) (string, error) {
@@ -264,7 +262,7 @@ func encodeAnyTLS(n Node, f map[string]any) (string, error) {
 			q.add("insecure", "1")
 		}
 	}
-	return "anytls://" + esc(pw) + "@" + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
+	return "anytls://" + pathEsc(pw) + "@" + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
 }
 
 func encodeHysteria2(n Node, f map[string]any) (string, error) {
@@ -286,10 +284,10 @@ func encodeHysteria2(n Node, f map[string]any) (string, error) {
 		q.add("obfs-password", fstr(o, "password"))
 	}
 	if sp := strings.Join(flist(f, "server_ports"), ","); sp != "" {
-		q.add("mport", sp)
+		q.add("mport", strings.ReplaceAll(sp, ":", "-"))
 		q.add("hop-interval", fstr(f, "hop_interval"))
 	}
-	return "hysteria2://" + esc(pw) + "@" + hostPort(n.Server, n.ServerPort) + "/" + q.String() + fragment(n.Tag), nil
+	return "hysteria2://" + pathEsc(pw) + "@" + hostPort(n.Server, n.ServerPort) + "/" + q.String() + fragment(n.Tag), nil
 }
 
 func encodeTUIC(n Node, f map[string]any) (string, error) {
@@ -307,7 +305,7 @@ func encodeTUIC(n Node, f map[string]any) (string, error) {
 			q.add("allow_insecure", "1")
 		}
 	}
-	return "tuic://" + esc(uuid) + ":" + esc(fstr(f, "password")) + "@" + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
+	return "tuic://" + pathEsc(uuid) + ":" + pathEsc(fstr(f, "password")) + "@" + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
 }
 
 func userinfo(f map[string]any) string {
@@ -316,9 +314,9 @@ func userinfo(f map[string]any) string {
 	case u == "" && p == "":
 		return ""
 	case p == "":
-		return esc(u) + "@"
+		return pathEsc(u) + "@"
 	}
-	return esc(u) + ":" + esc(p) + "@"
+	return pathEsc(u) + ":" + pathEsc(p) + "@"
 }
 
 func encodeSocks(n Node, f map[string]any) (string, error) {
@@ -347,7 +345,7 @@ func encodeSS(n Node, f map[string]any) (string, error) {
 		if opts := fstr(f, "plugin_opts"); opts != "" {
 			v += ";" + opts
 		}
-		out += "/?plugin=" + esc(v)
+		out += "/?plugin=" + url.QueryEscape(v)
 	}
 	return out + fragment(n.Tag), nil
 }
@@ -363,6 +361,9 @@ func encodeVMess(n Node, f map[string]any) (string, error) {
 	}
 	if typ == "" {
 		typ = "tcp"
+	}
+	if typ == "h2" {
+		typ = "http"
 	}
 	if typ == "grpc" {
 		path = service // v2rayN 的 gRPC 把 serviceName 放在 path
