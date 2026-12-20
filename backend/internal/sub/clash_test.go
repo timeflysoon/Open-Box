@@ -147,12 +147,12 @@ func TestClashParse(t *testing.T) {
 		t.Fatalf("%+v", ht)
 	}
 
-	// 没能导入的要带原因;DIRECT 这类不算节点也不算失败
+	// 没能导入的要带原因;511 对 direct 这类非节点类型也记 unsupported-type
 	skipped := map[string]Skipped{}
 	for _, s := range res.Skipped {
 		skipped[s.Name] = s
 	}
-	if len(res.Nodes) != 14 || len(res.Skipped) != 3 {
+	if len(res.Nodes) != 14 || len(res.Skipped) != 4 {
 		t.Fatalf("nodes=%d skipped=%+v", len(res.Nodes), res.Skipped)
 	}
 	if xh := clashByName(t, res, "vless-xhttp"); sub(xh.Fields, "transport")["type"] != "xhttp" {

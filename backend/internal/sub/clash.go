@@ -301,6 +301,14 @@ func clashRawScalar(v any) any {
 	return nil
 }
 
+func clashRawPath(v any) any {
+	p := clashRawFirst(v)
+	if s, ok := p.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return p
+}
+
 func clashRawFirst(v any) any {
 	if a, ok := v.([]any); ok {
 		if len(a) > 0 {
@@ -381,12 +389,18 @@ func clashNodeName(v any) string {
 
 func clashNode(m map[string]any) (*Node, *Skipped) {
 	name := clashNodeName(m["name"])
-	typ := strings.ToLower(cstr(m, "type"))
+	rawType := cstr(m, "type")
+	typ := strings.ToLower(rawType)
 	skip := func(reason, detail string) *Skipped {
-		return &Skipped{Name: name, Type: typ, Reason: reason, Detail: detail}
+		return &Skipped{Name: name, Type: rawType, Reason: reason, Detail: detail}
 	}
-	if clashNonNode[typ] {
-		return nil, nil
+	if netw := strings.ToLower(cstr(m, "network")); (netw == "xhttp" || netw == "splithttp") && typ != "vless" {
+		return nil, skip(ReasonUnsupportedTransport, "unsupported transport: "+netw)
+	}
+	switch typ {
+	case "ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls", "wireguard", "socks5", "http", "snell":
+	default:
+		return nil, skip(ReasonUnsupportedType, "")
 	}
 	server := ""
 	if raw, ok := m["server"]; ok {
@@ -437,7 +451,7 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 		fields, err = clashAnyTLS(m)
 	case "wireguard":
 		fields = clashWireguard(m)
-	case "socks5", "socks":
+	case "socks5":
 		if v, ok := cbool(m, "tls"); ok && v {
 			return nil, skip(ReasonInvalid, "socks5 over tls unsupported")
 		}
@@ -614,7 +628,7 @@ func clashTransport(m map[string]any) (map[string]any, error) {
 			if h := headerFold(headers, "Host"); h != "" {
 				t["host"] = h
 			}
-			if v := clashRawFirst(o["path"]); v != nil {
+			if v := clashRawPath(o["path"]); v != nil {
 				t["path"] = v
 			}
 			return t, nil
@@ -683,7 +697,7 @@ func clashTransport(m map[string]any) (map[string]any, error) {
 		if hostVal != nil {
 			t["headers"] = map[string]any{"Host": hostVal}
 		}
-		if v := clashRawFirst(o["path"]); v != nil {
+		if v := clashRawPath(o["path"]); v != nil {
 			t["path"] = v
 		}
 		if me := cstr(o, "method"); me != "" {

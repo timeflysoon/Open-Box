@@ -351,7 +351,7 @@ func userinfo(f map[string]any) string {
 	case u == "" && p == "":
 		return ""
 	case p == "":
-		return pathEsc(u) + "@"
+		return pathEsc(u) + ":@"
 	}
 	return pathEsc(u) + ":" + pathEsc(p) + "@"
 }
