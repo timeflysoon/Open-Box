@@ -108,7 +108,11 @@ func pathEsc(s string) string { return url.PathEscape(s) }
 
 // hostPort 拼 host:port,IPv6 加方括号。
 func hostPort(server string, port int) string {
-	if strings.Contains(server, ":") && !strings.HasPrefix(server, "[") {
+	if strings.HasPrefix(server, "[") {
+		if !strings.Contains(server, "]") {
+			server += "]"
+		}
+	} else if strings.Contains(server, ":") {
 		server = "[" + server + "]"
 	}
 	return server + ":" + strconv.Itoa(port)

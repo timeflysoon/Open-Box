@@ -142,9 +142,9 @@ func TestTrojanHy2TuicAnyTLS(t *testing.T) {
 	if n.ServerPort != 443 || !reflect.DeepEqual(n.Fields["server_ports"], []any{"5000:6000"}) {
 		t.Fatalf("%+v", n)
 	}
-	n = mustOne(t, "hy2://pw@h.example.com#NoPort")
-	if n.ServerPort != 443 {
-		t.Fatalf("%+v", n)
+	// 511:分享链接必须显式带端口,缺端口按 invalid 跳过
+	if res, err := Parse([]byte("hy2://pw@h.example.com#NoPort")); err != nil || len(res.Nodes) != 0 || len(res.Skipped) != 1 || res.Skipped[0].Reason != ReasonInvalid {
+		t.Fatalf("res=%+v err=%v", res, err)
 	}
 	n = mustOne(t, "tuic://uuid-2:pw@tu.example.com:443?congestion_control=bbr&alpn=h3&sni=s.com#TU")
 	if n.Fields["uuid"] != "uuid-2" || n.Fields["password"] != "pw" || n.Fields["congestion_control"] != "bbr" {

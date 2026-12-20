@@ -16,7 +16,14 @@ func parseLink(line string) (*Node, *Skipped) {
 		if name == "" {
 			name = strings.TrimSpace(line)
 		}
-		return nil, &Skipped{Name: name, Type: "", Reason: ReasonInvalid}
+		// 511:无 :// 的行若含大写 ASCII 字母,按 unsupported-type 记 type=lower(整行);全小写按 invalid。
+		typ := ""
+		reason := ReasonInvalid
+		if hasUpperASCII(line) {
+			typ = strings.ToLower(strings.TrimSpace(line))
+			reason = ReasonUnsupportedType
+		}
+		return nil, &Skipped{Name: name, Type: typ, Reason: reason}
 	}
 	scheme := strings.ToLower(line[:i])
 	var (
@@ -74,6 +81,15 @@ func asUnsupported(err error, target **unsupportedError) bool {
 	if e, ok := err.(*unsupportedError); ok {
 		*target = e
 		return true
+	}
+	return false
+}
+
+func hasUpperASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			return true
+		}
 	}
 	return false
 }
@@ -141,14 +157,20 @@ func splitURI(raw string) (*parsed, error) {
 	if strings.HasPrefix(auth, "[") { // IPv6
 		k := strings.Index(auth, "]")
 		if k < 0 {
-			return nil, fmt.Errorf("IPv6 地址缺少 ]")
-		}
-		host = auth[1:k]
-		if len(auth) > k+1 {
-			if auth[k+1] != ':' {
-				return nil, fmt.Errorf("地址格式不对")
+			// 511:缺右括号时按普通 host:port 拆(最后冒号)。
+			if j := strings.LastIndex(auth, ":"); j >= 0 {
+				host, port = auth[:j], auth[j+1:]
+			} else {
+				host = auth
 			}
-			port = auth[k+2:]
+		} else {
+			host = auth[1:k]
+			if len(auth) > k+1 {
+				if auth[k+1] != ':' {
+					return nil, fmt.Errorf("地址格式不对")
+				}
+				port = auth[k+2:]
+			}
 		}
 	} else if k := strings.LastIndex(auth, ":"); k >= 0 {
 		host, port = auth[:k], auth[k+1:]
@@ -196,15 +218,22 @@ func parseVMessAid(s string) (int, error) {
 }
 
 func parsePort(s string) (int, error) {
-	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil {
+	t := strings.TrimSpace(s)
+	i, j := 0, 0
+	if t != "" && (t[0] == '+' || t[0] == '-') {
+		i, j = 1, 1
+	}
+	for j < len(t) && t[j] >= '0' && t[j] <= '9' {
+		j++
+	}
+	if j == i {
 		return 0, fmt.Errorf("端口不合法:%q", s)
 	}
-	n := int(f)
-	if n < 1 || n > 65535 {
+	n, err := strconv.ParseInt(t[:j], 10, 64)
+	if err != nil || n < 1 || n > 65535 {
 		return 0, fmt.Errorf("端口不合法:%q", s)
 	}
-	return n, nil
+	return int(n), nil
 }
 
 // endpoint 校验主机和端口,返回 server / server_port。
@@ -403,7 +432,7 @@ func parseTrojan(raw string) (*Node, error) {
 	if p.hasPass {
 		pw = p.user + ":" + p.pass
 	}
-	server, port, err := p.endpoint(443)
+	server, port, err := p.endpoint(0)
 	if err != nil {
 		return nil, err
 	}
@@ -443,7 +472,7 @@ func parseAnyTLS(raw string) (*Node, error) {
 	if p.hasPass {
 		pw = p.user + ":" + p.pass
 	}
-	server, port, err := p.endpoint(443)
+	server, port, err := p.endpoint(0)
 	if err != nil {
 		return nil, err
 	}
@@ -478,7 +507,7 @@ func parseHysteria2(raw string) (*Node, error) {
 		}
 		p.port = first
 	}
-	server, port, err := p.endpoint(443)
+	server, port, err := p.endpoint(0)
 	if err != nil {
 		return nil, err
 	}
@@ -583,7 +612,7 @@ func parseSocks(raw string, version string) (*Node, error) {
 			user, pass = kv[0], kv[1]
 		}
 	}
-	server, port, err := p.endpoint(1080)
+	server, port, err := p.endpoint(0)
 	if err != nil {
 		return nil, err
 	}
