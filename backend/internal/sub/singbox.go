@@ -2,7 +2,6 @@ package sub
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 )
 
@@ -63,18 +62,18 @@ func parseSingBox(data []byte) (*Result, error) {
 			res.Skipped = append(res.Skipped, Skipped{Name: tag, Type: typ, Reason: ReasonInvalid})
 			continue
 		}
-		if t, ok := m["transport"].(map[string]any); ok {
-			if _, err := transportFrom(fmt.Sprint(t["type"]), "", "", ""); err != nil {
-				res.Skipped = append(res.Skipped, Skipped{Name: tag, Type: typ, Reason: ReasonUnsupportedTransport, Detail: fmt.Sprint(t["type"])})
-				continue
-			}
-		}
 		fields := map[string]any{}
 		for k, v := range m {
 			switch k {
 			case "tag", "type", "server", "server_port":
 			default:
 				fields[k] = v
+			}
+		}
+		// 511:sing-box 的 xhttp transport 只保留 type(不保留 host/path 等选项)。
+		if tr, ok := fields["transport"].(map[string]any); ok {
+			if tt, _ := tr["type"].(string); tt == "xhttp" {
+				fields["transport"] = map[string]any{"type": "xhttp"}
 			}
 		}
 		n := newNode(typ, tag, server, port, fields)

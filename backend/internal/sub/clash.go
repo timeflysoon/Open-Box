@@ -459,8 +459,23 @@ func clashTransport(m map[string]any) (map[string]any, error) {
 		return t, nil
 	case "httpupgrade", "quic":
 		return map[string]any{"type": network}, nil
+	case "xhttp", "splithttp":
+		o := cmap(m, "xhttp-opts")
+		if o == nil {
+			o = cmap(m, "splithttp-opts")
+		}
+		t := map[string]any{"type": "xhttp"}
+		if p := cstr(o, "path"); p != "" {
+			t["path"] = p
+		}
+		if h := cstr(o, "host"); h != "" {
+			t["host"] = h
+		} else if h := headerFold(clashHeaders(cmap(o, "headers")), "Host"); h != "" {
+			t["host"] = h
+		}
+		return t, nil
 	}
-	return nil, &unsupportedError{reason: ReasonUnsupportedTransport, detail: network}
+	return nil, &unsupportedError{reason: ReasonUnsupportedTransport, detail: "unsupported transport: " + network}
 }
 
 func clashSS(m map[string]any) (map[string]any, error) {

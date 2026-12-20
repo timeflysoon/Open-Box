@@ -221,7 +221,7 @@ func TestSingBox(t *testing.T) {
 	  {"type":"vmess","tag":"k","server":"3.3.3.3","server_port":1,"uuid":"u","transport":{"type":"kcp"}}
 	]}`
 	res, err := Parse([]byte(cfg))
-	if err != nil || res.Format != FormatSingBox || len(res.Nodes) != 1 || len(res.Skipped) != 3 {
+	if err != nil || res.Format != FormatSingBox || len(res.Nodes) != 2 || len(res.Skipped) != 2 {
 		t.Fatalf("%+v err=%v", res, err)
 	}
 	n := res.Nodes[0]

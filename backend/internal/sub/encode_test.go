@@ -55,8 +55,6 @@ func TestEncodeLinkErrors(t *testing.T) {
 		"no-uuid":          {Tag: "x", Type: "vless", Server: "1.1.1.1", ServerPort: 443, Fields: map[string]any{}},
 		"no-password":      {Tag: "x", Type: "trojan", Server: "1.1.1.1", ServerPort: 443, Fields: map[string]any{}},
 		"no-server":        {Tag: "x", Type: "trojan", Server: "", ServerPort: 443, Fields: map[string]any{"password": "p"}},
-		"bad-transport": {Tag: "x", Type: "vless", Server: "1.1.1.1", ServerPort: 443,
-			Fields: map[string]any{"uuid": "u", "transport": map[string]any{"type": "kcp"}}},
 	} {
 		if _, err := EncodeLink(n); !errors.As(err, &nl) {
 			t.Errorf("%s: err = %v, want *ErrNoShareLink", name, err)

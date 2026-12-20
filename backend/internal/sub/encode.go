@@ -208,7 +208,16 @@ func transportParts(tr map[string]any) (typ, host, path, service string, err err
 	case "quic":
 		return "quic", "", "", "", nil
 	default:
-		return "", "", "", "", noLink("暂不支持为 %s 传输方式生成分享链接", t)
+		host := fstr(tr, "host")
+		if host == "" {
+			if h := fmap(tr, "headers"); h != nil {
+				host = fstr(h, "Host")
+				if host == "" {
+					host = fstr(h, "host")
+				}
+			}
+		}
+		return t, host, fstr(tr, "path"), fstr(tr, "service_name"), nil
 	}
 }
 
