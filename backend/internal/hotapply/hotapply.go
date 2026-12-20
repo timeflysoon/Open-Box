@@ -60,6 +60,10 @@ type Service struct {
 	Running func(ctx context.Context) (bool, error)
 	// Deploying 报告此刻有没有一次部署在进行。有就跳过:那次部署会把所有改动一起应用。
 	Deploying func() bool
+	// Infra 非 nil 时,在真正热应用之前先问一遍:当前待重启明细里若有 511 的「需要重新部署」类改动
+	// (DNS 基础设施 / 入口基础设施),就回 OK=false + Reason + Message,不生成、不写盘、不碰内核。
+	// 对应 511 的 applied{ok:false, reason, message}(如「DNS 接管方式变化需要重新部署」),实测 .5。
+	Infra func(ctx context.Context) (reason, message string)
 
 	SignBox *SingBoxSwap
 	Mihomo  *MihomoSwap
@@ -259,6 +263,13 @@ func (s *Service) Apply(ctx context.Context) Result {
 		default:
 			// 读不到服务状态:不动手,也不算失败(下一次改动 / 一轮攒批会重试)
 			return Result{OK: true, Skipped: "status", Message: why}
+		}
+	}
+	// 511:基础设施类改动(DNS 接管方式 / DNS 基础设置 / TUN、监听或系统入口)不做在线热更新,
+	// 回 ok:false + reason + message,等用户重新部署(见 511 kernel.(*Manager).applyMihomoHotConfig)。
+	if s.Infra != nil {
+		if reason, msg := s.Infra(ctx); reason != "" {
+			return Result{OK: false, Reason: reason, Message: msg}
 		}
 	}
 	if k == system.KernelMihomo {

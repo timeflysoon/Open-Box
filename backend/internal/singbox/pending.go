@@ -79,6 +79,52 @@ var detailOrder = []string{
 	DetailBypassPorts, DetailMihomoSniffPorts, DetailSharedServers, DetailChainProxies, DetailNodesAndGroups,
 }
 
+// 511 的「需要重新部署」分类(实测 .5 的 PUT /api/openbox/profile 响应 applied):
+// 改动落在基础设施上时 511 不做在线热更新,回 ok:false + reason + message,等用户重新部署。
+// reason / 文案取自 511 面板二进制(kernel.(*Manager).applyMihomoHotConfig 引用的三条,
+// 以及 applyHotOutbounds 引用的那条节点专用 DNS)。
+const (
+	InfraReasonDNS   = "dns-infrastructure"
+	InfraReasonEntry = "entry-infrastructure"
+
+	infraMsgDNSMode  = "DNS 接管方式变化需要重新部署"
+	infraMsgDNSBasic = "DNS 监听或基础设置变化需要重新部署"
+	infraMsgNodeDNS  = "新增或变更的节点专用 DNS 需要重启内核后生效"
+	infraMsgEntry    = "TUN、监听或系统入口变化需要重新部署"
+)
+
+// InfraChange 把待重启明细归到 511 的基础设施类:是的话返回 applied 的 reason 与 message,不是返回空。
+// 顺序按 511 的语义:dns_mode 单独一条;节点专用 DNS 单独一条;其余 dns 基础设置一条;tun / 监听 / 入口一条。
+func InfraChange(details []string) (reason, message string) {
+	has := func(code string) bool {
+		for _, d := range details {
+			if d == code {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has(DetailDNSMode):
+		return InfraReasonDNS, infraMsgDNSMode
+	case has(DetailDNSNodeResolver):
+		return InfraReasonDNS, infraMsgNodeDNS
+	case has(DetailDNSListen53), has(DetailDNSFakeIP), has(DetailDNSUpstreams), has(DetailDNSDomainUpstreams),
+		has(DetailDNSRewrite), has(DetailDNSFilter):
+		return InfraReasonDNS, infraMsgDNSBasic
+	case has(DetailTunSettings), has(DetailBypassPorts), has(DetailSharedServers):
+		return InfraReasonEntry, infraMsgEntry
+	}
+	return "", ""
+}
+
+// ProfileKeyAffectsConfig 报告档案顶层键会不会影响配置(进待重启指纹)。
+// 被忽略的键(updates / traffic / shareRegions …)不算 —— 511 对只改这类键的 PUT 不回 applied。
+func ProfileKeyAffectsConfig(key string) bool {
+	_, ignored := profileReason(key)
+	return !ignored
+}
+
 // detailKeyPrefix 是明细指纹在 Fingerprint 里的键前缀(和原因的键放在同一张表里,落盘格式不变、旧记录照常读)。
 const detailKeyPrefix = "d:"
 
