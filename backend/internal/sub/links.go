@@ -127,7 +127,12 @@ func splitURI(raw string) (*parsed, error) {
 	rest := raw[i+3:]
 	p := &parsed{}
 	if j := strings.Index(rest, "#"); j >= 0 {
-		p.fragment, _ = url.PathUnescape(rest[j+1:])
+		raw := rest[j+1:]
+		if s, err := url.PathUnescape(raw); err == nil {
+			p.fragment = s
+		} else {
+			p.fragment = raw
+		}
 		rest = rest[:j]
 	}
 	if j := strings.Index(rest, "?"); j >= 0 {
@@ -255,10 +260,10 @@ func (p *parsed) endpoint(defaultPort int) (string, int, error) {
 }
 
 func newNode(typ, tag, server string, port int, fields map[string]any) *Node {
-	if strings.TrimSpace(tag) == "" {
+	if tag == "" {
 		tag = server + ":" + strconv.Itoa(port)
 	}
-	return &Node{Tag: strings.TrimSpace(tag), Type: typ, Server: server, ServerPort: port, Fields: fields}
+	return &Node{Tag: tag, Type: typ, Server: server, ServerPort: port, Fields: fields}
 }
 
 func truthy(s string) bool {
