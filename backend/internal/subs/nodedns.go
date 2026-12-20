@@ -93,25 +93,45 @@ func normalizeDNSServer(raw string) (addr string, isIP bool, ok bool) {
 	scheme := strings.ToLower(u.Scheme)
 	host := u.Hostname()
 	ip := net.ParseIP(host)
+	port := u.Port()
+	normURL := func(defPort string, wantPath bool) string {
+		hostNorm := host
+		if ip != nil {
+			hostNorm = ip.String()
+		} else {
+			hostNorm = strings.ToLower(strings.TrimSuffix(host, "."))
+		}
+		if port != "" && port != defPort {
+			u.Host = net.JoinHostPort(hostNorm, port)
+		} else if strings.Contains(hostNorm, ":") {
+			u.Host = "[" + hostNorm + "]"
+		} else {
+			u.Host = hostNorm
+		}
+		u.Scheme = scheme
+		if wantPath && u.Path == "" {
+			u.Path = "/dns-query"
+		}
+		return u.String()
+	}
 	switch scheme {
 	case "https", "tls":
 		if ip != nil {
 			if !usableDNSIP(ip) {
 				return "", false, false
 			}
-			return s, true, true
+			return normURL(map[string]string{"https": "443", "tls": "853"}[scheme], scheme == "https"), true, true
 		}
 		if !usableDNSHost(host) {
 			return "", false, false
 		}
-		return s, false, true
+		return normURL(map[string]string{"https": "443", "tls": "853"}[scheme], scheme == "https"), false, true
 	case "tcp", "udp":
 		// 面板这两类只认 IP(见 validateNodeDNS)
 		if ip == nil || !usableDNSIP(ip) {
 			return "", false, false
 		}
-		port := u.Port()
-		if port == "" {
+		if port == "" || port == "53" {
 			return scheme + "://" + ip.String(), true, true
 		}
 		return scheme + "://" + net.JoinHostPort(ip.String(), port), true, true
@@ -121,7 +141,7 @@ func normalizeDNSServer(raw string) (addr string, isIP bool, ok bool) {
 
 // usableDNSIP 排除本机 / 内网 / 链路本地 / 组播 / 未指定地址。
 func usableDNSIP(ip net.IP) bool {
-	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() ||
+	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() ||
 		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
 		return false
 	}

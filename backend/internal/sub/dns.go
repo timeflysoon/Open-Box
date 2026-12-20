@@ -73,6 +73,9 @@ func clashDNSHints(text string) []string {
 	if dns == nil {
 		return nil
 	}
+	if v, ok := cbool(dns, "enable"); ok && !v {
+		return nil
+	}
 	var out []string
 	seen := map[string]bool{}
 	// 511:URL 候选只取 proxy-server-nameserver;default-nameserver 只在有 proxy-server-nameserver 时作为 bootstrap 候选。
