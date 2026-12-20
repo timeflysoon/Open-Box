@@ -226,8 +226,19 @@ export const speedtestTimeout = useStorage<number>('config/speedtest-timeout', 5
 export const speedtestExpectedStatus = useStorage<string>('config/speedtest-expected-status', '')
 export const proxySortType = useStorage<PROXY_SORT_TYPE>(
   'config/proxy-sort-type',
-  PROXY_SORT_TYPE.DEFAULT,
+  PROXY_SORT_TYPE.LATENCY_ASC,
 )
+// 旧 main 把错误的 defaultsort 默认值写进了浏览器 localStorage；511/462 默认是延迟升序。
+// 升级后一次性纠正旧的 defaultsort，用户之后手动选择“按配置排序”仍会正常保存。
+if (typeof window !== 'undefined') {
+  const migratedKey = 'config/proxy-sort-type-default-fixed'
+  if (!window.localStorage.getItem(migratedKey)) {
+    if (proxySortType.value === PROXY_SORT_TYPE.DEFAULT) {
+      proxySortType.value = PROXY_SORT_TYPE.LATENCY_ASC
+    }
+    window.localStorage.setItem(migratedKey, '1')
+  }
+}
 export const automaticDisconnection = useStorage('config/automatic-disconnection', true)
 export const truncateProxyName = useStorage('config/truncate-proxy-name', true)
 export const proxyPreviewType = useStorage('config/proxy-preview-type', PROXY_PREVIEW_TYPE.AUTO)
