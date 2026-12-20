@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -18,6 +19,11 @@ import (
 const (
 	yamlMaxDepth = 64
 	yamlMaxFlow  = 32
+)
+
+var (
+	errYAMLDuplicateKey  = errors.New("duplicate key")
+	errYAMLAliasNotFound = errors.New("alias not found")
 )
 
 type yamlLine struct {
@@ -75,10 +81,10 @@ func yamlPrepare(src string) ([]yamlLine, error) {
 			continue
 		}
 		if s == "---" || s == "..." {
-			if len(out) > 0 {
-				return nil, fmt.Errorf("第 %d 行:不支持多文档", i+1)
+			if len(out) == 0 {
+				continue
 			}
-			continue
+			break
 		}
 		indent := 0
 		for indent < len(s) && s[indent] == ' ' {
@@ -257,6 +263,15 @@ func (p *yamlParser) seq(indent int) (any, error) {
 			out = append(out, v)
 			continue
 		}
+		if rest[0] == '&' || rest[0] == '*' {
+			p.pos++
+			v, err := p.value(rest)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+			continue
+		}
 		// 「- key: v」:把剩余部分当作缩进更深的一行重新解析
 		p.lines[p.pos] = yamlLine{no: ln.no, indent: indent + 1 + (len(after) - len(rest)), text: rest}
 		v, err := p.block(indent + 1)
@@ -304,6 +319,9 @@ func (p *yamlParser) mapping(indent int) (any, error) {
 		if key == "<<" {
 			merges = append(merges, v)
 			continue
+		}
+		if _, exists := m[key]; exists {
+			return nil, errYAMLDuplicateKey
 		}
 		m[key] = v
 	}
@@ -366,6 +384,9 @@ func (p *yamlParser) value(s string) (any, error) {
 		f := &yamlFlow{s: s, p: p}
 		v, err := f.value()
 		if err != nil {
+			if errors.Is(err, errYAMLDuplicateKey) || errors.Is(err, errYAMLAliasNotFound) {
+				return nil, err
+			}
 			return nil, p.errf("%v", err)
 		}
 		f.skip()
@@ -385,7 +406,7 @@ func (p *yamlParser) value(s string) (any, error) {
 	case s[0] == '*':
 		v, ok := p.anchors[s[1:]]
 		if !ok {
-			return nil, p.errf("别名 %s 找不到定义", s)
+			return nil, fmt.Errorf("%w: %v", errYAMLAliasNotFound, p.errf("别名 %s 找不到定义", s))
 		}
 		return v, nil
 	case s[0] == '|' || s[0] == '>':
@@ -532,7 +553,7 @@ func (f *yamlFlow) value() (any, error) {
 		}
 		v, ok := f.p.anchors[f.s[start:f.i]]
 		if !ok {
-			return nil, fmt.Errorf("别名 *%s 找不到定义", f.s[start:f.i])
+			return nil, fmt.Errorf("%w: %v", errYAMLAliasNotFound, fmt.Errorf("别名 *%s 找不到定义", f.s[start:f.i]))
 		}
 		return v, nil
 	}
@@ -620,6 +641,9 @@ func (f *yamlFlow) mapping() (any, error) {
 		if key == "<<" {
 			merges = append(merges, v)
 		} else {
+			if _, exists := m[key]; exists {
+				return nil, errYAMLDuplicateKey
+			}
 			m[key] = v
 		}
 		f.skip()

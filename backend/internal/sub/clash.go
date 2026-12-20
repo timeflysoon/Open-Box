@@ -48,6 +48,20 @@ func extractProxiesSection(text string) string {
 		end = i
 		break
 	}
+	// 保留 proxies 段之前的顶层锚点定义(如 base: &b {...}),proxies 里的 <<: *b 才能解析。
+	var anchors []string
+	for i := 0; i < start; i++ {
+		l := strings.TrimRight(lines[i], "\r")
+		if l == "" || l[0] == ' ' || l[0] == '\t' || l[0] == '#' {
+			continue
+		}
+		if strings.Contains(l, "&") {
+			anchors = append(anchors, l)
+		}
+	}
+	if len(anchors) > 0 {
+		return strings.Join(append(anchors, lines[start:end]...), "\n")
+	}
 	return strings.Join(lines[start:end], "\n")
 }
 
@@ -55,6 +69,9 @@ func extractProxiesSection(text string) string {
 func parseClash(text string) (*Result, error) {
 	v, err := parseYAML(extractProxiesSection(text))
 	if err != nil {
+		if errors.Is(err, errYAMLDuplicateKey) || errors.Is(err, errYAMLAliasNotFound) {
+			return &Result{Format: FormatClash, Nodes: []Node{}, Skipped: []Skipped{}}, nil
+		}
 		return nil, fmt.Errorf("%w:%v", ErrClashInvalid, err)
 	}
 	top, _ := v.(map[string]any)
