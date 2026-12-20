@@ -245,9 +245,8 @@ func clashPortValue(raw any) (int, bool) {
 			return int(f), true
 		}
 	case string:
-		s := strings.TrimSpace(x)
-		if f, err := strconv.ParseFloat(s, 64); err == nil {
-			return int(f), true
+		if p, err := parsePort(x); err == nil {
+			return p, true
 		}
 	}
 	return 0, false
@@ -355,8 +354,20 @@ func rawClashFields(m map[string]any) map[string]any {
 	return fields
 }
 
+func clashNodeName(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case yamlNumber:
+		return strings.TrimSpace(string(x))
+	case bool:
+		return strconv.FormatBool(x)
+	}
+	return ""
+}
+
 func clashNode(m map[string]any) (*Node, *Skipped) {
-	name := cstr(m, "name")
+	name := clashNodeName(m["name"])
 	typ := strings.ToLower(cstr(m, "type"))
 	skip := func(reason, detail string) *Skipped {
 		return &Skipped{Name: name, Type: typ, Reason: reason, Detail: detail}
@@ -367,7 +378,7 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 	server := ""
 	if raw, ok := m["server"]; ok {
 		if sv, isStr := raw.(string); isStr {
-			server = strings.TrimSpace(sv)
+			server = sv
 		}
 	}
 	if server == "" {

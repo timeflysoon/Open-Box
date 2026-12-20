@@ -2,7 +2,7 @@ package sub
 
 import (
 	"encoding/json"
-	"strings"
+	"strconv"
 )
 
 // 核心 emit 认识的节点类型(wireguard 是 endpoint,字段不同,这里按订阅里常见写法照收)。
@@ -20,6 +20,29 @@ func SupportedBySingBox(typ string) bool {
 // 不是节点的内置出站类型,直接忽略(不算「没能导入」)。
 var singBoxNonNode = map[string]bool{
 	"direct": true, "block": true, "dns": true, "selector": true, "urltest": true,
+}
+
+func singBoxTag(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(x)
+	}
+	return ""
+}
+
+func singBoxPort(v any) (int, bool) {
+	switch x := v.(type) {
+	case float64:
+		return int(x), true
+	case string:
+		p, err := parsePort(x)
+		return p, err == nil
+	}
+	return 0, false
 }
 
 // parseSingBox 读 sing-box 配置里的 outbounds(也接受直接给一个出站数组)。
@@ -43,10 +66,11 @@ func parseSingBox(data []byte) (*Result, error) {
 	for _, o := range outs {
 		m, ok := o.(map[string]any)
 		if !ok {
+			res.Skipped = append(res.Skipped, Skipped{})
 			continue
 		}
 		typ, _ := m["type"].(string)
-		tag, _ := m["tag"].(string)
+		tag := singBoxTag(m["tag"])
 		if singBoxNonNode[typ] {
 			continue
 		}
@@ -55,9 +79,8 @@ func parseSingBox(data []byte) (*Result, error) {
 			continue
 		}
 		server, _ := m["server"].(string)
-		pf, _ := m["server_port"].(float64)
-		port := int(pf)
-		if strings.TrimSpace(server) == "" || port < 1 || port > 65535 {
+		port, portOK := singBoxPort(m["server_port"])
+		if server == "" || !portOK || port < 1 || port > 65535 {
 			res.Skipped = append(res.Skipped, Skipped{Name: tag, Type: typ, Reason: ReasonInvalid})
 			continue
 		}
@@ -104,7 +127,7 @@ func parseSingBoxEndpoints(doc map[string]any, res *Result) {
 		if !ok || m["type"] != "wireguard" {
 			continue
 		}
-		tag, _ := m["tag"].(string)
+		tag := singBoxTag(m["tag"])
 		peer := map[string]any{}
 		if peers, ok := m["peers"].([]any); ok && len(peers) > 0 {
 			if pm, ok := peers[0].(map[string]any); ok {
@@ -112,9 +135,8 @@ func parseSingBoxEndpoints(doc map[string]any, res *Result) {
 			}
 		}
 		server, _ := peer["address"].(string)
-		pf, _ := peer["port"].(float64)
-		port := int(pf)
-		if strings.TrimSpace(server) == "" || port < 1 || port > 65535 {
+		port, portOK := singBoxPort(peer["port"])
+		if server == "" || !portOK || port < 1 || port > 65535 {
 			res.Skipped = append(res.Skipped, Skipped{Name: tag, Type: "wireguard", Reason: ReasonInvalid})
 			continue
 		}

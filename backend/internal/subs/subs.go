@@ -393,7 +393,11 @@ func describeEmpty(res *sub.Result) string {
 	counts := map[string]int{}
 	order := []string{}
 	for _, s := range res.Skipped {
-		label := s.Type + "（" + skipReasonLabel(s) + "）"
+		name := s.Type
+		if name == "" {
+			name = "认不出的行"
+		}
+		label := name + "（" + skipReasonLabel(s) + "）"
 		if counts[label] == 0 {
 			order = append(order, label)
 		}
