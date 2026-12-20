@@ -225,9 +225,6 @@ func transportParts(tr map[string]any) (typ, host, path, service string, err err
 
 func encodeVLESS(n Node, f map[string]any) (string, error) {
 	uuid := fstr(f, "uuid")
-	if uuid == "" {
-		return "", noLink("节点缺少 uuid")
-	}
 	typ, host, path, service, err := transportParts(fmap(f, "transport"))
 	if err != nil {
 		return "", err
@@ -351,12 +348,10 @@ func encodeSocks(n Node, f map[string]any) (string, error) {
 
 func encodeHTTP(n Node, f map[string]any) (string, error) {
 	scheme := "http"
-	q := &query{}
 	if tls := fmap(f, "tls"); tls != nil && fbool(tls, "enabled") {
 		scheme = "https"
-		q.add("sni", fstr(tls, "server_name"))
 	}
-	return scheme + "://" + userinfo(f) + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
+	return scheme + "://" + userinfo(f) + hostPort(n.Server, n.ServerPort) + fragment(n.Tag), nil
 }
 
 func encodeSS(n Node, f map[string]any) (string, error) {

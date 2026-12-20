@@ -548,9 +548,6 @@ func clashVMess(m map[string]any) (map[string]any, error) {
 
 func clashVLESS(m map[string]any) (map[string]any, error) {
 	id := cstr(m, "uuid")
-	if id == "" {
-		return nil, fmt.Errorf("缺少 uuid")
-	}
 	if enc := cstr(m, "encryption"); enc != "" && enc != "none" {
 		return nil, &unsupportedError{reason: ReasonUnsupportedType, detail: "vless encryption"}
 	}
