@@ -139,7 +139,7 @@ func TestTrojanHy2TuicAnyTLS(t *testing.T) {
 		t.Fatalf("%+v", n.Fields)
 	}
 	n = mustOne(t, "hy2://pw@h.example.com:443,5000-6000#H2")
-	if n.ServerPort != 443 || !reflect.DeepEqual(n.Fields["server_ports"], []any{"5000:6000"}) {
+	if n.ServerPort != 443 || !reflect.DeepEqual(n.Fields["server_ports"], []any{"443:443", "5000:6000"}) {
 		t.Fatalf("%+v", n)
 	}
 	// 511:分享链接必须显式带端口,缺端口按 invalid 跳过

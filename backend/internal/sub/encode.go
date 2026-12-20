@@ -308,8 +308,20 @@ func encodeHysteria2(n Node, f map[string]any) (string, error) {
 		q.add("obfs", fstr(o, "type"))
 		q.add("obfs-password", fstr(o, "password"))
 	}
-	if sp := strings.Join(flist(f, "server_ports"), ","); sp != "" {
-		q.add("mport", strings.ReplaceAll(sp, ":", "-"))
+	if ports := flist(f, "server_ports"); len(ports) > 0 {
+		parts := make([]string, 0, len(ports))
+		for _, p := range ports {
+			if a, b, ok := strings.Cut(p, ":"); ok {
+				if a == b {
+					parts = append(parts, a)
+				} else {
+					parts = append(parts, a+"-"+b)
+				}
+			} else {
+				parts = append(parts, p)
+			}
+		}
+		q.add("mport", strings.Join(parts, ","))
 		q.add("hop-interval", fstr(f, "hop_interval"))
 	}
 	return "hysteria2://" + pathEsc(pw) + "@" + hostPort(n.Server, n.ServerPort) + "/" + q.String() + fragment(n.Tag), nil

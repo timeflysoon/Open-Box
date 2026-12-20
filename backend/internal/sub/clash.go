@@ -150,9 +150,9 @@ func cbool(m map[string]any, key string) (val, set bool) {
 		return v, true
 	case string:
 		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "true", "1", "yes", "on":
+		case "true", "1":
 			return true, true
-		case "false", "0", "no", "off":
+		case "false", "0":
 			return false, true
 		}
 	case yamlNumber:

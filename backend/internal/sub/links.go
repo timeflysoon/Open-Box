@@ -506,13 +506,11 @@ func parseHysteria2(raw string) (*Node, error) {
 	}
 	hop := p.q("mport")
 	if strings.ContainsAny(p.port, ",-") {
-		parts := strings.SplitN(p.port, ",", 2)
-		first := parts[0]
-		if strings.Contains(first, "-") { // 只有一段范围:取整段做跳跃端口,起点做主端口
-			hop = firstNonEmpty(hop, p.port)
-			first = strings.SplitN(first, "-", 2)[0]
-		} else if len(parts) == 2 {
-			hop = firstNonEmpty(hop, parts[1])
+		// 511:主端口取第一段,跳跃端口保留整个 URI 端口列表(查询参数 mport 优先)。
+		hop = firstNonEmpty(hop, p.port)
+		first := p.port
+		if j := strings.IndexAny(first, ",-"); j >= 0 {
+			first = first[:j]
 		}
 		p.port = first
 	}
