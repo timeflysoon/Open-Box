@@ -45,15 +45,22 @@ func parseLink(line string) (*Node, *Skipped) {
 	default:
 		return nil, &Skipped{Name: nameOf(line), Type: scheme, Reason: ReasonUnsupportedType}
 	}
+	skipType := scheme
+	switch scheme {
+	case "hysteria2", "hy2":
+		skipType = "hysteria2"
+	case "socks", "socks5", "socks5h", "socks4", "socks4a":
+		skipType = "socks"
+	}
 	if err != nil {
 		var ue *unsupportedError
 		if asUnsupported(err, &ue) {
-			return nil, &Skipped{Name: nameOf(line), Type: scheme, Reason: ue.reason, Detail: ue.detail}
+			return nil, &Skipped{Name: nameOf(line), Type: skipType, Reason: ue.reason, Detail: ue.detail}
 		}
-		return nil, &Skipped{Name: nameOf(line), Type: scheme, Reason: ReasonInvalid, Detail: err.Error()}
+		return nil, &Skipped{Name: nameOf(line), Type: skipType, Reason: ReasonInvalid}
 	}
 	if detail := checkReality(n); detail != "" {
-		return nil, &Skipped{Name: nameOf(line), Type: scheme, Reason: ReasonInvalid, Detail: detail}
+		return nil, &Skipped{Name: nameOf(line), Type: skipType, Reason: ReasonInvalid, Detail: detail}
 	}
 	n.OriginalTag = n.Tag
 	return n, nil
@@ -629,9 +636,6 @@ func parseSS(raw string) (*Node, error) {
 		kv := strings.SplitN(d, ":", 2)
 		method, pw = kv[0], kv[1]
 	}
-	if method == "" {
-		return nil, fmt.Errorf("缺少加密方式")
-	}
 	server, port, err := p.endpoint(0)
 	if err != nil {
 		return nil, err
@@ -693,9 +697,6 @@ func parseVMess(raw string) (*Node, error) {
 		return nil, err
 	}
 	id := str("id")
-	if id == "" {
-		return nil, fmt.Errorf("缺少 uuid")
-	}
 	alter := 0
 	if a := str("aid"); a != "" {
 		alter, _ = strconv.Atoi(a)

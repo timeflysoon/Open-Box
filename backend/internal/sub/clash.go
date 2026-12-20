@@ -215,7 +215,7 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 	}
 	server := cstr(m, "server")
 	if server == "" {
-		return nil, skip(ReasonInvalid, "缺少服务器地址")
+		return nil, skip(ReasonInvalid, "node requires a string server")
 	}
 	portText := cstr(m, "port")
 	if portText == "" && (typ == "hysteria2" || typ == "hy2") {
@@ -225,7 +225,7 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 	}
 	port, err := parsePort(portText)
 	if err != nil {
-		return nil, skip(ReasonInvalid, err.Error())
+		return nil, skip(ReasonInvalid, "invalid server_port: "+portText)
 	}
 
 	nodeType := typ
@@ -487,12 +487,6 @@ func clashTransport(m map[string]any) (map[string]any, error) {
 
 func clashSS(m map[string]any) (map[string]any, error) {
 	method, pw := cstr(m, "cipher"), cstr(m, "password")
-	if method == "" {
-		return nil, fmt.Errorf("缺少加密方式")
-	}
-	if pw == "" && method != "none" {
-		return nil, fmt.Errorf("缺少密码")
-	}
 	f := map[string]any{"method": method, "password": pw}
 	opts := cmap(m, "plugin-opts")
 	switch plugin := strings.ToLower(cstr(m, "plugin")); plugin {
