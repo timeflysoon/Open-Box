@@ -8,7 +8,7 @@ import (
 // 核心 emit 认识的节点类型(wireguard 是 endpoint,字段不同,这里按订阅里常见写法照收)。
 var singBoxNodeTypes = map[string]bool{
 	"shadowsocks": true, "vmess": true, "vless": true, "trojan": true, "hysteria2": true,
-	"tuic": true, "anytls": true, "socks": true, "http": true,
+	"tuic": true, "anytls": true, "socks": true, "http": true, "wireguard": true,
 }
 
 // SupportedBySingBox 报告节点类型是否由 sing-box 出站生成器认识。

@@ -85,7 +85,11 @@ func nameOf(line string) string {
 			return strings.TrimSpace(s)
 		}
 	}
-	return ""
+	rs := []rune(strings.TrimSpace(line))
+	if len(rs) > 40 {
+		rs = rs[:40]
+	}
+	return string(rs)
 }
 
 // parsed 是拆开的 URI:Go 的 url.Parse 对「userinfo 里有 base64 / 特殊字符」「主机是 IPv6」的容忍度不够,
@@ -479,9 +483,6 @@ func parseTUIC(raw string) (*Node, error) {
 	p, err := splitURI(raw)
 	if err != nil {
 		return nil, err
-	}
-	if p.user == "" {
-		return nil, fmt.Errorf("缺少 uuid")
 	}
 	server, port, err := p.endpoint(0)
 	if err != nil {
