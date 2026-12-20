@@ -37,7 +37,7 @@ const (
 	ReasonNodes    = "nodes"    // 节点、节点组、链式代理、测速地址
 	ReasonDNS      = "dns"      // DNS 设置、地区、IPv6、域名过滤是否生效
 	ReasonRoute    = "route"    // 分流规则、终端分流、直连旁路、屏蔽 QUIC
-	ReasonInbounds = "inbounds" // 共享网络服务器、tun 参数
+	ReasonInbounds = "inbounds" // 共享网络服务器(tun 参数归 system,实测 511)
 	ReasonSystem   = "system"   // 其它会进配置的档案键
 )
 
@@ -128,6 +128,14 @@ func ProfileKeyAffectsConfig(key string) bool {
 // detailKeyPrefix 是明细指纹在 Fingerprint 里的键前缀(和原因的键放在同一张表里,落盘格式不变、旧记录照常读)。
 const detailKeyPrefix = "d:"
 
+// detailSchemeVersion 是待重启指纹(原因分桶 + 明细分组)口径的版本。口径一变就 +1:
+// 旧版本写的记录哈希分桶不同、比不出来 —— Pending 见到版本更低的记录直接当「没有待重启」(不冒假提示),
+// 启动时 AdoptBaseline 会把现状重记为基线(带当前版本),之后照常比。
+// v2: dns.split 同时归进 dns_fakeip 与 dns_upstreams 两组(511 实测 details 两项都报);
+//
+//	tun 的原因从 inbounds 改成 system(511 实测 reasons 是 ["system"])。
+const detailSchemeVersion = 2
+
 // profileKeyReason:档案键 → 原因。依据是 core 实际读取的键(core/internal/config 里 jsx.Get(profile, …))
 // 加上后端自己读的 chainProxies。没列出的键一律归「系统」(见 profileReason)。
 // 进内核前放行的端口(bypassPorts / bypassPortsWhitelist / bypassPortsMode)故意不列:上游的提示里它们
@@ -138,7 +146,8 @@ var profileKeyReason = map[string]string{
 	"dns":              ReasonDNS, "region": ReasonDNS, "ipv6": ReasonDNS, "ipv6Proxy": ReasonDNS,
 	"routing": ReasonRoute, "clientRoutes": ReasonRoute, "directBypass": ReasonRoute, "directForNodes": ReasonRoute,
 	"rejectQuic": ReasonRoute,
-	"servers":    ReasonInbounds, "tun": ReasonInbounds,
+	"servers":    ReasonInbounds,
+	"tun":        ReasonSystem, // 511 实测:tun 改动 pendingRestart.reasons 是 ["system"],不是 inbounds
 }
 
 // profileKeyIgnored:确定不会进 sing-box 配置的档案键。改它们不该提示重启。
@@ -324,6 +333,10 @@ func detailParts(in FingerprintInput) map[string]map[string]any {
 					put(DetailDNSListen53, dk, dv)
 				case "fakeIpForProxy", "fakeIpRange", "fakeIpFilter":
 					put(DetailDNSFakeIP, dk, dv)
+				case "split":
+					// 511 实测:改 dns.split → details 同时报 dns_fakeip 与 dns_upstreams
+					put(DetailDNSFakeIP, dk, dv)
+					put(DetailDNSUpstreams, dk, dv)
 				case "domainUpstreams":
 					put(DetailDNSDomainUpstreams, dk, dv)
 				case "rewrite":
@@ -432,8 +445,9 @@ func (g *Generator) Fingerprint(ctx context.Context) (Fingerprint, error) {
 const fileApplied = "applied-config"
 
 type appliedFile struct {
-	Fingerprint Fingerprint `json:"fingerprint"`
-	At          int64       `json:"at"` // 毫秒,仅供人看
+	Fingerprint   Fingerprint `json:"fingerprint"`
+	At            int64       `json:"at"`                      // 毫秒,仅供人看
+	DetailVersion int         `json:"detailVersion,omitempty"` // 明细指纹分组口径的版本,见 detailSchemeVersion
 }
 
 // FingerprintSource 提供当前输入的指纹(*Generator 满足)。
@@ -471,7 +485,7 @@ func (a *Applied) Record(fp Fingerprint) error {
 	if a.Now != nil {
 		now = a.Now
 	}
-	return a.Store.Save(fileApplied, appliedFile{Fingerprint: fp, At: now().UnixMilli()})
+	return a.Store.Save(fileApplied, appliedFile{Fingerprint: fp, At: now().UnixMilli(), DetailVersion: detailSchemeVersion})
 }
 
 // AdoptBaseline 在进程启动时把当前输入当作「已应用」的基线。
@@ -500,6 +514,15 @@ func (a *Applied) AdoptBaseline(ctx context.Context, deployedFile string) (bool,
 	}
 	// 没有记录:第一次接管,直接把现状当基线(否则一开始就会报全部改动)
 	if !has {
+		fp, ferr := a.Source.Fingerprint(ctx)
+		if ferr != nil || len(fp) == 0 {
+			return false, ferr
+		}
+		return true, a.Record(fp)
+	}
+	// 记录是旧口径(明细分组/原因归类版本更低):指纹的哈希分桶都变过,没法和现在的比,
+	// 直接把现状重记为基线 —— 否则升级后会冒出一堆假的待重启(见 detailSchemeVersion)。
+	if rec.DetailVersion < detailSchemeVersion {
 		fp, ferr := a.Source.Fingerprint(ctx)
 		if ferr != nil || len(fp) == 0 {
 			return false, ferr
@@ -568,6 +591,11 @@ func (a *Applied) Pending(ctx context.Context) (PendingRestart, error) {
 		return out, err
 	}
 	if !ok || len(rec.Fingerprint) == 0 {
+		return out, nil
+	}
+	// 旧口径的记录(升级前写的,明细分组/原因归类版本更低):指纹的哈希分桶变过,比出来全是假的。
+	// 不当成待重启(免得冒假提示);启动时 AdoptBaseline 会把现状重记为基线,之后照常比。
+	if rec.DetailVersion < detailSchemeVersion {
 		return out, nil
 	}
 	cur, err := a.Source.Fingerprint(ctx)
