@@ -809,10 +809,15 @@ func TestNodeShareBadInput(t *testing.T) {
 		"occurrence-neg":  {"url": "https://a", "originalTag": "A", "occurrence": -1},
 		"occurrence-frac": {"url": "https://a", "originalTag": "A", "occurrence": 0.5},
 		"occurrence-str":  {"url": "https://a", "originalTag": "A", "occurrence": "0"},
+		"occurrence-over": {"url": "https://a", "originalTag": "A", "occurrence": 9007199254740992.0},
 	} {
 		if code, m := e.do("POST", path, body); code != 400 || m["error"] == nil {
 			t.Errorf("%s: %d %v", name, code, m)
 		}
+	}
+	// 511 occurrence 上限是 JS 安全整数 2^53-1;大于节点数返回 404
+	if code, _ := e.do("POST", path, map[string]any{"url": "https://a", "originalTag": "A", "occurrence": 1000001}); code != 404 {
+		t.Errorf("occurrence 大值应 404,得到 %d", code)
 	}
 	// 511 对非字符串 newTag 当没传
 	if code, m := e.do("POST", path, map[string]any{"url": "https://a", "originalTag": "A", "newTag": 1}); code != 200 {

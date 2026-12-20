@@ -41,7 +41,7 @@ func (h *handlers) nodeShare(w http.ResponseWriter, r *http.Request) {
 	occurrence := 0
 	if v, has := raw["occurrence"]; has && v != nil {
 		f, isNum := v.(float64)
-		if !isNum || f < 0 || f != math.Trunc(f) || f > 1e6 {
+		if !isNum || f < 0 || f != math.Trunc(f) || f > 9007199254740991 {
 			httpx.Error(w, http.StatusBadRequest, "occurrence must be a non-negative integer")
 			return
 		}
