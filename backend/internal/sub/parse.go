@@ -13,6 +13,9 @@ const MaxNodes = 5000
 func Parse(content []byte) (*Result, error) {
 	content = bytes.TrimPrefix(content, []byte("\xef\xbb\xbf"))
 	text := strings.TrimSpace(string(content))
+	if strings.HasPrefix(text, "\ufeff") {
+		text = strings.TrimSpace(strings.TrimPrefix(text, "\ufeff"))
+	}
 	if text == "" {
 		return nil, ErrEmpty
 	}
@@ -35,9 +38,16 @@ func Parse(content []byte) (*Result, error) {
 		return finish(parseLinks(text, FormatLinks))
 	}
 	if decoded, ok := decodeBase64(text); ok {
-		dt := strings.TrimSpace(decoded)
+		dt := strings.TrimSpace(strings.TrimPrefix(decoded, "\xef\xbb\xbf"))
 		if startsWithShareLink(dt) {
 			return finish(parseLinks(dt, FormatBase64))
+		}
+		if len(dt) > 0 && dt[0] == '{' {
+			res, err := parseSingBox([]byte(dt))
+			if err != nil {
+				return nil, err
+			}
+			return finish(res)
 		}
 		if looksLikeClash(dt) {
 			res, err := parseClash(dt)
