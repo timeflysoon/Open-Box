@@ -57,6 +57,16 @@ func extractProxiesSection(text string) string {
 		}
 		if strings.Contains(l, "&") {
 			anchors = append(anchors, l)
+			for j := i + 1; j < start; j++ {
+				lj := strings.TrimRight(lines[j], "")
+				if lj == "" || lj[0] == ' ' || lj[0] == '	' || lj[0] == '#' {
+					if lj != "" {
+						anchors = append(anchors, lj)
+					}
+					continue
+				}
+				break
+			}
 		}
 	}
 	if len(anchors) > 0 {
@@ -69,7 +79,7 @@ func extractProxiesSection(text string) string {
 func parseClash(text string) (*Result, error) {
 	v, err := parseYAML(extractProxiesSection(text))
 	if err != nil {
-		if errors.Is(err, errYAMLDuplicateKey) || errors.Is(err, errYAMLAliasNotFound) {
+		if errors.Is(err, errYAMLDuplicateKey) || errors.Is(err, errYAMLAliasNotFound) || errors.Is(err, errYAMLBadMerge) {
 			return &Result{Format: FormatClash, Nodes: []Node{}, Skipped: []Skipped{}}, nil
 		}
 		return nil, fmt.Errorf("%w:%v", ErrClashInvalid, err)

@@ -5,8 +5,7 @@ import (
 	"testing"
 )
 
-// 从 Clash 配置里读「解析节点域名的 DNS」:proxy-server-nameserver 最先,default-nameserver 次之,
-// nameserver 最后;三组都收,去重。
+// 511:URL 只取 proxy-server-nameserver;有它时 default-nameserver 作为 bootstrap 候选,nameserver 不读。
 func TestClashDNSHints(t *testing.T) {
 	text := `mixed-port: 7890
 dns:
@@ -30,17 +29,21 @@ proxies:
     password: x
 `
 	got := clashDNSHints(text)
-	want := []string{"https://doh.pub/dns-query", "223.5.5.5", "119.29.29.29", "https://dns.alidns.com/dns-query"}
+	want := []string{"https://doh.pub/dns-query", "223.5.5.5", "119.29.29.29"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("clashDNSHints = %v, want %v", got, want)
 	}
 }
 
-// 只有 nameserver 时也要能读到;没有 dns 段就是空。
+// 只有 nameserver 或 default-nameserver 时不算(511);没有 dns 段也是空。
 func TestClashDNSHintsFallbackAndMissing(t *testing.T) {
 	only := "dns:\n  nameserver: 1.1.1.1\nproxies:\n  - name: a\n"
-	if got, want := clashDNSHints(only), []string{"1.1.1.1"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("只有 nameserver: got %v, want %v", got, want)
+	if got := clashDNSHints(only); len(got) != 0 {
+		t.Fatalf("只有 nameserver 应为空: got %v", got)
+	}
+	onlyDefault := "dns:\n  default-nameserver: [1.1.1.1]\nproxies:\n  - name: a\n"
+	if got := clashDNSHints(onlyDefault); len(got) != 0 {
+		t.Fatalf("只有 default-nameserver 应为空: got %v", got)
 	}
 	none := "proxies:\n  - name: a\n    type: ss\n"
 	if got := clashDNSHints(none); len(got) != 0 {
@@ -86,7 +89,7 @@ func TestSingboxDNSHintsHTTPStyle(t *testing.T) {
 
 // 端到端:Clash 原文解析出来的 DNSHints 会挂到 Result 上(链接订阅没有)。
 func TestParseCarriesDNSHints(t *testing.T) {
-	clash := "dns:\n  nameserver:\n    - https://doh.pub/dns-query\nproxies:\n  - name: a\n    type: ss\n    server: 1.2.3.4\n    port: 443\n    cipher: aes-128-gcm\n    password: x\n"
+	clash := "dns:\n  proxy-server-nameserver:\n    - https://doh.pub/dns-query\nproxies:\n  - name: a\n    type: ss\n    server: 1.2.3.4\n    port: 443\n    cipher: aes-128-gcm\n    password: x\n"
 	res, err := Parse([]byte(clash))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)

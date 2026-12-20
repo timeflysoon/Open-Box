@@ -28,9 +28,11 @@ func TestDetectNodeDNSUsesBootstrap(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 
-	// 只有域名 DoH、没有可用 IP:宁可不填,也不给一个存不下去的值
-	if got := DetectNodeDNS([]string{"https://doh.pub/dns-query"}); got != nil {
-		t.Fatalf("没有 bootstrap 应该返回 nil, got %v", got)
+	// 只有域名 DoH、没有可用 IP:511 回退默认 bootstrap 223.5.5.5
+	got = DetectNodeDNS([]string{"https://doh.pub/dns-query"})
+	want = map[string]any{"url": "https://doh.pub/dns-query", "bootstrap": "223.5.5.5"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("没有 bootstrap 应该回退默认, got %v want %v", got, want)
 	}
 }
 

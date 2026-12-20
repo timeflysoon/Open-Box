@@ -75,8 +75,15 @@ func clashDNSHints(text string) []string {
 	}
 	var out []string
 	seen := map[string]bool{}
-	for _, key := range []string{"proxy-server-nameserver", "default-nameserver", "nameserver"} {
-		for _, addr := range clist(dns, key) {
+	// 511:URL 候选只取 proxy-server-nameserver;default-nameserver 只在有 proxy-server-nameserver 时作为 bootstrap 候选。
+	for _, addr := range clist(dns, "proxy-server-nameserver") {
+		if !seen[addr] {
+			seen[addr] = true
+			out = append(out, addr)
+		}
+	}
+	if len(out) > 0 {
+		for _, addr := range clist(dns, "default-nameserver") {
 			if !seen[addr] {
 				seen[addr] = true
 				out = append(out, addr)

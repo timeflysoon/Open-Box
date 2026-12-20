@@ -34,9 +34,10 @@ func DetectNodeDNS(hints []string) map[string]any {
 		if isIP {
 			return map[string]any{"url": addr}
 		}
-		if boot != "" {
-			return map[string]any{"url": addr, "bootstrap": boot}
+		if boot == "" {
+			boot = "223.5.5.5"
 		}
+		return map[string]any{"url": addr, "bootstrap": boot}
 	}
 	return nil
 }

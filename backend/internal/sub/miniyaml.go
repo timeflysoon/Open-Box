@@ -24,6 +24,7 @@ const (
 var (
 	errYAMLDuplicateKey  = errors.New("duplicate key")
 	errYAMLAliasNotFound = errors.New("alias not found")
+	errYAMLBadMerge      = errors.New("bad merge")
 )
 
 type yamlLine struct {
@@ -263,7 +264,27 @@ func (p *yamlParser) seq(indent int) (any, error) {
 			out = append(out, v)
 			continue
 		}
-		if rest[0] == '&' || rest[0] == '*' {
+		if rest[0] == '&' {
+			name, remain := splitAnchor(rest)
+			if remain == "" {
+				p.pos++
+				v, err := p.block(indent + 1)
+				if err != nil {
+					return nil, err
+				}
+				p.anchors[name] = v
+				out = append(out, v)
+				continue
+			}
+			p.pos++
+			v, err := p.value(rest)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+			continue
+		}
+		if rest[0] == '*' {
 			p.pos++
 			v, err := p.value(rest)
 			if err != nil {
@@ -286,6 +307,7 @@ func (p *yamlParser) seq(indent int) (any, error) {
 func (p *yamlParser) mapping(indent int) (any, error) {
 	m := map[string]any{}
 	var merges []any
+	hasMerge := false
 	for p.pos < len(p.lines) && p.lines[p.pos].indent == indent && !isSeqItem(p.lines[p.pos].text) {
 		ln := p.lines[p.pos]
 		key, rest, ok := splitKey(ln.text)
@@ -317,6 +339,13 @@ func (p *yamlParser) mapping(indent int) (any, error) {
 			p.anchors[anchor] = v
 		}
 		if key == "<<" {
+			if hasMerge || !validMerge(v) {
+				if hasMerge {
+					return nil, errYAMLDuplicateKey
+				}
+				return nil, errYAMLBadMerge
+			}
+			hasMerge = true
 			merges = append(merges, v)
 			continue
 		}
@@ -339,6 +368,24 @@ func splitAnchor(s string) (name, rest string) {
 		return s, ""
 	}
 	return s[:i], strings.TrimSpace(s[i+1:])
+}
+
+func validMerge(v any) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		return true
+	case []any:
+		if len(t) == 0 {
+			return false
+		}
+		for _, e := range t {
+			if _, ok := e.(map[string]any); !ok {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // applyMerges 实现 YAML 的合并键:显式写出的键优先;多个来源时靠前的优先。
@@ -608,6 +655,7 @@ func (f *yamlFlow) mapping() (any, error) {
 	f.i++ // {
 	m := map[string]any{}
 	var merges []any
+	hasMerge := false
 	for {
 		f.skip()
 		if f.i >= len(f.s) {
@@ -639,6 +687,13 @@ func (f *yamlFlow) mapping() (any, error) {
 			}
 		}
 		if key == "<<" {
+			if hasMerge || !validMerge(v) {
+				if hasMerge {
+					return nil, errYAMLDuplicateKey
+				}
+				return nil, errYAMLBadMerge
+			}
+			hasMerge = true
 			merges = append(merges, v)
 		} else {
 			if _, exists := m[key]; exists {

@@ -29,7 +29,6 @@ func parseSingBox(data []byte) (*Result, error) {
 	if err := json.Unmarshal(data, &top); err != nil {
 		return nil, ErrUnrecognized
 	}
-	var hints []string
 	v, ok := top.(map[string]any)
 	if !ok {
 		return nil, ErrUnrecognized
@@ -39,8 +38,8 @@ func parseSingBox(data []byte) (*Result, error) {
 		return nil, ErrUnrecognized
 	}
 	outs = arr
-	hints = singboxDNSHints(v)
-	res := &Result{Format: FormatSingBox, Nodes: []Node{}, Skipped: []Skipped{}, DNSHints: hints}
+	// 511:sing-box 订阅不回传节点 DNS 提示(detectedNodeDns 仅来自 Clash 配置)。
+	res := &Result{Format: FormatSingBox, Nodes: []Node{}, Skipped: []Skipped{}}
 	for _, o := range outs {
 		m, ok := o.(map[string]any)
 		if !ok {
