@@ -94,6 +94,11 @@ func normalizeDNSServer(raw string) (addr string, isIP bool, ok bool) {
 	host := u.Hostname()
 	ip := net.ParseIP(host)
 	port := u.Port()
+	if port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", false, false
+		}
+	}
 	normURL := func(defPort string, wantPath bool) string {
 		hostNorm := host
 		if ip != nil {
@@ -109,8 +114,11 @@ func normalizeDNSServer(raw string) (addr string, isIP bool, ok bool) {
 			u.Host = hostNorm
 		}
 		u.Scheme = scheme
-		if wantPath && u.Path == "" {
+		if wantPath && (u.Path == "" || u.Path == "/") {
 			u.Path = "/dns-query"
+		}
+		if !wantPath && u.Path == "/" {
+			u.Path = ""
 		}
 		return u.String()
 	}
