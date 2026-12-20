@@ -151,11 +151,21 @@ func splitURI(raw string) (*parsed, error) {
 		ui := rest[:j]
 		auth = rest[j+1:]
 		if k := strings.Index(ui, ":"); k >= 0 {
-			p.user, _ = url.PathUnescape(ui[:k])
-			p.pass, _ = url.PathUnescape(ui[k+1:])
+			ru, rp := ui[:k], ui[k+1:]
+			var err error
+			if p.user, err = url.PathUnescape(ru); err != nil {
+				p.user = ru
+			}
+			if p.pass, err = url.PathUnescape(rp); err != nil {
+				p.pass = rp
+			}
 			p.hasPass = true
 		} else {
-			p.user, _ = url.PathUnescape(ui)
+			if u, err := url.PathUnescape(ui); err != nil {
+				p.user = ui
+			} else {
+				p.user = u
+			}
 		}
 	}
 	host, port := auth, ""
@@ -736,7 +746,7 @@ func parseSS(raw string) (*Node, error) {
 	if pl := p.q("plugin"); pl != "" {
 		name, opts := pl, ""
 		if j := strings.Index(pl, ";"); j >= 0 {
-			name, opts = pl[:j], pl[j+1:]
+			name, opts = strings.TrimSpace(pl[:j]), pl[j+1:]
 		}
 		switch strings.ToLower(name) {
 		case "obfs", "obfs-local", "simple-obfs", "v2ray-plugin":
@@ -746,7 +756,15 @@ func parseSS(raw string) (*Node, error) {
 			}
 			f["plugin"] = name
 			if opts != "" {
-				f["plugin_opts"] = opts
+				var keep []string
+				for _, seg := range strings.Split(opts, ";") {
+					if seg != "" {
+						keep = append(keep, seg)
+					}
+				}
+				if len(keep) > 0 {
+					f["plugin_opts"] = strings.Join(keep, ";")
+				}
 			}
 		default:
 			return nil, &unsupportedError{reason: ReasonUnsupportedPlugin, detail: name}
