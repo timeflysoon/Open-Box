@@ -194,6 +194,19 @@ func transportParts(tr map[string]any) (typ, host, path, service string, err err
 		return "http", strings.Join(flist(tr, "host"), ","), fstr(tr, "path"), "", nil
 	case "httpupgrade":
 		return "httpupgrade", fstr(tr, "host"), fstr(tr, "path"), "", nil
+	case "xhttp":
+		host := fstr(tr, "host")
+		if host == "" {
+			if h := fmap(tr, "headers"); h != nil {
+				host = fstr(h, "Host")
+				if host == "" {
+					host = fstr(h, "host")
+				}
+			}
+		}
+		return "xhttp", host, fstr(tr, "path"), "", nil
+	case "quic":
+		return "quic", "", "", "", nil
 	default:
 		return "", "", "", "", noLink("暂不支持为 %s 传输方式生成分享链接", t)
 	}
@@ -216,7 +229,7 @@ func encodeVLESS(n Node, f map[string]any) (string, error) {
 	q := &query{}
 	q.add("encryption", "none")
 	q.add("flow", fstr(f, "flow"))
-	addTLS(q, fmap(f, "tls"), false)
+	addTLS(q, fmap(f, "tls"), true)
 	q.add("type", typ)
 	q.add("host", host)
 	q.add("path", path)
@@ -320,7 +333,11 @@ func userinfo(f map[string]any) string {
 }
 
 func encodeSocks(n Node, f map[string]any) (string, error) {
-	return "socks5://" + userinfo(f) + hostPort(n.Server, n.ServerPort) + fragment(n.Tag), nil
+	scheme := "socks5"
+	if v := fstr(f, "version"); v == "4" || v == "4a" {
+		scheme = "socks" + v
+	}
+	return scheme + "://" + userinfo(f) + hostPort(n.Server, n.ServerPort) + fragment(n.Tag), nil
 }
 
 func encodeHTTP(n Node, f map[string]any) (string, error) {

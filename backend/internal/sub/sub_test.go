@@ -105,8 +105,21 @@ func TestVLESS(t *testing.T) {
 	if sub(n.Fields, "transport")["service_name"] != "svc" || sub(n.Fields, "tls")["enabled"] != true {
 		t.Fatalf("%+v", n.Fields)
 	}
-	// xhttp 不支持
-	res, _ := Parse([]byte("vless://u@h.com:443?type=xhttp#X"))
+	// 511:xhttp/splithttp 归一为 xhttp;quic 保留 transport
+	n = mustOne(t, "vless://u@h.com:443?type=xhttp&host=h.com&path=%2Fx#X")
+	if sub(n.Fields, "transport")["type"] != "xhttp" || sub(n.Fields, "transport")["path"] != "/x" {
+		t.Fatalf("%+v", n.Fields)
+	}
+	n = mustOne(t, "vless://u@h.com:443?type=splithttp#X")
+	if sub(n.Fields, "transport")["type"] != "xhttp" {
+		t.Fatalf("%+v", n.Fields)
+	}
+	n = mustOne(t, "vless://u@h.com:443?type=quic#X")
+	if sub(n.Fields, "transport")["type"] != "quic" {
+		t.Fatalf("%+v", n.Fields)
+	}
+	// kcp 仍不支持
+	res, _ := Parse([]byte("vless://u@h.com:443?type=kcp#X"))
 	if len(res.Skipped) != 1 || res.Skipped[0].Reason != ReasonUnsupportedTransport || res.Skipped[0].Name != "X" {
 		t.Fatalf("%+v", res)
 	}

@@ -280,9 +280,6 @@ func transportFrom(netType, host, path, serviceName string) (map[string]any, err
 		return t, nil
 	case "grpc", "gun":
 		t := map[string]any{"type": "grpc"}
-		if serviceName == "" {
-			serviceName = path
-		}
 		if serviceName != "" {
 			t["service_name"] = serviceName
 		}
@@ -305,8 +302,19 @@ func transportFrom(netType, host, path, serviceName string) (map[string]any, err
 			t["path"] = path
 		}
 		return t, nil
+	case "xhttp", "splithttp":
+		t := map[string]any{"type": "xhttp"}
+		if host != "" {
+			t["host"] = host
+		}
+		if path != "" {
+			t["path"] = path
+		}
+		return t, nil
+	case "quic":
+		return map[string]any{"type": "quic"}, nil
 	}
-	return nil, &unsupportedError{reason: ReasonUnsupportedTransport, detail: netType}
+	return nil, &unsupportedError{reason: ReasonUnsupportedTransport, detail: "unsupported transport: " + netType}
 }
 
 func parseVLESS(raw string) (*Node, error) {
@@ -496,7 +504,45 @@ func parseTUIC(raw string) (*Node, error) {
 	return newNode("tuic", p.fragment, server, port, f), nil
 }
 
+func printableText(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 && c != '\t' && c != '\n' && c != '\r' {
+			return false
+		}
+	}
+	return true
+}
+
+// decodeSocksWholeBase64 处理 socks://BASE64(user:pass@host:port) 旧写法。
+func decodeSocksWholeBase64(raw string) string {
+	i := strings.Index(raw, "://")
+	if i < 0 {
+		return raw
+	}
+	rest := raw[i+3:]
+	cut := len(rest)
+	for _, sep := range []string{"#", "?"} {
+		if j := strings.Index(rest, sep); j >= 0 && j < cut {
+			cut = j
+		}
+	}
+	auth := rest[:cut]
+	if auth == "" || strings.ContainsAny(auth, "@:") {
+		return raw
+	}
+	cands := []string{auth, strings.TrimRight(auth, "/")}
+	for _, c := range cands {
+		d, ok := decodeBase64(c)
+		if ok && printableText(d) && strings.ContainsAny(d, "@:") {
+			return raw[:i+3] + d + rest[cut:]
+		}
+	}
+	return raw
+}
+
 func parseSocks(raw string, version string) (*Node, error) {
+	raw = decodeSocksWholeBase64(raw)
 	p, err := splitURI(raw)
 	if err != nil {
 		return nil, err
@@ -672,7 +718,11 @@ func parseVMess(raw string) (*Node, error) {
 		sc = "auto"
 	}
 	f["security"] = sc
-	tr, err := transportFrom(str("net"), str("host"), str("path"), "")
+	service := ""
+	if strings.EqualFold(str("net"), "grpc") {
+		service = strings.TrimLeft(str("path"), "/")
+	}
+	tr, err := transportFrom(str("net"), str("host"), str("path"), service)
 	if err != nil {
 		return nil, err
 	}
