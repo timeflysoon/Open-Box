@@ -167,9 +167,41 @@ func (p *parsed) q(keys ...string) string {
 	return ""
 }
 
+// parseVMessAid 按 511 口径解析 VMess alter_id：取前导整数(4.5→4、4abc→4、abc→0)；
+// 超出 int64 报错跳过；负数或超出 JS 安全整数回 0。
+func parseVMessAid(s string) (int, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	i := 0
+	if s[0] == '+' || s[0] == '-' {
+		i = 1
+	}
+	j := i
+	for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+		j++
+	}
+	if j == i {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(s[:j], 10, 64)
+	if err != nil || n == 9223372036854775807 {
+		return 0, fmt.Errorf("aid 不合法")
+	}
+	if n < 0 || n > 9007199254740991 {
+		return 0, nil
+	}
+	return int(n), nil
+}
+
 func parsePort(s string) (int, error) {
-	n, err := strconv.Atoi(strings.TrimSpace(s))
-	if err != nil || n < 1 || n > 65535 {
+	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil {
+		return 0, fmt.Errorf("端口不合法:%q", s)
+	}
+	n := int(f)
+	if n < 1 || n > 65535 {
 		return 0, fmt.Errorf("端口不合法:%q", s)
 	}
 	return n, nil
@@ -698,9 +730,9 @@ func parseVMess(raw string) (*Node, error) {
 		return nil, err
 	}
 	id := str("id")
-	alter := 0
-	if a := str("aid"); a != "" {
-		alter, _ = strconv.Atoi(a)
+	alter, err := parseVMessAid(str("aid"))
+	if err != nil {
+		return nil, err
 	}
 	f := map[string]any{"uuid": id, "alter_id": alter}
 	sc := str("scy")
