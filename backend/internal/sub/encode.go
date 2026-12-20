@@ -94,8 +94,8 @@ func flist(m map[string]any, k string) []string {
 	case []any:
 		var out []string
 		for _, e := range v {
-			if s, ok := e.(string); ok && strings.TrimSpace(s) != "" {
-				out = append(out, strings.TrimSpace(s))
+			if s, ok := e.(string); ok {
+				out = append(out, s)
 			}
 		}
 		return out
@@ -197,7 +197,16 @@ func transportParts(tr map[string]any) (typ, host, path, service string, err err
 	case "grpc":
 		return "grpc", "", "", fstr(tr, "service_name"), nil
 	case "http":
-		return "http", strings.Join(flist(tr, "host"), ","), fstr(tr, "path"), "", nil
+		host := strings.Join(flist(tr, "host"), ",")
+		if host == "" {
+			if h := fmap(tr, "headers"); h != nil {
+				host = fstr(h, "Host")
+				if host == "" {
+					host = fstr(h, "host")
+				}
+			}
+		}
+		return "http", host, fstr(tr, "path"), "", nil
 	case "httpupgrade":
 		return "httpupgrade", fstr(tr, "host"), fstr(tr, "path"), "", nil
 	case "xhttp":
@@ -363,7 +372,7 @@ func encodeSS(n Node, f map[string]any) (string, error) {
 		if opts := fstr(f, "plugin_opts"); opts != "" {
 			v += ";" + opts
 		}
-		out += "/?plugin=" + url.QueryEscape(v)
+		out += "/?plugin=" + url.QueryEscape(strings.TrimSpace(v))
 	}
 	return out + fragment(n.Tag), nil
 }

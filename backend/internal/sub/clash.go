@@ -129,6 +129,21 @@ func cstr(m map[string]any, keys ...string) string {
 	return ""
 }
 
+// cstrRaw 取字符串原文(不 TrimSpace);数字/布尔仍转文本。用于密码/uuid/用户名等凭据字段。
+func cstrRaw(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case string:
+			return v
+		case yamlNumber:
+			return strings.TrimSpace(string(v))
+		case bool:
+			return strconv.FormatBool(v)
+		}
+	}
+	return ""
+}
+
 func cbool(m map[string]any, key string) (val, set bool) {
 	switch v := m[key].(type) {
 	case bool:
@@ -205,9 +220,7 @@ func anyList(m map[string]any, key string) []any {
 		for _, e := range v {
 			switch x := e.(type) {
 			case string:
-				if strings.TrimSpace(x) != "" {
-					out = append(out, strings.TrimSpace(x))
-				}
+				out = append(out, x)
 			case yamlNumber:
 				if f, err := strconv.ParseFloat(strings.TrimSpace(string(x)), 64); err == nil {
 					out = append(out, f)
@@ -478,10 +491,10 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 
 func clashAuth(m map[string]any) map[string]any {
 	f := map[string]any{}
-	if u := cstr(m, "username"); u != "" {
+	if u := cstrRaw(m, "username"); u != "" {
 		f["username"] = u
 	}
-	if p := cstr(m, "password"); p != "" {
+	if p := cstrRaw(m, "password"); p != "" {
 		f["password"] = p
 	}
 	return f
@@ -507,7 +520,7 @@ func clashTLS(m map[string]any, on, fixed, quic bool) map[string]any {
 	sni := cstr(m, "servername", "sni")
 	if sni == "" {
 		if tr, err := clashTransport(m); err == nil {
-			if h := clashHeaders(cmap(tr, "headers")); h != nil {
+			if h := cmap(tr, "headers"); h != nil {
 				sni = cstr(h, "Host", "host")
 			}
 		}
@@ -549,7 +562,7 @@ func clashHeaders(h map[string]any) map[string]any {
 	for k, v := range h {
 		switch t := v.(type) {
 		case string:
-			if t != "" {
+			if t = strings.TrimSpace(t); t != "" {
 				out[k] = t
 			}
 		case yamlNumber:
@@ -562,7 +575,7 @@ func clashHeaders(h map[string]any) map[string]any {
 			if len(t) > 0 {
 				switch x := t[0].(type) {
 				case string:
-					if x != "" {
+					if x = strings.TrimSpace(x); x != "" {
 						out[k] = x
 					}
 				case yamlNumber:
@@ -608,7 +621,11 @@ func clashTransport(m map[string]any) (map[string]any, error) {
 		}
 		t := map[string]any{"type": "ws"}
 		if v, ok := o["path"]; ok && v != nil {
-			if p := strings.TrimSpace(fmt.Sprint(v)); p != "" {
+			isZeroNum := false
+			if f, ok := clashRawFirst(v).(float64); ok && f == 0 {
+				isZeroNum = true
+			}
+			if p := strings.TrimSpace(fmt.Sprint(v)); !isZeroNum && p != "" {
 				t["path"] = p
 			}
 		}
@@ -638,14 +655,33 @@ func clashTransport(m map[string]any) (map[string]any, error) {
 		}
 		t := map[string]any{"type": "http"}
 		// 462 buildClashTransport: h2/http 的 host 只取第一个，并写成 headers.Host 供 TLS 兜底。
-		host := ""
-		if h := clist(o, "host"); len(h) > 0 {
-			host = h[0]
-		} else if h := clist(cmap(o, "headers"), "Host"); len(h) > 0 {
-			host = h[0]
+		// 511:字符串 host trim 后进入 transport;未加引号的数字/布尔仅保留给 TLS sni 兜底,不输出 host。
+		var hostVal any
+		if hv, ok := o["host"]; ok && hv != nil {
+			raw := hv
+			if arr, ok := raw.([]any); ok {
+				if len(arr) == 0 {
+					raw = nil
+				} else {
+					raw = arr[0]
+				}
+			}
+			switch x := raw.(type) {
+			case string:
+				if s := strings.TrimSpace(x); s != "" {
+					hostVal = s
+				}
+			case yamlNumber, bool:
+				hostVal = x
+			}
 		}
-		if host != "" {
-			t["headers"] = map[string]any{"Host": host}
+		if hostVal == nil {
+			if h := clist(cmap(o, "headers"), "Host"); len(h) > 0 {
+				hostVal = h[0]
+			}
+		}
+		if hostVal != nil {
+			t["headers"] = map[string]any{"Host": hostVal}
 		}
 		if v := clashRawFirst(o["path"]); v != nil {
 			t["path"] = v
@@ -676,37 +712,37 @@ func clashTransport(m map[string]any) (map[string]any, error) {
 }
 
 func clashSS(m map[string]any) (map[string]any, error) {
-	method, pw := cstr(m, "cipher"), cstr(m, "password")
+	method, pw := cstrRaw(m, "cipher"), cstrRaw(m, "password")
 	f := map[string]any{"method": method, "password": pw}
 	opts := cmap(m, "plugin-opts")
 	switch plugin := strings.ToLower(cstr(m, "plugin")); plugin {
 	case "":
 	case "obfs", "obfs-local", "simple-obfs":
 		f["plugin"] = "obfs-local"
-		mode := cstr(opts, "mode")
+		mode := cstrRaw(opts, "mode")
 		if mode == "" {
 			mode = "http"
 		}
 		po := "obfs=" + mode
-		if h := cstr(opts, "host"); h != "" {
+		if h := cstrRaw(opts, "host"); h != "" {
 			po += ";obfs-host=" + h
 		}
 		f["plugin_opts"] = po
 	case "v2ray-plugin":
 		f["plugin"] = "v2ray-plugin"
-		mode := cstr(opts, "mode")
+		mode := cstrRaw(opts, "mode")
 		if mode == "" {
 			mode = "websocket"
 		}
 		po := "mode=" + mode
-		if tls, _ := cbool(opts, "tls"); tls {
-			po += ";tls"
-		}
-		if h := cstr(opts, "host"); h != "" {
+		if h := cstrRaw(opts, "host"); h != "" {
 			po += ";host=" + h
 		}
-		if p := cstr(opts, "path"); p != "" {
+		if p := cstrRaw(opts, "path"); p != "" {
 			po += ";path=" + p
+		}
+		if tls, _ := cbool(opts, "tls"); tls {
+			po += ";tls"
 		}
 		if v, ok := opts["mux"]; ok {
 			if b, isBool := v.(bool); (isBool && !b) || fmt.Sprint(v) == "0" || fmt.Sprint(v) == "false" {
@@ -721,10 +757,10 @@ func clashSS(m map[string]any) (map[string]any, error) {
 }
 
 func clashVMess(m map[string]any) (map[string]any, error) {
-	id := cstr(m, "uuid")
+	id := cstrRaw(m, "uuid")
 	alter, _ := strconv.Atoi(cstr(m, "alterId", "alter-id", "alter_id"))
 	f := map[string]any{"uuid": id, "alter_id": alter}
-	f["security"] = cstr(m, "cipher")
+	f["security"] = cstrRaw(m, "cipher")
 	if f["security"] == "" {
 		f["security"] = "auto"
 	}
@@ -735,8 +771,8 @@ func clashVMess(m map[string]any) (map[string]any, error) {
 }
 
 func clashVLESS(m map[string]any) (map[string]any, error) {
-	id := cstr(m, "uuid")
-	if enc := cstr(m, "encryption"); enc != "" && enc != "none" {
+	id := cstrRaw(m, "uuid")
+	if enc := cstr(m, "encryption"); enc != "" && !strings.EqualFold(enc, "none") {
 		return nil, &unsupportedError{reason: ReasonUnsupportedType, detail: "vless encryption"}
 	}
 	f := map[string]any{"uuid": id}
@@ -750,7 +786,7 @@ func clashVLESS(m map[string]any) (map[string]any, error) {
 }
 
 func clashTrojan(m map[string]any) (map[string]any, error) {
-	pw := cstr(m, "password")
+	pw := cstrRaw(m, "password")
 	f := map[string]any{"password": pw}
 	if err := clashStream(m, f, true); err != nil {
 		return nil, err
@@ -774,12 +810,12 @@ func clashStream(m, f map[string]any, tlsFixed bool) error {
 }
 
 func clashHysteria2(m map[string]any) (map[string]any, error) {
-	pw := cstr(m, "password")
+	pw := cstrRaw(m, "password")
 	f := map[string]any{"password": pw}
 	f["tls"] = clashTLS(m, true, true, true)
 	if o := cstr(m, "obfs"); o != "" && !strings.EqualFold(o, "none") {
 		obfs := map[string]any{"type": o}
-		if op := cstr(m, "obfs-password"); op != "" {
+		if op := cstrRaw(m, "obfs-password"); op != "" {
 			obfs["password"] = op
 		}
 		f["obfs"] = obfs
@@ -816,12 +852,12 @@ func clashWireguard(m map[string]any) map[string]any {
 }
 
 func clashTUIC(m map[string]any) (map[string]any, error) {
-	id := cstr(m, "uuid")
+	id := cstrRaw(m, "uuid")
 	if id == "" && cstr(m, "token") != "" {
 		return nil, &unsupportedError{reason: ReasonUnsupportedType, detail: "tuic v4"}
 	}
-	f := map[string]any{"uuid": id, "password": cstr(m, "password")}
-	if cc := cstr(m, "congestion-controller", "congestion-control", "congestion_control"); cc != "" {
+	f := map[string]any{"uuid": id, "password": cstrRaw(m, "password")}
+	if cc := cstrRaw(m, "congestion-controller", "congestion-control", "congestion_control"); cc != "" {
 		f["congestion_control"] = cc
 	}
 	f["tls"] = clashTLS(m, true, true, true)
@@ -829,7 +865,7 @@ func clashTUIC(m map[string]any) (map[string]any, error) {
 }
 
 func clashAnyTLS(m map[string]any) (map[string]any, error) {
-	pw := cstr(m, "password")
+	pw := cstrRaw(m, "password")
 	f := map[string]any{"password": pw}
 	f["tls"] = clashTLS(m, true, true, false)
 	return f, nil

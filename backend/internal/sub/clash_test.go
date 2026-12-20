@@ -93,7 +93,7 @@ func TestClashParse(t *testing.T) {
 		t.Fatalf("%+v", ob.Fields)
 	}
 	v2 := clashByName(t, res, "ss-v2")
-	if v2.Fields["plugin"] != "v2ray-plugin" || v2.Fields["plugin_opts"] != "mode=websocket;tls;host=a.com;path=/ws" {
+	if v2.Fields["plugin"] != "v2ray-plugin" || v2.Fields["plugin_opts"] != "mode=websocket;host=a.com;path=/ws;tls" {
 		t.Fatalf("%+v", v2.Fields)
 	}
 
