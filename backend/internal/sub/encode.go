@@ -63,7 +63,7 @@ func EncodeLink(n Node) (string, error) {
 func fstr(m map[string]any, k string) string {
 	switch v := m[k].(type) {
 	case string:
-		return strings.TrimSpace(v)
+		return v
 	case float64:
 		return strconv.FormatFloat(v, 'f', -1, 64)
 	case int:

@@ -744,10 +744,31 @@ func parseVMess(raw string) (*Node, error) {
 	if err := json.Unmarshal([]byte(d), &m); err != nil {
 		return nil, fmt.Errorf("不是合法的 JSON:%v", err)
 	}
+	// 511:VMess JSON 字段按 511 各自的取值口径:
+	// - str:真值转文本(0/false/null 视为空),用于 ps/scy/net/host/path/alpn/fp 等;
+	// - anyStr:标量转文本(0/false 保留),用于 sni;
+	// - add/id 只接受字符串(add:null/非串按缺服务器处理,id 非串报错、id:null 视空)。
 	str := func(k string) string {
 		switch v := m[k].(type) {
 		case string:
-			return strings.TrimSpace(v)
+			return v
+		case float64:
+			if v == 0 {
+				return ""
+			}
+			return strconv.FormatFloat(v, 'f', -1, 64)
+		case bool:
+			if v {
+				return "true"
+			}
+			return ""
+		}
+		return ""
+	}
+	anyStr := func(k string) string {
+		switch v := m[k].(type) {
+		case string:
+			return v
 		case float64:
 			return strconv.FormatFloat(v, 'f', -1, 64)
 		case bool:
@@ -755,7 +776,8 @@ func parseVMess(raw string) (*Node, error) {
 		}
 		return ""
 	}
-	server := str("add")
+	trim := func(k string) string { return strings.TrimSpace(str(k)) }
+	server, _ := m["add"].(string)
 	if server == "" {
 		return nil, fmt.Errorf("缺少服务器地址")
 	}
@@ -763,7 +785,14 @@ func parseVMess(raw string) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	id := str("id")
+	id := ""
+	if v, ok := m["id"]; ok && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("id 类型不对")
+		}
+		id = s
+	}
 	alter, err := parseVMessAid(str("aid"))
 	if err != nil {
 		return nil, err
@@ -774,35 +803,55 @@ func parseVMess(raw string) (*Node, error) {
 		sc = "auto"
 	}
 	f["security"] = sc
-	service := ""
-	if strings.EqualFold(str("net"), "grpc") {
-		service = strings.TrimLeft(str("path"), "/")
+	pathVal := trim("path")
+	hostVal := ""
+	hostSNI := ""
+	if hv, ok := m["host"]; ok && hv != nil {
+		switch x := hv.(type) {
+		case string:
+			hostVal = strings.TrimSpace(x)
+			hostSNI = hostVal
+		case float64:
+			if x != 0 {
+				return nil, fmt.Errorf("host 类型不对")
+			}
+			hostSNI = "0"
+		case bool:
+			if x {
+				return nil, fmt.Errorf("host 类型不对")
+			}
+			hostSNI = "false"
+		}
 	}
-	tr, err := transportFrom(str("net"), str("host"), str("path"), service)
+	service := ""
+	if strings.EqualFold(trim("net"), "grpc") {
+		service = strings.TrimLeft(pathVal, "/")
+	}
+	tr, err := transportFrom(trim("net"), hostVal, pathVal, service)
 	if err != nil {
 		return nil, err
 	}
 	if tr != nil {
 		f["transport"] = tr
 	}
-	if t := strings.ToLower(str("tls")); t == "tls" || t == "reality" {
+	if t := strings.ToLower(trim("tls")); t == "tls" || t == "reality" {
 		tls := map[string]any{"enabled": true}
-		sni := str("sni")
-		if sni == "" && strings.ToLower(str("net")) != "tcp" {
-			sni = str("host")
+		sni := strings.TrimSpace(anyStr("sni"))
+		if sni == "" && strings.ToLower(trim("net")) != "tcp" {
+			sni = hostSNI
 		}
 		if sni != "" {
 			tls["server_name"] = sni
 		}
-		if a := str("alpn"); a != "" {
+		if a := trim("alpn"); a != "" {
 			tls["alpn"] = splitList(a)
 		}
-		if fp := str("fp"); fp != "" && fp != "none" {
+		if fp := trim("fp"); fp != "" && fp != "none" {
 			tls["utls"] = map[string]any{"enabled": true, "fingerprint": normalizeUtlsFingerprint(fp)}
 		}
-		if t := strings.ToLower(str("allowInsecure")); t == "1" || t == "true" {
+		if t := strings.ToLower(trim("allowInsecure")); t == "1" || t == "true" {
 			tls["insecure"] = true
-		} else if t := strings.ToLower(str("insecure")); t == "1" || t == "true" {
+		} else if t := strings.ToLower(trim("insecure")); t == "1" || t == "true" {
 			tls["insecure"] = true
 		}
 		f["tls"] = tls

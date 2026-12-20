@@ -21,11 +21,14 @@ func normalizeUtlsFingerprint(v any) string {
 	if v == nil {
 		return ""
 	}
-	s := strings.TrimSpace(fmt.Sprint(v))
-	if strings.EqualFold(s, "unsafe") {
-		return "chrome"
+	s := strings.ToLower(strings.TrimSpace(fmt.Sprint(v)))
+	switch s {
+	case "", "none":
+		return ""
+	case "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized":
+		return s
 	}
-	return s
+	return "chrome"
 }
 
 func normalizeRealityShortID(v any) (string, bool) {
