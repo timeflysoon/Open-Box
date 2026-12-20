@@ -152,9 +152,9 @@ func TestSocksHTTP(t *testing.T) {
 	if n.Type != "socks" || n.Fields["version"] != "4" || n.Fields["username"] != "u" {
 		t.Fatalf("%+v", n)
 	}
-	res, err := Parse([]byte("https://u:p@proxy.example.com:8443#P"))
-	if err != nil || len(res.Nodes) != 0 || len(res.Skipped) != 1 || res.Skipped[0].Reason != ReasonUnsupportedType {
-		t.Fatalf("%+v err=%v", res, err)
+	// 511:http(s):// 是网址不是分享链接,订阅正文首行直接判无法识别
+	if _, err := Parse([]byte("https://u:p@proxy.example.com:8443#P")); err != ErrUnrecognized {
+		t.Fatalf("err=%v", err)
 	}
 }
 

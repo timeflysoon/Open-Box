@@ -800,8 +800,15 @@ func (s *Service) PreviewNodes(ctx context.Context, src Source, name string, ren
 	if err != nil {
 		return nil, err
 	}
-	// 与预览同一个口径:不比已有节点名(上游预览也不比),否则测速名的和界面上看到的对不上。
-	return apply(res.Nodes, parseRenameOpts(rename), name, nil).Nodes, nil
+	// 与预览同一个口径:不比已有节点名(上游预览也不比),且同样做内核校验过滤。
+	ap := apply(res.Nodes, parseRenameOpts(rename), name, nil)
+	dropped := s.vetApplied(ctx, &ap)
+	if len(ap.Nodes) == 0 && len(dropped) > 0 {
+		rc := *res
+		rc.Skipped = append(nonNilSkipped(res.Skipped), dropped...)
+		return nil, bad("%s", describeEmpty(&rc))
+	}
+	return ap.Nodes, nil
 }
 
 func nonNilSkipped(s []sub.Skipped) []sub.Skipped {

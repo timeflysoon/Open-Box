@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -49,6 +50,8 @@ func EncodeLink(n Node) (string, error) {
 		return encodeSocks(n, f)
 	case "http", "https":
 		return encodeHTTP(n, f)
+	case "wireguard":
+		return encodeWireguard(n, f)
 	}
 	return "", noLink("暂不支持为 %s 类型的节点生成分享链接", n.Type)
 }
@@ -111,21 +114,27 @@ func hostPort(server string, port int) string {
 	return server + ":" + strconv.Itoa(port)
 }
 
-// query 按写入顺序拼查询串,空值跳过。
-type query struct{ parts []string }
+// query 收集查询参数,空值跳过;输出时按参数名排序并用 QueryEscape(空格为 +),对齐 511。
+type query struct{ pairs [][2]string }
 
 func (q *query) add(k, v string) {
 	if v == "" {
 		return
 	}
-	q.parts = append(q.parts, esc(k)+"="+esc(v))
+	q.pairs = append(q.pairs, [2]string{k, v})
 }
 
 func (q *query) String() string {
-	if len(q.parts) == 0 {
+	if len(q.pairs) == 0 {
 		return ""
 	}
-	return "?" + strings.Join(q.parts, "&")
+	ps := append([][2]string(nil), q.pairs...)
+	sort.SliceStable(ps, func(i, j int) bool { return ps[i][0] < ps[j][0] })
+	parts := make([]string, 0, len(ps))
+	for _, p := range ps {
+		parts = append(parts, url.QueryEscape(p[0])+"="+url.QueryEscape(p[1]))
+	}
+	return "?" + strings.Join(parts, "&")
 }
 
 func fragment(tag string) string {
@@ -358,17 +367,23 @@ func encodeVMess(n Node, f map[string]any) (string, error) {
 	if typ == "grpc" {
 		path = service // v2rayN 的 gRPC 把 serviceName 放在 path
 	}
-	aid := "0"
+	aid := 0
 	switch v := f["alter_id"].(type) {
 	case int:
-		aid = strconv.Itoa(v)
+		aid = v
 	case float64:
-		aid = strconv.Itoa(int(v))
+		aid = int(v)
 	}
 	m := map[string]any{
-		"v": "2", "ps": n.Tag, "add": n.Server, "port": strconv.Itoa(n.ServerPort),
+		"v": "2", "ps": n.Tag, "add": n.Server, "port": n.ServerPort,
 		"id": uuid, "aid": aid, "scy": firstNonEmpty(fstr(f, "security"), "auto"),
-		"net": typ, "type": "none", "host": host, "path": path,
+		"net": typ, "type": "none",
+	}
+	if host != "" {
+		m["host"] = host
+	}
+	if path != "" {
+		m["path"] = path
 	}
 	if tls := fmap(f, "tls"); tls != nil && fbool(tls, "enabled") {
 		m["tls"] = "tls"
@@ -391,4 +406,16 @@ func encodeVMess(n Node, f map[string]any) (string, error) {
 		return "", err
 	}
 	return "vmess://" + base64.StdEncoding.EncodeToString(b), nil
+}
+
+func encodeWireguard(n Node, f map[string]any) (string, error) {
+	priv := fstr(f, "private_key")
+	if priv == "" {
+		return "", noLink("节点缺少私钥")
+	}
+	q := &query{}
+	q.add("address", strings.Join(flist(f, "local_address"), ","))
+	q.add("presharedkey", fstr(f, "pre_shared_key"))
+	q.add("publickey", fstr(f, "peer_public_key"))
+	return "wireguard://" + url.PathEscape(priv) + "@" + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
 }

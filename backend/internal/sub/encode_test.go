@@ -51,7 +51,7 @@ func TestEncodeLinkRoundTrip(t *testing.T) {
 func TestEncodeLinkErrors(t *testing.T) {
 	var nl *ErrNoShareLink
 	for name, n := range map[string]Node{
-		"unsupported-type": {Tag: "x", Type: "wireguard", Server: "1.1.1.1", ServerPort: 51820, Fields: map[string]any{}},
+		"unsupported-type": {Tag: "x", Type: "snell", Server: "1.1.1.1", ServerPort: 51820, Fields: map[string]any{}},
 		"no-uuid":          {Tag: "x", Type: "vless", Server: "1.1.1.1", ServerPort: 443, Fields: map[string]any{}},
 		"no-password":      {Tag: "x", Type: "trojan", Server: "1.1.1.1", ServerPort: 443, Fields: map[string]any{}},
 		"no-server":        {Tag: "x", Type: "trojan", Server: "", ServerPort: 443, Fields: map[string]any{"password": "p"}},
@@ -67,6 +67,17 @@ func TestEncodeLinkErrors(t *testing.T) {
 func TestEncodeLinkEmptyTagOmitsFragment(t *testing.T) {
 	link, err := EncodeLink(Node{Type: "socks", Server: "1.1.1.1", ServerPort: 1080, Fields: map[string]any{}})
 	if err != nil || strings.Contains(link, "#") {
+		t.Fatalf("link=%q err=%v", link, err)
+	}
+}
+
+func TestEncodeWireguard(t *testing.T) {
+	key := "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE="
+	key2 := "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI="
+	link, err := EncodeLink(Node{Tag: "N", Type: "wireguard", Server: "wg.com", ServerPort: 51820,
+		Fields: map[string]any{"private_key": key, "peer_public_key": key2, "local_address": []any{"10.0.0.2/32", "fd00::2/128"}}})
+	want := "wireguard://" + key + "@wg.com:51820?address=10.0.0.2%2F32%2Cfd00%3A%3A2%2F128&publickey=YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI%3D#N"
+	if err != nil || link != want {
 		t.Fatalf("link=%q err=%v", link, err)
 	}
 }
