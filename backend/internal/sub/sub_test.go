@@ -172,7 +172,7 @@ func TestSocksHTTP(t *testing.T) {
 }
 
 func TestBadPortsAndTagFallback(t *testing.T) {
-	for _, l := range []string{"vless://u@h.com:0", "vless://u@h.com:70000", "vless://u@h.com", "vless://@h.com:1", "trojan://@h.com:1"} {
+	for _, l := range []string{"vless://u@h.com:0", "vless://u@h.com:70000", "vless://u@h.com", "vless://@h.com:0", "trojan://@h.com:0"} {
 		res, err := Parse([]byte(l))
 		if err != nil || len(res.Nodes) != 0 || len(res.Skipped) != 1 || res.Skipped[0].Reason != ReasonInvalid {
 			t.Errorf("%s → %+v err=%v", l, res, err)

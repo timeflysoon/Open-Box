@@ -322,9 +322,6 @@ func parseVLESS(raw string) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.user == "" {
-		return nil, fmt.Errorf("缺少 uuid")
-	}
 	server, port, err := p.endpoint(0)
 	if err != nil {
 		return nil, err
@@ -362,9 +359,6 @@ func parseTrojan(raw string) (*Node, error) {
 	pw := p.user
 	if p.hasPass {
 		pw = p.user + ":" + p.pass
-	}
-	if pw == "" {
-		return nil, fmt.Errorf("缺少密码")
 	}
 	server, port, err := p.endpoint(443)
 	if err != nil {
@@ -406,9 +400,6 @@ func parseAnyTLS(raw string) (*Node, error) {
 	if p.hasPass {
 		pw = p.user + ":" + p.pass
 	}
-	if pw == "" {
-		return nil, fmt.Errorf("缺少密码")
-	}
 	server, port, err := p.endpoint(443)
 	if err != nil {
 		return nil, err
@@ -431,9 +422,6 @@ func parseHysteria2(raw string) (*Node, error) {
 	pw := p.user
 	if p.hasPass {
 		pw = p.user + ":" + p.pass
-	}
-	if pw == "" {
-		return nil, fmt.Errorf("缺少密码")
 	}
 	hop := p.q("mport")
 	if strings.ContainsAny(p.port, ",-") {

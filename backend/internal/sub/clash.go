@@ -200,8 +200,15 @@ func rawClashFields(m map[string]any) map[string]any {
 func clashNode(m map[string]any) (*Node, *Skipped) {
 	name := cstr(m, "name")
 	typ := strings.ToLower(cstr(m, "type"))
+	skipType := typ
+	switch typ {
+	case "ss":
+		skipType = "shadowsocks"
+	case "hy2":
+		skipType = "hysteria2"
+	}
 	skip := func(reason, detail string) *Skipped {
-		return &Skipped{Name: name, Type: typ, Reason: reason, Detail: detail}
+		return &Skipped{Name: name, Type: skipType, Reason: reason, Detail: detail}
 	}
 	if clashNonNode[typ] {
 		return nil, nil
@@ -531,9 +538,6 @@ func clashSS(m map[string]any) (map[string]any, error) {
 
 func clashVMess(m map[string]any) (map[string]any, error) {
 	id := cstr(m, "uuid")
-	if id == "" {
-		return nil, fmt.Errorf("缺少 uuid")
-	}
 	alter, _ := strconv.Atoi(cstr(m, "alterId", "alter-id", "alter_id"))
 	f := map[string]any{"uuid": id, "alter_id": alter}
 	f["security"] = cstr(m, "cipher")
@@ -563,9 +567,6 @@ func clashVLESS(m map[string]any) (map[string]any, error) {
 
 func clashTrojan(m map[string]any) (map[string]any, error) {
 	pw := cstr(m, "password")
-	if pw == "" {
-		return nil, fmt.Errorf("缺少密码")
-	}
 	f := map[string]any{"password": pw}
 	if err := clashStream(m, f, true); err != nil {
 		return nil, err
@@ -590,9 +591,6 @@ func clashStream(m, f map[string]any, tlsFixed bool) error {
 
 func clashHysteria2(m map[string]any) (map[string]any, error) {
 	pw := cstr(m, "password")
-	if pw == "" {
-		return nil, fmt.Errorf("缺少密码")
-	}
 	f := map[string]any{"password": pw}
 	f["tls"] = clashTLS(m, true, true, true)
 	if o := cstr(m, "obfs"); o != "" && !strings.EqualFold(o, "none") {
@@ -635,11 +633,8 @@ func clashWireguard(m map[string]any) map[string]any {
 
 func clashTUIC(m map[string]any) (map[string]any, error) {
 	id := cstr(m, "uuid")
-	if id == "" {
-		if cstr(m, "token") != "" {
-			return nil, &unsupportedError{reason: ReasonUnsupportedType, detail: "tuic v4"}
-		}
-		return nil, fmt.Errorf("缺少 uuid")
+	if id == "" && cstr(m, "token") != "" {
+		return nil, &unsupportedError{reason: ReasonUnsupportedType, detail: "tuic v4"}
 	}
 	f := map[string]any{"uuid": id, "password": cstr(m, "password")}
 	if cc := cstr(m, "congestion-controller", "congestion-control", "congestion_control"); cc != "" {
@@ -651,9 +646,6 @@ func clashTUIC(m map[string]any) (map[string]any, error) {
 
 func clashAnyTLS(m map[string]any) (map[string]any, error) {
 	pw := cstr(m, "password")
-	if pw == "" {
-		return nil, fmt.Errorf("缺少密码")
-	}
 	f := map[string]any{"password": pw}
 	f["tls"] = clashTLS(m, true, true, false)
 	return f, nil

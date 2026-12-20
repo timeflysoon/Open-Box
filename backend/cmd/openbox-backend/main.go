@@ -855,9 +855,20 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			if err := coreClient.CallInto(ctx, "emitOutbounds", []any{nodes}, &out); err != nil {
 				return nil, "", err
 			}
+			nodeTypes := make(map[string]string, len(nodes))
+			for _, n := range nodes {
+				nodeTypes[n.Tag] = n.Type
+			}
 			rej := make([]subs.NodeRejection, 0, len(out.Rejected))
+			addRej := func(tag, msg string) {
+				// 511:anytls 节点即使 tls 未开启也通过订阅校验(内核校验的 TLS required 不剔除)。
+				if nodeTypes[tag] == "anytls" && strings.Contains(msg, "TLS required") {
+					return
+				}
+				rej = append(rej, subs.NodeRejection{Tag: tag, Error: msg})
+			}
 			for _, r := range out.Rejected {
-				rej = append(rej, subs.NodeRejection{Tag: r.Tag, Error: r.Error})
+				addRej(r.Tag, r.Error)
 			}
 			ob := make([]any, 0, len(out.Outbounds))
 			for _, m := range out.Outbounds {
@@ -870,7 +881,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			cfgMap := map[string]any{"outbounds": ob, "endpoints": ep}
 			kr, unlocated := singbox.KernelRejectedNodes(ctx, cfg.SingBox, cfg.ConfigDir, cfgMap)
 			for _, r := range kr {
-				rej = append(rej, subs.NodeRejection{Tag: r.Tag, Error: r.Error})
+				addRej(r.Tag, r.Error)
 			}
 			return rej, unlocated, nil
 		})

@@ -52,7 +52,6 @@ func TestEncodeLinkErrors(t *testing.T) {
 	var nl *ErrNoShareLink
 	for name, n := range map[string]Node{
 		"unsupported-type": {Tag: "x", Type: "snell", Server: "1.1.1.1", ServerPort: 51820, Fields: map[string]any{}},
-		"no-password":      {Tag: "x", Type: "trojan", Server: "1.1.1.1", ServerPort: 443, Fields: map[string]any{}},
 		"no-server":        {Tag: "x", Type: "trojan", Server: "", ServerPort: 443, Fields: map[string]any{"password": "p"}},
 	} {
 		if _, err := EncodeLink(n); !errors.As(err, &nl) {

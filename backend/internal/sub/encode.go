@@ -245,9 +245,6 @@ func encodeVLESS(n Node, f map[string]any) (string, error) {
 
 func encodeTrojan(n Node, f map[string]any) (string, error) {
 	pw := fstr(f, "password")
-	if pw == "" {
-		return "", noLink("节点缺少密码")
-	}
 	typ, host, path, service, err := transportParts(fmap(f, "transport"))
 	if err != nil {
 		return "", err
@@ -256,7 +253,7 @@ func encodeTrojan(n Node, f map[string]any) (string, error) {
 		typ = "tcp"
 	}
 	q := &query{}
-	addTLS(q, fmap(f, "tls"), true)
+	addTLS(q, fmap(f, "tls"), false)
 	q.add("type", typ)
 	q.add("host", host)
 	q.add("path", path)
@@ -266,12 +263,9 @@ func encodeTrojan(n Node, f map[string]any) (string, error) {
 
 func encodeAnyTLS(n Node, f map[string]any) (string, error) {
 	pw := fstr(f, "password")
-	if pw == "" {
-		return "", noLink("节点缺少密码")
-	}
 	q := &query{}
-	q.add("security", "tls")
-	if tls := fmap(f, "tls"); tls != nil {
+	if tls := fmap(f, "tls"); tls != nil && fbool(tls, "enabled") {
+		q.add("security", "tls")
 		q.add("sni", fstr(tls, "server_name"))
 		q.add("alpn", strings.Join(flist(tls, "alpn"), ","))
 		if u := fmap(tls, "utls"); u != nil && fbool(u, "enabled") {
@@ -286,9 +280,6 @@ func encodeAnyTLS(n Node, f map[string]any) (string, error) {
 
 func encodeHysteria2(n Node, f map[string]any) (string, error) {
 	pw := fstr(f, "password")
-	if pw == "" {
-		return "", noLink("节点缺少密码")
-	}
 	q := &query{}
 	q.add("security", "tls")
 	if tls := fmap(f, "tls"); tls != nil {
@@ -373,9 +364,6 @@ func encodeSS(n Node, f map[string]any) (string, error) {
 
 func encodeVMess(n Node, f map[string]any) (string, error) {
 	uuid := fstr(f, "uuid")
-	if uuid == "" {
-		return "", noLink("节点缺少 uuid")
-	}
 	typ, host, path, service, err := transportParts(fmap(f, "transport"))
 	if err != nil {
 		return "", err
