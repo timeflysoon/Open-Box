@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/sub"
 )
@@ -338,7 +339,7 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 			res.Excluded = append(res.Excluded, orig)
 			continue
 		}
-		lower := strings.ToLower(orig)
+		lower := normalizeForMatch(orig)
 		region := matchRegion(lower, opts.regions)
 		if region == nil {
 			// 462/511:自定义词典没识别到时回落内置国家目录,排序排在自定义地区之后。
@@ -355,7 +356,9 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 			}
 			features := []string{}
 			for _, kw := range opts.featureKeywords {
-				if hasKeyword(lower, strings.ToLower(kw)) {
+				// 462/511:特征关键词用归一化后的子串匹配(不走短码边界)。
+				needle := strings.TrimSpace(normalizeForMatch(kw))
+				if needle != "" && strings.Contains(lower, needle) {
 					shown := strings.ToUpper(kw)
 					seen := false
 					for _, x := range features {
@@ -405,7 +408,7 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 	if opts.enabled && len(res.Nodes) > 1 {
 		// 462/511:按地区词典顺序稳定排序(未识别垫底),组内保持原始顺序;关闭改名时保持原顺序。
 		rank := func(orig string) int {
-			lower := strings.ToLower(orig)
+			lower := normalizeForMatch(orig)
 			if r := matchRegion(lower, opts.regions); r != nil {
 				for i := range opts.regions {
 					if &opts.regions[i] == r {
@@ -496,19 +499,29 @@ func dropToken(tpl, tok string) string {
 	}
 }
 
+func normalizeForMatch(text string) string {
+	rs := []rune(text)
+	var b strings.Builder
+	for i := 0; i < len(rs); {
+		if i+1 < len(rs) && rs[i] >= 0x1F1E6 && rs[i] <= 0x1F1FF && rs[i+1] >= 0x1F1E6 && rs[i+1] <= 0x1F1FF {
+			b.WriteByte(' ')
+			b.WriteRune(rune('a' + rs[i] - 0x1F1E6))
+			b.WriteRune(rune('a' + rs[i+1] - 0x1F1E6))
+			b.WriteByte(' ')
+			i += 2
+			continue
+		}
+		b.WriteRune(unicode.ToLower(rs[i]))
+		i++
+	}
+	return b.String()
+}
+
 func matchRegion(lowerName string, regions []regionEntry) *regionEntry {
-	// 先按地区关键词(文字优先):🇨🇳台湾01 在 511 判 TW,不能先看旗帜变 CN。
+	name := normalizeForMatch(lowerName)
 	for i := range regions {
 		for _, kw := range regions[i].keywords {
-			if hasKeyword(lowerName, strings.ToLower(kw)) {
-				return &regions[i]
-			}
-		}
-	}
-	// 没有文字关键词时再按国旗 emoji(如 🇺🇸-01 -> US)。
-	if code := flagRegionCode(lowerName); code != "" {
-		for i := range regions {
-			if strings.EqualFold(regions[i].code, code) {
+			if hasKeyword(name, normalizeForMatch(kw)) {
 				return &regions[i]
 			}
 		}
@@ -516,21 +529,10 @@ func matchRegion(lowerName string, regions []regionEntry) *regionEntry {
 	return nil
 }
 
-// flagRegionCode 从字符串里找第一对相邻的 Regional Indicator(国旗 emoji),转成 ISO 3166-1 alpha-2。
-func flagRegionCode(s string) string {
-	rs := []rune(s)
-	for i := 0; i+1 < len(rs); i++ {
-		if rs[i] >= 0x1F1E6 && rs[i] <= 0x1F1FF && rs[i+1] >= 0x1F1E6 && rs[i+1] <= 0x1F1FF {
-			return string([]rune{rune('A' + rs[i] - 0x1F1E6), rune('A' + rs[i+1] - 0x1F1E6)})
-		}
-	}
-	return ""
-}
-
 func hitsKeyword(name string, kws []string) bool {
-	ln := strings.ToLower(name)
+	ln := normalizeForMatch(name)
 	for _, k := range kws {
-		if hasKeyword(ln, strings.ToLower(k)) {
+		if hasKeyword(ln, normalizeForMatch(k)) {
 			return true
 		}
 	}
@@ -541,18 +543,19 @@ func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 func isDigit(c byte) bool  { return c >= '0' && c <= '9' }
 
 func shortASCII(kw string) bool {
-	if len(kw) == 0 || len(kw) > 3 {
+	if len(kw) < 2 || len(kw) > 3 {
 		return false
 	}
 	for i := 0; i < len(kw); i++ {
-		if !isLetter(kw[i]) && !isDigit(kw[i]) {
+		if !isLetter(kw[i]) {
 			return false
 		}
 	}
 	return true
 }
 
-// hasKeyword:name 和 kw 都已转小写。短 ASCII 词要求两侧不是字母(词本身以数字开头 / 结尾时,该侧也不能是数字)。
+// hasKeyword:name 和 kw 都已归一化(小写、国旗转文字)。短 ASCII 词(2-3 个字母)要求两侧不是字母;
+// cn 后紧跟 2 且 2 后不是数字时不匹配(CN2 线路不是中国节点)。
 func hasKeyword(name, kw string) bool {
 	if kw == "" {
 		return false
@@ -568,13 +571,16 @@ func hasKeyword(name, kw string) bool {
 		i += from
 		end := i + len(kw)
 		ok := true
-		if i > 0 {
-			c := name[i-1]
-			ok = !isLetter(c) && !(isDigit(c) && isDigit(kw[0]))
+		if i > 0 && isLetter(name[i-1]) {
+			ok = false
 		}
-		if ok && end < len(name) {
-			c := name[end]
-			ok = !isLetter(c) && !(isDigit(c) && isDigit(kw[len(kw)-1]))
+		if ok && end < len(name) && isLetter(name[end]) {
+			ok = false
+		}
+		if ok && kw == "cn" && end < len(name) && name[end] == '2' {
+			if end+1 >= len(name) || !isDigit(name[end+1]) {
+				ok = false
+			}
 		}
 		if ok {
 			return true

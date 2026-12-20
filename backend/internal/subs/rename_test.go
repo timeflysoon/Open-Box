@@ -136,8 +136,12 @@ func TestHasKeywordBoundaries(t *testing.T) {
 		{"sweden", "de", false},
 		{"de-1", "de", true},
 		{"香港hk", "hk", true},
-		{"x2x", "2x", false},
+		{"x2x", "2x", true},
 		{"hk 2x", "2x", true},
+		{"max", "x", true},
+		{"cn2 01", "cn", false},
+		{"cn20", "cn", true},
+		{"cn01", "cn", true},
 		{"hong kong", "hong kong", true},
 		{"anything", "", false},
 	}
