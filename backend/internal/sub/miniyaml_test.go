@@ -26,7 +26,7 @@ proxies:
 	got := v.(map[string]any)["proxies"].([]any)
 	want := []any{
 		map[string]any{
-			"name": "a # b", "type": "ss", "port": "0123",
+			"name": "a # b", "type": "ss", "port": yamlNumber("0123"),
 			"opts":  map[string]any{"mode": "websocket", "headers": map[string]any{"Host": "x.com"}, "list": []any{"a", "b c", "d"}},
 			"empty": nil, "off": false,
 		},
@@ -71,7 +71,7 @@ func TestYAMLAnchorsAndMerge(t *testing.T) {
 	}
 	ps := v.(map[string]any)["proxies"].([]any)
 	x, y := ps[0].(map[string]any), ps[1].(map[string]any)
-	if x["port"] != "2" || x["cipher"] != "aes-128-gcm" || y["port"] != "1" || y["name"] != "y" {
+	if x["port"] != yamlNumber("2") || x["cipher"] != "aes-128-gcm" || y["port"] != yamlNumber("1") || y["name"] != "y" {
 		t.Fatalf("%#v %#v", x, y)
 	}
 }
@@ -82,7 +82,7 @@ func TestYAMLQuoting(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := v.(map[string]any)
-	if m["a"] != "x\ty中" || m["b"] != "it's" || m["c d"] != "1" {
+	if m["a"] != "x\ty中" || m["b"] != "it's" || m["c d"] != yamlNumber("1") {
 		t.Fatalf("%#v", m)
 	}
 }

@@ -91,6 +91,10 @@ func cstr(m map[string]any, keys ...string) string {
 			if s := strings.TrimSpace(v); s != "" {
 				return s
 			}
+		case yamlNumber:
+			if s := strings.TrimSpace(string(v)); s != "" {
+				return s
+			}
 		case bool:
 			return strconv.FormatBool(v)
 		}
@@ -109,6 +113,13 @@ func cbool(m map[string]any, key string) (val, set bool) {
 		case "false", "0", "no", "off":
 			return false, true
 		}
+	case yamlNumber:
+		switch strings.TrimSpace(string(v)) {
+		case "1":
+			return true, true
+		case "0":
+			return false, true
+		}
 	}
 	return false, false
 }
@@ -124,12 +135,25 @@ func clist(m map[string]any, key string) []string {
 	switch v := m[key].(type) {
 	case []any:
 		for _, e := range v {
-			if s, ok := e.(string); ok && strings.TrimSpace(s) != "" {
+			var s string
+			switch x := e.(type) {
+			case string:
+				s = x
+			case yamlNumber:
+				s = string(x)
+			}
+			if strings.TrimSpace(s) != "" {
 				out = append(out, strings.TrimSpace(s))
 			}
 		}
 	case string:
 		for _, e := range strings.Split(v, ",") {
+			if e = strings.TrimSpace(e); e != "" {
+				out = append(out, e)
+			}
+		}
+	case yamlNumber:
+		for _, e := range strings.Split(string(v), ",") {
 			if e = strings.TrimSpace(e); e != "" {
 				out = append(out, e)
 			}
@@ -146,6 +170,60 @@ func toAny(ss []string) []any {
 	return out
 }
 
+// anyList 保留列表元素的 YAML 类型(字符串/数字/布尔),给 alpn 这类要原样交给内核校验的字段用。
+func anyList(m map[string]any, key string) []any {
+	out := []any{}
+	switch v := m[key].(type) {
+	case []any:
+		for _, e := range v {
+			switch x := e.(type) {
+			case string:
+				if strings.TrimSpace(x) != "" {
+					out = append(out, strings.TrimSpace(x))
+				}
+			case yamlNumber:
+				if f, err := strconv.ParseFloat(strings.TrimSpace(string(x)), 64); err == nil {
+					out = append(out, f)
+				}
+			case bool:
+				out = append(out, x)
+			}
+		}
+	case string:
+		for _, e := range strings.Split(v, ",") {
+			if e = strings.TrimSpace(e); e != "" {
+				out = append(out, e)
+			}
+		}
+	case yamlNumber:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(string(v)), 64); err == nil {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// clashPortValue 按 YAML 标量类型解析端口:未加引号的数字按 YAML 语义(0123 八进制、0x 十六进制、
+// 小数截断),带引号/普通字符串按十进制浮点文本解析。
+func clashPortValue(raw any) (int, bool) {
+	switch x := raw.(type) {
+	case yamlNumber:
+		s := strings.TrimSpace(string(x))
+		if n, err := strconv.ParseInt(s, 0, 64); err == nil {
+			return int(n), true
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return int(f), true
+		}
+	case string:
+		s := strings.TrimSpace(x)
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return int(f), true
+		}
+	}
+	return 0, false
+}
+
 // ---- 节点 ----
 
 func yamlScalarString(v any) string {
@@ -154,6 +232,8 @@ func yamlScalarString(v any) string {
 		return ""
 	case string:
 		return strings.TrimSpace(x)
+	case yamlNumber:
+		return strings.TrimSpace(string(x))
 	case bool:
 		if x {
 			return "true"
@@ -168,6 +248,9 @@ func clashFieldTruthy(v any) bool {
 	switch x := v.(type) {
 	case bool:
 		return x
+	case yamlNumber:
+		n, err := strconv.ParseFloat(strings.TrimSpace(string(x)), 64)
+		return err == nil && n != 0
 	case string:
 		s := strings.ToLower(strings.TrimSpace(x))
 		if s == "true" || s == "on" {
@@ -213,7 +296,12 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 	if clashNonNode[typ] {
 		return nil, nil
 	}
-	server := cstr(m, "server")
+	server := ""
+	if raw, ok := m["server"]; ok {
+		if sv, isStr := raw.(string); isStr {
+			server = strings.TrimSpace(sv)
+		}
+	}
 	if server == "" {
 		return nil, skip(ReasonInvalid, "node requires a string server")
 	}
@@ -223,12 +311,20 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 		first := strings.SplitN(strings.SplitN(cstr(m, "ports"), ",", 2)[0], "-", 2)[0]
 		portText = strings.TrimSpace(first)
 	}
-	port, err := parsePort(portText)
-	if err != nil {
+	port, portOK := clashPortValue(m["port"])
+	if !portOK {
+		if _, has := m["port"]; !has || m["port"] == nil {
+			if p, e := parsePort(portText); e == nil {
+				port, portOK = p, true
+			}
+		}
+	}
+	if !portOK || port < 1 || port > 65535 {
 		return nil, skip(ReasonInvalid, "invalid server_port: "+portText)
 	}
 
 	nodeType := typ
+	var err error
 	var fields map[string]any
 	switch typ {
 	case "ss":
@@ -340,8 +436,8 @@ func clashTLS(m map[string]any, on, fixed, quic bool) map[string]any {
 	if sni != "" {
 		tls["server_name"] = sni
 	}
-	if a := clist(m, "alpn"); len(a) > 0 {
-		tls["alpn"] = toAny(a)
+	if a := anyList(m, "alpn"); len(a) > 0 {
+		tls["alpn"] = a
 	}
 	if v, ok := cbool(m, "skip-cert-verify"); ok && v {
 		tls["insecure"] = true
@@ -377,10 +473,23 @@ func clashHeaders(h map[string]any) map[string]any {
 			if t != "" {
 				out[k] = t
 			}
+		case yamlNumber:
+			if f, err := strconv.ParseFloat(strings.TrimSpace(string(t)), 64); err == nil {
+				out[k] = f
+			}
+		case bool:
+			out[k] = t
 		case []any:
 			if len(t) > 0 {
-				if s, ok := t[0].(string); ok && s != "" {
-					out[k] = s
+				switch x := t[0].(type) {
+				case string:
+					if x != "" {
+						out[k] = x
+					}
+				case yamlNumber:
+					if f, err := strconv.ParseFloat(strings.TrimSpace(string(x)), 64); err == nil {
+						out[k] = f
+					}
 				}
 			}
 		}

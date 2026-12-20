@@ -394,6 +394,10 @@ func (p *yamlParser) value(s string) (any, error) {
 	return yamlPlain(s), nil
 }
 
+// yamlNumber 表示未加引号的数字标量(保留原始文本,避免前导零/大数丢精度);
+// 与带引号的字符串区分开,供需要判断 YAML 原始类型的地方使用。
+type yamlNumber string
+
 func yamlPlain(s string) any {
 	switch s {
 	case "true", "True", "TRUE":
@@ -403,7 +407,13 @@ func yamlPlain(s string) any {
 	case "null", "Null", "NULL", "~":
 		return nil
 	}
-	return strings.TrimPrefix(s, "!!str ")
+	s = strings.TrimPrefix(s, "!!str ")
+	if s != "" {
+		if _, err := strconv.ParseFloat(s, 64); err == nil {
+			return yamlNumber(s)
+		}
+	}
+	return s
 }
 
 // yamlQuoted 从 s[i] 的引号开始读一个带引号的字符串,返回内容和结束后的下标。
