@@ -355,7 +355,7 @@ func transportFrom(netType, host, path, serviceName string) (map[string]any, err
 			t["headers"] = map[string]any{"Host": host}
 		}
 		return t, nil
-	case "grpc", "gun":
+	case "grpc":
 		t := map[string]any{"type": "grpc"}
 		if serviceName != "" {
 			t["service_name"] = serviceName
@@ -398,6 +398,10 @@ func parseVLESS(raw string) (*Node, error) {
 	p, err := splitURI(raw)
 	if err != nil {
 		return nil, err
+	}
+	// 511:VLESS 分享链接只接受 encryption 为空或 none。
+	if enc := p.q("encryption"); enc != "" && !strings.EqualFold(enc, "none") {
+		return nil, fmt.Errorf("不支持的 encryption:%s", enc)
 	}
 	server, port, err := p.endpoint(0)
 	if err != nil {
@@ -823,11 +827,17 @@ func parseVMess(raw string) (*Node, error) {
 			hostSNI = "false"
 		}
 	}
+	netVal := trim("net")
+	// 511:VMess JSON 不接受 xhttp/splithttp(与 VLESS/Ant 分享链接不同)。
+	switch strings.ToLower(netVal) {
+	case "xhttp", "splithttp":
+		return nil, &unsupportedError{reason: ReasonUnsupportedTransport, detail: "unsupported transport: " + netVal}
+	}
 	service := ""
-	if strings.EqualFold(trim("net"), "grpc") {
+	if strings.EqualFold(netVal, "grpc") {
 		service = strings.TrimLeft(pathVal, "/")
 	}
-	tr, err := transportFrom(trim("net"), hostVal, pathVal, service)
+	tr, err := transportFrom(netVal, hostVal, pathVal, service)
 	if err != nil {
 		return nil, err
 	}
@@ -837,7 +847,7 @@ func parseVMess(raw string) (*Node, error) {
 	if t := strings.ToLower(trim("tls")); t == "tls" || t == "reality" {
 		tls := map[string]any{"enabled": true}
 		sni := strings.TrimSpace(anyStr("sni"))
-		if sni == "" && strings.ToLower(trim("net")) != "tcp" {
+		if sni == "" && strings.ToLower(netVal) != "tcp" {
 			sni = hostSNI
 		}
 		if sni != "" {

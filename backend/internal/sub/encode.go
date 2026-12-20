@@ -25,7 +25,7 @@ func noLink(format string, a ...any) error {
 // parseLink(EncodeLink(n)) 与 n 在这些字段上一致;其余字段(如 multiplex)分享链接没有通行写法,不输出。
 func EncodeLink(n Node) (string, error) {
 	if strings.TrimSpace(n.Server) == "" || n.ServerPort < 1 || n.ServerPort > 65535 {
-		return "", noLink("节点缺少服务器地址或端口")
+		return "", noLink("节点地址或端口无效")
 	}
 	f := n.Fields
 	if f == nil {
