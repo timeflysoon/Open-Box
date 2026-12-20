@@ -58,8 +58,8 @@ func extractProxiesSection(text string) string {
 		if strings.Contains(l, "&") {
 			anchors = append(anchors, l)
 			for j := i + 1; j < start; j++ {
-				lj := strings.TrimRight(lines[j], "")
-				if lj == "" || lj[0] == ' ' || lj[0] == '	' || lj[0] == '#' {
+				lj := strings.TrimRight(lines[j], "\r")
+				if lj == "" || lj[0] == ' ' || lj[0] == '\t' || lj[0] == '#' {
 					if lj != "" {
 						anchors = append(anchors, lj)
 					}
