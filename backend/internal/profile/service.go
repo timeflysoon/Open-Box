@@ -246,6 +246,9 @@ func (s *Service) Patch(ctx context.Context, patch map[string]any) (map[string]a
 		if err := checkLegacyPatch(clean); err != nil {
 			return &ValidationError{Msg: err.Error()}
 		}
+		if err := checkCustomPolicyPatch(clean); err != nil {
+			return &ValidationError{Msg: err.Error()}
+		}
 		if err := normalizeClientApp(cur, clean); err != nil {
 			return &ValidationError{Msg: err.Error()}
 		}

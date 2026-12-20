@@ -287,6 +287,10 @@ func checkRoutingWithReserved(p map[string]any, reserved []string) error {
 		if !isStr || strings.TrimSpace(s) == "" {
 			return fmt.Errorf("routing.fallbackName must be a non-empty string")
 		}
+		// 511:兜底站点集的名字同样是出站 tag,"." / ".." / 含 "/" 一律不行
+		if outboundNameInvalid(strings.TrimSpace(s)) {
+			return fmt.Errorf("routing.fallbackName must not be \".\", \"..\" or contain \"/\"")
+		}
 	}
 	if v, ok := routing["fallbackIcon"]; ok {
 		if _, isStr := v.(string); !isStr {
@@ -311,7 +315,13 @@ func checkRoutingWithReserved(p map[string]any, reserved []string) error {
 		}
 	}
 	if v, has := routing["custom"]; has {
-		if err := validateCustomPolicy(v); err != nil {
+		if err := validateCustomPolicyMerged(v); err != nil {
+			return err
+		}
+	}
+	// 511:目标覆写(把某个目标钉到某个站点集),每项 {target, policyId}
+	if v, has := routing["targetOverrides"]; has {
+		if err := validateTargetOverrides(v); err != nil {
 			return err
 		}
 	}
