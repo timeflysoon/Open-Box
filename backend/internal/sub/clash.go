@@ -226,6 +226,8 @@ func anyList(m map[string]any, key string) []any {
 		if f, err := strconv.ParseFloat(strings.TrimSpace(string(v)), 64); err == nil {
 			out = append(out, f)
 		}
+	case bool:
+		out = append(out, v)
 	}
 	return out
 }
@@ -356,15 +358,8 @@ func rawClashFields(m map[string]any) map[string]any {
 func clashNode(m map[string]any) (*Node, *Skipped) {
 	name := cstr(m, "name")
 	typ := strings.ToLower(cstr(m, "type"))
-	skipType := typ
-	switch typ {
-	case "ss":
-		skipType = "shadowsocks"
-	case "hy2":
-		skipType = "hysteria2"
-	}
 	skip := func(reason, detail string) *Skipped {
-		return &Skipped{Name: name, Type: skipType, Reason: reason, Detail: detail}
+		return &Skipped{Name: name, Type: typ, Reason: reason, Detail: detail}
 	}
 	if clashNonNode[typ] {
 		return nil, nil
