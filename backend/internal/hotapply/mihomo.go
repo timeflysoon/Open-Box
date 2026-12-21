@@ -6,10 +6,16 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/hotswap"
 	"github.com/timeflysoon/Open-Box/backend/internal/mihomo"
+	"github.com/timeflysoon/Open-Box/backend/internal/sub"
 )
+
+// MihomoChainInvalidMessage 是 511 在 mihomo 内核下发现启用中的链式代理上游无效或存在循环时的
+// applied.message(511 实测 .5:reason=generate, ok=false, changed=0;sing-box 内核下不拦)。
+const MihomoChainInvalidMessage = "有链式代理的上游无效或存在循环，无法切换到 mihomo"
 
 // MihomoSwap 是 mihomo 的在线更新流程。
 //
@@ -35,6 +41,9 @@ type MihomoSwap struct {
 	Do         Doer
 	// SyncPlan 非 nil:重载成功之后把新的故障转移计划交给调用方(见 SingBoxSwap.SyncPlan)。
 	SyncPlan func(ctx context.Context, plan any)
+	// Profile 非 nil 时,生成配置后核对启用的链式代理是否都还在生成的 proxies 里;有被核心丢掉的
+	// (上游无效 / 上游是内置直连拒绝 / 上游停用 / 成环)按 511 回 generate 失败,不写盘不热更新。
+	Profile func(ctx context.Context) (map[string]any, error)
 }
 
 // Apply 跑一次。失败时 mihomo.yaml 一个字节都不动。
@@ -53,6 +62,11 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 	}
 	if built == nil || built.Config == nil {
 		return Result{OK: false, Reason: "generate", Message: "没有生成出配置"}
+	}
+	if s.Profile != nil {
+		if prof, perr := s.Profile(ctx); perr == nil && invalidMihomoChains(prof, built.Config) {
+			return Result{OK: false, Reason: "generate", Message: MihomoChainInvalidMessage, ChainInvalid: true}
+		}
 	}
 	// OrderedMap → map(两边都用 JSON 的规范形态比,数字、嵌套对象的口径才一致)
 	jsonBytes, err := json.Marshal(built.Config)
@@ -73,6 +87,15 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 		}
 	}
 	if len(changedKeys) == 0 {
+		// 配置和已部署的一模一样(比如只改了停用的链式代理):511 实测 applied{changed:0, ok:true,
+		// pendingRestart:{pending:false}} —— 此刻输入也算「已应用」,不然只改停用条目会一直挂着待重启。
+		if track != nil && !(deploying != nil && deploying()) {
+			if wt, ok := track.(WholeTracker); ok {
+				_ = wt.RecordWhole(ctx)
+			} else {
+				_ = track.RecordNodes(ctx)
+			}
+		}
 		return Result{OK: true}
 	}
 	changed := len(changedKeys)
@@ -141,4 +164,70 @@ func unionKeys(a, b map[string]any) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// enabledChainNames 是档案里启用的、能解析出节点的链式代理名(与 kernelgen.chainNodes 同一口径)。
+func enabledChainNames(prof map[string]any) []string {
+	list, _ := prof["chainProxies"].([]any)
+	var out []string
+	for _, it := range list {
+		m, ok := it.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		if en, has := m["enabled"].(bool); has && !en {
+			continue
+		}
+		name, _ := m["name"].(string)
+		name = strings.TrimSpace(name)
+		link, _ := m["link"].(string)
+		link = strings.TrimSpace(link)
+		up, _ := m["upstream"].(string)
+		up = strings.TrimSpace(up)
+		if name == "" || link == "" || up == "" {
+			continue
+		}
+		if n, err := sub.ParseChainNode(link); err != nil || n == nil {
+			continue
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// invalidMihomoChains 报告启用中的链式代理有没有被核心从 mihomo 配置里丢掉(上游无效 / 成环)。
+// 核心的 resolveChainNodes 对坏链是静默丢弃(不进 proxies),511 的 mihomo 热更新遇到这种情况
+// 直接回 generate 失败「有链式代理的上游无效或存在循环，无法切换到 mihomo」。
+func invalidMihomoChains(prof map[string]any, cfg *mihomo.OrderedMap) bool {
+	names := enabledChainNames(prof)
+	if len(names) == 0 || cfg == nil {
+		return false
+	}
+	raw, _ := cfg.Get("proxies")
+	have := map[string]bool{}
+	add := func(v any) {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return
+		}
+		if n, _ := m["name"].(string); n != "" {
+			have[n] = true
+		}
+	}
+	switch list := raw.(type) {
+	case []any:
+		for _, it := range list {
+			add(it)
+		}
+	case []map[string]any:
+		for _, it := range list {
+			add(it)
+		}
+	}
+	for _, n := range names {
+		if !have[n] {
+			return true
+		}
+	}
+	return false
 }

@@ -1085,7 +1085,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Profile: profileSvc,
 		Apply: func(ctx context.Context) profileapi.ApplyResult {
 			r := hotSvc.RunNow(ctx)
-			return profileapi.ApplyResult{OK: r.OK, Changed: r.Changed, Skipped: r.Skipped, Message: r.Message, Reason: r.Reason}
+			return profileapi.ApplyResult{OK: r.OK, Changed: r.Changed, Skipped: r.Skipped, Message: r.Message, Reason: r.Reason, ChainInvalid: r.ChainInvalid}
 		},
 		Pending: pendingRestartDetails,
 	})
@@ -1145,9 +1145,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		// 462 groups PUT:存完节点组同步做一轮在线换出站,响应带 applied(以及 dangling/renamed)。
 		Apply: func(ctx context.Context) groupsapi.ApplyResult {
 			r := hotSvc.RunNow(ctx)
-			return groupsapi.ApplyResult{OK: r.OK, Changed: r.Changed, Skipped: r.Skipped, Message: r.Message}
+			return groupsapi.ApplyResult{OK: r.OK, Changed: r.Changed, Skipped: r.Skipped, Message: r.Message, Reason: r.Reason, ChainInvalid: r.ChainInvalid}
 		},
-		Pending: pendingRestart,
+		Pending: pendingRestartDetails,
 	})
 
 	// 节点测速和 DNS 上游测试共用的临时目录:临时配置放在数据目录下的 tmp(0700),用完即删
@@ -2057,6 +2057,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 交给重启(见 hotapply.MihomoSwap 的说明)。
 	hotSvc.Mihomo = &hotapply.MihomoSwap{
 		ConfigFile: cfg.MihomoConfigFile(),
+		Profile:    profileSvc.Get,
 		// mihomo 只允许加载 -d 工作目录(/data/mihomo)或 SAFE_PATHS 内的文件;放在 etc/ 会被它的
 		// 路径校验直接拒绝(HTTP 400 path is not subpath ...),刷新订阅就永远留下「待重启」。
 		HotFile: filepath.Join(cfg.MihomoHome(), "mihomo.hot.yaml"),

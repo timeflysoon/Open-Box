@@ -41,6 +41,9 @@ type Result struct {
 	Changed int
 	// NodeDirect 是这次改写过的规则集 tag(订阅和节点站点直连的两份)。
 	NodeDirect []string
+	// ChainInvalid 表示这次失败是 511 的「链式代理上游无效或存在循环」(仅 mihomo):
+	// 上层(档案 / 节点组 PUT 的 applied)据此把待重启原因按 511 报成 system。
+	ChainInvalid bool
 
 	Created  []string
 	Replaced []string

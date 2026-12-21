@@ -459,3 +459,81 @@ func mustOrdered(t *testing.T, m map[string]any) *mihomo.OrderedMap {
 	}
 	return om
 }
+
+// 511 实测(.5):mihomo 内核下启用的链式代理被核心丢掉(上游无效 / 成环)时,不写盘不热更新,
+// 回 generate 失败「有链式代理的上游无效或存在循环，无法切换到 mihomo」,changed=0。
+func TestMihomoSwapRefusesInvalidChainProxy(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "mihomo.yaml")
+	deployedMap := map[string]any{
+		"proxies":      []any{map[string]any{"name": "HK", "type": "ss"}},
+		"proxy-groups": []any{map[string]any{"name": "手动", "type": "select", "proxies": []any{"HK"}}},
+		"rules":        []any{"MATCH,手动"},
+	}
+	writeFile(t, cfgPath, yamlOf(t, deployedMap))
+	freshMap := map[string]any{
+		"proxies":      []any{map[string]any{"name": "HK", "type": "ss", "password": "new"}},
+		"proxy-groups": []any{map[string]any{"name": "手动", "type": "select", "proxies": []any{"HK"}}},
+		"rules":        []any{"MATCH,手动"},
+	}
+	var calls []call
+	wrote := false
+	swap := &MihomoSwap{
+		ConfigFile: cfgPath,
+		HotFile:    filepath.Join(dir, "mihomo.hot.yaml"),
+		Build: func(context.Context) (*mihomo.BuildResult, error) {
+			return &mihomo.BuildResult{Config: mustOrdered(t, freshMap)}, nil
+		},
+		Profile: func(context.Context) (map[string]any, error) {
+			return map[string]any{"chainProxies": []any{map[string]any{
+				"id": "c1", "enabled": true, "name": "坏链", "link": "trojan://pw@example.com:443", "upstream": "不存在",
+			}}}, nil
+		},
+		Parse:       mihomo.ParseYAML,
+		Marshal:     func(any) ([]byte, error) { wrote = true; return []byte("x"), nil },
+		WriteConfig: func(data []byte) error { wrote = true; return nil },
+		WriteHot:    func(data []byte) error { wrote = true; return nil },
+		Controller:  func() (string, string, error) { return "127.0.0.1:9095", "", nil },
+		Do:          fakeDoer(204, "", &calls),
+	}
+	track := &fakeTracker{}
+	res := swap.Apply(context.Background(), track, nil)
+	if res.OK || res.Reason != "generate" || res.Message != MihomoChainInvalidMessage || !res.ChainInvalid || res.Changed != 0 {
+		t.Fatalf("应回 generate 链式代理失败: %+v", res)
+	}
+	if len(calls) != 0 || wrote {
+		t.Fatalf("不该写盘或调内核: calls=%d wrote=%v", len(calls), wrote)
+	}
+	if track.count() != 0 {
+		t.Fatal("失败不该记已应用")
+	}
+}
+
+func TestInvalidMihomoChains(t *testing.T) {
+	cfg := mustOrdered(t, map[string]any{"proxies": []any{
+		map[string]any{"name": "HK", "type": "ss"},
+		map[string]any{"name": "好链", "type": "trojan"},
+	}})
+	chain := func(name string, enabled bool, link, up string) map[string]any {
+		return map[string]any{"id": name, "name": name, "enabled": enabled, "link": link, "upstream": up}
+	}
+	link := "trojan://pw@example.com:443"
+	cases := []struct {
+		name string
+		list []any
+		want bool
+	}{
+		{"无链", nil, false},
+		{"好链在 proxies 里", []any{chain("好链", true, link, "HK")}, false},
+		{"坏链被丢掉", []any{chain("坏链", true, link, "不存在")}, true},
+		{"停用的不拦", []any{chain("停用", false, link, "不存在")}, false},
+		{"解析不了的跳过", []any{chain("坏链接", true, "not a link", "HK")}, false},
+		{"一条好一条坏", []any{chain("好链", true, link, "HK"), chain("坏链", true, link, "不存在")}, true},
+	}
+	for _, c := range cases {
+		prof := map[string]any{"chainProxies": c.list}
+		if got := invalidMihomoChains(prof, cfg); got != c.want {
+			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		}
+	}
+}

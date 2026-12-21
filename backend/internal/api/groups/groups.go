@@ -19,6 +19,9 @@ type ApplyResult struct {
 	Changed int
 	Skipped string
 	Message string
+	Reason  string
+	// ChainInvalid:这次失败是 511 的链式代理上游无效 / 成环(mihomo),待重启原因按 511 报 system。
+	ChainInvalid bool
 }
 
 // Deps 是本分组的依赖。
@@ -28,20 +31,21 @@ type Deps struct {
 	Bandwidth func(ctx context.Context) any
 	// Apply 为空时不在这里同步在线更新(只有单测/未装配时);有值时 PUT 响应带 applied。
 	Apply func(ctx context.Context) ApplyResult
-	// Pending 返回「改了配置但内核还没用上」。
-	Pending func(ctx context.Context) (bool, []string)
+	// Pending 返回「改了配置但内核还没用上」(原因与明细,对齐 511 的 pendingRestart)。
+	Pending func(ctx context.Context) (bool, []string, []string)
 }
 
 type handlers struct {
 	g         *nodegroups.Service
 	bandwidth func(ctx context.Context) any
 	apply     func(ctx context.Context) ApplyResult
-	pending   func(ctx context.Context) (bool, []string)
+	pending   func(ctx context.Context) (bool, []string, []string)
 }
 
 type pendingRestart struct {
 	Pending bool     `json:"pending"`
 	Reasons []string `json:"reasons"`
+	Details []string `json:"details,omitempty"`
 }
 
 type applied struct {
@@ -49,6 +53,7 @@ type applied struct {
 	OK             bool           `json:"ok"`
 	Skipped        string         `json:"skipped,omitempty"`
 	Message        string         `json:"message,omitempty"`
+	Reason         string         `json:"reason,omitempty"`
 	PendingRestart pendingRestart `json:"pendingRestart"`
 }
 
@@ -109,15 +114,23 @@ func (h *handlers) put(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.apply != nil {
 		ar := h.apply(r.Context())
-		pending, reasons := false, []string{}
+		pending, reasons, details := false, []string{}, []string{}
 		if h.pending != nil {
-			pending, reasons = h.pending(r.Context())
+			pending, reasons, details = h.pending(r.Context())
 			if reasons == nil {
 				reasons = []string{}
 			}
 		}
-		out["applied"] = applied{Changed: ar.Changed, OK: ar.OK, Skipped: ar.Skipped, Message: ar.Message,
-			PendingRestart: pendingRestart{Pending: pending, Reasons: reasons}}
+		// 511 实测(.5):链式代理上游无效 / 成环(mihomo)时 pendingRestart 只报 system(明细照旧)。
+		if ar.ChainInvalid && pending {
+			reasons = []string{"system"}
+		}
+		pr := pendingRestart{Pending: pending, Reasons: reasons}
+		if pending {
+			pr.Details = details
+		}
+		out["applied"] = applied{Changed: ar.Changed, OK: ar.OK, Skipped: ar.Skipped, Message: ar.Message, Reason: ar.Reason,
+			PendingRestart: pr}
 	}
 	httpx.JSONSorted(w, http.StatusOK, out)
 }

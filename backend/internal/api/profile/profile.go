@@ -23,6 +23,8 @@ type ApplyResult struct {
 	Skipped string
 	Message string
 	Reason  string
+	// ChainInvalid:这次失败是 511 的链式代理上游无效 / 成环(mihomo),待重启原因按 511 报 system。
+	ChainInvalid bool
 }
 
 // ApplyFunc 是保存档案后同步跑的一轮在线热更新(511:基础设施类改动之外走这一步)。
@@ -135,9 +137,11 @@ func (h *handlers) appliedAfterPatch(ctx context.Context) *applied {
 			return &ap
 		}
 	}
+	chainInvalid := false
 	if h.apply != nil {
 		r := h.apply(ctx)
 		ap.OK, ap.Changed, ap.Skipped, ap.Message, ap.Reason = r.OK, r.Changed, r.Skipped, r.Message, r.Reason
+		chainInvalid = r.ChainInvalid
 	}
 	if h.pending != nil {
 		pending, reasons, details = h.pending(ctx)
@@ -148,6 +152,12 @@ func (h *handlers) appliedAfterPatch(ctx context.Context) *applied {
 		if pending {
 			ap.PendingRestart.Details = details
 		}
+	}
+	// 511 实测(.5):mihomo 下链式代理上游无效 / 成环时 applied{ok:false, reason:"generate",
+	// message:"有链式代理的上游无效或存在循环，无法切换到 mihomo"} 的 pendingRestart 只报
+	// reasons:["system"](明细照旧,如 ["chain_proxies"]),不报 nodes。
+	if chainInvalid && ap.PendingRestart.Pending {
+		ap.PendingRestart.Reasons = []string{"system"}
 	}
 	return &ap
 }

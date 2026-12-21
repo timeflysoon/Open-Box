@@ -125,3 +125,29 @@ func TestPutAppliedAbsentWithoutDeps(t *testing.T) {
 		t.Fatalf("没接依赖不该带 applied: %v", body["applied"])
 	}
 }
+
+// 511 实测(.5):mihomo 下链式代理上游无效 / 成环时,在线热更新回 generate 失败,
+// pendingRestart 只报 reasons:["system"]、details:["chain_proxies"],不报 nodes。
+func TestPutAppliedChainInvalidMihomoRefused(t *testing.T) {
+	pendingCalls := 0
+	h := newAppliedHandler(t,
+		func(context.Context) (bool, []string, []string) {
+			pendingCalls++
+			if pendingCalls == 1 {
+				return false, []string{}, []string{}
+			}
+			return true, []string{"nodes"}, []string{"chain_proxies"}
+		},
+		func(context.Context) ApplyResult {
+			return ApplyResult{OK: false, Reason: "generate", Message: "有链式代理的上游无效或存在循环，无法切换到 mihomo", ChainInvalid: true}
+		},
+	)
+	code, body := call(h, "PUT", "/api/openbox/profile", `{"chainProxies":[{"id":"c1","enabled":true,"name":"cycA","link":"trojan://pw@example.com:443","upstream":"cycB"}]}`)
+	if code != 200 {
+		t.Fatal(code, body)
+	}
+	want := `{"changed":0,"ok":false,"message":"有链式代理的上游无效或存在循环，无法切换到 mihomo","reason":"generate","pendingRestart":{"pending":true,"reasons":["system"],"details":["chain_proxies"]}}`
+	if !sameJSON(t, body["applied"], want) {
+		t.Fatalf("applied = %v\n想要     %s", body["applied"], want)
+	}
+}
