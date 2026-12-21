@@ -104,16 +104,58 @@ func InfraChange(details []string) (reason, message string) {
 		}
 		return false
 	}
+	// 511 实测(.5):DNS 上游类改动(proxy / proxyProtocol / directProtocol / region / domainUpstreams /
+	// rewrite / fakeIpFilter)与 bypassPorts 在 mihomo 整份 reload 里能直接生效,不拦;会拦的只有
+	// 接管方式(mode)、节点专用 DNS、TUN / 共享服务器,以及 FakeIP/监听 53/DNS 过滤这些 DNS 基础设置。
+	// 入口类(TUN / 共享服务器)与 DNS 基础设置一起改时 511 报入口类(X3/Y2/Y3 实测)。
 	switch {
 	case has(DetailDNSMode):
 		return InfraReasonDNS, infraMsgDNSMode
 	case has(DetailDNSNodeResolver):
 		return InfraReasonDNS, infraMsgNodeDNS
-	case has(DetailDNSListen53), has(DetailDNSFakeIP), has(DetailDNSUpstreams), has(DetailDNSDomainUpstreams),
-		has(DetailDNSRewrite), has(DetailDNSFilter):
-		return InfraReasonDNS, infraMsgDNSBasic
-	case has(DetailTunSettings), has(DetailBypassPorts), has(DetailSharedServers):
+	case has(DetailTunSettings), has(DetailSharedServers):
 		return InfraReasonEntry, infraMsgEntry
+	case has(DetailDNSListen53), has(DetailDNSFakeIP), has(DetailDNSFilter):
+		return InfraReasonDNS, infraMsgDNSBasic
+	}
+	return "", ""
+}
+
+// InfraReasons 是基础设施类挡下时 511 的 pendingRestart.reasons(实测 .5):
+//   - dns.mode / 节点专用 DNS / DNS 基础设置 → ["dns"];
+//   - 入口类里改了共享服务器 → ["inbounds"](压过 tun:Y1/Y3 实测,即使 tun 也改了);
+//   - 只有 tun → ["system"];
+//   - bypassPorts 单独不会挡;与其它入口项一起时也不单独贡献原因(X5 实测)。
+func InfraReasons(details []string) []string {
+	has := func(code string) bool {
+		for _, d := range details {
+			if d == code {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has(DetailDNSMode), has(DetailDNSNodeResolver):
+		return []string{ReasonDNS}
+	case has(DetailSharedServers):
+		return []string{ReasonInbounds}
+	case has(DetailTunSettings):
+		return []string{ReasonSystem}
+	case has(DetailDNSListen53), has(DetailDNSFakeIP), has(DetailDNSFilter):
+		return []string{ReasonDNS}
+	}
+	return nil
+}
+
+// InfraChangeEarly 是 511 在生成配置之前就拦住的那一类:只有 DNS 接管方式(dns.mode)变化。
+// 511 实测(.5):dns.mode 和坏链一起改时报 dns-infrastructure(压过 generate);tun / bypassPorts /
+// servers / DNS 基础设置和坏链一起改时报 generate 坏链失败(见 InfraChange 的调用顺序)。
+func InfraChangeEarly(details []string) (reason, message string) {
+	for _, d := range details {
+		if d == DetailDNSMode {
+			return InfraReasonDNS, infraMsgDNSMode
+		}
 	}
 	return "", ""
 }
@@ -331,8 +373,11 @@ func detailParts(in FingerprintInput) map[string]map[string]any {
 					put(DetailDNSMode, dk, dv)
 				case "listen53":
 					put(DetailDNSListen53, dk, dv)
-				case "fakeIpForProxy", "fakeIpRange", "fakeIpFilter":
+				case "fakeIpForProxy", "fakeIpRange":
 					put(DetailDNSFakeIP, dk, dv)
+				case "fakeIpFilter":
+					// 511 实测(.5):fakeIpFilter 变动明细归 dns_upstreams(不是 dns_fakeip),且能热更新
+					put(DetailDNSUpstreams, dk, dv)
 				case "split":
 					// 511 实测:改 dns.split → details 同时报 dns_fakeip 与 dns_upstreams
 					put(DetailDNSFakeIP, dk, dv)

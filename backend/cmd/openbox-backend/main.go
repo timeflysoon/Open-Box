@@ -1021,12 +1021,21 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	pendingWatch := hotapply.PendingWatch{Base: applied, Busy: hotSvc.Busy}
 	// 511:基础设施类改动(dns.mode / DNS 基础设置 / TUN、监听或系统入口)不做在线热更新,
 	// 回 ok:false + reason + message(如「DNS 接管方式变化需要重新部署」),等用户重新部署。
-	hotSvc.Infra = func(ctx context.Context) (string, string) {
+	infraGate := func(ctx context.Context) (string, string) {
 		p, err := pendingWatch.Pending(ctx)
 		if err != nil || !p.Pending {
 			return "", ""
 		}
 		return singbox.InfraChange(p.Details)
+	}
+	hotSvc.Infra = infraGate
+	// 511 只有 dns.mode 接管方式变化压过坏链 generate 失败;其余基础设施类排在 generate 之后。
+	hotSvc.InfraEarly = func(ctx context.Context) (string, string) {
+		p, err := pendingWatch.Pending(ctx)
+		if err != nil || !p.Pending {
+			return "", ""
+		}
+		return singbox.InfraChangeEarly(p.Details)
 	}
 	serviceapi.Register(srv.Mux(), serviceapi.Deps{
 		Services:    svcCtl,
@@ -1088,6 +1097,13 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			return profileapi.ApplyResult{OK: r.OK, Changed: r.Changed, Skipped: r.Skipped, Message: r.Message, Reason: r.Reason, ChainInvalid: r.ChainInvalid}
 		},
 		Pending: pendingRestartDetails,
+		// 511:基础设施类待重启时坏链 generate 失败排在 dns.mode 之后、其余基础设施类之前。
+		ChainInvalid: func(ctx context.Context) bool {
+			if k, err := kernelOf(); err != nil || k != system.KernelMihomo {
+				return false
+			}
+			return hotSvc.Mihomo.ChainInvalid(ctx)
+		},
 	})
 	// 列表接口要算「本订阅有多少节点还没进内核」:直接从**已部署的配置文件**解析出站 tag。
 	// 不用 KernelProxies(那个要问正在运行的内核的 Clash API,内核没在跑就读不到,而
@@ -2058,6 +2074,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	hotSvc.Mihomo = &hotapply.MihomoSwap{
 		ConfigFile: cfg.MihomoConfigFile(),
 		Profile:    profileSvc.Get,
+		Infra:      infraGate,
 		// mihomo 只允许加载 -d 工作目录(/data/mihomo)或 SAFE_PATHS 内的文件;放在 etc/ 会被它的
 		// 路径校验直接拒绝(HTTP 400 path is not subpath ...),刷新订阅就永远留下「待重启」。
 		HotFile: filepath.Join(cfg.MihomoHome(), "mihomo.hot.yaml"),

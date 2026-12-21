@@ -44,6 +44,9 @@ type MihomoSwap struct {
 	// Profile 非 nil 时,生成配置后核对启用的链式代理是否都还在生成的 proxies 里;有被核心丢掉的
 	// (上游无效 / 上游是内置直连拒绝 / 上游停用 / 成环)按 511 回 generate 失败,不写盘不热更新。
 	Profile func(ctx context.Context) (map[string]any, error)
+	// Infra 非 nil 时,坏链 generate 检查通过之后、真正 reload 之前问一遍基础设施类 gate
+	// (DNS 基础设置 / TUN、监听或系统入口)。511 实测(.5):这些和坏链一起改时报 generate 坏链失败。
+	Infra func(ctx context.Context) (reason, message string)
 }
 
 // Apply 跑一次。失败时 mihomo.yaml 一个字节都不动。
@@ -66,6 +69,11 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 	if s.Profile != nil {
 		if prof, perr := s.Profile(ctx); perr == nil && invalidMihomoChains(prof, built.Config) {
 			return Result{OK: false, Reason: "generate", Message: MihomoChainInvalidMessage, ChainInvalid: true}
+		}
+	}
+	if s.Infra != nil {
+		if reason, msg := s.Infra(ctx); reason != "" {
+			return Result{OK: false, Reason: reason, Message: msg}
 		}
 	}
 	// OrderedMap → map(两边都用 JSON 的规范形态比,数字、嵌套对象的口径才一致)
@@ -164,6 +172,23 @@ func unionKeys(a, b map[string]any) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// ChainInvalid 报告当前档案在 mihomo 下是否有启用的链式代理会被核心丢掉(上游无效 / 成环)。
+// 生成配置失败或没接 Profile 时按「没有坏链」处理。
+func (s *MihomoSwap) ChainInvalid(ctx context.Context) bool {
+	if s == nil || s.Build == nil || s.Profile == nil {
+		return false
+	}
+	prof, err := s.Profile(ctx)
+	if err != nil {
+		return false
+	}
+	built, err := s.Build(ctx)
+	if err != nil || built == nil || built.Config == nil {
+		return false
+	}
+	return invalidMihomoChains(prof, built.Config)
 }
 
 // enabledChainNames 是档案里启用的、能解析出节点的链式代理名(与 kernelgen.chainNodes 同一口径)。

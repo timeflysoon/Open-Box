@@ -654,9 +654,10 @@ func TestDetailFingerprintMapsChanges(t *testing.T) {
 		{"监听 53 端口", func(in *FingerprintInput) { dnsWith(in, "listen53", true) }, []string{DetailDNSListen53}, []string{ReasonDNS}},
 		{"FakeIP 网段", func(in *FingerprintInput) { dnsWith(in, "fakeIpRange", "198.20.0.0/16") }, []string{DetailDNSFakeIP}, []string{ReasonDNS}},
 		{"FakeIP 开关", func(in *FingerprintInput) { dnsWith(in, "fakeIpForProxy", true) }, []string{DetailDNSFakeIP}, []string{ReasonDNS}},
+		// 511 实测(.5):fakeIpFilter 变动明细归 dns_upstreams(不是 dns_fakeip)
 		{"不进 FakeIP 的域名", func(in *FingerprintInput) {
 			dnsWith(in, "fakeIpFilter", map[string]any{"enabled": true, "entries": []any{"DOMAIN,a.com,real-ip"}})
-		}, []string{DetailDNSFakeIP}, []string{ReasonDNS}},
+		}, []string{DetailDNSUpstreams}, []string{ReasonDNS}},
 		{"DNS 上游", func(in *FingerprintInput) { dnsWith(in, "proxy", "8.8.8.8") }, []string{DetailDNSUpstreams}, []string{ReasonDNS}},
 		// 511 实测:改 dns.split → details 同时报 dns_fakeip 与 dns_upstreams
 		{"分流 DNS(split)", func(in *FingerprintInput) { dnsWith(in, "split", false) }, []string{DetailDNSFakeIP, DetailDNSUpstreams}, []string{ReasonDNS}},

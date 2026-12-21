@@ -24,10 +24,11 @@ type PendingWatch struct {
 	Busy func() bool
 }
 
-// nodesDetailCodes 与 singbox 里那张表一致:nodes 这条原因下的明细码。
+// nodesDetailCodes 是忙时(在线更新排着 / 正在跑)要按住的节点明细码。
+// 只按 nodes_and_groups:511 实测(.5)在 dns.mode / tun 与链式代理一起改时,pendingRestart 的
+// reasons 里没有 nodes,但 details 仍带 chain_proxies(如 ["dns_mode","chain_proxies"])。
 var nodesDetailCodes = map[string]bool{
 	singbox.DetailNodesAndGroups: true,
-	singbox.DetailChainProxies:   true,
 }
 
 // Pending 转发 Base 的结果,忙的时候摘掉 nodes。

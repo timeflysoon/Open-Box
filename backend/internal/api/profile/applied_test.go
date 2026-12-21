@@ -151,3 +151,104 @@ func TestPutAppliedChainInvalidMihomoRefused(t *testing.T) {
 		t.Fatalf("applied = %v\n想要     %s", body["applied"], want)
 	}
 }
+
+func newAppliedHandlerWithChain(t *testing.T, pending PendingFunc, apply ApplyFunc, chainInvalid func(context.Context) bool) http.Handler {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	mux := http.NewServeMux()
+	Register(mux, Deps{Profile: profile.New(st, nil, nil), Apply: apply, Pending: pending, ChainInvalid: chainInvalid})
+	return mux
+}
+
+// 511 实测(.5):基础设施类与链式代理一起保存时的组合口径。
+func TestPutAppliedInfraChainCombos(t *testing.T) {
+	cases := []struct {
+		name    string
+		reasons []string
+		details []string
+		invalid bool
+		apply   bool
+		want    string
+	}{
+		{
+			"dns.mode+合法链", []string{"dns"}, []string{"dns_mode", "chain_proxies"}, false, false,
+			`{"changed":0,"ok":false,"message":"DNS 接管方式变化需要重新部署","reason":"dns-infrastructure","pendingRestart":{"pending":true,"reasons":["dns"],"details":["dns_mode","chain_proxies"]}}`,
+		},
+		{
+			"dns.mode+坏链(dns 压过 generate)", []string{"dns"}, []string{"dns_mode", "chain_proxies"}, true, false,
+			`{"changed":0,"ok":false,"message":"DNS 接管方式变化需要重新部署","reason":"dns-infrastructure","pendingRestart":{"pending":true,"reasons":["dns"],"details":["dns_mode","chain_proxies"]}}`,
+		},
+		{
+			"fakeIpForProxy+坏链(generate 压过 DNS 基础)", []string{"dns"}, []string{"dns_fakeip", "chain_proxies"}, true, false,
+			`{"changed":0,"ok":false,"message":"有链式代理的上游无效或存在循环，无法切换到 mihomo","reason":"generate","pendingRestart":{"pending":true,"reasons":["system"],"details":["dns_fakeip","chain_proxies"]}}`,
+		},
+		{
+			"fakeIpForProxy+合法链(DNS 基础)", []string{"dns"}, []string{"dns_fakeip", "chain_proxies"}, false, false,
+			`{"changed":0,"ok":false,"message":"DNS 监听或基础设置变化需要重新部署","reason":"dns-infrastructure","pendingRestart":{"pending":true,"reasons":["dns"],"details":["dns_fakeip","chain_proxies"]}}`,
+		},
+		{
+			"tun.mtu+合法链", []string{"system"}, []string{"tun_settings", "chain_proxies"}, false, false,
+			`{"changed":0,"ok":false,"message":"TUN、监听或系统入口变化需要重新部署","reason":"entry-infrastructure","pendingRestart":{"pending":true,"reasons":["system"],"details":["tun_settings","chain_proxies"]}}`,
+		},
+		{
+			"tun.mtu+坏链(generate 压过入口)", []string{"system"}, []string{"tun_settings", "chain_proxies"}, true, false,
+			`{"changed":0,"ok":false,"message":"有链式代理的上游无效或存在循环，无法切换到 mihomo","reason":"generate","pendingRestart":{"pending":true,"reasons":["system"],"details":["tun_settings","chain_proxies"]}}`,
+		},
+		{
+			"dns.proxy+合法链(热更新放行)", []string{"dns"}, []string{"dns_upstreams", "chain_proxies"}, false, true,
+			`{"changed":2,"ok":true,"pendingRestart":{"pending":false,"reasons":[]}}`,
+		},
+		{
+			"dns.mode+tun+坏链(只报 dns)", []string{"dns", "system"}, []string{"dns_mode", "tun_settings", "chain_proxies"}, true, false,
+			`{"changed":0,"ok":false,"message":"DNS 接管方式变化需要重新部署","reason":"dns-infrastructure","pendingRestart":{"pending":true,"reasons":["dns"],"details":["dns_mode","tun_settings","chain_proxies"]}}`,
+		},
+		{
+			"dns.mode+servers+坏链(只报 dns)", []string{"dns", "inbounds"}, []string{"dns_mode", "shared_servers", "chain_proxies"}, true, false,
+			`{"changed":0,"ok":false,"message":"DNS 接管方式变化需要重新部署","reason":"dns-infrastructure","pendingRestart":{"pending":true,"reasons":["dns"],"details":["dns_mode","shared_servers","chain_proxies"]}}`,
+		},
+		{
+			"tun+servers+合法链(inbounds 压过 system)", []string{"system", "inbounds"}, []string{"tun_settings", "shared_servers", "chain_proxies"}, false, false,
+			`{"changed":0,"ok":false,"message":"TUN、监听或系统入口变化需要重新部署","reason":"entry-infrastructure","pendingRestart":{"pending":true,"reasons":["inbounds"],"details":["tun_settings","shared_servers","chain_proxies"]}}`,
+		},
+		{
+			"tun+dns_fakeip+合法链(入口压过 DNS 基础)", []string{"dns", "system"}, []string{"dns_fakeip", "tun_settings", "chain_proxies"}, false, false,
+			`{"changed":0,"ok":false,"message":"TUN、监听或系统入口变化需要重新部署","reason":"entry-infrastructure","pendingRestart":{"pending":true,"reasons":["system"],"details":["dns_fakeip","tun_settings","chain_proxies"]}}`,
+		},
+		{
+			"bypassPorts+servers+合法链(reasons 只报 inbounds)", []string{"system", "inbounds"}, []string{"bypass_ports", "shared_servers", "chain_proxies"}, false, false,
+			`{"changed":0,"ok":false,"message":"TUN、监听或系统入口变化需要重新部署","reason":"entry-infrastructure","pendingRestart":{"pending":true,"reasons":["inbounds"],"details":["bypass_ports","shared_servers","chain_proxies"]}}`,
+		},
+	}
+	for _, c := range cases {
+		applyCalls := 0
+		pendingCalls := 0
+		h := newAppliedHandlerWithChain(t,
+			func(context.Context) (bool, []string, []string) {
+				pendingCalls++
+				if c.apply && pendingCalls > 1 {
+					return false, []string{}, []string{}
+				}
+				return true, c.reasons, c.details
+			},
+			func(context.Context) ApplyResult {
+				applyCalls++
+				return ApplyResult{OK: true, Changed: 2}
+			},
+			func(context.Context) bool { return c.invalid },
+		)
+		code, body := call(h, "PUT", "/api/openbox/profile", `{"chainProxies":[]}`)
+		if code != 200 {
+			t.Fatalf("%s: %d %v", c.name, code, body)
+		}
+		if !sameJSON(t, body["applied"], c.want) {
+			t.Errorf("%s: applied = %v\n想要 %s", c.name, body["applied"], c.want)
+		}
+		if (applyCalls > 0) != c.apply {
+			t.Errorf("%s: applyCalls=%d want called=%v", c.name, applyCalls, c.apply)
+		}
+	}
+}

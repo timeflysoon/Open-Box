@@ -537,3 +537,66 @@ func TestInvalidMihomoChains(t *testing.T) {
 		}
 	}
 }
+
+// 511 实测(.5):忙时(在线更新排着 / 正在跑)只摘掉 nodes 原因与 nodes_and_groups 明细;
+// chain_proxies 明细保留 —— dns.mode / tun 与链式代理一起改时 details 是 ["dns_mode","chain_proxies"] 这种。
+func TestPendingWatchKeepsChainProxiesDetailWhenBusy(t *testing.T) {
+	base := fakePending{res: singbox.PendingRestart{
+		Pending: true,
+		Reasons: []string{"nodes", "dns"},
+		Details: []string{"dns_mode", "nodes_and_groups", "chain_proxies"},
+	}}
+	p, _ := (PendingWatch{Base: base, Busy: func() bool { return true }}).Pending(context.Background())
+	if !p.Pending || strings.Join(p.Reasons, ",") != "dns" || strings.Join(p.Details, ",") != "dns_mode,chain_proxies" {
+		t.Fatalf("忙时应保留 chain_proxies 明细: %+v", p)
+	}
+}
+
+// 511 实测(.5):mihomo 坏链 generate 检查排在基础设施类 gate 之前(tun/bypassPorts/servers 与坏链
+// 一起改时报 generate 坏链失败);坏链检查通过后才轮到基础设施 gate。
+func TestMihomoSwapChainInvalidBeforeInfraGate(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "mihomo.yaml")
+	writeFile(t, cfgPath, yamlOf(t, map[string]any{
+		"proxies":      []any{map[string]any{"name": "HK", "type": "ss"}},
+		"proxy-groups": []any{},
+		"rules":        []any{"MATCH,DIRECT"},
+	}))
+	freshMap := map[string]any{
+		"proxies":      []any{map[string]any{"name": "HK", "type": "ss"}},
+		"proxy-groups": []any{},
+		"rules":        []any{"MATCH,DIRECT"},
+	}
+	makeSwap := func(chains []any, infraReason string) *MihomoSwap {
+		return &MihomoSwap{
+			ConfigFile: cfgPath,
+			HotFile:    filepath.Join(dir, "mihomo.hot.yaml"),
+			Build: func(context.Context) (*mihomo.BuildResult, error) {
+				return &mihomo.BuildResult{Config: mustOrdered(t, freshMap)}, nil
+			},
+			Profile: func(context.Context) (map[string]any, error) {
+				return map[string]any{"chainProxies": chains}, nil
+			},
+			Infra: func(context.Context) (string, string) {
+				if infraReason == "" {
+					return "", ""
+				}
+				return infraReason, "TUN、监听或系统入口变化需要重新部署"
+			},
+			Parse:       mihomo.ParseYAML,
+			Marshal:     func(any) ([]byte, error) { return []byte("x"), nil },
+			WriteConfig: func([]byte) error { return nil },
+			WriteHot:    func([]byte) error { return nil },
+			Controller:  func() (string, string, error) { return "127.0.0.1:1", "", nil },
+			Do:          func(context.Context, string, string, []byte, string) (int, []byte, error) { return 204, nil, nil },
+		}
+	}
+	bad := []any{map[string]any{"id": "c1", "enabled": true, "name": "坏链", "link": "trojan://pw@example.com:443", "upstream": "不存在"}}
+	if res := makeSwap(bad, "entry-infrastructure").Apply(context.Background(), nil, nil); res.OK || res.Reason != "generate" || res.Message != MihomoChainInvalidMessage || !res.ChainInvalid {
+		t.Fatalf("坏链应压过 entry-infrastructure: %+v", res)
+	}
+	good := []any{map[string]any{"id": "c1", "enabled": true, "name": "HK", "link": "trojan://pw@example.com:443", "upstream": "HK"}}
+	if res := makeSwap(good, "entry-infrastructure").Apply(context.Background(), nil, nil); res.OK || res.Reason != "entry-infrastructure" {
+		t.Fatalf("链正常时应返回基础设施 gate: %+v", res)
+	}
+}

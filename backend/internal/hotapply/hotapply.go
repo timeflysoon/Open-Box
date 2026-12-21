@@ -74,6 +74,10 @@ type Service struct {
 	// (DNS 基础设施 / 入口基础设施),就回 OK=false + Reason + Message,不生成、不写盘、不碰内核。
 	// 对应 511 的 applied{ok:false, reason, message}(如「DNS 接管方式变化需要重新部署」),实测 .5。
 	Infra func(ctx context.Context) (reason, message string)
+	// InfraEarly 非 nil 时在生成配置之前先问:511 只有 DNS 接管方式(dns.mode)变化会压过生成配置,
+	// 回 OK=false + Reason + Message 且不生成、不写盘、不碰内核。其余基础设施类走 Infra(在 mihomo 里
+	// 排到坏链 generate 检查之后,见 MihomoSwap.Infra)。
+	InfraEarly func(ctx context.Context) (reason, message string)
 
 	SignBox *SingBoxSwap
 	Mihomo  *MihomoSwap
@@ -275,10 +279,10 @@ func (s *Service) Apply(ctx context.Context) Result {
 			return Result{OK: true, Skipped: "status", Message: why}
 		}
 	}
-	// 511:基础设施类改动(DNS 接管方式 / DNS 基础设置 / TUN、监听或系统入口)不做在线热更新,
-	// 回 ok:false + reason + message,等用户重新部署(见 511 kernel.(*Manager).applyMihomoHotConfig)。
-	if s.Infra != nil {
-		if reason, msg := s.Infra(ctx); reason != "" {
+	// 511:DNS 接管方式(dns.mode)变化在生成配置之前就拦住(实测 .5:dns.mode 与坏链一起改报
+	// dns-infrastructure,压过 generate)。
+	if s.InfraEarly != nil {
+		if reason, msg := s.InfraEarly(ctx); reason != "" {
 			return Result{OK: false, Reason: reason, Message: msg}
 		}
 	}
@@ -286,7 +290,15 @@ func (s *Service) Apply(ctx context.Context) Result {
 		if s.Mihomo == nil {
 			return Result{OK: true, Skipped: "not-wired"}
 		}
+		// mihomo 的 Infra gate 在 MihomoSwap.Apply 里、坏链 generate 检查之后(511 实测 .5)。
 		return s.Mihomo.Apply(ctx, s.Track, s.Deploying)
+	}
+	// 511:基础设施类改动(DNS 接管方式 / DNS 基础设置 / TUN、监听或系统入口)不做在线热更新,
+	// 回 ok:false + reason + message,等用户重新部署(见 511 kernel.(*Manager).applyMihomoHotConfig)。
+	if s.Infra != nil {
+		if reason, msg := s.Infra(ctx); reason != "" {
+			return Result{OK: false, Reason: reason, Message: msg}
+		}
 	}
 	if s.SignBox == nil {
 		return Result{OK: true, Skipped: "not-wired"}
