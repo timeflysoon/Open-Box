@@ -7,7 +7,7 @@ import (
 )
 
 func ruleText(host string) string {
-	return "[URL Rewrite]\n^https://" + host + " reject\n"
+	return "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://" + host + " reject\n"
 }
 
 func saveText(t *testing.T, e *env, name, text string) string {
@@ -61,7 +61,7 @@ func TestSnapshotTracksChanges(t *testing.T) {
 	s1, _ := e.svc.Snapshot(ctx(), 0)
 	txt := ruleText("a.com") + ruleText("z.com")
 	// two URL rewrite lines in one section
-	txt = "[URL Rewrite]\n^https://a\\.com reject\n^https://z\\.com reject\n"
+	txt = "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://a\\.com reject\n^https://z\\.com reject\n"
 	if _, err := e.svc.Save(ctx(), SaveInput{ID: id, Name: "甲", Dialect: "surge", Text: &txt}); err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestSnapshotTooLargeIsReportedNotTruncated(t *testing.T) {
 
 func TestSnapshotOnlyEnabledCountsTowardLimit(t *testing.T) {
 	e := newEnv(t)
-	big := saveText(t, e, "大", "[URL Rewrite]\n"+strings.Repeat("^https://aaaaaaaaaaaaaaaaaaaa.com/"+strings.Repeat("x", 20)+" reject\n", 50))
+	big := saveText(t, e, "大", "[MITM]\nhostname = a.com\n[URL Rewrite]\n"+strings.Repeat("^https://aaaaaaaaaaaaaaaaaaaa.com/"+strings.Repeat("x", 20)+" reject\n", 50))
 	small := saveText(t, e, "小", ruleText("s.com"))
 	if _, err := e.svc.SetEnabled(ctx(), big, false); err != nil {
 		t.Fatal(err)

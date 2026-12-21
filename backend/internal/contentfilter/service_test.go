@@ -14,7 +14,7 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
 
-const surgeText = "[URL Rewrite]\n^https://{{{host}}}/ reject\n^https://b\\.com/ reject\n"
+const surgeText = "#!arguments=host:ads.com\n[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://{{{host}}}/ reject\n^https://b\\.com/ reject\n"
 
 type env struct {
 	svc   *Service
@@ -66,7 +66,7 @@ func TestEmptyList(t *testing.T) {
 
 func TestSaveFromTextAndSource(t *testing.T) {
 	e := newEnv(t)
-	txt := "[URL Rewrite]\r\n^https://a\\.com/ reject  \r\n"
+	txt := "[MITM]\r\nhostname = a.com\r\n[URL Rewrite]\r\n^https://a\\.com/ reject  \r\n"
 	l, err := e.svc.Save(ctx(), SaveInput{Name: " 甲 ", Dialect: "surge", Text: &txt})
 	if err != nil || len(l.Sets) != 1 {
 		t.Fatal(l, err)
@@ -99,12 +99,12 @@ func TestSaveFetchesAndSubstitutes(t *testing.T) {
 	if txt, _ := e.svc.Source(ctx(), s.ID); !strings.Contains(txt, "{{{host}}}") {
 		t.Fatalf("应存原文(含占位符): %q", txt)
 	}
-	e.pages["https://x/r"] = "[URL Rewrite]\n^https://{{{host}}}/ reject\n^https://c\\.com/ reject\n^https://d\\.com/ reject\n"
+	e.pages["https://x/r"] = "#!arguments=host:ads.com\n[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://{{{host}}}/ reject\n^https://c\\.com/ reject\n^https://d\\.com/ reject\n"
 	l, err = e.svc.Save(ctx(), SaveInput{ID: s.ID, Name: "乙", Dialect: "surge", SourceURL: "https://x/r"})
 	if err != nil || l.Sets[0].RuleCount < 2 || l.Sets[0].Arguments.Values["host"] != "ads.com" {
 		t.Fatalf("刷新应沿用参数: %+v %v", l, err)
 	}
-	e.pages["https://x/r"] = "[URL Rewrite]\n^https://plain\\.com/ reject\n"
+	e.pages["https://x/r"] = "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://plain\\.com/ reject\n"
 	l, err = e.svc.Save(ctx(), SaveInput{ID: s.ID, Name: "乙", Dialect: "surge", SourceURL: "https://x/r", Arguments: map[string]any{}})
 	if err != nil || (l.Sets[0].Arguments != nil && len(l.Sets[0].Arguments.Values) > 0) {
 		t.Fatalf("空参数应清掉 values: %+v %v", l, err)
@@ -113,7 +113,7 @@ func TestSaveFetchesAndSubstitutes(t *testing.T) {
 
 func TestSaveKeepsTextWhenOnlyRenaming(t *testing.T) {
 	e := newEnv(t)
-	txt := "[URL Rewrite]\n^https://a\\.com/ reject\n"
+	txt := "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://a\\.com/ reject\n"
 	l, err := e.svc.Save(ctx(), SaveInput{Name: "甲", Dialect: "surge", Text: &txt})
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +129,7 @@ func TestSaveKeepsTextWhenOnlyRenaming(t *testing.T) {
 
 func TestSaveErrors(t *testing.T) {
 	e := newEnv(t)
-	ok := "[URL Rewrite]\n^https://a\\.com/ reject\n"
+	ok := "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://a\\.com/ reject\n"
 	empty, blank := "", "  \n"
 	long := strings.Repeat("x", MaxTextBytes+10)
 	cases := []struct {
@@ -169,7 +169,7 @@ func TestSaveErrors(t *testing.T) {
 
 func TestMaxSets(t *testing.T) {
 	e := newEnv(t)
-	ok := "[URL Rewrite]\n^https://a\\.com/ reject\n"
+	ok := "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://a\\.com/ reject\n"
 	for i := 0; i < MaxSets; i++ {
 		if _, err := e.svc.Save(ctx(), SaveInput{Name: "n", Dialect: "surge", Text: &ok}); err != nil {
 			t.Fatal(i, err)
@@ -188,7 +188,7 @@ func TestMaxSets(t *testing.T) {
 
 func TestEnableDeleteAndDigest(t *testing.T) {
 	e := newEnv(t)
-	a, b := "[URL Rewrite]\n^https://a\\.com/ reject\n", "[Rewrite]\n^https://b\\.com/ reject\n"
+	a, b := "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://a\\.com/ reject\n", "[MITM]\nhostname = a.com\n[Rewrite]\n^https://b\\.com/ reject\n"
 	if _, err := e.svc.Save(ctx(), SaveInput{Name: "A", Dialect: "surge", Text: &a}); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestEnableDeleteAndDigest(t *testing.T) {
 		t.Fatal("再启用应回到原摘要(内容相同则摘要相同,与新增顺序无关)")
 	}
 	// 改文本后摘要失效重算,即使 updatedAt 没变(测试里时钟固定)
-	b2 := "DOMAIN,bb.com\n"
+	b2 := "[MITM]\nhostname = a.com\n[Rewrite]\n^https://c\\.com/ reject\n"
 	l, _ = e.svc.Save(ctx(), SaveInput{ID: "cf2", Name: "B", Dialect: "loon", Text: &b2})
 	if l.SHA256 == both {
 		t.Fatal("改了文本摘要应变")
@@ -239,7 +239,7 @@ func TestEnableDeleteAndDigest(t *testing.T) {
 
 func TestDigestFollowsExternalWipe(t *testing.T) {
 	e := newEnv(t)
-	a := "[URL Rewrite]\n^https://a\\.com/ reject\n"
+	a := "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://a\\.com/ reject\n"
 	if _, err := e.svc.Save(ctx(), SaveInput{Name: "A", Dialect: "surge", Text: &a}); err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestDigestFollowsExternalWipe(t *testing.T) {
 
 func TestPreview(t *testing.T) {
 	e := newEnv(t)
-	e.pages["https://x/r"] = "\ufeff" + strings.ReplaceAll("[URL Rewrite]\n^https://{{{host}}}/ reject\n", "\n", "\r\n")
+	e.pages["https://x/r"] = "\ufeff" + strings.ReplaceAll("[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://{{{host}}}/ reject\n", "\n", "\r\n")
 	text, err := e.svc.Preview(ctx(), PreviewInput{Dialect: "surge", SourceURL: "https://x/r", Arguments: map[string]any{"host": "z.com"}})
 	if err != nil || !strings.Contains(text, "z.com") {
 		t.Fatalf("%q %v", text, err)
@@ -283,7 +283,7 @@ func TestPreview(t *testing.T) {
 
 func TestRestoreDefaults(t *testing.T) {
 	e := newEnv(t)
-	ok := "[URL Rewrite]\n^https://own\\.com/ reject\n"
+	ok := "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://own\\.com/ reject\n"
 	if _, err := e.svc.Save(ctx(), SaveInput{Name: "自己的", Dialect: "surge", Text: &ok}); err != nil {
 		t.Fatal(err)
 	}
@@ -299,8 +299,8 @@ func TestRestoreDefaults(t *testing.T) {
 	// 默认不为空:回到随包内容和启用状态,补回被删的,保留自己加的
 	e.svc.Defaults = func() ([]Default, error) {
 		return []Default{
-			{ID: "def-a", Name: "默认甲", Dialect: Surge, Enabled: true, Text: "[URL Rewrite]\n^https://d1\\.com/ reject\n^https://d2\\.com/ reject\n"},
-			{ID: "def-b", Name: "默认乙", Dialect: Loon, Enabled: false, Text: "[Rewrite]\n^https://h\\.com/ reject\n"},
+			{ID: "def-a", Name: "默认甲", Dialect: Surge, Enabled: true, Text: "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://d1\\.com/ reject\n^https://d2\\.com/ reject\n"},
+			{ID: "def-b", Name: "默认乙", Dialect: Loon, Enabled: false, Text: "[MITM]\nhostname = a.com\n[Rewrite]\n^https://h\\.com/ reject\n"},
 		}, nil
 	}
 	e.svc.Save(ctx(), SaveInput{Name: "自己的", Dialect: "surge", Text: &ok})
@@ -345,11 +345,11 @@ func strp(s string) *string { return &s }
 func TestSaveEveryDialect(t *testing.T) {
 	e := newEnv(t)
 	texts := map[string]string{
-		"surge":        "[URL Rewrite]\n^https://a\\.com/ reject\n",
-		"shadowrocket": "[URL Rewrite]\n^https://a\\.com/ reject\n",
-		"loon":         "[Rewrite]\n^https://a\\.com/ reject\n",
-		"quantumultx":  "^https://a\\.com url reject\n",
-		"stash":        "http:\n  url-rewrite:\n    - ^https://a\\\\.com/ - reject\n",
+		"surge":        "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://a\\.com/ reject\n",
+		"shadowrocket": "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://a\\.com/ reject\n",
+		"loon":         "[MITM]\nhostname = a.com\n[Rewrite]\n^https://a\\.com/ reject\n",
+		"quantumultx":  "[mitm]\nhostname = a.com\n[rewrite_local]\n^https://a\\.com url reject\n",
+		"stash":        "http:\n  mitm:\n    - a.com\n  url-rewrite:\n    - ^https://a\\\\.com/ - reject\n",
 	}
 	ids := map[string]string{} // texts 是 map,遍历顺序随机,所以按格式名记下每份的 id,不能写死
 	for d, txt := range texts {

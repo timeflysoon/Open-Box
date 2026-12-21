@@ -102,8 +102,8 @@ type ClientBundle struct {
 	Source    map[string]any `json:"source"`
 	RuleSets  []RuleSet      `json:"ruleSets"`
 
-	ContentFilter *contentfilter.Snapshot `json:"contentFilter,omitempty"`
-	ImportCode    string                  `json:"importCode,omitempty"`
+	ContentFilter any    `json:"contentFilter,omitempty"`
+	ImportCode    string `json:"importCode,omitempty"`
 }
 
 // InputError 是调用方传的参数不合格(接口回 400)。
@@ -150,7 +150,11 @@ func (s *Service) ExportFile(ctx context.Context, lan, publicBase string) (Bundl
 	if err != nil {
 		return Bundle{}, err
 	}
-	code := ImportCode(is.RouterID, is.RouterName, lan, is.PanelPort, publicBase, is.Nonce)
+	dev, err := s.unifiedDevice(ctx)
+	if err != nil {
+		return Bundle{}, err
+	}
+	code := LegacyImportCode(is.RouterID, is.RouterName, lan, is.PanelPort, publicBase, dev.Token, dev.Key)
 	env, err := s.sealConfig(ctx, is, code, true)
 	if err != nil {
 		return Bundle{}, err
@@ -176,7 +180,7 @@ func (s *Service) clientBundle(ctx context.Context, importCode string, withData 
 	if err != nil {
 		return ClientBundle{}, err
 	}
-	var cf *contentfilter.Snapshot
+	var cf any
 	if s.ContentFilter != nil {
 		sn, err := s.ContentFilter(ctx)
 		if err != nil {
@@ -186,7 +190,34 @@ func (s *Service) clientBundle(ctx context.Context, importCode string, withData 
 			}
 			return ClientBundle{}, fmt.Errorf("读取内容过滤失败: %w", err)
 		}
-		cf = &sn
+		ver := sn.Version
+		if ver == 0 {
+			ver = 1
+		}
+		hosts := sn.Hostnames
+		if hosts == nil {
+			hosts = []string{}
+		}
+		setsMeta := sn.Sets
+		if setsMeta == nil {
+			setsMeta = []contentfilter.SetMeta{}
+		}
+		if withData {
+			docBody, derr := s.contentFilterDocumentBody(ctx, sn)
+			if derr != nil {
+				return ClientBundle{}, derr
+			}
+			cf = map[string]any{
+				"version": ver, "sha256": sn.SHA256, "size": sn.Size,
+				"hostnames": hosts, "sets": setsMeta, "document": string(docBody),
+			}
+		} else {
+			// 511 token/公开 bundle 里 contentFilter 是 map(键按字典序),sets 里的 SetMeta 仍保持结构体字段顺序
+			cf = map[string]any{
+				"version": ver, "sha256": sn.SHA256, "size": sn.Size,
+				"hostnames": hosts, "sets": setsMeta,
+			}
+		}
 	}
 	sets, err := s.ruleSets(built, withData)
 	if err != nil {
@@ -200,7 +231,7 @@ func (s *Service) clientBundle(ctx context.Context, importCode string, withData 
 	view["server"] = serverView(info)
 	view["icons"] = viewIcons(view)
 	// 面板背景的元数据进指纹(换了图 App 要拿到),图本身另走接口下
-	view["background"] = s.backgroundMeta(ctx)
+	view["background"] = s.backgroundMeta(ctx, withData)
 	view["testSites"] = s.TestSites(ctx)
 	view["testSettings"] = s.TestSettings(ctx)
 
@@ -282,7 +313,8 @@ func (s *Service) ruleSets(built *ClientBuilt, withData bool) ([]RuleSet, error)
 }
 
 // backgroundMeta 是面板背景的元数据(没有背景时是 null,与上游 panelBackgroundMeta 一致)。
-func (s *Service) backgroundMeta(ctx context.Context) any {
+// withData 为真(导出文件)时带上图片原文的 base64,App 离线导入用;公开配置只给元数据。
+func (s *Service) backgroundMeta(ctx context.Context, withData bool) any {
 	id, err := s.RouterID(ctx)
 	if err != nil {
 		return nil
@@ -291,10 +323,14 @@ func (s *Service) backgroundMeta(ctx context.Context) any {
 	if err != nil {
 		return nil
 	}
-	return map[string]any{
+	m := map[string]any{
 		"version": img.Version, "transparent": settingInt(s, "config/dashboard-transparent"),
 		"blur": settingInt(s, "config/blur-intensity"),
 	}
+	if withData {
+		m["data"] = base64.StdEncoding.EncodeToString(img.Bytes)
+	}
+	return m
 }
 
 // fingerprintOf 是「内容一变就变」的指纹:App 比它决定要不要重载内核。
@@ -304,16 +340,119 @@ func fingerprintOf(b ClientBundle) string {
 	for i, r := range b.RuleSets {
 		sets[i] = []any{r.Tag, r.SHA256}
 	}
+	// 511:背景图只算元数据(不算 data),其余字段按 JSON 字典序(等价于先 Marshal 再 Unmarshal 成通用值再 Marshal)
+	view := b.View
+	if bg, ok := b.View["background"].(map[string]any); ok {
+		cp := make(map[string]any, len(b.View))
+		for k, v := range b.View {
+			cp[k] = v
+		}
+		bg2 := make(map[string]any, len(bg))
+		for k, v := range bg {
+			if k != "data" {
+				bg2[k] = v
+			}
+		}
+		cp["background"] = bg2
+		view = cp
+	}
 	body := map[string]any{
 		"config": b.Config, "flags": b.Flags, "ruleFiles": b.RuleFiles, "directTag": b.DirectTag,
-		"failover": b.Failover, "view": b.View, "source": b.Source, "ruleSets": sets,
+		"failover": b.Failover, "view": view, "source": b.Source, "ruleSets": sets,
 	}
-	raw, err := json.Marshal(body)
+	raw, err := marshalSortedJSON(body)
 	if err != nil {
 		return ""
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])[:16]
+}
+
+// marshalSortedJSON 把任意值按 Go 通用 JSON 值编码(所有对象键按字典序,与 511 的 json.Marshal(map) 一致)。
+func marshalSortedJSON(v any) ([]byte, error) {
+	first, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var generic any
+	if err := json.Unmarshal(first, &generic); err != nil {
+		return first, nil
+	}
+	return json.Marshal(generic)
+}
+
+// genericJSONValue 把值经 JSON 往返成通用值:对象键按字典序、结构体转成 map。
+// 用于 511 里本身就是 map 的段落(flags / ruleSets / view / failover)。
+func genericJSONValue(v any) any {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return v
+	}
+	return out
+}
+
+// marshalClientBundle 按 511 的明文编码生成 bundle:顶层与 map 段落按字典序,
+// 但 contentFilter.sets 的 SetMeta 是结构体,保持字段声明顺序(id,name,dialect,hostnames,ruleCount,scriptCount)。
+// 与 Go 的 json.Marshal(map[string]any) 行为一致;不能用递归排序(会把 SetMeta 也按字典序打乱)。
+func marshalClientBundle(b ClientBundle) ([]byte, error) {
+	m := map[string]any{
+		"format":      b.Format,
+		"version":     b.Version,
+		"generatedAt": b.GeneratedAt,
+		"fingerprint": b.Fingerprint,
+		"router": map[string]any{
+			"id": b.Router.ID, "lan": b.Router.LAN, "name": b.Router.Name,
+			"openboxVersion": b.Router.OpenboxVersion, "panelPort": b.Router.PanelPort,
+		},
+		"kernel":    b.Kernel,
+		"config":    b.Config,
+		"flags":     genericJSONValue(b.Flags),
+		"ruleFiles": b.RuleFiles,
+		"directTag": b.DirectTag,
+		"failover":  genericJSONValue(b.Failover),
+		"view":      genericJSONValue(b.View),
+		"source":    b.Source,
+		"ruleSets":  genericJSONValue(b.RuleSets),
+	}
+	if b.ContentFilter != nil {
+		m["contentFilter"] = b.ContentFilter
+	}
+	if b.ImportCode != "" {
+		m["importCode"] = b.ImportCode
+	}
+	return json.Marshal(m)
+}
+
+// contentFilterDocumentBody 取内容过滤文档正文(用于导出 bundle 的 contentFilter.document 字符串)。
+func (s *Service) contentFilterDocumentBody(ctx context.Context, sn contentfilter.Snapshot) ([]byte, error) {
+	if s.ContentFilterBuilt != nil {
+		built, err := s.ContentFilterBuilt(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("读取内容过滤失败: %w", err)
+		}
+		return built.Body, nil
+	}
+	ver := sn.Version
+	if ver == 0 {
+		ver = 1
+	}
+	hosts := sn.Hostnames
+	if hosts == nil {
+		hosts = []string{}
+	}
+	rules := sn.Rules
+	if rules == nil {
+		rules = []contentfilter.Rule{}
+	}
+	scripts := sn.Scripts
+	if scripts == nil {
+		scripts = map[string]string{}
+	}
+	return json.Marshal(contentfilter.Document{Version: ver, Hostnames: hosts, Rules: rules, Scripts: scripts})
 }
 
 func firstLAN(addrs []string) string {
@@ -338,7 +477,7 @@ func (s *Service) sealConfig(ctx context.Context, is Issue, importCode string, w
 	if err != nil {
 		return Envelope{}, err
 	}
-	plain, err := json.Marshal(b)
+	plain, err := marshalClientBundle(b)
 	if err != nil {
 		return Envelope{}, fmt.Errorf("编码配置失败: %w", err)
 	}
@@ -362,6 +501,20 @@ func ImportCode(routerID, routerName, lan string, port int, publicBase, nonce st
 		q = append(q, [2]string{"pub", publicBase})
 	}
 	q = append(q, [2]string{"p", nonce})
+	parts := make([]string, len(q))
+	for i, kv := range q {
+		parts[i] = kv[0] + "=" + escapeComponent(kv[1])
+	}
+	return "openbox://import?" + strings.Join(parts, "&")
+}
+
+// LegacyImportCode 是 511 导出文件里的旧版导入码(v=1,带设备 token/key);面板二维码仍用 v=2 的 ImportCode。
+func LegacyImportCode(routerID, routerName, lan string, port int, publicBase, token, key string) string {
+	q := [][2]string{{"v", "1"}, {"r", routerID}, {"n", routerName}, {"lan", lan}, {"port", strconv.Itoa(port)}}
+	if publicBase != "" {
+		q = append(q, [2]string{"pub", publicBase})
+	}
+	q = append(q, [2]string{"t", token}, [2]string{"k", key})
 	parts := make([]string, len(q))
 	for i, kv := range q {
 		parts[i] = kv[0] + "=" + escapeComponent(kv[1])
@@ -445,5 +598,13 @@ func viewIcons(view map[string]any) map[string]any {
 	walk(view["policies"])
 	walk(view["groups"])
 	walk(view["builtins"])
+	// builtins 是 {组名: 图标代码} 的字符串映射,不是带 icon 字段的对象
+	if bm, ok := view["builtins"].(map[string]any); ok {
+		for _, v := range bm {
+			if code, ok := v.(string); ok && code != "" {
+				codes = append(codes, code)
+			}
+		}
+	}
 	return iconsFor(codes)
 }

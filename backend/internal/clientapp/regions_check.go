@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -36,6 +38,7 @@ var (
 	domainRe      = regexp.MustCompile(`^[A-Za-z0-9*_.-]{1,253}$`)
 	ruleURLRe     = regexp.MustCompile(`(?i)^https?://\S+$`)
 	iconCodeRe    = regexp.MustCompile(`^[A-Za-z0-9:._-]{0,80}$`)
+	dotHostRe     = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 	ruleTypes     = []string{"geosite", "geoip", "domain", "domainSuffix", "domainKeyword", "ipcidr", "ruleUrl"}
 	actions       = []string{"direct", "proxy"}
 	dnsProtos     = []string{"udp", "tcp", "tls"}
@@ -59,12 +62,151 @@ func hasControl(s string) bool {
 	return false
 }
 
-// NormalizeShareRegions 校验 shareRegions;511 只校验、不规整,原样返回补丁内容。
+// NormalizeShareRegions 校验 shareRegions;511 只把 DNS 里 tls:// 写法换算成
+// server(主机)+protocol(tls)+port,其余字段原样保留。
 func NormalizeShareRegions(v any) ([]any, error) {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil, errors.New("shareRegions must be an array")
+	}
+	normalizeShareRegionsDNS(arr)
 	if err := validateShareRegions(v); err != nil {
 		return nil, err
 	}
-	return v.([]any), nil
+	return arr, nil
+}
+
+// normalizeShareRegionsDNS 把每组 dns 的主/备用上游里 tls:// 地址换算成 511 的写法。
+// 只改 tls:// 且校验能解析的条目;坏值原样留给 validateShareRegions 报错。
+func normalizeShareRegionsDNS(arr []any) {
+	for _, raw := range arr {
+		g, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		d, ok := g["dns"].(map[string]any)
+		if !ok || d == nil {
+			continue
+		}
+		for _, side := range []string{"direct", "proxy"} {
+			normalizeShareDoTEntry(d, side, side+"Protocol", side+"Port")
+			extras, _ := d[side+"Extras"].([]any)
+			for _, it := range extras {
+				if m, ok := it.(map[string]any); ok {
+					normalizeShareDoTEntry(m, "server", "protocol", "port")
+				}
+			}
+		}
+	}
+}
+
+func hasShareDoTScheme(s string) bool {
+	t := strings.TrimSpace(s)
+	return len(t) >= 6 && strings.EqualFold(t[:6], "tls://")
+}
+
+func explicitDnsPort(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, n >= 1 && n <= 65535
+	case int64:
+		return int(n), n >= 1 && n <= 65535
+	case float64:
+		if n != math.Trunc(n) || n < 1 || n > 65535 {
+			return 0, false
+		}
+		return int(n), true
+	}
+	return 0, false
+}
+
+// normalizeShareDoTEntry 对齐 511 normalizeDoTEndpointFields / normalizeDoTExtras:
+// tls://host[:port] 在 protocol 缺省/空/ null/tls 时换算;显式其它协议不动。
+func normalizeShareDoTEntry(m map[string]any, serverKey, protoKey, portKey string) {
+	rawServer, ok := m[serverKey].(string)
+	if !ok || !hasShareDoTScheme(rawServer) {
+		return
+	}
+	protoRaw, protoHas := m[protoKey]
+	protoMode := ""
+	if protoHas && protoRaw != nil {
+		s, ok := protoRaw.(string)
+		if !ok {
+			return
+		}
+		if s != "" && s != "tls" {
+			return
+		}
+		protoMode = s
+	}
+	host, embedPort, ok := parseShareDoTAddr(rawServer)
+	if !ok {
+		return
+	}
+	portRaw, portHas := m[portKey]
+	portPresent := portHas && portRaw != nil
+	useExisting := !protoHas || (protoRaw != nil && protoMode == "tls")
+	newPort := 0
+	if embedPort > 0 {
+		newPort = embedPort
+	} else {
+		if useExisting && portPresent {
+			p, ok := explicitDnsPort(portRaw)
+			if !ok {
+				return
+			}
+			newPort = p
+		} else {
+			if portPresent {
+				if _, ok := explicitDnsPort(portRaw); !ok {
+					return
+				}
+			}
+			newPort = 853
+		}
+	}
+	m[serverKey] = host
+	m[protoKey] = "tls"
+	m[portKey] = float64(newPort)
+}
+
+// parseShareDoTAddr 解析 tls://host[:port],返回小写主机(IPv6 去方括号)、端口(未写为 0)。
+func parseShareDoTAddr(raw string) (string, int, bool) {
+	ts := strings.TrimSpace(raw)
+	if !hasShareDoTScheme(ts) {
+		return "", 0, false
+	}
+	u, err := url.Parse(ts)
+	if err != nil || !strings.EqualFold(u.Scheme, "tls") || u.Opaque != "" ||
+		u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", 0, false
+	}
+	if u.Host == "" || strings.HasSuffix(u.Host, ":") {
+		return "", 0, false
+	}
+	host := u.Hostname()
+	if host == "" || strings.Contains(host, "%") {
+		return "", 0, false
+	}
+	port := 0
+	if ps := u.Port(); ps != "" {
+		p, err := strconv.Atoi(ps)
+		if err != nil || p < 1 || p > 65535 {
+			return "", 0, false
+		}
+		port = p
+	}
+	if a, err := netip.ParseAddr(host); err == nil {
+		if a.Zone() != "" || a.IsUnspecified() {
+			return "", 0, false
+		}
+		host = a.String()
+	} else if dotHostRe.MatchString(host) {
+		host = strings.ToLower(host)
+	} else {
+		return "", 0, false
+	}
+	return host, port, true
 }
 
 func legacyShareName(m map[string]any) string {
@@ -260,20 +402,16 @@ func validDnsPortVal(v any) bool {
 	return false
 }
 
-type dnsHead struct {
-	server any
-	proto  any
-	port   any
-}
-
-func shareDNSDefaults(inCN bool) (direct, proxy dnsHead) {
-	direct = dnsHead{server: "wan", proto: "udp", port: 53}
-	if inCN {
-		proxy = dnsHead{server: "1.1.1.1", proto: "tcp", port: 53}
-	} else {
-		proxy = dnsHead{server: "wan", proto: "udp", port: 53}
-	}
-	return
+type dnsEntry struct {
+	server    any
+	hasServer bool
+	proto     any
+	hasProto  bool
+	port      any
+	hasPort   bool
+	bootstrap any
+	hasBoot   bool
+	extra     bool
 }
 
 func dnsFallbackProto(side string) string {
@@ -283,120 +421,185 @@ func dnsFallbackProto(side string) string {
 	return "udp"
 }
 
-func makeDNSHead(d map[string]any, side string, def dnsHead) dnsHead {
-	if d == nil {
-		return def
+func validDoTHostName(s string) bool {
+	t := strings.TrimSpace(s)
+	if t == "" || len(t) > 253 {
+		return false
 	}
-	s, ok := d[side].(string)
-	if !ok || strings.TrimSpace(s) == "" {
-		return def
-	}
-	h := dnsHead{server: strings.TrimSpace(s), proto: dnsFallbackProto(side), port: 53}
-	if raw, has := d[side+"Protocol"]; has && raw != nil {
-		h.proto = raw
-	}
-	if raw, has := d[side+"Port"]; has && raw != nil {
-		h.port = raw
-	}
-	if h.server == "wan" {
-		h.proto, h.port = "udp", 53
-	}
-	return h
+	return dotHostRe.MatchString(t)
 }
 
-func makeDNSExtras(d map[string]any, side string) []dnsHead {
-	out := []dnsHead{}
-	if d == nil {
-		return out
+// validShareDoTServer 对应 511 tls 协议接受的地址:IP、DoT 主机名或合法 tls:// 地址。
+func validShareDoTServer(s string) bool {
+	t := strings.TrimSpace(s)
+	if validDnsUpstream(t) {
+		return true
 	}
-	arr, ok := d[side+"Extras"].([]any)
-	if !ok {
-		return out
+	if hasShareDoTScheme(t) {
+		_, _, ok := parseShareDoTAddr(t)
+		return ok
 	}
-	for _, it := range arr {
-		m, ok := it.(map[string]any)
+	return validDoTHostName(t)
+}
+
+func validateShareBootstrap(raw any) error {
+	m, ok := raw.(map[string]any)
+	if !ok || m == nil {
+		return errors.New("bootstrap must be an object")
+	}
+	srv, isStr := m["server"].(string)
+	trimmed := strings.TrimSpace(srv)
+	if !isStr || (srv != "wan" && !validDnsUpstream(trimmed)) {
+		return errors.New(`bootstrap.server must be an IP address or "wan"`)
+	}
+	if p, has := m["protocol"]; has && p != nil {
+		ps, ok := p.(string)
+		if !ok || (ps != "udp" && ps != "tcp") {
+			return errors.New("bootstrap.protocol must be udp or tcp")
+		}
+	}
+	if p, has := m["port"]; has && p != nil {
+		if !validDnsPortVal(p) {
+			return errors.New("bootstrap.port must be 1-65535")
+		}
+	}
+	return nil
+}
+
+func validateDNSEntry(id, side string, e dnsEntry) error {
+	checkBoot := func() error {
+		if !e.hasBoot || e.bootstrap == nil {
+			return nil
+		}
+		if err := validateShareBootstrap(e.bootstrap); err != nil {
+			return formatBootstrapErr(id, side, e.extra, err)
+		}
+		return nil
+	}
+	sraw, _ := e.server.(string)
+	s := strings.TrimSpace(sraw)
+	if s == "wan" {
+		return checkBoot()
+	}
+	// 协议先校验(wan 除外)
+	proto := dnsFallbackProto(side)
+	protoMissing := !e.hasProto || e.proto == nil
+	if !protoMissing {
+		ps, ok := e.proto.(string)
 		if !ok {
-			continue
+			return fmt.Errorf("shareRegions[%s].dns.%s protocol must be udp, tcp or tls", id, side)
 		}
-		s, ok := m["server"].(string)
-		if !ok || strings.TrimSpace(s) == "" {
-			continue
+		if ps == "" {
+			protoMissing = true
+		} else {
+			if !oneOf(ps, dnsProtos) {
+				return fmt.Errorf("shareRegions[%s].dns.%s protocol must be udp, tcp or tls", id, side)
+			}
+			proto = ps
 		}
-		h := dnsHead{server: strings.TrimSpace(s), proto: dnsFallbackProto(side), port: 53}
-		if raw, has := m["protocol"]; has && raw != nil {
-			h.proto = raw
-		}
-		if raw, has := m["port"]; has && raw != nil {
-			h.port = raw
-		}
-		if h.server == "wan" {
-			h.proto, h.port = "udp", 53
-		}
-		out = append(out, h)
 	}
-	return out
+	// 511:协议缺省/空且是 tls:// 写法(规范化没成功的坏端口)时只查地址本身
+	if protoMissing && hasShareDoTScheme(s) {
+		if _, _, ok := parseShareDoTAddr(s); !ok {
+			q, _ := json.Marshal(e.server)
+			return fmt.Errorf("shareRegions[%s].dns.%s must be a valid DoT host, IP, or tls:// address: %s", id, side, string(q))
+		}
+		return checkBoot()
+	}
+	if proto == "tls" {
+		if !validShareDoTServer(s) {
+			q, _ := json.Marshal(e.server)
+			return fmt.Errorf("shareRegions[%s].dns.%s must be a valid DoT host, IP, or tls:// address: %s", id, side, string(q))
+		}
+	} else if !validDnsUpstream(s) {
+		q, _ := json.Marshal(e.server)
+		return fmt.Errorf("shareRegions[%s].dns.%s must be an IP address or the system DNS: %s", id, side, string(q))
+	}
+	if e.hasPort && e.port != nil && !validDnsPortVal(e.port) {
+		return fmt.Errorf("shareRegions[%s].dns.%s port must be 1-65535", id, side)
+	}
+	return checkBoot()
+}
+
+func formatBootstrapErr(id, side string, extra bool, err error) error {
+	if extra {
+		return fmt.Errorf("shareRegions[%s].dns.%sExtras[]: %v", id, side, err)
+	}
+	return fmt.Errorf("shareRegions[%s].dns.%sBootstrap: %v", id, side, err)
 }
 
 func validateShareGroupDNS(id string, raw any, inCN bool) error {
 	d, isObj := raw.(map[string]any)
 	if !isObj || d == nil {
-		return nil // 非对象按默认值处理(462 normalizeShareGroupDns)
+		return nil
 	}
-	defDirect, defProxy := shareDNSDefaults(inCN)
 	if _, hasD := d["direct"]; !hasD {
 		if _, hasP := d["proxy"]; !hasP {
-			resolver := ""
-			if s, ok := d["directResolver"].(string); ok {
-				resolver = strings.TrimSpace(s)
-			}
+			resolver, _ := d["directResolver"].(string)
+			resolver = strings.TrimSpace(resolver)
 			if resolver == "" {
 				return nil
 			}
-			d = map[string]any{"direct": resolver, "directProtocol": "udp", "directPort": 53}
+			if !validDnsUpstream(resolver) {
+				q, _ := json.Marshal(d["directResolver"])
+				return fmt.Errorf("shareRegions[%s].dns.direct must be an IP address or the system DNS: %s", id, string(q))
+			}
+			return nil
 		}
 	}
 	for _, side := range []string{"direct", "proxy"} {
-		def := defDirect
-		if side == "proxy" {
-			def = defProxy
+		rawHead, has := d[side]
+		headStr, strOK := rawHead.(string)
+		if !has || !strOK || strings.TrimSpace(headStr) == "" {
+			continue
 		}
-		head := makeDNSHead(d, side, def)
-		extras := makeDNSExtras(d, side)
+		extrasRaw, _ := d[side+"Extras"].([]any)
+		var extras []map[string]any
+		for _, it := range extrasRaw {
+			m, ok := it.(map[string]any)
+			if !ok {
+				continue
+			}
+			sv, ok := m["server"].(string)
+			if !ok || strings.TrimSpace(sv) == "" {
+				continue
+			}
+			extras = append(extras, m)
+		}
 		if len(extras) > 3 {
 			return fmt.Errorf("shareRegions[%s].dns.%sExtras allows at most %d backups", id, side, 3)
 		}
-		entries := append([]dnsHead{head}, extras...)
+		entries := make([]dnsEntry, 0, 1+len(extras))
+		head := dnsEntry{server: rawHead, hasServer: true, extra: false}
+		head.proto, head.hasProto = d[side+"Protocol"]
+		head.port, head.hasPort = d[side+"Port"]
+		head.bootstrap, head.hasBoot = d[side+"Bootstrap"]
+		entries = append(entries, head)
+		for _, m := range extras {
+			e := dnsEntry{server: m["server"], hasServer: true, extra: true}
+			e.proto, e.hasProto = m["protocol"]
+			e.port, e.hasPort = m["port"]
+			e.bootstrap, e.hasBoot = m["bootstrap"]
+			entries = append(entries, e)
+		}
 		for _, e := range entries {
-			srv, _ := e.server.(string)
-			if srv == "wan" {
-				continue
-			}
-			if !validDnsUpstream(srv) {
-				q, _ := json.Marshal(e.server)
-				return fmt.Errorf("shareRegions[%s].dns.%s must be an IP address or the system DNS: %s", id, side, string(q))
-			}
-			p, _ := e.proto.(string)
-			if !oneOf(p, dnsProtos) {
-				return fmt.Errorf("shareRegions[%s].dns.%s protocol must be udp, tcp or tls", id, side)
-			}
-			if !validDnsPortVal(e.port) {
-				return fmt.Errorf("shareRegions[%s].dns.%s port must be 1-65535", id, side)
+			if err := validateDNSEntry(id, side, e); err != nil {
+				return err
 			}
 		}
 		seen := map[string]bool{}
 		for _, e := range entries {
-			key := fmt.Sprint(e.server)
+			sraw, _ := e.server.(string)
+			key := strings.ToLower(strings.TrimSpace(sraw))
 			if seen[key] {
 				return fmt.Errorf("shareRegions[%s].dns.%s lists the same upstream twice", id, side)
 			}
 			seen[key] = true
 		}
-		if side == "proxy" && inCN {
-			for _, e := range entries {
-				if e.server == "wan" {
-					return fmt.Errorf("shareRegions[%s]: a group for Mainland China cannot use the system DNS on the proxy side (it is polluted for foreign domains)", id)
-				}
-			}
+	}
+	if inCN {
+		if p, ok := d["proxy"].(string); ok && p == "wan" {
+			return fmt.Errorf("shareRegions[%s]: a group for Mainland China cannot use the system DNS on the proxy side (it is polluted for foreign domains)", id)
 		}
 	}
 	return nil

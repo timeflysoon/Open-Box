@@ -8,12 +8,15 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+
 	"fmt"
+	"github.com/timeflysoon/Open-Box/backend/internal/shareservers"
 )
 
-// App 分享配对路径(对齐上游 v0.1.402):
+// App 分享配对路径(对齐上游 v0.1.511):
 // GET/POST /client/v1/:routerId/share/:serverId/pair
-// 与公开取回 GET /client/v1/share?sid=&g= 并存。
+// GET 返回 nonce(=当前代数 gen);POST 校验 proof 后返回封好的 {"gen","link"}。
+// 节点链接由服务器档案现拼(shareservers.BuildShareLink),不再沿用面板交上来的链接。
 
 func shareDeriveKey(pairCode, routerID, serverID string) ([]byte, error) {
 	salt := []byte(fmt.Sprintf("openbox-share:%s:%s", routerID, serverID))
@@ -26,38 +29,45 @@ func shareProof(key []byte, nonce string) []byte {
 	return []byte(base64.RawURLEncoding.EncodeToString(m.Sum(nil)))
 }
 
-// SharePairGet:GET pair → {nonce}(nonce 就是当前代数 gen)。
-func (s *Service) SharePairGet(ctx context.Context, routerID, serverID string) (nonce string, err error) {
-	is, err := s.ClientConfig(ctx)
+func (s *Service) sharePairingServer(ctx context.Context, routerID, serverID string) (map[string]any, error) {
+	rid, err := s.RouterID(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if routerID != is.RouterID {
-		return "", ErrSyncNotFound
+	if routerID != rid {
+		return nil, ErrSyncNotFound
 	}
-	if !validShareID(serverID) {
-		return "", ErrPairUnpaired
-	}
-	have, err := s.profileServerIDs(ctx)
+	servers, err := s.profileServers(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if !have[serverID] {
-		return "", ErrPairUnpaired
+	srv := profileServerForPairing(servers, serverID)
+	if srv == nil {
+		return nil, ErrPairUnpaired
 	}
-	var st state
-	if _, err := s.Store.Load(stateFile, &st); err != nil {
-		return "", err
-	}
-	sh := st.Shares[serverID]
-	if sh == nil || !validPairCode(sh.PairCode) || !validGen(sh.Gen) {
-		return "", ErrPairUnpaired
-	}
-	return sh.Gen, nil
+	return srv, nil
 }
 
-// SharePairPost:POST pair {nonce,proof} → {sealed}(内含 link+gen)。
+// SharePairGet:GET pair → {nonce};nonce 就是当前代数 gen,首次访问会建配对码/代数。
+func (s *Service) SharePairGet(ctx context.Context, routerID, serverID string) (nonce string, err error) {
+	srv, err := s.sharePairingServer(ctx, routerID, serverID)
+	if err != nil {
+		return "", err
+	}
+	_, gen, err := s.ensureSharePairing(ctx, serverID, srv)
+	if err != nil {
+		return "", err
+	}
+	return gen, nil
+}
+
+// SharePairPost:POST pair {nonce,proof} → {sealed}(封着 {"gen":..,"link":..})。
 func (s *Service) SharePairPost(ctx context.Context, routerID, serverID, nonce, proof string) (sealed string, err error) {
+	// 511 先认服务器(含路由器 ID),再看限速。
+	srv, err := s.sharePairingServer(ctx, routerID, serverID)
+	if err != nil {
+		return "", err
+	}
 	now := s.now()
 	if s.sharePairLimit == nil {
 		s.sharePairLimit = &pairLimiter{}
@@ -65,58 +75,31 @@ func (s *Service) SharePairPost(ctx context.Context, routerID, serverID, nonce, 
 	if d := s.sharePairLimit.locked(now); d > 0 {
 		return "", &PairLockedError{After: d}
 	}
-	is, err := s.ClientConfig(ctx)
+	code, gen, err := s.ensureSharePairing(ctx, serverID, srv)
 	if err != nil {
 		return "", err
 	}
-	if routerID != is.RouterID {
-		return "", ErrSyncNotFound
-	}
-	if !validShareID(serverID) {
-		return "", ErrPairUnpaired
-	}
-	have, err := s.profileServerIDs(ctx)
-	if err != nil {
-		return "", err
-	}
-	if !have[serverID] {
-		return "", ErrPairUnpaired
-	}
-	var st state
-	if _, err := s.Store.Load(stateFile, &st); err != nil {
-		return "", err
-	}
-	sh := st.Shares[serverID]
-	if sh == nil || !validPairCode(sh.PairCode) || !validGen(sh.Gen) || sh.Seal == nil {
-		return "", ErrPairUnpaired
-	}
-	if nonce != sh.Gen || !validGen(nonce) {
+	if nonce != gen || !validGen(nonce) {
 		return "", ErrPairExpired
 	}
-	key, err := shareDeriveKey(sh.PairCode, is.RouterID, serverID)
+	key, err := shareDeriveKey(code, routerID, serverID)
 	if err != nil {
 		return "", err
 	}
-	want := shareProof(key, sh.Gen)
+	want := pairProof(key, gen)
 	got := []byte(proof)
 	if len(got) != len(want) || subtle.ConstantTimeCompare(got, want) != 1 {
 		rem := s.sharePairLimit.fail(now)
 		return "", &PairBadCodeError{Remaining: rem}
 	}
 	s.sharePairLimit.reset()
-
-	// 解开已存封包取 link
-	plain, err := OpenShare(*sh.Seal, sh.PairCode, is.RouterID, serverID, sh.Gen, s.kdfIter(), s.kdfIter())
-	if err != nil {
+	link := shareservers.BuildShareLink(srv)
+	if link == "" {
 		return "", ErrPairUnpaired
 	}
-	var sp sharePlain
-	if json.Unmarshal(plain, &sp) != nil || sp.Link == "" {
-		return "", ErrPairUnpaired
-	}
-	out, err := json.Marshal(map[string]string{"link": sp.Link, "gen": sh.Gen})
+	plain, err := json.Marshal(map[string]string{"gen": gen, "link": link})
 	if err != nil {
 		return "", err
 	}
-	return sealBytes(key, out, s.Rand)
+	return sealBytes(key, plain, s.Rand)
 }

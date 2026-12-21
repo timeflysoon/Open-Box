@@ -61,11 +61,19 @@ export interface OpenboxShareRule {
   action: OpenboxShareAction
 }
 
-// 一条 DNS 上游。server 是 IP,或记号 'wan'(= 手机此刻所在网络的系统 DNS,固定 UDP 53)
+// DoH/DoT 解析 DNS:解析 DoT 域名用的 bootstrap(IP 或 'wan'=手机当前网络系统 DNS)
+export interface OpenboxShareDnsBootstrap {
+  server: string
+  protocol: string
+  port: number
+}
+
+// 一条 DNS 上游。server 是 IP、DoT 域名 / tls:// 地址(protocol=tls),或记号 'wan'(系统 DNS,固定 UDP 53)
 export interface OpenboxShareDnsUpstream {
   server: string
   protocol: string
   port: number
+  bootstrap?: OpenboxShareDnsBootstrap
 }
 
 // 直连 / 代理两侧各一条主上游 + 若干备用(并发查,谁先给出 NOERROR 用谁的);设计和路由器的「DNS 上游」一致
@@ -73,10 +81,12 @@ export interface OpenboxShareGroupDns {
   direct: string
   directProtocol: string
   directPort: number
+  directBootstrap?: OpenboxShareDnsBootstrap
   directExtras: OpenboxShareDnsUpstream[]
   proxy: string
   proxyProtocol: string
   proxyPort: number
+  proxyBootstrap?: OpenboxShareDnsBootstrap
   proxyExtras: OpenboxShareDnsUpstream[]
 }
 

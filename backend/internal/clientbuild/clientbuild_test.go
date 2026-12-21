@@ -222,3 +222,126 @@ func TestFlipTagStable(t *testing.T) {
 		t.Fatalf("长度: %s", a)
 	}
 }
+
+// 511 客户端模板的增量改写:domain_resolver 对象取 server 字符串、删 ghfast 直连解析/路由规则、
+// 删 default_mark、删境外 FakeIP reject、只对路由器入站生效的规则照旧删掉。
+func TestTemplate511Transforms(t *testing.T) {
+	ghfast := []any{"ghfast.top", "gh-proxy.com", "gh.llkk.cc"}
+	cfg := map[string]any{
+		"inbounds": []any{map[string]any{"type": "tun", "tag": "tun-in"}},
+		"outbounds": []any{
+			map[string]any{"type": "vless", "tag": "n1", "domain_resolver": map[string]any{"server": "dns-direct", "strategy": "prefer_ipv4"}},
+			map[string]any{"type": "vless", "tag": "n2", "domain_resolver": map[string]any{"strategy": "prefer_ipv4"}},
+			map[string]any{"type": "direct", "tag": "direct", "domain_resolver": "dns-direct"},
+		},
+		"dns": map[string]any{
+			"servers": []any{map[string]any{"tag": "dns-direct", "type": "udp", "server": "223.5.5.5"}},
+			"rules": []any{
+				map[string]any{"domain": ghfast, "server": "dns-direct"},
+				map[string]any{"domain": []any{"example.com"}, "server": "dns-proxy"},
+				map[string]any{"domain_suffix": []any{"ghfast.top"}, "server": "dns-direct"},
+			},
+		},
+		"route": map[string]any{
+			"default_mark": 255,
+			"rules": []any{
+				map[string]any{"inbound": []any{"tun-in"}, "domain": []any{"a.com"}, "outbound": "direct"},
+				map[string]any{"domain": ghfast, "outbound": "direct"},
+				map[string]any{"action": "reject", "ip_cidr": []any{"198.18.0.0/16", "2001:2:0:8000::/49"}},
+				map[string]any{"action": "reject", "ip_cidr": []any{"10.0.0.0/8"}},
+				map[string]any{"domain": []any{"keep.com"}, "outbound": "n1"},
+			},
+		},
+	}
+	out, _, _, err := Template(cfg, TemplateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outs, _ := out["outbounds"].([]any)
+	n1, _ := outs[0].(map[string]any)
+	if n1["domain_resolver"] != "dns-direct" {
+		t.Fatalf("domain_resolver 对象应取 server 字符串: %#v", n1["domain_resolver"])
+	}
+	n2, _ := outs[1].(map[string]any)
+	if _, has := n2["domain_resolver"]; has {
+		t.Fatalf("没有 server 的 domain_resolver 应删掉: %#v", n2)
+	}
+	n3, _ := outs[2].(map[string]any)
+	if n3["domain_resolver"] != "dns-direct" {
+		t.Fatalf("字符串 domain_resolver 应保留: %#v", n3["domain_resolver"])
+	}
+	dns, _ := out["dns"].(map[string]any)
+	drules, _ := dns["rules"].([]any)
+	if len(drules) != 2 {
+		t.Fatalf("DNS 规则应只删 ghfast 那条,剩 %d: %#v", len(drules), drules)
+	}
+	if drules[0].(map[string]any)["domain"].([]any)[0] != "example.com" {
+		t.Fatalf("普通 DNS 规则不该动: %#v", drules[0])
+	}
+	route, _ := out["route"].(map[string]any)
+	if _, has := route["default_mark"]; has {
+		t.Fatal("default_mark 应删掉")
+	}
+	rrules, _ := route["rules"].([]any)
+	if len(rrules) != 2 {
+		t.Fatalf("路由规则应剩普通 reject 与 keep.com,得到 %d: %#v", len(rrules), rrules)
+	}
+	if rrules[0].(map[string]any)["ip_cidr"].([]any)[0] != "10.0.0.0/8" {
+		t.Fatalf("非 FakeIP reject 应保留: %#v", rrules[0])
+	}
+	if rrules[1].(map[string]any)["outbound"] != "n1" {
+		t.Fatalf("普通路由规则应保留: %#v", rrules[1])
+	}
+}
+
+func TestEngineVersionFor(t *testing.T) {
+	cases := []struct {
+		name   string
+		groups []any
+		prof   map[string]any
+		want   int
+	}{
+		{"默认", nil, map[string]any{}, 10},
+		{"DoT", nil, map[string]any{"dns": map[string]any{"servers": []any{map[string]any{"type": "tls"}}}}, 11},
+		{"故障转移动态", []any{map[string]any{"type": "failover", "lanes": []any{map[string]any{"mode": "dynamic"}}}}, map[string]any{}, 12},
+		{"动态组排除词", []any{map[string]any{"type": "urltest", "mode": "dynamic", "excludeKeywords": []any{"x"}}}, map[string]any{}, 13},
+		{"停用组不计", []any{map[string]any{"type": "urltest", "enabled": false, "mode": "dynamic", "excludeKeywords": []any{"x"}}}, map[string]any{}, 10},
+		{"故障转移排除词优先", []any{map[string]any{"type": "failover", "lanes": []any{map[string]any{"mode": "dynamic", "excludeKeywords": []any{"x"}}}}}, map[string]any{}, 13},
+	}
+	for _, c := range cases {
+		if got := EngineVersionFor(c.groups, c.prof); got != c.want {
+			t.Errorf("%s: got %d want %d", c.name, got, c.want)
+		}
+	}
+}
+
+func TestWithNodeSources(t *testing.T) {
+	nodes := []any{
+		map[string]any{"name": "a", "subscriptionId": "c"},
+		map[string]any{"name": "b", "subscriptionId": "s"},
+		map[string]any{"name": "c", "subscriptionId": "l"},
+		map[string]any{"name": "d", "subscriptionId": "u"},
+		map[string]any{"name": "e", "subscriptionId": "c", "source": "clash"},
+		"raw",
+	}
+	got := withNodeSources(nodes, map[string]string{"c": "clash", "s": "singbox", "l": "sharelink", "u": "v2ray"})
+	want := []string{"clash", "singbox", "sharelink", "sharelink", "clash", ""}
+	if len(got) != len(want) {
+		t.Fatalf("len=%d", len(got))
+	}
+	for i, w := range want {
+		if w == "" {
+			if _, ok := got[i].(string); !ok {
+				t.Fatalf("%d: %#v", i, got[i])
+			}
+			continue
+		}
+		m := got[i].(map[string]any)
+		if m["source"] != w {
+			t.Errorf("%d: source=%v want %s", i, m["source"], w)
+		}
+	}
+	if _, has := nodes[0].(map[string]any)["source"]; has {
+		t.Fatal("不应改入参节点")
+	}
+}

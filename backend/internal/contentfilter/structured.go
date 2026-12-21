@@ -34,11 +34,10 @@ func (s *Service) buildStored(ctx context.Context, id, name string, d Dialect, t
 	if err != nil {
 		return storedSet{}, nil, err
 	}
-	if len(a.Rules) == 0 && len(a.Hostnames) == 0 {
-		return storedSet{}, a, &InputError{Msg: "没有可运行的规则或 MITM 域名,请检查格式与规则内容"}
+	if len(a.Rules) == 0 || len(a.Hostnames) == 0 {
+		return storedSet{}, a, &InputError{Msg: "没有可运行的规则或 MITM 域名，请检查格式与规则内容"}
 	}
 	scripts := map[string]string{}
-	incomplete := false
 	total := 0
 	for i := range a.Rules {
 		r := &a.Rules[i]
@@ -52,8 +51,12 @@ func (s *Service) buildStored(ctx context.Context, id, name string, d Dialect, t
 		}
 		body, err := s.fetchSource(ctx, src)
 		if err != nil {
-			incomplete = true
-			continue
+			reason := "source_fetch_failed"
+			var se *SourceError
+			if errors.As(err, &se) && se.Reason != "" {
+				reason = se.Reason
+			}
+			return storedSet{}, a, &InputError{Msg: "filter parse failed at line 0: " + reason}
 		}
 		sum := sha256.Sum256(body)
 		h := hex.EncodeToString(sum[:])
@@ -69,7 +72,7 @@ func (s *Service) buildStored(ctx context.Context, id, name string, d Dialect, t
 	st := storedSet{
 		ID: id, Name: name, Dialect: d,
 		Hostnames: a.Hostnames, Rules: a.Rules, Scripts: scripts,
-		Declared: a.Declared, Skipped: a.Skipped(), Incomplete: incomplete,
+		Declared: a.Declared, Skipped: a.Skipped(),
 	}
 	return st, a, nil
 }

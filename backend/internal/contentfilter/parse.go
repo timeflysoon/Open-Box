@@ -1,14 +1,12 @@
 // Package contentfilter 管理「内容过滤」:规则集和脚本的快照存在路由器上,同步到 iOS 后在手机执行。
 // 本包只管记录、文本和计数;路由器自己不执行这些规则。
 //
-// 自己的设计,依据前端 api/clientApp.ts 的 OpenboxContentFilter* 类型、ContentFilterCard.vue 的用法,
-// 以及 Surge / Loon / Shadowrocket 各自公开的配置文档;没有参照上游。口径见 docs/ENDPOINTS.md 的 content-filter 一节。
-// (说明:本文件的计数口径是第一版自己的设计,与上游不同;给 App 的结构化规则见 rules.go,计数换成「结构化规则条数」是 STATUS 里内容过滤第五步。)
+// 解析、结构化规则、文档快照与保存/预览校验均已按上游 v0.1.511 对齐:
+//   - 五种格式(surge / quantumultx / loon / shadowrocket / stash)与 MITM/规则/脚本/重写结构化输出见 rules.go;
+//   - 计数为结构化规则/脚本条数(MITM 等元信息不算规则),无原始行逐行口径;
+//   - 文档正文为 Go encoding/json 默认行为(HTML 转义保留),sha256 / size 取正文。
 //
-// 计数口径(逐行、按段落,认不出的行不报错):
-//   - ruleCount:规则段里认得出的规则行(含各种重写条目);
-//   - scriptCount:脚本段里的脚本条目,或带脚本的重写条目(Loon 的 script-* 重写);
-//   - skipped:上面这些段里认不出的行。注释、空行、元信息行(#!name=...)、不关心的段(MITM / General 等)不计。
+// 兼容保留的旧逐行统计辅助见 parse.go 内部函数;接口返回口径以上述结构化结果为准。
 package contentfilter
 
 import (

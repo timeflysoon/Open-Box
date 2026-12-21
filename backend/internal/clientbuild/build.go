@@ -5,12 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/dnsdecide"
 	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 	"github.com/timeflysoon/Open-Box/backend/internal/policyentries"
+	"github.com/timeflysoon/Open-Box/backend/internal/routedecide"
 	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
 	"github.com/timeflysoon/Open-Box/backend/internal/subs"
 )
@@ -73,6 +76,11 @@ type Builder struct {
 	// GeoDir 是随包规则库目录,RulesetDir 是用户规则集目录。
 	GeoDir     string
 	RulesetDir string
+	// SingBox 是 sing-box 可执行文件路径(解码 .srs 规则集给路由判定用);空 = 从 PATH 找。
+	SingBox string
+	TmpDir  string
+	// RouteSets 可选:测试替换规则集匹配器;nil 时用 SingBox 解码配置里的本地规则集。
+	RouteSets func(cfg map[string]any) routedecide.Sets
 }
 
 // Build 生成客户端配置。对齐上游 buildClientBundle 里「算配置」的那一段。
@@ -83,6 +91,15 @@ func (b *Builder) Build(ctx context.Context) (*Built, error) {
 	}
 	patch := Patch(prof)
 	merged := mergeProfile(prof, patch)
+	// 511 的 source.profile 与 /api/openbox/profile 一样带 routing 的 5 个旧顶层字段
+	// (custom / fallback* / policies);profile 服务内部只保存 routing.*,这里按响应形态补齐。
+	if routing, ok := merged["routing"].(map[string]any); ok {
+		for _, k := range []string{"custom", "fallbackDefault", "fallbackIcon", "fallbackName", "policies"} {
+			if v, has := routing[k]; has {
+				merged[k] = v
+			}
+		}
+	}
 
 	var lists map[string]singbox.ListShape
 	if b.RuleLists != nil {
@@ -109,6 +126,8 @@ func (b *Builder) Build(ctx context.Context) (*Built, error) {
 		}
 	}
 
+	upstreamRoutes := b.computeUpstreamRoutes(ctx, gb, routing, selections)
+
 	flagSelectors := map[string]string{}
 	for _, p := range routing.ActivePolicies {
 		flagSelectors[FlipTag(p.ID, p.Name)] = p.Name
@@ -127,6 +146,7 @@ func (b *Builder) Build(ctx context.Context) (*Built, error) {
 	if err != nil {
 		return nil, err
 	}
+	applyUpstreamRoutes(cfg, upstreamRoutes, gb.Builtin.Direct, gb.Builtin.Block)
 
 	outboundTags := map[string]bool{}
 	if arr, ok := cfg["outbounds"].([]any); ok {
@@ -165,8 +185,11 @@ func (b *Builder) Build(ctx context.Context) (*Built, error) {
 		"icons": map[string]any{},
 	}
 
-	srcNodes := make([]any, 0, len(gb.Nodes))
-	srcNodes = append(srcNodes, gb.Nodes...)
+	subFormat := make(map[string]string, len(records))
+	for _, r := range records {
+		subFormat[r.ID] = r.Format
+	}
+	srcNodes := withNodeSources(gb.Nodes, subFormat)
 	srcSubs := make([]any, 0, len(records))
 	for _, r := range records {
 		m, err := toMap(r)
@@ -180,15 +203,14 @@ func (b *Builder) Build(ctx context.Context) (*Built, error) {
 		ruleListShapes[tag] = map[string]any{"domain": s.Domain, "ip": s.IP}
 	}
 	source := map[string]any{
-		"engineVersion": EngineVersion,
-		"profile":       merged,
-		"subscriptions": srcSubs,
-		"nodes":         srcNodes,
-		"groups":        groups,
-		"ruleLists":     ruleListShapes,
-		"selections":    selections,
-		// 代理侧 DNS 上游的线路:本仓的 core 在生成时自己按目标分流判,不需要再下发一份
-		"upstreamRoutes": []any{},
+		"engineVersion":  EngineVersionFor(groups, merged),
+		"profile":        merged,
+		"subscriptions":  srcSubs,
+		"nodes":          srcNodes,
+		"groups":         groups,
+		"ruleLists":      ruleListShapes,
+		"selections":     selections,
+		"upstreamRoutes": upstreamRoutes,
 	}
 
 	kernel := ""
@@ -196,9 +218,12 @@ func (b *Builder) Build(ctx context.Context) (*Built, error) {
 		kernel = b.Kernel(ctx)
 	}
 
+	ruleFiles := NodeDirectSources(gb.DirectHosts)
+	// 511:客户端只下发域名直连表,IP 直连表为空(手机上按当前节点重算)
+	ruleFiles[NodeDirectIPTag] = map[string]any{"version": 3, "rules": []any{}}
 	return &Built{
 		Config: cfg, Flags: flags, RuleSets: ruleSets,
-		RuleFiles: NodeDirectSources(gb.DirectHosts),
+		RuleFiles: ruleFiles,
 		DirectTag: gb.Builtin.Direct, Failover: gb.Failover,
 		Source: source, View: view, Kernel: kernel,
 	}, nil
@@ -504,4 +529,314 @@ func toMap(v any) (map[string]any, error) {
 	}
 	var m map[string]any
 	return m, json.Unmarshal(b, &m)
+}
+
+// withNodeSources 给节点补 source(订阅格式):511 source.nodes 里每个节点都带来源,
+// clash → "clash"、sing-box → "singbox",分享链接订阅 → "sharelink";已有 source 的节点不动。
+func withNodeSources(nodes []any, subFormat map[string]string) []any {
+	out := make([]any, 0, len(nodes))
+	for _, it := range nodes {
+		m, ok := it.(map[string]any)
+		if !ok {
+			out = append(out, it)
+			continue
+		}
+		if _, has := m["source"]; has {
+			out = append(out, m)
+			continue
+		}
+		cp := m
+		if f := subFormat[str(m["subscriptionId"])]; f != "" {
+			cp = make(map[string]any, len(m)+1)
+			for k, v := range m {
+				cp[k] = v
+			}
+			switch f {
+			case "clash":
+				cp["source"] = "clash"
+			case "singbox", "sing-box":
+				cp["source"] = "singbox"
+			default:
+				cp["source"] = "sharelink"
+			}
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+// EngineVersionFor 对齐 511 computeEngineVersion:基础 10;分组/档案用到较新特性时抬高:
+// 动态组/故障转移页签带 excludeKeywords → 13;故障转移动态页签(无 excludeKeywords) → 12;
+// 代理 DNS 上游用 DoT(type=tls) → 11;否则 10。
+func EngineVersionFor(groups []any, profile map[string]any) int {
+	hasExclude, hasDynamicLane := false, false
+	for _, it := range groups {
+		g, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		if enabled, ok := g["enabled"].(bool); ok && !enabled {
+			continue
+		}
+		typ, _ := g["type"].(string)
+		if typ == "failover" {
+			lanes, _ := g["lanes"].([]any)
+			for _, lit := range lanes {
+				lane, ok := lit.(map[string]any)
+				if !ok {
+					continue
+				}
+				mode, _ := lane["mode"].(string)
+				if mode != "dynamic" {
+					continue
+				}
+				hasDynamicLane = true
+				if nonEmptyList(lane["excludeKeywords"]) {
+					hasExclude = true
+				}
+			}
+			continue
+		}
+		mode, _ := g["mode"].(string)
+		if mode == "dynamic" && nonEmptyList(g["excludeKeywords"]) {
+			hasExclude = true
+		}
+	}
+	if hasExclude {
+		return 13
+	}
+	if hasDynamicLane {
+		return 12
+	}
+	if dns, ok := profile["dns"].(map[string]any); ok {
+		if servers, ok := dns["servers"].([]any); ok {
+			for _, it := range servers {
+				if m, ok := it.(map[string]any); ok {
+					if typ, _ := m["type"].(string); typ == "tls" {
+						return 11
+					}
+				}
+			}
+		}
+	}
+	return EngineVersion
+}
+
+func nonEmptyList(v any) bool {
+	switch x := v.(type) {
+	case []any:
+		return len(x) > 0
+	case []string:
+		return len(x) > 0
+	}
+	return false
+}
+
+func isDNSProxyTag(tag string) bool {
+	if tag == "dns-proxy" {
+		return true
+	}
+	const p = "dns-proxy__alt"
+	if !strings.HasPrefix(tag, p) || len(tag) == len(p) {
+		return false
+	}
+	for _, c := range tag[len(p):] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func anyInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case float64:
+		if n == float64(int(n)) {
+			return int(n), true
+		}
+	}
+	return 0, false
+}
+
+func (b *Builder) computeUpstreamRoutes(ctx context.Context, gb *singbox.Built, routing Routing, selections map[string]any) []any {
+	out := []any{}
+	if gb == nil || gb.Config == nil {
+		return out
+	}
+	cfg := gb.Config
+	dns, _ := cfg["dns"].(map[string]any)
+	if dns == nil {
+		return out
+	}
+	servers, _ := dns["servers"].([]any)
+	if len(servers) == 0 {
+		return out
+	}
+	view, err := routedecide.FromConfig(cfg)
+	if err != nil {
+		return out
+	}
+	var sets routedecide.Sets
+	if b.RouteSets != nil {
+		sets = b.RouteSets(cfg)
+	} else {
+		fs := &dnsdecide.FileSets{SingBox: b.SingBox, TmpDir: b.TmpDir}
+		sets = fs.Bind(dnsdecide.SetDefsFromConfig(cfg))
+	}
+	directTag, blockTag := gb.Builtin.Direct, gb.Builtin.Block
+	if directTag == "" {
+		directTag = "direct"
+	}
+	if blockTag == "" {
+		blockTag = "block"
+	}
+	for _, it := range servers {
+		s, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		tag, _ := s["tag"].(string)
+		if !isDNSProxyTag(tag) {
+			continue
+		}
+		raw, _ := s["server"].(string)
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		var target routedecide.Target
+		if ip, err := netip.ParseAddr(raw); err == nil {
+			target = routedecide.Target{IP: ip.Unmap()}
+		} else {
+			target = routedecide.Target{Domain: strings.ToLower(strings.TrimSuffix(raw, "."))}
+		}
+		d := routedecide.Decide(ctx, view, sets, target)
+		if d.MatchError != "" {
+			continue
+		}
+		var ruleIndex any
+		if d.Index != nil {
+			ruleIndex = *d.Index
+		}
+		reject := d.Action == "reject" || d.Outbound == blockTag
+		proto, _ := s["type"].(string)
+		port := 53
+		if p, ok := anyInt(s["server_port"]); ok {
+			port = p
+		}
+		out = append(out, map[string]any{
+			"chain":     upstreamChain(selections, d.Outbound, directTag, blockTag, reject),
+			"outbound":  d.Outbound,
+			"owner":     routeOwner(routing, d.Outbound),
+			"port":      port,
+			"protocol":  proto,
+			"reject":    reject,
+			"ruleIndex": ruleIndex,
+			"server":    raw,
+		})
+	}
+	return out
+}
+
+func upstreamChain(selections map[string]any, outbound, directTag, blockTag string, reject bool) []any {
+	chain := []any{}
+	cur := outbound
+	if reject && cur == "" {
+		return []any{"REJECT"}
+	}
+	seen := map[string]bool{}
+	for i := 0; i < 8 && cur != "" && !seen[cur]; i++ {
+		if cur == directTag || cur == "DIRECT" {
+			chain = append(chain, "DIRECT")
+			break
+		}
+		if cur == blockTag || cur == "REJECT" {
+			chain = append(chain, "REJECT")
+			break
+		}
+		seen[cur] = true
+		chain = append(chain, cur)
+		next, _ := selections[cur].(string)
+		if next == "" || next == cur {
+			break
+		}
+		cur = next
+	}
+	return chain
+}
+
+func routeOwner(r Routing, outbound string) map[string]any {
+	if outbound == "" {
+		return map[string]any{"kind": "", "name": ""}
+	}
+	if outbound == r.Fallback.Name {
+		return map[string]any{"kind": "policy", "name": outbound}
+	}
+	for _, p := range r.ActivePolicies {
+		if p.Name == outbound {
+			return map[string]any{"kind": "policy", "name": outbound}
+		}
+	}
+	return map[string]any{"kind": "policy", "name": outbound}
+}
+
+func applyUpstreamRoutes(cfg map[string]any, routes []any, directTag, blockTag string) {
+	if cfg == nil || len(routes) == 0 {
+		return
+	}
+	type key struct {
+		server, proto string
+		port          int
+	}
+	byKey := map[key]map[string]any{}
+	for _, it := range routes {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		srv, _ := m["server"].(string)
+		proto, _ := m["protocol"].(string)
+		port, _ := anyInt(m["port"])
+		byKey[key{srv, proto, port}] = m
+	}
+	dns, _ := cfg["dns"].(map[string]any)
+	servers, _ := dns["servers"].([]any)
+	for _, it := range servers {
+		s, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		tag, _ := s["tag"].(string)
+		if !isDNSProxyTag(tag) {
+			continue
+		}
+		srv, _ := s["server"].(string)
+		proto, _ := s["type"].(string)
+		port := 53
+		if p, ok := anyInt(s["server_port"]); ok {
+			port = p
+		}
+		r := byKey[key{strings.TrimSpace(srv), proto, port}]
+		if r == nil {
+			continue
+		}
+		reject, _ := r["reject"].(bool)
+		outbound, _ := r["outbound"].(string)
+		switch {
+		case reject:
+			if blockTag != "" {
+				s["detour"] = blockTag
+			}
+		case outbound == "":
+			// 没有结论:保留 core 的兜底
+		case outbound == directTag:
+			delete(s, "detour")
+		default:
+			s["detour"] = outbound
+		}
+	}
 }

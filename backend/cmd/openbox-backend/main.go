@@ -3183,15 +3183,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				Profiles: profileSvc.Get,
 				Groups:   groupsSvc.Groups,
 				Catalog:  subsSvc.Catalog,
+				// 511:source.selections 取保存的选择快照(openbox/selections),与内核种类无关
 				Selections: func(ctx context.Context) map[string]any {
-					if k, err := kernelOf(); err != nil || (k != "" && k != "sing-box") {
-						return nil
-					}
-					sel, err := singbox.KernelSelections(ctx, filepath.Join(cfg.ConfigDir, "config.json"))
-					if err != nil {
-						return nil
-					}
-					return sel
+					return selectionsStore.Get()
 				},
 				Normalize: func(ctx context.Context, routing map[string]any) (clientbuild.Routing, error) {
 					var out clientbuild.Routing
@@ -3225,6 +3219,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				Kernel:     func(ctx context.Context) string { return singbox.ReadKernelVersion(ctx, cfg.SingBox).Version },
 				GeoDir:     cfg.GeoDir,
 				RulesetDir: filepath.Join(cfg.DataDir, "rulesets"),
+				SingBox:    cfg.SingBox,
+				TmpDir:     os.TempDir(),
 			}).Build(ctx)
 			if err != nil {
 				return nil, err

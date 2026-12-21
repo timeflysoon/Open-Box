@@ -1,5 +1,5 @@
 // Package contentfilter 实现 /api/openbox/content-filter*:内容过滤规则集的列表、新建 / 更新、启停、删除、预览、恢复默认、取文本。
-// 响应形状取自前端 api/clientApp.ts,没有参照上游:新建 / 更新 / 启停 / 删除 / 恢复默认都回整份最新列表 { sets, sha256, size }。
+// 响应形状与行为对齐上游 v0.1.511:新建 / 更新 / 启停 / 删除 / 恢复默认都回整份最新列表 { sets, sha256, size }。
 package contentfilter
 
 import (

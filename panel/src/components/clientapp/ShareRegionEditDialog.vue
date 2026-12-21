@@ -312,6 +312,7 @@
         <ShareRegionDnsList
           v-model="form.dns"
           :in-cn="inCn"
+          hide-title
         />
       </div>
 

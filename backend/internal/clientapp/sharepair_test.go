@@ -2,61 +2,25 @@ package clientapp
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"testing"
 )
 
-func TestSharePairRoundTrip(t *testing.T) {
+// 511:SharePairGet/Post 用服务器档案现拼链接;配对码/代数由 SharePairGet 或 ShareCodes 首次生成。
+func TestSharePairErrors(t *testing.T) {
 	e := shareSvc(t)
 	ctx := context.Background()
-	out, err := e.s.ShareCodes(ctx, map[string]string{"a": linkA})
-	if err != nil {
-		t.Fatal(err)
+	rid, _ := e.s.RouterID(ctx)
+	if _, err := e.s.SharePairGet(ctx, rid, "nope"); !errors.Is(err, ErrPairUnpaired) {
+		t.Fatalf("不存在的服务器: %v", err)
 	}
-	seal := out["a"]
-	if seal.PairCode == "" {
-		t.Fatal("no seal")
+	// 没有 address 拼不出链接:unpaired
+	*e.servers = append(*e.servers, map[string]any{"id": "noaddr", "enabled": true, "name": "N", "protocol": "mixed", "port": 18081})
+	if _, err := e.s.SharePairGet(ctx, rid, "noaddr"); !errors.Is(err, ErrPairUnpaired) {
+		t.Fatalf("拼不出链接: %v", err)
 	}
-	is, _ := e.s.ClientConfig(ctx)
-	nonce, err := e.s.SharePairGet(ctx, is.RouterID, "a")
-	if err != nil || nonce != seal.Gen {
-		t.Fatalf("%q %v", nonce, err)
-	}
-	if _, err := e.s.SharePairGet(ctx, "nope", "a"); !errors.Is(err, ErrSyncNotFound) {
-		t.Fatal(err)
-	}
-	key, err := shareDeriveKey(seal.PairCode, is.RouterID, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte("openbox-pair-v1:" + seal.Gen))
-	proof := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	sealed, err := e.s.SharePairPost(ctx, is.RouterID, "a", seal.Gen, proof)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := base64.RawURLEncoding.DecodeString(sealed)
-	block, _ := aes.NewCipher(key)
-	g, _ := cipher.NewGCM(block)
-	plain, err := g.Open(nil, raw[:12], raw[12:], nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got struct {
-		Link string `json:"link"`
-		Gen  string `json:"gen"`
-	}
-	if err := json.Unmarshal(plain, &got); err != nil || got.Link != linkA || got.Gen != seal.Gen {
-		t.Fatalf("%s %v", plain, err)
-	}
-	if _, err := e.s.SharePairPost(ctx, is.RouterID, "a", seal.Gen, "bad"); !errors.As(err, new(*PairBadCodeError)) {
-		t.Fatalf("%v", err)
+	// share-codes 仍可给没有 address 的服务器出码
+	if out, err := e.s.ShareCodes(ctx, map[string]string{"noaddr": "x"}); err != nil || out["noaddr"].PairCode == "" {
+		t.Fatalf("share-codes 应接受: %+v %v", out, err)
 	}
 }

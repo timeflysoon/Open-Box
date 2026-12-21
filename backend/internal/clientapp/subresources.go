@@ -198,12 +198,8 @@ func (s *Service) TokenContentFilterDoc(ctx context.Context, routerID, token, ha
 	if hash != sha {
 		return TokenBundle{}, ErrSnapshotChanged
 	}
-	// 上游回 {document: <已解析对象>},这里封进 JSON 对象,App 解开后拿 document
-	var doc any
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return TokenBundle{}, err
-	}
-	plain, err := json.Marshal(map[string]any{"document": doc})
+	// 511:封的是 {document: <文档 JSON 字符串>}(不是对象),App 解开后自己 JSON.parse
+	plain, err := json.Marshal(map[string]any{"document": string(body)})
 	if err != nil {
 		return TokenBundle{}, err
 	}

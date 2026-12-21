@@ -961,3 +961,12 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - **熔断**：511 mihomo 3 秒崩 5 分钟内约 180 秒熔断，`stage=verify`、停内核、恢复直连、`autostart=false`；main 同场景 5 分钟仍 `running`、`autostart=true`。sing-box 熔断也必须对齐，未测。
 - **DNS**：mihomo 两机都是全局 `server=127.0.0.1#7853`；sing-box 两机都是 `plan=domains` 的 `server=/域名/127.0.0.1#7853`。这是内核形态差异，不是 main/511 差异；`.5`/`.6` 按内核一致。
 - 未测：瞬时错误/tun 启动重试、单次崩溃 15 分钟恢复、10 分钟内两次/间隔超 10 分钟两次、sing-box 熔断、mihomo 20 秒 5 分钟。
+
+# 2026-12-21 客户端页签对齐 511 真机复核
+
+- 基准：`.5`(511 原面板) 与 `.6`(main)，干净 DB 状态；真机 API 实测 + 511 `panel/dist` / 闭源二进制反推。
+- 地区分流 DNS：`shareRegions[].dns` 协议 UDP/TCP/DoT，`tls://host[:port]` 会规整为 `server+protocol:tls+port`（显式其它协议不转换）；`bootstrap` 对象、extras≤3、主/备用 `wan`、CN 组代理 raw `wan` 报错；187 条校验用例 .5/.6 逐项一致（错误文案、前缀、顺序均对齐）。
+- 分享码 / 配对：`share-codes` 为每服务器生成 4 位 `pairCode` + 16 位 `gen`，`sealed` 用 PBKDF2-SHA256 200000 次 + AES-256-GCM 封链接；`GET /client/v1/:id/pair` 自动建/取 gen；`POST pair` 校验 `nonce==gen`（过期 410）与 `HMAC-SHA256(key,"openbox-pair-v1:<gen>")`（错误 403 + remaining）；成功回封的 `{gen,link}`；连接变化仅轮换 gen；`rotate` 随机换 pairCode+gen 并返回 `applied:"restarted"`；`BuildShareLink` 五协议格式与 511 一致。
+- Bundle 外形：导出文件明文顶层及 map 键按字典序，`contentFilter.sets` 的 SetMeta 按字段声明顺序；`contentFilter.document` 是 JSON 字符串，`view.background` 在导出带 base64 `data`、token/公开无 data；`importCode` 旧版 v1；token 配置在开关打开时封 `{v,iv,data}`。`source.nodes` 补 `source`(clash/singbox/sharelink)，`source.profile` 补顶层 `custom/fallback*/policies`；fingerprint 不计 background.data。
+- 档案与内容过滤：内容过滤默认 YouTube/今日头条/知乎，保存/预览要求规则与 MITM 域名同时存在，脚本抓取失败硬错误，arguments 仅保留声明项并带默认值，新建 id 16 hex；快照默认 sha256 `3efc2cd3…` / size 227615，合并文档按存储顺序、Go json 默认 HTML 转义；真机 .5/.6 响应一致。
+- 已知保留差异（非本轮功能缺口）：例外 C `businessPreference`、例外 E `nodePorts` 及 main 既有扩展字段（`bandwidth.intervalUnit/startHour`、`dns.fakeIpRange`/`domainUpstreams`/`fakeIpFilter.entriesByMode` 等）；设备环境差异（背景 blur/transparent 设置、订阅节点快照与流量统计、设备各自编译的 .srs 版本、custom 端口规则、当前选择节点）；`upstreamRoutes.ruleIndex` 随 custom 规则存在与否差 1。

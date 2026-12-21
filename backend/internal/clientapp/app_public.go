@@ -123,7 +123,8 @@ func (s *Service) Regions(ctx context.Context, routerID string) (RegionsPayload,
 	if err != nil {
 		return RegionsPayload{}, err
 	}
-	raw, _ := json.Marshal(info.ShareRegions)
+	groups := withHomeLanRules(info.ShareRegions, info.LanSubnets)
+	raw := canonicalJSON(groups)
 	sum := sha256.Sum256(raw)
 	ver := hex.EncodeToString(sum[:8])
 
@@ -158,10 +159,27 @@ func (s *Service) Regions(ctx context.Context, routerID string) (RegionsPayload,
 		bg = &regionBG{Version: img.Version, Transparent: settingInt(s, "config/dashboard-transparent"), Blur: settingInt(s, "config/blur-intensity")}
 	}
 	return RegionsPayload{
-		Version: ver, Groups: withHomeLanRules(info.ShareRegions, info.LanSubnets), Nodes: nodes,
+		Version: ver, Groups: groups, Nodes: nodes,
 		Server:     serverView(info),
 		Background: bg, TestSites: s.TestSites(ctx), TestSettings: s.TestSettings(ctx),
 	}, nil
+}
+
+// canonicalJSON 把任意值转成键按字典序的 JSON(511 的 /regions 整份响应与 version 摘要口径)。
+func canonicalJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	var generic any
+	if err := json.Unmarshal(b, &generic); err != nil {
+		return b
+	}
+	out, err := json.Marshal(generic)
+	if err != nil {
+		return b
+	}
+	return out
 }
 
 // serverView 是发给 App 的路由器标识(462 engine/server-info.mjs 的 serverInfoView):

@@ -11,6 +11,17 @@
 - 脚本行尾：仓库无跟踪 CRLF，已补显式 LF 规则与打包/CI 门禁；路由器 `/root/install.sh` 的 `\r` 来源未确认。README 的 liandu raw/mirror 均 0 CR、与 HEAD 仅差仓库名 4 字节。
 - 阶段二：`backend/docs/RECONCILE-511.md`；清单 `backend/docs/CHECKLIST-511.md`，读完并登记 3,564/3,564；已对账 8,832/8,832（511 静态 3,474/3,474，462 语义 5,358/5,358）；对账表差异/缺失 **0**，`[ ]` **0**；需真机验证项 **0**。只剩 Docker 运行时因环境没有 docker 无法验收，见「已知限制」。
 
+### 2026-12-21 客户端页签对齐 v0.1.511
+
+- 范围：客户端页签下「路由器标识、地区分流、节点分流、本地分流、内容过滤」的页面/接口/后端/clientbuild 产物与文档；A~G 例外未动。
+- 路由器标识 / 地区分流：`client-app/info` 的 `serverInfo` 四键空值形状、公开 `/regions` version(默认三组 `f12b88e1598180c4`)、默认地区分流与三语文案；ShareRegion DNS 支持 UDP/TCP/DoT(`tls://` 规整)、`bootstrap` 对象、extras/主上游 `wan`、CN 代理 raw `wan` 报错与 DoT 主机名校验（72+56+59=187 条真机用例 .5/.6 响应逐项一致）。
+- 节点分流（共享网络 / 分享码）：share-codes 每服务器 `pairCode+gen`、链接按 PBKDF2-SHA256 200k 封 `sealed`；`GET /pair` 自动建 gen，`POST /pair` 校验 nonce + HMAC proof 后返回封的 `{gen,link}`；连接变更仅轮换 gen；rotate 换码并应用为 `restarted`；`BuildShareLink` 覆盖 ss/vless/tuic/hysteria2/mixed；旧协议移除。
+- 本地分流 / 导出：client bundle 明文按 511 编码（顶层与 map 键字典序，`contentFilter.sets` 的 SetMeta 保持字段顺序）；导出 bundle 含 `document` 字符串与背景 base64 `data`，token/公开 bundle 仅元数据/无 data；`LegacyImportCode` 为 `openbox://import?v=1...`；`source.nodes` 回填订阅来源；`source.profile` 补顶层 legacy 字段；fingerprint 忽略 background.data。
+- 内容过滤：默认三份 YouTube / 今日头条 / 知乎（内嵌 `defaults.json`）；Save/Preview 双条件（规则 + MITM 域名）与全角逗号文案、脚本抓取硬错误、仅保留声明 arguments 且默认值填充、新建 set id 16 位小写 hex；快照 sha256/size 按合并 Document 正文，默认 `3efc2cd3…` / 227615；真机保存/预览/错误路径逐项一致。
+- 架构对齐（`clientbuild`/`clientbuild.go`）：模板删 ghfast DNS/路由规则、`default_mark`、境外 FakeIP reject、仅路由器入站的规则、domain_resolver 取 server 字符串；`EngineVersionFor` 10/11/12/13；`source.upstreamRoutes` 与 dns-proxy detour；`source.engineVersion`；`Patch` 增 `disableBandwidth`；`source.nodes.source` fallback。
+- 测试：`go test ./internal/clientapp/... ./internal/clientbuild/... ./internal/shareservers/... ./internal/contentfilter/... ./internal/api/clientapp/... ./internal/api/contentfilter/... ./internal/api/profile/... ./internal/profile/... ./internal/singbox/...` 通过；`vue-tsc --noEmit`、`vite build` 通过。
+- 真机对比（.5 511 vs .6 main，干净 DB 后）：`source.profile` 仅剩例外 C `businessPreference` 与例外 E `nodePorts`；其余 bundle 差异为设备状态/环境（背景 blur 设置、订阅节点内容与统计、设备级规则集 srs 版本、custom 端口规则、选择器当前节点）；需注意 main 既有 `bandwidth.intervalUnit/startHour`、`dns.fakeIpRange`/`domainUpstreams`/`entriesByMode` 等非例外字段差异仍按既有设计保留，未在本轮扩展。
+
 ### 2026-12-17 内核基线钉死 v0.1.511
 - 按维护者取舍：main 发布/CI 默认内核以 `v0.1.511` 为基线源码；批次 5 删除业务优先后当前补丁版本为 sing-box `1.14.4-openbox-69`、mihomo `v1.19.34-openbox.30`，不再自动取备份仓最新 `v0.1.*`。
 - 唯一锁清单：`scripts/kernels/kernels.lock.json`（版本/资产/来源 URL/SHA256/顶层目录 + 官方上游源码登记）；`resolve-kernel-release.sh` 默认离线读锁；`check-upstream` 仍报告上游最新但 `kernel_ref`/资产指向锁定基线。详见 `backend/docs/KERNEL-LOCK.md`。

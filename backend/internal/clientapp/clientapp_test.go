@@ -161,8 +161,14 @@ func TestInfoJSONShape(t *testing.T) {
 	if a, ok := m["lanAddresses"].([]any); !ok || len(a) != 0 {
 		t.Errorf("lanAddresses = %v", m["lanAddresses"])
 	}
-	if si, ok := m["serverInfo"].(map[string]any); !ok || len(si) != 0 {
-		t.Errorf("没设置时 serverInfo 应是 {}: %v", m["serverInfo"])
+	if si, ok := m["serverInfo"].(map[string]any); !ok || len(si) != 4 {
+		t.Errorf("没设置时 serverInfo 也应有四个空键: %v", m["serverInfo"])
+	} else {
+		for _, k := range []string{"name", "icon", "iconSvg", "region"} {
+			if v, has := si[k]; !has || v != "" {
+				t.Errorf("serverInfo.%s 应为空串: %v", k, si)
+			}
+		}
 	}
 	groups := m["shareRegions"].([]any)
 	g := groups[0].(map[string]any)

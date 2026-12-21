@@ -33,7 +33,7 @@ func fakeBuilt() *ClientBuilt {
 		RuleFiles: map[string]any{},
 		DirectTag: "direct",
 		Failover:  []any{},
-		Source:    map[string]any{"engineVersion": 2},
+		Source:    map[string]any{"engineVersion": 10},
 		View: map[string]any{
 			"policies": []any{}, "groups": []any{}, "builtins": map[string]any{},
 			"subscriptions": []any{}, "icons": map[string]any{},
@@ -92,7 +92,7 @@ func TestExportFileRoundTrip(t *testing.T) {
 	if p.Config == nil || p.DirectTag != "direct" || p.Kernel != "1.14.0-openbox" || len(p.Flags) != 1 {
 		t.Fatalf("config 段: %+v", p)
 	}
-	if p.Source["engineVersion"] != float64(2) {
+	if p.Source["engineVersion"] != float64(10) {
 		t.Fatalf("source.engineVersion: %v", p.Source["engineVersion"])
 	}
 	if p.View["server"] == nil || p.View["background"] != nil {
@@ -101,10 +101,10 @@ func TestExportFileRoundTrip(t *testing.T) {
 	if p.Fingerprint == "" || len(p.Fingerprint) != 16 {
 		t.Fatalf("指纹: %q", p.Fingerprint)
 	}
-	// 导出文件里的导入码:v=2 + 配对用的 nonce,码里不带 token / 密钥(对齐上游 v0.1.509)
-	if !strings.HasPrefix(p.ImportCode, "openbox://import?v=2&") ||
-		!strings.Contains(p.ImportCode, "&p="+is.Nonce) ||
-		strings.Contains(p.ImportCode, "&t=") || strings.Contains(p.ImportCode, "&k=") {
+	// 导出文件里的导入码对齐 511:v=1,带统一设备的 token/key
+	if !strings.HasPrefix(p.ImportCode, "openbox://import?v=1&") ||
+		!strings.Contains(p.ImportCode, "&t=") || !strings.Contains(p.ImportCode, "&k=") ||
+		strings.Contains(p.ImportCode, "&p=") {
 		t.Fatalf("导入码: %s", p.ImportCode)
 	}
 	// 凭据不出现在不封的部分(密文里当然可能有任意字符,所以只看外壳里除 data 以外的部分)

@@ -1,6 +1,6 @@
-// Package clientapp 实现 /api/openbox/client-app/* 和 /api/openbox/client-config* 里已做的部分:
-// GET client-app/info、POST client-app/egress-country,以及本地分流的同步状态(GET client-config、PUT client-config/enabled、POST client-config/rotate)。
-// 响应形状取自前端 api/clientApp.ts 的类型,没有参照上游。
+// Package clientapp 实现 /api/openbox/client-app/* 和 /api/openbox/client-config*:
+// 客户端信息与地区分流、共享网络配对码、内容过滤同步、导出文件与令牌配置等接口。
+// 响应形状与行为对齐上游 v0.1.511 的 panel 二进制及前端 api/clientApp.ts。
 package clientapp
 
 import (
@@ -286,7 +286,7 @@ func (d Deps) shareCodes(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusInternalServerError, "生成共享服务器的配对码失败: "+err.Error())
 		return
 	}
-	httpx.JSON(w, http.StatusOK, out)
+	httpx.JSONSorted(w, http.StatusOK, out)
 }
 
 // shareRotate 对应前端 rotateShareCode:换这台服务器的配对码(代数加一,旧代数立刻失效),服务器密码一起换,并走部署让新密码生效。
@@ -314,7 +314,7 @@ func (d Deps) shareRotate(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	httpx.JSON(w, http.StatusOK, out)
+	httpx.JSONSorted(w, http.StatusOK, out)
 }
 
 // shareGet 是 App 取回共享服务器节点配置的公开接口:GET /client/v1/share?sid=<服务器 id>&g=<代数>(码里的 sid 和 g)。
@@ -425,7 +425,7 @@ func (d Deps) configByToken(w http.ResponseWriter, r *http.Request) {
 		writePairErr(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, out)
+	httpx.JSONSorted(w, http.StatusOK, out)
 }
 
 // ruleSetGet 给 App 一份规则集文件(.srs 二进制)。tag 可带 .srs 后缀;名字不合格、文件不存在都是 404 not found。
@@ -510,7 +510,7 @@ func (d Deps) contentFilterMeta(w http.ResponseWriter, r *http.Request) {
 		writePairErr(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, out)
+	httpx.JSONSorted(w, http.StatusOK, out)
 }
 
 func (d Deps) contentFilterDoc(w http.ResponseWriter, r *http.Request) {
@@ -524,7 +524,7 @@ func (d Deps) contentFilterDoc(w http.ResponseWriter, r *http.Request) {
 		writePairErr(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, out)
+	httpx.JSONSorted(w, http.StatusOK, out)
 }
 
 func (d Deps) sharePairGet(w http.ResponseWriter, r *http.Request) {
@@ -594,10 +594,15 @@ func (d Deps) regionsGet(w http.ResponseWriter, r *http.Request) {
 		writePairErr(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, out)
+	httpx.JSONSorted(w, http.StatusOK, out)
 }
 
 func (d Deps) publicBackgroundGet(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodHead {
+		// 511 实测 HEAD /client/v1/:id/background 是纯文本 404(其他 GET 接口兼容 HEAD)。
+		httpx.NotFound(w, r)
+		return
+	}
 	httpx.NoStore(w)
 	if d.Pair == nil {
 		httpx.Error(w, http.StatusServiceUnavailable, "客户端配置服务不可用")

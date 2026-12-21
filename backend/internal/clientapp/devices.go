@@ -249,7 +249,7 @@ func (s *Service) ConfigByToken(ctx context.Context, routerID, token, ip string)
 	if err != nil {
 		return TokenBundle{}, err
 	}
-	plain, err := json.Marshal(b)
+	plain, err := marshalClientBundle(b)
 	if err != nil {
 		return TokenBundle{}, fmt.Errorf("编码配置失败: %w", err)
 	}

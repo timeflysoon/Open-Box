@@ -1,8 +1,8 @@
 // Package clientapp 是「客户端 App」页面(手机 / 电脑 App 与路由器配合)在路由器这一侧的服务层。
 //
-// 本包只做前端类型(panel/src/api/clientApp.ts)能推出来的部分:路由器标识、局域网信息、地区分流、路由器名称。
-// App 自己的私有约定(配对码封包、App 按 token 取配置)前端没有规定,这里不涉及,见 STATUS.md 对应条目。
-// 自己的设计,没有参照上游。
+// 包内实现按上游 v0.1.511 的真实行为对齐:路由器信息与地区分流校验/默认、共享网络 share-codes/pair/rotate 封包协议、
+// 导出文件与 token 配置的 bundle 外形与指纹、公开 regions/background、内容过滤同步与文档快照。
+// 对应接口、字段与协议细节见 docs/DESIGN.md 第 8 节与 docs/UPSTREAM-DIFF.md。
 package clientapp
 
 import (
@@ -68,12 +68,12 @@ type ClientBuilt struct {
 	Kernel    string
 }
 
-// ServerInfo 是档案里的路由器标识(serverInfo),四个字段都可以空。原样回给前端。
+// ServerInfo 是档案里的路由器标识(serverInfo),四个字段都可以空;511 的空值也输出四个键。
 type ServerInfo struct {
-	Name    string `json:"name,omitempty"`
-	Icon    string `json:"icon,omitempty"`
-	IconSVG string `json:"iconSvg,omitempty"`
-	Region  string `json:"region,omitempty"`
+	Name    string `json:"name"`
+	Icon    string `json:"icon"`
+	IconSVG string `json:"iconSvg"`
+	Region  string `json:"region"`
 }
 
 // EgressCountry 是按出口 IP 判出的国家;没判过时 Info 里是 null。

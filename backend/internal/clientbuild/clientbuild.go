@@ -19,9 +19,8 @@ const (
 	ClientRulesetDir = "rulesets"
 	ClientFlipDir    = "flip"
 	ClientCacheFile  = "cache.db"
-	// EngineVersion 是客户端引擎的版本:bundle.source 的形状或算法变了就加一
-	// (App 拿它和 source.engineVersion 比,不一样就不在手机上重算)。对齐上游 ENGINE_VERSION = 2。
-	EngineVersion = 2
+	// EngineVersion 是客户端引擎的基础版本;实际值由 EngineVersionFor 按档案/分组特性计算(10~13)。
+	EngineVersion = 10
 )
 
 // FlipTagPrefix / FlipFallbackTag / FlipBypassPrefix / FlipNeedPrefix 是热切换开关规则集的命名,
@@ -91,6 +90,8 @@ func Patch(profile map[string]any) map[string]any {
 		"ipv6":         false,
 		"tun":          outTun,
 		"dns":          outDNS,
+		// 手机端不跑带宽监控:对齐 511 clientProfilePatch
+		"disableBandwidth": true,
 	}
 }
 
@@ -153,6 +154,22 @@ func Template(cfg map[string]any, opt TemplateOptions) (map[string]any, []Flag, 
 			}
 		}
 	}
+	// 511 客户端模板:domain_resolver 对象规整为字符串 server(去掉 strategy)
+	if arr, ok := out["outbounds"].([]any); ok {
+		for _, it := range arr {
+			m, ok := it.(map[string]any)
+			if !ok {
+				continue
+			}
+			if dr, ok := m["domain_resolver"].(map[string]any); ok {
+				if srv, _ := dr["server"].(string); srv != "" {
+					m["domain_resolver"] = srv
+				} else {
+					delete(m, "domain_resolver")
+				}
+			}
+		}
+	}
 
 	// DNS:直连侧改用手机当前网络的系统 DNS(路由器那边填的直连上游可能是局域网地址,出门就不通);FakeIP 换成客户端的段
 	dns, _ := out["dns"].(map[string]any)
@@ -175,6 +192,17 @@ func Template(cfg map[string]any, opt TemplateOptions) (map[string]any, []Flag, 
 			}
 			dns["servers"] = servers
 		}
+		// 511 客户端模板:去掉 ghfast 直连解析规则
+		if rules, ok := dns["rules"].([]any); ok {
+			kept := make([]any, 0, len(rules))
+			for _, it := range rules {
+				if m, ok := it.(map[string]any); ok && isGhfastRule(m) {
+					continue
+				}
+				kept = append(kept, it)
+			}
+			dns["rules"] = kept
+		}
 	}
 
 	route, _ := out["route"].(map[string]any)
@@ -183,11 +211,14 @@ func Template(cfg map[string]any, opt TemplateOptions) (map[string]any, []Flag, 
 		out["route"] = route
 	}
 	route["auto_detect_interface"] = true
+	delete(route, "default_mark")
 	if rules, ok := route["rules"].([]any); ok {
 		kept := make([]any, 0, len(rules))
 		for _, it := range rules {
-			if m, ok := it.(map[string]any); ok && onlyRouterInbounds(m, routerInbounds) {
-				continue
+			if m, ok := it.(map[string]any); ok {
+				if onlyRouterInbounds(m, routerInbounds) || isGhfastRule(m) || isForeignFakeIPReject(m) {
+					continue
+				}
 			}
 			kept = append(kept, it)
 		}
@@ -220,6 +251,40 @@ func Template(cfg map[string]any, opt TemplateOptions) (map[string]any, []Flag, 
 		}
 	}
 	return out, flags, ruleSets, nil
+}
+
+var ghfastDirectDomains = []string{"ghfast.top", "gh-proxy.com", "gh.llkk.cc"}
+
+func sameStringList(v any, want []string) bool {
+	arr, ok := v.([]any)
+	if !ok || len(arr) != len(want) {
+		return false
+	}
+	for i, it := range arr {
+		s, ok := it.(string)
+		if !ok || s != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func isGhfastRule(m map[string]any) bool {
+	return sameStringList(m["domain"], ghfastDirectDomains)
+}
+
+func isForeignFakeIPReject(m map[string]any) bool {
+	act, _ := m["action"].(string)
+	if act != "reject" {
+		return false
+	}
+	arr, ok := m["ip_cidr"].([]any)
+	if !ok || len(arr) != 2 {
+		return false
+	}
+	a, _ := arr[0].(string)
+	b, _ := arr[1].(string)
+	return (a == "198.18.0.0/16" && b == "2001:2:0:8000::/49") || (a == "2001:2:0:8000::/49" && b == "198.18.0.0/16")
 }
 
 // onlyRouterInbounds 报告这条规则是不是「只对路由器自己的入站生效」:带 inbound 列表、不是取反、

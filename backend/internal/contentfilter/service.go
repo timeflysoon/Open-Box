@@ -126,11 +126,11 @@ func (s *Service) newID() string {
 	if s.NewID != nil {
 		return s.NewID()
 	}
-	b := make([]byte, 6)
+	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		panic(fmt.Sprintf("读随机数失败: %v", err))
 	}
-	return "cf" + hex.EncodeToString(b)
+	return hex.EncodeToString(b)
 }
 
 func (s *Service) fetch(ctx context.Context, u string) ([]byte, error) {
@@ -314,7 +314,7 @@ func prepare(d Dialect, text string) (string, Counts, error) {
 		return "", Counts{}, err
 	}
 	if c.Rules+c.Scripts == 0 {
-		return "", Counts{}, &InputError{"没有认得出的规则或脚本,请检查所选格式和内容"}
+		return "", Counts{}, &InputError{"没有可运行的规则或 MITM 域名，请检查格式与规则内容"}
 	}
 	return text, c, nil
 }
@@ -368,8 +368,8 @@ func (s *Service) Preview(ctx context.Context, in PreviewInput) (string, error) 
 		}
 		return "", err
 	}
-	if len(a.Rules) == 0 && len(a.Hostnames) == 0 {
-		return "", &InputError{Msg: "没有认得出的规则或脚本,请检查所选格式和内容"}
+	if len(a.Rules) == 0 || len(a.Hostnames) == 0 {
+		return "", &InputError{Msg: "没有可运行的规则或 MITM 域名，请检查格式与规则内容"}
 	}
 	return Substitute(raw, args), nil
 }
@@ -382,16 +382,6 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (List, error) {
 		return List{}, &InputError{"请填写名称并选择规则格式"}
 	}
 	u := strings.TrimSpace(in.SourceURL)
-	if u != "" {
-		if _, err := checkSourceURL(u); err != nil {
-			var se *SourceError
-			reason := "source_url_invalid"
-			if errors.As(err, &se) {
-				reason = se.Reason
-			}
-			return List{}, &InputError{Msg: "filter parse failed at line 0: " + reason}
-		}
-	}
 	var err error
 	var args map[string]any
 	if in.Arguments != nil {
@@ -425,6 +415,14 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (List, error) {
 	case in.Text != nil && strings.TrimSpace(*in.Text) != "":
 		raw = *in.Text
 	case u != "":
+		if _, err := checkSourceURL(u); err != nil {
+			var se *SourceError
+			reason := "source_url_invalid"
+			if errors.As(err, &se) {
+				reason = se.Reason
+			}
+			return List{}, &InputError{Msg: "filter parse failed at line 0: " + reason}
+		}
 		var body []byte
 		var ferr error
 		if s.Fetch != nil {
@@ -500,8 +498,12 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (List, error) {
 		set.Hostnames = analysis.Hostnames
 		set.Incomplete = stored.Incomplete
 		set.UpdatedAt = s.now().UTC().Format(time.RFC3339)
-		if len(args) > 0 || len(analysis.Declared) > 0 {
-			set.Arguments = &Arguments{Values: args, Declared: analysis.Declared}
+		if len(analysis.Declared) > 0 || len(analysis.Values) > 0 {
+			vals := make(map[string]any, len(analysis.Values))
+			for k, v := range analysis.Values {
+				vals[k] = v
+			}
+			set.Arguments = &Arguments{Values: vals, Declared: analysis.Declared}
 		}
 		stored.ID = set.ID
 		f.put(set.ID, raw, stored)

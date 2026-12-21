@@ -193,3 +193,78 @@ func TestIsIPOrCIDR(t *testing.T) {
 		}
 	}
 }
+
+// 511 ShareRegion DNS:DoT 地址换算、tls 主机名校验、bootstrap 对象校验与报错前缀、CN 代理系统 DNS 限制。
+func TestShareRegionDNSDotAndBootstrap(t *testing.T) {
+	one := func(dns string) any {
+		return anyOf(t, `[{"id":"g1","name":"A","regions":["JP"],"rules":[],"catchAll":"direct","default":true,"dns":`+dns+`}]`)
+	}
+	// tls:// 规范化
+	norm := func(in string) map[string]any {
+		out, err := NormalizeShareRegions(one(in))
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		return out[0].(map[string]any)["dns"].(map[string]any)
+	}
+	d := norm(`{"direct":"tls://DNS.Google","proxy":"1.1.1.1"}`)
+	if d["direct"] != "dns.google" || d["directProtocol"] != "tls" || d["directPort"] != float64(853) {
+		t.Fatalf("tls:// 默认 853: %#v", d)
+	}
+	d = norm(`{"direct":"tls://dns.google:8853","directProtocol":"tls","directPort":5353,"proxy":"1.1.1.1"}`)
+	if d["direct"] != "dns.google" || d["directPort"] != float64(8853) {
+		t.Fatalf("地址内嵌端口优先: %#v", d)
+	}
+	d = norm(`{"direct":"tls://1.1.1.1","directProtocol":"tls","directPort":5353,"proxy":"1.1.1.1"}`)
+	if d["direct"] != "1.1.1.1" || d["directPort"] != float64(5353) {
+		t.Fatalf("无内嵌端口沿用显式端口: %#v", d)
+	}
+	d = norm(`{"direct":"tls://[2001:4860:4860::8888]:853","proxy":"1.1.1.1"}`)
+	if d["direct"] != "2001:4860:4860::8888" || d["directPort"] != float64(853) {
+		t.Fatalf("IPv6 去括号: %#v", d)
+	}
+	d = norm(`{"direct":"tls://dns.google","directProtocol":"tls","proxy":"1.1.1.1"}`)
+	if d["direct"] != "dns.google" || d["directPort"] != float64(853) {
+		t.Fatalf("显式 tls 也换算: %#v", d)
+	}
+	// 合法 tls / bootstrap / wan / CN 代理 extras wan
+	for _, dns := range []string{
+		`{"direct":"dns.google","directProtocol":"tls","directPort":853,"proxy":"1.1.1.1"}`,
+		`{"direct":"1.1.1.1","directProtocol":"tls","proxy":"1.1.1.1","directBootstrap":{"server":"wan"}}`,
+		`{"direct":"dns.google","directProtocol":"tls","proxy":"1.1.1.1","directBootstrap":{"server":"223.5.5.5","protocol":"udp","port":53}}`,
+		`{"direct":"wan","directProtocol":"https","proxy":"1.1.1.1"}`,
+		`{"direct":"1.1.1.1","directExtras":[{"server":"dns.google","protocol":"tls","port":853,"bootstrap":{"server":"wan"}}],"proxy":"1.1.1.1"}`,
+	} {
+		if _, err := NormalizeShareRegions(one(dns)); err != nil {
+			t.Errorf("应合法 %s: %v", dns, err)
+		}
+	}
+	cn := func(dns string) any {
+		return anyOf(t, `[{"id":"g1","name":"A","regions":["CN"],"rules":[],"catchAll":"direct","default":true,"dns":`+dns+`}]`)
+	}
+	if _, err := NormalizeShareRegions(cn(`{"direct":"1.1.1.1","proxy":"1.1.1.1","proxyExtras":[{"server":"wan"}]}`)); err != nil {
+		t.Errorf("CN 仅代理主上游 raw wan 报错: %v", err)
+	}
+	if _, err := NormalizeShareRegions(cn(`{"direct":"1.1.1.1","proxy":" wan "}`)); err != nil {
+		t.Errorf("带空格的 wan 不报错: %v", err)
+	}
+	bad := []struct{ dns, want string }{
+		{`{"direct":"dns_example.com","directProtocol":"tls"}`, `shareRegions[g1].dns.direct must be a valid DoT host, IP, or tls:// address: "dns_example.com"`},
+		{`{"direct":"dns.example.com","directProtocol":"https"}`, "shareRegions[g1].dns.direct protocol must be udp, tcp or tls"},
+		{`{"direct":"tls://dns.google","directProtocol":"udp"}`, `shareRegions[g1].dns.direct must be an IP address or the system DNS: "tls://dns.google"`},
+		{`{"direct":"1.1.1.1","directProtocol":"tls","directBootstrap":{"server":"dns.google"}}`, `shareRegions[g1].dns.directBootstrap: bootstrap.server must be an IP address or "wan"`},
+		{`{"direct":"1.1.1.1","directProtocol":"tls","directBootstrap":{"server":"wan","protocol":"tls"}}`, "shareRegions[g1].dns.directBootstrap: bootstrap.protocol must be udp or tcp"},
+		{`{"direct":"1.1.1.1","directProtocol":"tls","directBootstrap":{"server":"wan","port":0}}`, "shareRegions[g1].dns.directBootstrap: bootstrap.port must be 1-65535"},
+		{`{"direct":"1.1.1.1","directExtras":[{"server":"1.1.1.2","bootstrap":{"server":"x"}}]}`, `shareRegions[g1].dns.directExtras[]: bootstrap.server must be an IP address or "wan"`},
+		{`{"direct":"DNS.Google","directProtocol":"tls","directExtras":[{"server":"dns.google","protocol":"tls","port":853}]}`, "shareRegions[g1].dns.direct lists the same upstream twice"},
+	}
+	for _, c := range bad {
+		_, err := NormalizeShareRegions(one(c.dns))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s:\n want %q\n got  %v", c.dns, c.want, err)
+		}
+	}
+	if _, err := NormalizeShareRegions(cn(`{"proxy":"wan"}`)); err == nil || !strings.Contains(err.Error(), "cannot use the system DNS on the proxy side") {
+		t.Errorf("CN raw wan: %v", err)
+	}
+}

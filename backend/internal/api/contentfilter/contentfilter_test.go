@@ -28,7 +28,7 @@ func newMux(t *testing.T) *http.ServeMux {
 		Fetch: func(_ context.Context, u string) ([]byte, error) {
 			switch u {
 			case "https://x/r":
-				return []byte("[URL Rewrite]\n^https://{{{h}}}/ reject\n"), nil
+				return []byte("#!arguments=h:a.com\n[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://{{{h}}}/ reject\n"), nil
 			case "https://x/bad":
 				return nil, &rulelist.InputError{Msg: "坏链接"}
 			}

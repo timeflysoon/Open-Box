@@ -80,7 +80,7 @@ func TestWriteBackKeepsOfficialFields(t *testing.T) {
 		t.Fatalf("enabled 没写进去: %s", back[0]["enabled"])
 	}
 	// 重新保存(改了文本):规则重新分析,旧的「跳过」计数作废,未知键仍在
-	nt := "[URL Rewrite]\n^https://b\\.com/ reject\n"
+	nt := "[MITM]\nhostname = a.com\n[URL Rewrite]\n^https://b\\.com/ reject\n"
 	if _, err := e.svc.Save(ctx(), SaveInput{ID: "off1", Name: "官方甲", Dialect: "surge", Text: &nt}); err != nil {
 		t.Fatal(err)
 	}
