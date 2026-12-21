@@ -219,7 +219,6 @@ export default defineComponent({
             v-model={connectionFilter.value}
             placeholder={`${t('search')} | ${t('searchMultiple')}`}
             clearable={true}
-            before-close={true}
             class={isLargeCtrlsBar.value ? 'w-32 max-w-80 flex-1' : 'w-full'}
           />
           <button

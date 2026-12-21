@@ -10,7 +10,6 @@
         <div class="flex flex-wrap items-center gap-2">
           <h2 class="text-base font-semibold">{{ $t('qualityTitle') }}</h2>
           <HelpTrigger
-            :label="$t('qualityHelp')"
             @click="helpOpen = true"
           />
           <span class="text-base-content/60 text-xs">{{ $t('qualityScope') }}</span>

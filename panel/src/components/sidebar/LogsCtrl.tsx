@@ -183,7 +183,6 @@ export default defineComponent({
         <div class="flex min-w-0 flex-1 items-center gap-2">
           <TextInput
             v-model={logFilter.value}
-            beforeClose={true}
             class={isMiddleScreen.value ? 'min-w-0 flex-1' : 'min-w-12 flex-1'}
             placeholder={isMiddleScreen.value ? t('search') : `${t('search')} | Regex`}
             clearable={true}

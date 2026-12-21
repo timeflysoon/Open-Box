@@ -18,8 +18,10 @@ export const useTooltip = () => {
     tippyInstance = tippy(event.currentTarget as HTMLElement, {
       content,
       placement: 'top',
+      offset: [0, 6],
       animation: 'scale',
-      appendTo: appContent,
+      duration: [160, 100],
+      appendTo: appContent || document.body,
       allowHTML: true,
       showOnCreate: true,
       onHidden: () => {

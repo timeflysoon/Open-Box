@@ -474,6 +474,8 @@
 | POST | `/api/openbox/site-latency` | `testSiteLatency` (api/openbox.ts) | OpenboxSiteLatencyRun | (sites: OpenboxSiteInput[]) |
 | GET | `/api/openbox/site-latency/history` | `fetchSiteLatencyHistory` (api/openbox.ts) | Partial<OpenboxSiteLatencyHistory> | () |
 
+实现约定(511 对齐):GET 不带参数按面板设置 `config/test-sites` 里的站点(缺项/整条缺失用默认四站)经当前分流真实测一轮,POST 用请求体 `{sites:[{id,url}]}`;站点 1–8 个、id 为小写字母数字横线、URL 必须是 http(s) 且主机非空,非法请求体统一 400 `站点表不合法(1–8 个,id 为小写字母数字横线)`(坏 JSON/数组/null/元素非对象同样处理);响应 `{sites, testedAt, history, timeoutMs}`,每个站点带 `id/name/url/icon`,结果含 `delay/node/ok`,history 按 id 保留最近记录。前端测试站点输入框红框与 `v-tip` 提示只按同一 URL 规则校验,空/非法地址不提交测速。`config/test-sites` 同时经 `/client/v1/:routerId/regions` 的 `testSites`(含 `iconSvg`)与 `testSettings`(speedtest-url/direct-test-url/timeout/low/medium 阈值)下发给 App。
+
 ## `/api/openbox/subscription-shares`
 
 实现约定(M2,管理部分):记录存 `subscription-shares.json`;列表 `{ shares }`,新建 / 修改 / 换 token `{ share }`,删除 `{ ok: true }`。新建带的 `token` 合格(32–128 位字母数字 `-` `_`)且没被占用才用,否则换新;PATCH 只改传了的字段,`regenerate: true` 才换 token,不收客户端指定的 token;新选的订阅必须存在,这条分享里已有的订阅 id 照旧保留。对外的 `GET /sub/<token>` 已实现:按 User-Agent 或 `?format=` 选 base64/singbox/clash;token 存 SHA-256 查找;失败统一 404;IP 限速 429;ETag/304;`Subscription-Userinfo`;`Cache-Control: no-store`。
@@ -561,6 +563,9 @@
 |---|---|---|---|---|
 | GET | `/api/storage` | `fetchRemoteSnapshot` (helper/persistentStorage.ts:85) | `{ entries: Record<string,string> }` | — |
 | PUT | `/api/storage` | `saveRemoteSnapshot` (helper/persistentStorage.ts:108) | `{ ok, count }`(前端不读响应体) | `{ entries }`,整体替换;只保留 `config/` 开头的字符串条目 |
+| PATCH | `/api/storage` | —(511 对齐,前端预留) | `{ ok, updated, removed }` | `{ entries?, removed? }`;合并 entries 并删除 removed,同样过滤非法条目 |
+
+实现约定(511 对齐):设置按 `config/<键>` 一行一条存 `app_storage`(裸键,不存 `openbox/` 前缀);PUT/PATCH 只接受字符串值,`config/access-password-authenticated` 丢弃,单个请求最多 2000 条、键最长 256 字节、请求体上限 4 MiB;`entries`/`removed` 不是合法形状回 400 `entries must be an object with string values` / `entries must be an object with string values and removed must be an array of keys`。前端 `persistentStorage.ts` 启动时先 GET 全量快照到 `localStorage`(只读成功后才允许回传),之后 `config/` 下写入经 400ms 防抖 PUT 全量快照;`config/test-sites`(测试站点 JSON 数组,id 固定 `baidu/google/openai/telegram`,字段 icon/name/url)随该链路持久化。`/api/background-image` 为单独一行 `__background_image__`(PUT 必须是 `data:image/` 开头,上限 12 MiB;DELETE 清空后 GET 返回空串)。备份导出的 `panelSettings` 只含 `config/` 开头的非 password 键,导入时整体替换且保留本机已有的名字含 password 的键;全新安装/恢复出厂由 `internal/panelseed` 播种 511 随包默认(`corner-radius=16`、`dashboard-transparent=75`、`blur-intensity=7`、`custom-background-image=local-image-1788361724032`)与默认背景图,老库无背景时按 `openbox/repair/panel-defaults-20261209` 补一次且不动用户调过的值。
 
 ## 已知缺口(前端在调、后端还没有,2026-11-23 对账)
 
@@ -602,6 +607,6 @@
 ### App 公开路由(对齐上游,已实现)
 
 - `GET /client/v1/home/:routerId` → `{ok:true}`。
-- `GET /client/v1/:routerId/regions` → `{groups, nodes, server, background, testSites}`。
+- `GET /client/v1/:routerId/regions` → `{groups, nodes, server, background, testSites, testSettings, version}`:其中 `testSites` 取面板设置 `config/test-sites`(缺省为随包四站 `baidu/google/openai/telegram`,每项补 `iconSvg`),`testSettings` 取 `config/speedtest-url` / `config/direct-test-url` / `config/speedtest-timeout` / `config/low-latency` / `config/medium-latency`(缺省 `http://www.gstatic.com/generate_204`、华为 connectivitycheck、5000/500/1000)。
 - `GET /client/v1/:routerId/background`:面板背景图(与 `config/:token/background` 同一张),只校验 routerId。
 - `GET /client/v1/:routerId/geodata/:tag`:规则库文件,只校验 routerId,不要求 token。

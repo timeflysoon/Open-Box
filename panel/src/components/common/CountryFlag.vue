@@ -8,7 +8,7 @@
     class="inline-flex shrink-0 items-center justify-center"
     :class="scaleStyle && 'overflow-hidden'"
     :style="{ width: `${size}px`, height: `${size}px` }"
-    :title="title || code"
+    v-tip="title ?? code"
   >
     <!-- 缩放只发生在盒子里(从中心放大 / 缩小),放不下就裁掉,外框尺寸不变,旁边的文字不动。
          只有真的缩放了才裁:线条地球的元素框本来就比盒子大两像素(见下面 monoGlyph),
@@ -17,12 +17,19 @@
       class="inline-flex shrink-0 items-center justify-center"
       :style="scaleStyle"
     >
-    <!-- 彩色标识:整段 svg 当 data: URI 塞进 <img>。不用 v-html——<img> 里的 svg
-         不执行脚本,而且这些标记是编译进来的常量,走 <img> 一劳永逸。 -->
+    <!-- 自定义图标里用 currentColor 的那部分:要跟着主题前景色走,不能用 <img>,内联出来并过 DOMPurify -->
+    <span
+      v-if="customInlineSvg"
+      class="text-base-content/80 inline-flex shrink-0 items-center justify-center [&>svg]:block [&>svg]:h-full [&>svg]:w-full"
+      :style="{ width: `${glyph}px`, height: `${glyph}px` }"
+      v-html="customInlineSvg"
+    />
+    <!-- 彩色标识(assets/brands 里的 SVG 资源)与普通自定义图标:都当图片加载 -->
     <img
-      v-if="brandSvg"
-      :src="brandSvg"
+      v-else-if="brandUrl || customSrc"
+      :src="brandUrl || customSrc"
       :alt="code"
+      :loading="loading"
       :style="{ width: `${glyph}px`, height: `${glyph}px`, objectFit: 'contain' }"
     />
     <!-- 单色标识:内联出来才好上色(<img> 里没法跟着主题变) -->
@@ -36,15 +43,10 @@
       <path :d="brand.path" />
     </svg>
     <img
-      v-else-if="customSrc"
-      :src="customSrc"
-      :alt="code"
-      :style="{ width: `${glyph}px`, height: `${glyph}px`, objectFit: 'contain' }"
-    />
-    <img
       v-else-if="src"
       :src="src"
       :alt="code"
+      :loading="loading"
       :class="square ? '' : 'ring-base-content/15 ring-1'"
       :style="
         square
@@ -66,7 +68,7 @@
 
 <script setup lang="ts">
 import { customIconURL, isCustomIcon } from '@/api/icons'
-import { findBrand } from '@/constant/brands'
+import { brandAssetUrl, findBrand } from '@/constant/brands'
 import { iconScaleFactor } from '@/helper/iconScale'
 import { isGlobeIcon } from '@/constant/countries'
 import { isMiscIcon } from '@/constant/misc-icons'
@@ -77,7 +79,8 @@ import {
   GlobeAsiaAustraliaIcon,
   GlobeEuropeAfricaIcon,
 } from '@heroicons/vue/24/outline'
-import { computed } from 'vue'
+import DOMPurify from 'dompurify'
+import { computed, watch } from 'vue'
 
 const props = withDefaults(
   defineProps<{
@@ -85,10 +88,11 @@ const props = withDefaults(
     code?: string
     size?: number
     title?: string
+    loading?: 'eager' | 'lazy'
     // 像素偏移:+1 画成 size+1 那么大,-1 画成 size-1;外框不变(见 IconScaleInput.vue)
     scale?: number
   }>(),
-  { code: '', size: 16, title: '', scale: 0 },
+  { code: '', size: 16, scale: 0 },
 )
 
 const scaleStyle = computed(() => {
@@ -109,6 +113,7 @@ const FLAG_URL = import.meta.glob<string>('../../assets/flags/*.svg', {
 const isGlobe = computed(() => isGlobeIcon(props.code))
 const isMisc = computed(() => isMiscIcon(props.code))
 const brand = computed(() => findBrand(props.code))
+const brandUrl = computed(() => brandAssetUrl(brand.value))
 
 // 本地自定义图标(igoutu / iconify 下载下来的):短码 custom:<id>,真正画的是记录的 dataUrl。
 // 列表还没读进来时先用后端的图片地址顶上,别让图标位空一下再跳出来。
@@ -117,13 +122,32 @@ const customSrc = computed(() => {
   if (!isCustom.value) return ''
   return findCustomIcon(props.code)?.dataUrl || customIconURL(props.code)
 })
-
 // 第一次用到自定义图标时把本地图标表读进来
-if (isCustom.value) void loadCustomIcons()
+watch(isCustom, (value) => {
+  if (value) void loadCustomIcons()
+}, { immediate: true })
 
-const brandSvg = computed(() => {
-  const svg = brand.value?.svg
-  return svg ? `data:image/svg+xml;utf8,${encodeURIComponent(svg)}` : ''
+const CUSTOM_SVG_BASE64 = 'data:image/svg+xml;base64,'
+const decodeSvgDataUrl = (dataUrl?: string): string => {
+  const value = String(dataUrl || '').trim()
+  if (!value.startsWith(CUSTOM_SVG_BASE64)) return ''
+  try {
+    const binary = atob(value.slice(CUSTOM_SVG_BASE64.length).trim())
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    const text = new TextDecoder('utf-8').decode(bytes).trim()
+    return /^<svg[\s>]/i.test(text) ? text : ''
+  } catch {
+    return ''
+  }
+}
+// 自定义图标里的 currentColor:内联后过 DOMPurify(和 511 一样只保留 SVG 标签/滤镜)
+const customInlineSvg = computed(() => {
+  if (!isCustom.value) return ''
+  const svg = decodeSvgDataUrl(findCustomIcon(props.code)?.dataUrl || '')
+  return svg && /\bcurrentColor\b/i.test(svg)
+    ? DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true } })
+    : ''
 })
 
 // 单色标识的填充。品牌色照搬各家的 hex,但近黑的那几个(GitHub #181717、Apple #000)

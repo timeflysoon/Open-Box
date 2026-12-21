@@ -294,7 +294,6 @@
                 </label>
                 <!-- 与上游一致:说明按钮用公共 HelpTrigger(圆圈 i) -->
                 <HelpTrigger
-                  :label="$t('bandwidthHelpTitle')"
                   @click.stop="showBandwidthHelp = true"
                 />
               </div>

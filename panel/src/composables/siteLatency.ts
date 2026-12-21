@@ -29,9 +29,23 @@ export const DEFAULT_SITES: TestSite[] = [
 
 const cloneDefaultSites = () => DEFAULT_SITES.map((site) => ({ ...site }))
 
-export const testSites = useStorage<TestSite[]>('config/test-sites', cloneDefaultSites())
+// 持久化里只存用户改过的图标 / 名称 / 地址;读取时按默认四项的固定顺序合并,
+// 缺字段回退默认值,确保始终是四个固定 id。
+const storedTestSites = useStorage<TestSite[]>('config/test-sites', cloneDefaultSites())
+export const testSites = computed<TestSite[]>(() => DEFAULT_SITES.map((site, index) => {
+  const stored = Array.isArray(storedTestSites.value) ? storedTestSites.value[index] : undefined
+  return {
+    id: site.id,
+    icon: stored && typeof stored.icon === 'string' ? stored.icon : site.icon,
+    name: stored && typeof stored.name === 'string' ? stored.name : '',
+    url: stored && typeof stored.url === 'string' ? stored.url : site.url,
+  }
+}))
+export const updateTestSite = (index: number, patch: Partial<TestSite>) => {
+  storedTestSites.value = testSites.value.map((site, i) => (i === index ? { ...site, ...patch } : site))
+}
 export const resetTestSites = () => {
-  testSites.value = cloneDefaultSites()
+  storedTestSites.value = cloneDefaultSites()
 }
 // 和 v0.1.337 一样,四个位置都显示;地址不是 http(s) 的那个位置不测,直接显示「不通」
 export const activeSites = computed(() => testSites.value)
@@ -53,13 +67,19 @@ export const siteHost = (url: string) => {
     return ''
   }
 }
+// 站点图标对应的默认名称(不看自定义名称):测试站点输入框的占位符用它,
+// 这样改了名称以后输入框里仍能看到这个站点原本叫什么。取不到品牌再退域名、id。
+export const siteIconLabel = (site: TestSite, locale: string) => {
+  const icon = String(site.icon || '')
+  const id = icon.replace(/^brand:/i, '')
+  const brand = findBrand(`brand:${id.replace(/(-(light|tile|mono|word|green))+$/, '')}`) || findBrand(icon)
+  return (brand ? brandName(brand, locale) : '') || siteHost(site.url) || site.id
+}
 // 站点显示名(对齐上游):填了名称用名称;没填就用图标对应的品牌名(去掉 -light / -tile 这类变体后缀),再退到域名、id
 export const siteLabel = (site: TestSite, locale: string) => {
   const name = String(site.name || '').trim()
   if (name) return name
-  const id = String(site.icon || '').replace(/^brand:/i, '')
-  const brand = findBrand(`brand:${id.replace(/(-(light|tile|mono|word|green))+$/, '')}`) || findBrand(site.icon)
-  return (brand ? brandName(brand, locale) : '') || siteHost(site.url) || site.id
+  return siteIconLabel(site, locale)
 }
 
 // 打开概览页时要不要自动测一轮;关掉后只显示历史,点 ⚡ 才测。

@@ -32,13 +32,6 @@
             >
               <component :is="item.component" />
             </div>
-            <!-- 测试站点:概览「站点延迟」测哪几个站,自成一张卡片,固定排在最后 -->
-            <div
-              id="item-testSites"
-              class="card"
-            >
-              <SiteLatencySettings />
-            </div>
           </div>
         </div>
       </div>
@@ -67,14 +60,6 @@ import { usePaddingForViews } from '@/composables/paddingViews'
 import { isSettingVisible } from '@/composables/settings'
 import { SETTINGS_MENU_KEY, SETTINGS_TAB } from '@/constant'
 import { settingsMenuOrder } from '@/store/settings'
-import ClientAppPage from '@/views/ClientAppPage.vue'
-import ClientRoutingPage from '@/views/ClientRoutingPage.vue'
-import ChainProxiesPage from '@/views/ChainProxiesPage.vue'
-import KernelPage from '@/views/KernelPage.vue'
-import DnsPage from '@/views/DnsPage.vue'
-import RoutingPage from '@/views/RoutingPage.vue'
-import ShareNetworkPage from '@/views/ShareNetworkPage.vue'
-import SubscriptionsPage from '@/views/SubscriptionsPage.vue'
 import {
   CpuChipIcon,
   ServerStackIcon,
@@ -89,7 +74,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import { useStorage } from '@vueuse/core'
 import type { Component } from 'vue'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, defineComponent, h, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 const { padding } = usePaddingForViews({
@@ -116,6 +101,27 @@ const tabItems: { key: SETTINGS_TAB; label: string; icon: Component }[] = [
   { key: SETTINGS_TAB.kernel, label: 'kernelSettings', icon: CpuChipIcon },
 ]
 
+// 各页签按需加载(对齐上游 v0.1.511):只有真正点开的页签才下载它那一大块代码,
+// 首屏和「前端面板」页签不必背订阅/分流/内核等所有页面的体积。
+const LazyTabLoading = defineComponent({
+  name: 'LazyTabLoading',
+  setup: () => () => h('div', {
+    class: 'loading loading-spinner mx-auto my-8 block',
+    'aria-hidden': 'true',
+  }),
+})
+const lazyTab = (loader: () => Promise<Component>) =>
+  defineAsyncComponent({ loader, loadingComponent: LazyTabLoading })
+
+const SubscriptionsPage = lazyTab(() => import('@/views/SubscriptionsPage.vue'))
+const RoutingPage = lazyTab(() => import('@/views/RoutingPage.vue'))
+const ClientRoutingPage = lazyTab(() => import('@/views/ClientRoutingPage.vue'))
+const ChainProxiesPage = lazyTab(() => import('@/views/ChainProxiesPage.vue'))
+const ClientAppPage = lazyTab(() => import('@/views/ClientAppPage.vue'))
+const KernelPage = lazyTab(() => import('@/views/KernelPage.vue'))
+const DnsPage = lazyTab(() => import('@/views/DnsPage.vue'))
+const ShareNetworkPage = lazyTab(() => import('@/views/ShareNetworkPage.vue'))
+
 const TAB_COMPONENTS: Partial<Record<SETTINGS_TAB, Component>> = {
   [SETTINGS_TAB.subscriptions]: SubscriptionsPage,
   [SETTINGS_TAB.groups]: SubscriptionsPage,
@@ -129,6 +135,9 @@ const TAB_COMPONENTS: Partial<Record<SETTINGS_TAB, Component>> = {
 }
 
 const activeTab = useStorage<SETTINGS_TAB>('cache/settings-active-tab', SETTINGS_TAB.panel)
+if (!tabItems.some((item) => item.key === activeTab.value)) {
+  activeTab.value = SETTINGS_TAB.panel
+}
 const activeTabComponent = computed(() => TAB_COMPONENTS[activeTab.value])
 const activeTabProps = computed(() => {
   if (activeTab.value === SETTINGS_TAB.subscriptions) return { tab: 'subs' }
@@ -147,11 +156,16 @@ const panelSections = computed<PanelSection[]>(() => {
   const itemsMap = new Map<SETTINGS_MENU_KEY, PanelSection>([
     [SETTINGS_MENU_KEY.general, { key: SETTINGS_MENU_KEY.general, component: GeneralSettings }],
     [SETTINGS_MENU_KEY.proxies, { key: SETTINGS_MENU_KEY.proxies, component: ProxiesSettings }],
+    [SETTINGS_MENU_KEY.testSites, { key: SETTINGS_MENU_KEY.testSites, component: SiteLatencySettings }],
   ])
-
-  return settingsMenuOrder.value
+  const ordered = settingsMenuOrder.value
+  const orderedSections = ordered
     .map((key) => itemsMap.get(key))
     .filter((item): item is PanelSection => item !== undefined && isSettingVisible(item.key))
+  const restSections = [...itemsMap.values()]
+    .filter((item) => !ordered.includes(item.key) && isSettingVisible(item.key))
+
+  return [...orderedSections, ...restSections]
 })
 
 const handleTabClick = (key: string) => {

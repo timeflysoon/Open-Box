@@ -9,8 +9,8 @@
         v-for="(segment, index) in segments"
         :key="`label-${segment.key}`"
         :ref="(el) => setSegmentLabelRef(index, el)"
-        class="absolute bottom-0 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap text-xs z-10"
-        :class="dragging ? '' : 'transition-[left] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]'"
+        class="absolute bottom-0 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap text-xs"
+        :class="[dragging ? '' : 'transition-[left] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]', 'z-10']"
         :style="{ left: segmentLabelLeft(index) }"
       >
         <span

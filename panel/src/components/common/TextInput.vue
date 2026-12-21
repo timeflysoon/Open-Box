@@ -1,17 +1,5 @@
 <template>
   <div class="relative">
-    <button
-      v-if="beforeClose && canClear"
-      type="button"
-      :class="clearButtonClass"
-      :aria-label="$t('clearInput')"
-      @click.stop="clearInput"
-    >
-      <XMarkIcon
-        class="size-4"
-        aria-hidden="true"
-      />
-    </button>
     <span
       v-if="hasPrefix"
       class="pointer-events-none absolute inset-y-0 left-3 z-10 flex items-center"
@@ -69,7 +57,6 @@ const emits = defineEmits<{
 const props = withDefaults(
   defineProps<{
     placeholder?: string
-    beforeClose?: boolean
     ariaLabel?: string
     inputClass?: string
     name?: string

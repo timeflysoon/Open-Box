@@ -27,6 +27,8 @@
             type="button"
             :data-key="item.key"
             :id="`menu-item-${item.key}`"
+            :aria-label="$t(item.label)"
+            :aria-pressed="activeMenuKey === item.key ? 'true' : 'false'"
             class="settings-menu-btn w-full"
             :class="[activeMenuKey === item.key ? 'menu-active' : '']"
             @click="handleMenuClick(item.key)"
@@ -38,8 +40,8 @@
             <!-- 窄屏上只画图标,但**当前选中的那一项要把字显示出来**(上游就是这样:选中的页签展开成
                  图标 + 文案,其余保持 44px 正方形),不然手机上只剩一排图标,不知道自己在哪一页 -->
             <span
-              class="truncate text-sm"
-              :class="activeMenuKey === item.key ? 'block' : 'hidden md:block'"
+              class="min-w-0 truncate text-sm"
+              :class="activeMenuKey === item.key ? 'block max-md:max-w-28' : 'hidden md:block'"
             >
               {{ $t(item.label) }}
             </span>

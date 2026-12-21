@@ -1,9 +1,9 @@
 // 把图标选择器里的值(HK / globe:asia / brand:google / misc:direct)变成一个能塞进
 // <img :src> 的地址。代理页的卡片(ProxyIcon.vue)只认 URL,不认这些短码。
-// 国旗/地球/通用图标是文件,直接给 Vite 处理出来的 URL;公司标识在 constant/brands.ts
-// 里是 svg 标记或单色路径,拼成 data: URI。
+// 国旗/地球/通用图标和彩色公司标识都是文件,直接给 Vite 处理出来的 URL;
+// 单色公司标识只有 path + hex,拼成 data: URI。
 import { customIconURL, isCustomIcon } from '@/api/icons'
-import { findBrand } from '@/constant/brands'
+import { brandAssetUrl, findBrand } from '@/constant/brands'
 import { isGlobeIcon } from '@/constant/countries'
 import { isMiscIcon } from '@/constant/misc-icons'
 import { findCustomIcon } from '@/store/customIcons'
@@ -32,7 +32,8 @@ export const iconUrlFor = (code?: string): string => {
   if (isCustomIcon(value)) return findCustomIcon(value)?.dataUrl || customIconURL(value)
   const brand = findBrand(value)
   if (brand) {
-    if (brand.svg) return `data:image/svg+xml;utf8,${encodeURIComponent(brand.svg)}`
+    const asset = brandAssetUrl(brand)
+    if (asset) return safeUrl(asset)
     if (brand.path) {
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="${brand.hex || '#888'}" d="${brand.path}"/></svg>`
       return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`

@@ -323,7 +323,6 @@
               </label>
               <!-- 说明按钮用共用的 HelpTrigger(圆圈 i),和上游 v0.1.500 一致 -->
               <HelpTrigger
-                :label="$t('subscriptionBandwidthHelpTitle')"
                 @click="bandwidthHelpOpen = true"
               />
             </div>

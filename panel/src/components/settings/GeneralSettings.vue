@@ -26,7 +26,6 @@
         {{ $t('IPInfoAPI') }}
         <HelpTrigger
           as="span"
-          :label="$t('IPInfoAPI')"
           @mouseenter="showTip($event, $t('IPInfoAPITip'))"
         />
       </div>
@@ -78,7 +77,6 @@
         {{ $t('disablePullToRefresh') }}
         <HelpTrigger
           as="span"
-          :label="$t('disablePullToRefresh')"
           @mouseenter="showTip($event, $t('disablePullToRefreshTip'))"
         />
       </div>

@@ -27,7 +27,6 @@
           <HelpTrigger
             v-if="size === 0"
             as="span"
-            :label="$t('mmdbSizeTip')"
             @mouseenter="showMMDBSizeTip"
           />
         </span>
@@ -42,7 +41,6 @@
         <HelpTrigger
           v-if="rule.extra"
           as="span"
-          :label="ruleHitCount"
           @mouseenter="showRuleHitInfoTip"
           @click.stop
         />

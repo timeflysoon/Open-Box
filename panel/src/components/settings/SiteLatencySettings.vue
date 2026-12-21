@@ -5,7 +5,6 @@
       {{ $t('testSitesSettings') }}
       <HelpTrigger
         as="span"
-        :label="$t('testSitesSettings')"
         v-tip="$t('testSitesTip')"
       />
       <button
@@ -46,32 +45,33 @@
     </DialogWrapper>
     <div class="settings-grid">
       <div
-        v-for="site in testSites"
+        v-for="(site, index) in testSites"
         :key="site.id"
         class="setting-item"
       >
-        <div class="w-16 shrink-0">
-          <CountrySelect
-            v-model="site.icon"
-            icon-only
-            brands
-          />
-        </div>
-        <input
-          class="input input-sm w-28 shrink-0"
-          v-model="site.name"
-          :placeholder="$t('testSiteNamePlaceholder')"
+        <CountrySelect
+          icon-only
+          :model-value="site.icon"
+          globes
+          brands
+          :placeholder="$t('groupIconNone')"
+          @update:model-value="updateIcon(index, $event)"
+        />
+        <TextInput
+          class="w-28 shrink-0"
+          :model-value="site.name"
+          :placeholder="siteIconLabel(site, locale) || $t('testSiteNamePlaceholder')"
+          @update:model-value="updateName(index, $event)"
         />
         <TextInput
           class="min-w-0 flex-1"
-          v-model="site.url"
+          :class="isValidSiteUrl(site.url) ? '' : 'ring-error rounded-field ring-1'"
+          :model-value="site.url"
+          clearable
           :placeholder="$t('testSiteUrlPlaceholder')"
-          :clearable="true"
+          v-tip="isValidSiteUrl(site.url) ? '' : $t('testSiteUrlInvalid')"
+          @update:model-value="updateUrl(index, $event)"
         />
-        <span
-          v-if="site.url.trim() && !isValidSiteUrl(site.url)"
-          class="text-error shrink-0 text-xs"
-        >{{ $t('testSiteUrlInvalid') }}</span>
       </div>
     </div>
   </div>
@@ -82,11 +82,22 @@ import CountrySelect from '@/components/common/CountrySelect.vue'
 import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import HelpTrigger from '@/components/common/HelpTrigger.vue'
 import TextInput from '@/components/common/TextInput.vue'
-import { isValidSiteUrl, resetTestSites, testSites } from '@/composables/siteLatency'
+import {
+  isValidSiteUrl,
+  resetTestSites,
+  siteIconLabel,
+  testSites,
+  updateTestSite,
+} from '@/composables/siteLatency'
 import { ArrowUturnLeftIcon } from '@heroicons/vue/24/outline'
 import { ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 
+const { locale } = useI18n()
 const resetOpen = ref(false)
+const updateIcon = (index: number, value: unknown) => updateTestSite(index, { icon: String(value) })
+const updateName = (index: number, value: unknown) => updateTestSite(index, { name: String(value) })
+const updateUrl = (index: number, value: unknown) => updateTestSite(index, { url: String(value) })
 
 const confirmReset = () => {
   resetTestSites()

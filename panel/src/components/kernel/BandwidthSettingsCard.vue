@@ -4,7 +4,6 @@
       <div class="flex items-center gap-2">
         <h2 class="text-base font-semibold">{{ $t('bandwidthSettingsTitle') }}</h2>
         <HelpTrigger
-          :label="$t('bandwidthSettingsHelpLabel', { title: $t('bandwidthSettingsTitle') })"
           @click="openHelp($event, 'bandwidthSettingsTitle')"
         />
       </div>
@@ -156,7 +155,6 @@
         <div class="flex items-center gap-2">
           <h2 class="text-base font-semibold">{{ $t('nodeScoreWeights') }}</h2>
           <HelpTrigger
-            :label="$t('bandwidthSettingsHelpLabel', { title: $t('nodeScoreWeights') })"
             @click="openHelp($event, 'nodeScoreWeights')"
           />
         </div>
