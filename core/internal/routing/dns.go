@@ -113,6 +113,9 @@ type DNSOptions struct {
 	SkipRuleSetRows []bool
 	// GhfastDirect:订阅加速域名用直连侧解析(同路由那条)。生产装配置 true,测试默认 false。
 	GhfastDirect bool
+	// ClientDNSServers:终端自己配的自定义 DNS 服务器(dns-terminal-custom-<id>.upstream;由 config.PlanClientDNS 生成)。
+	// 511 实测排在代理侧解析器之后、FakeIP 服务器之前。
+	ClientDNSServers []map[string]any
 }
 
 // Resolvers 是「谁用哪台解析器」:站点集名 → 解析器 tag、前置自定义分流每一行 → tag(拒绝行 / 纯 IP 行为 null)、
@@ -416,6 +419,9 @@ func BuildDNS(profile any, o DNSOptions) (DNSResult, error) {
 		}
 		servers = append(servers, rewriteServers...)
 		servers = append(servers, localServers...)
+		for _, cs := range o.ClientDNSServers {
+			servers = append(servers, cs)
+		}
 		duRules := domainUpstreamRules(profile, dnsConf, o.SystemDNS, func(up upstream, tag string) {
 			for _, e := range dnsServerEntries(up, tag, "", profile, o.SystemDNS) {
 				servers = append(servers, e)
@@ -466,6 +472,10 @@ func BuildDNS(profile any, o DNSOptions) (DNSResult, error) {
 	for i, up := range proxyExtras {
 		appendEntries(up, extraTag(ProxyResolverTag, i), proxyDetour(up))
 	}
+	// 终端自定义 DNS(511 实测:紧跟代理侧解析器,在 FakeIP / dns-local 之前)
+	for _, cs := range o.ClientDNSServers {
+		servers = append(servers, cs)
+	}
 
 	// 规则顺序和连接侧(routing)对齐:DNS 重写 → 本地主机名 → 前置自定义分流 → 订阅 / 节点站点直连 → 终端分流 → 站点集 → 兜底。
 	// 域名指定上游:排在重写与本地主机名之后、其余分流之前(推断,见 domainupstream.go)。
@@ -480,10 +490,6 @@ func BuildDNS(profile any, o DNSOptions) (DNSResult, error) {
 	rules = append(rules, terminalLocalRules...)
 	rules = append(rules, httpsRRRule())
 	rules = append(rules, filterRules...)
-	if len(terminalCustomRules) > 0 {
-		ruleOwners = append(ruleOwners, RuleOwner{From: len(rules), To: len(rules) + len(terminalCustomRules), Kind: "client", Index: 0, Name: ""})
-		rules = append(rules, terminalCustomRules...)
-	}
 
 	own := func(kind string, index int, name string, body func()) {
 		from := len(rules)
@@ -670,12 +676,19 @@ func BuildDNS(profile any, o DNSOptions) (DNSResult, error) {
 			pushRaceOrPlain(plain(map[string]any{"domain": append([]string{}, ghfastDirectDomains...)}), "dns-direct", directExtras)
 		})
 	}
+	// 终端自定义 DNS(511 实测排在直连主机 / 订阅加速域名之后、站点集与终端分流之前)
+	if len(terminalCustomRules) > 0 {
+		ruleOwners = append(ruleOwners, RuleOwner{From: len(rules), To: len(rules) + len(terminalCustomRules), Kind: "client", Index: 0, Name: ""})
+		rules = append(rules, terminalCustomRules...)
+	}
 
 	// 终端分流:指定来源的终端,解析跟着它的出口是直连还是代理(直连给真实地址,代理给占位地址 / 交给代理侧解析器)。
 	// 「不进内核」的终端上面已经答过了,这里不再写。
 	clientFrom := len(rules)
 	for _, cr := range o.ClientRoutes {
-		if cr.Bypass || !answersPerTerminal(cr) {
+		// 配了自定义 DNS 的终端上面已经有专用规则(terminalCustomRules),511 实测不再生成
+		// 代理侧 / FakeIP / 直连解析规则。
+		if cr.Bypass || cr.DNSTag != "" || !answersPerTerminal(cr) {
 			continue
 		}
 		match := clientroutes.SourceMatch(cr)

@@ -7,7 +7,7 @@ import (
 )
 
 // 自写测试:终端分流配了自定义 DNS(Route.DNSTag)时,BuildDNS 给这些终端加一条「来源 → 专用解析器」的规则:
-//   - 只有查询进得了内核的终端才加(dnsmasq 模式要有 nft 重定向 AutoRedirect;劫持模式一律);
+//   - 511 实测:配了自定义 DNS 的终端与 autoRedirect / split 无关,一律加(dnsMode 为 dnsmasq / hijack 时);
 //   - 路由侧的「先解析」(Resolvers.Clients)也指向专用解析器;
 //   - 没配的终端不受影响。
 
@@ -73,10 +73,10 @@ func TestBuildDNSClientCustomDNS(t *testing.T) {
 		}
 	}
 
-	// dnsmasq 模式没有 nft 重定向时,终端的查询进不了内核,不生成规则
+	// 511 实测:没有 nft 重定向(autoRedirect=false)也照常生成终端自定义 DNS 规则
 	res := run("dnsmasq", false)
 	rules, _ := res.DNS["rules"].([]any)
-	if _, ok := findClientDNSRule(rules, "dns-client-0"); ok {
-		t.Errorf("没有重定向时不该生成终端自定义 DNS 规则")
+	if _, ok := findClientDNSRule(rules, "dns-client-0"); !ok {
+		t.Errorf("511:没有重定向时也要生成终端自定义 DNS 规则")
 	}
 }

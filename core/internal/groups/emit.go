@@ -345,8 +345,9 @@ func EmitUserGroups(groupsRaw any, nodesRaw any, options any) (*EmitResult, erro
 		memberNames[builtin.Block] = true
 	}
 
-	// 动态组的成员:没有订阅范围 = 所有非链式节点按关键词挑(和以前一样);有范围 = 只在范围内订阅的节点里挑,
-	// 范围含 ChainProxyScope 时链式代理的节点也是候选。链式节点的上游线路绕回这个组(会成环)就不收。
+	// 动态组的成员:所有节点(含链式代理,511 实测动态 selector / urltest / 关键词组都收)按关键词挑;
+	// 有订阅范围的只在范围内订阅的节点里挑(范围含 ChainProxyScope 时链式代理也是候选)。
+	// 链式节点的上游线路绕回这个组(会成环)就不收。
 	// 边:链式节点 → 它的上游,静态组 / 故障转移 → 成员,动态组 → 已挑出的成员;按依赖顺序挨个挑,后面的组能看到前面的边。
 	edges := map[string][]string{}
 	for _, n := range nodes {
@@ -390,19 +391,19 @@ func EmitUserGroups(groupsRaw any, nodesRaw any, options any) (*EmitResult, erro
 		if g.Mode != "dynamic" {
 			continue
 		}
-		cands := dynamicTags
-		if len(g.SubscriptionIDs) > 0 {
-			inScope := map[string]bool{}
-			for _, id := range g.SubscriptionIDs {
-				inScope[id] = true
+		inScope := map[string]bool{}
+		for _, id := range g.SubscriptionIDs {
+			inScope[id] = true
+		}
+		cands := []string{}
+		for _, t := range nodeTags {
+			if len(inScope) > 0 && !inScope[scopeOf[t]] {
+				continue
 			}
-			cands = []string{}
-			for _, t := range nodeTags {
-				if !inScope[scopeOf[t]] || (chainTag[t] && reaches(t, g.Name)) {
-					continue
-				}
-				cands = append(cands, t)
+			if chainTag[t] && reaches(t, g.Name) {
+				continue
 			}
+			cands = append(cands, t)
 		}
 		dynMembers[g] = dynamicMatch(g, cands, matchText)
 		edges[g.Name] = dynMembers[g]

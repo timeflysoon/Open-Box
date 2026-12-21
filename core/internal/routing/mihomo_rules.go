@@ -228,7 +228,9 @@ func MihomoTargetRules(args any) (*MihomoRulesResult, error) {
 				rs = append(rs, "SRC-IP-CIDR,"+s+","+t)
 			}
 		}
-		if tr.Strict {
+		// 511 实测(.5):严格终端规则(出口是节点 / 组)与所有按 MAC 认的终端规则都排在自定义分流前面
+		// (严格段);只有非严格、按 IP 认的终端规则(直连 / 拒绝 / 不进内核)跟在直连主机后面。
+		if tr.Strict || tr.Match == "mac" {
 			strict = append(strict, rs...)
 		} else {
 			direct = append(direct, rs...)

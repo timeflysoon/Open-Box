@@ -7,7 +7,7 @@ import (
 )
 
 // 自写测试向量:动态组的订阅范围(对齐上游 v0.1.476 面板的 subscriptionIds / chain-proxy)。期望值按规则人工推算:
-//   - 没有范围 = 所有非链式节点按关键词挑(和以前一样,链式代理的节点不进动态组);
+//   - 没有范围 = 所有节点(含链式代理,511 实测动态组收链式节点)按关键词挑;
 //   - 有范围 = 只在 subscriptionId 属于范围的节点里挑;范围里写 chain-proxy,链式代理的节点才是候选;
 //   - 链式节点的上游线路绕回这个组(直接指向它,或经静态组 / 别的组再回到它)就不收,别的链式节点照收;
 //   - 归一化:只对动态组保留 subscriptionIds,去空去重;老记录的单个 subscriptionId 折进数组。
@@ -25,7 +25,7 @@ func TestEmitDynamicScopeVectors(t *testing.T) {
 			checkEmit(t, `[{"id":"d","name":"D","mode":"dynamic"`+extra+`}]`, scopeNodes, `{}`, w)
 		})
 	}
-	run("没有范围:非链式节点全进,链式不进", ``, "A-1", "A-2", "B-1")
+	run("没有范围:全部节点含链式(不绕回本组的都进)", ``, "A-1", "A-2", "B-1", "C-1", "Chain-US")
 	run("一个订阅", `,"subscriptionIds":["s1"]`, "A-1", "A-2")
 	run("两个订阅", `,"subscriptionIds":["s1","s2"]`, "A-1", "A-2", "B-1")
 	run("老记录的单个 subscriptionId", `,"subscriptionId":"s2"`, "B-1")

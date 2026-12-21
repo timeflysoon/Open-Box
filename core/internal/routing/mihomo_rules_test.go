@@ -36,15 +36,16 @@ func TestMihomoRulesLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		// [0,1) 严格终端
+		// [0,2) 严格终端 + 按 MAC 认的终端(511 实测:MAC 规则排在自定义分流前)
 		"SRC-IP-CIDR,192.168.1.10/32,Proxy",
-		// [1,6) 前置自定义(出口不认识的 y.com 整行跳过;出口名带逗号的用 ~openbox~ 转义)
+		"OPENBOX-SRC-MAC,aa:bb:cc:dd:ee:ff,DIRECT",
+		// [2,7) 前置自定义(出口不认识的 y.com 整行跳过;出口名带逗号的用 ~openbox~ 转义)
 		"DOMAIN-SUFFIX,x.com,Proxy",
 		"DST-PORT,22,DIRECT",
 		"DST-PORT,1000-2000,DIRECT",
 		"AND,((NOT,((DOMAIN-REGEX,^.+$))),(IP-CIDR,1.2.3.0/24,no-resolve)),REJECT",
 		"RULE-SET,geosite-netflix,~openbox~aGssMQ",
-		// [6,13) 内网 / NTP / 订阅节点直连 + 其余终端
+		// [7,15) 内网 / NTP / 订阅节点直连 + 非严格按 IP 的终端
 		"GEOIP,lan,DIRECT,no-resolve",
 		"AND,((NETWORK,udp),(DST-PORT,123)),DIRECT",
 		"DOMAIN,ghfast.top,DIRECT",
@@ -53,9 +54,8 @@ func TestMihomoRulesLayout(t *testing.T) {
 		"DOMAIN,node.example.com,DIRECT",
 		"AND,((NOT,((DOMAIN-REGEX,^.+$))),(IP-CIDR,203.0.113.0/24,no-resolve)),DIRECT",
 		"AND,((NOT,((DOMAIN-REGEX,^.+$))),(IP-CIDR,2001:db8:1::/48,no-resolve)),DIRECT",
-		"OPENBOX-SRC-MAC,aa:bb:cc:dd:ee:ff,DIRECT",
 		"SRC-IP-CIDR,192.168.1.20/32,REJECT",
-		// [13,末) 站点集 + 兜底
+		// [15,末) 站点集 + 兜底
 		"DOMAIN,a.example.com,国内",
 		"DOMAIN-SUFFIX,example.cn,国内",
 		"DOMAIN-KEYWORD,kw,国内",
@@ -69,7 +69,7 @@ func TestMihomoRulesLayout(t *testing.T) {
 	if strings.Join(r.Rules, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rules:\n got\n%s\n want\n%s", strings.Join(r.Rules, "\n"), strings.Join(want, "\n"))
 	}
-	if r.FirstTerminal != 0 || r.EndTerminal != 1 || r.DirectTerminal != 6 || r.FirstPolicy != 16 {
+	if r.FirstTerminal != 0 || r.EndTerminal != 2 || r.DirectTerminal != 7 || r.FirstPolicy != 16 {
 		t.Errorf("sections: %+v", r)
 	}
 }

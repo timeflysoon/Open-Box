@@ -134,7 +134,13 @@ func tlsOpts(p, o map[string]any, sniKey string) {
 	if !ok {
 		return
 	}
-	p["tls"] = true
+	// 511 的 mihomo.yaml:anytls / hysteria2 / tuic / trojan 的 TLS 是协议固有的,不写 tls: true
+	// (真机 .5 的节点与链式代理都没有);vless / vmess / http 这类可选 TLS 的才写。
+	switch p["type"] {
+	case "anytls", "hysteria2", "tuic", "trojan":
+	default:
+		p["tls"] = true
+	}
 	if v, ok := t["server_name"]; ok {
 		p[sniKey] = v
 	}

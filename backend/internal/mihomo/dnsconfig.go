@@ -448,6 +448,14 @@ func BuildDNSConfig(fs FS, rulesDir string, in DNSBuildInput) (*DNSBuildResult, 
 	if split {
 		for i, line := range in.Rules {
 			if i < in.EndTerminal || (i >= in.DirectTerminal && i < in.FirstPolicy) {
+				// 511 实测:openbox-terminal-dns-exempt 收的正是前置自定义分流 + 直连主机(ghfast /
+				// 订阅节点域名)这些域名规则的原文,顺序同规则表;终端分流段与站点集段不算。
+				// 这些规则不进下面的 nameserver-policy(直连主机另有补充逻辑)。
+				if i >= in.DirectTerminal && i < in.FirstPolicy {
+					if typ, value, ok := domainRuleOf(line, in.Kinds); ok {
+						exempt = append(exempt, typ+","+value)
+					}
+				}
 				continue
 			}
 			parts := strings.SplitN(line, ruleTargetDelimiter, 3)
@@ -624,10 +632,11 @@ func BuildDNSConfig(fs FS, rulesDir string, in DNSBuildInput) (*DNSBuildResult, 
 	cfg.SetIf(platform == "container" || (platform == "systemd" && dns["listen53"] == true), "openbox-lan-dns-listen", "0.0.0.0:53")
 	cfg.SetIf(in.IPv6Mode == "bypass", "openbox-real-ipv6", true)
 	// 上游 v0.1.511 的 mihomo.yaml 没有 openbox-admit-dns-listen / -local 两个键;
-	// openbox-dns-policy.local 也是 false(真机 .5 逐键核对,2026-12-12)。
+	// openbox-dns-policy.local:没有终端 DNS 行时是 false,有 openbox-terminal-dns 时是 true
+	//(真机 .5 实测 2026-12-21:base false,加终端分流后 true)。
 	policyBlock := NewOrdered()
 	policyBlock.Set("rewrite", nonNilStrings(rewriteMatches))
-	policyBlock.Set("local", false)
+	policyBlock.Set("local", len(in.TerminalDNS) > 0)
 	policyBlock.Set("suppress-https", split)
 	cfg.Set("openbox-dns-policy", policyBlock)
 
@@ -687,4 +696,22 @@ func hasOpenboxParam(urls []string) bool {
 		}
 	}
 	return false
+}
+
+// domainRuleOf 取一条规则里的域名类条件(与 nameserver-policy 解析同一口径),不是域名类规则返回 ok=false。
+func domainRuleOf(line string, kinds map[string]string) (typ, value string, ok bool) {
+	parts := strings.SplitN(line, ruleTargetDelimiter, 3)
+	if len(parts) < 2 || parts[0] == "MATCH" {
+		return "", "", false
+	}
+	typ, value = parts[0], parts[1]
+	switch typ {
+	case "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD":
+		return typ, value, true
+	case "RULE-SET":
+		if kinds[value] == "domain" {
+			return typ, value, true
+		}
+	}
+	return "", "", false
 }

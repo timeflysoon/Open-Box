@@ -222,6 +222,19 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 
 	// 终端分流:先按内置出站名规整,再把出口换成分组名;strict = 不是「不进内核」且出口不是直连 / 拒绝。
 	routes := NormalizeClientRoutes(profile["clientRoutes"], builtin.Direct)
+	// 511 mihomo 实测(.5):终端规则直选启用的链式代理、自己没配 dns 时继承链路的 dns
+	// (openbox-terminal-dns 里 action=custom、nameserver=链路 dns 的 url;sing-box 那边不继承)。
+	if chainDNS := enabledChainDNS(profile["chainProxies"]); len(chainDNS) > 0 {
+		for i := range routes {
+			if routes[i].Bypass || routes[i].DNS != nil {
+				continue
+			}
+			if d, ok := chainDNS[routes[i].Outbound]; ok {
+				cp := *d
+				routes[i].DNS = &cp
+			}
+		}
+	}
 	terminalRoutes := make([]ClientRoute, 0, len(routes))
 	for _, r := range routes {
 		n := r
@@ -434,6 +447,17 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 	for i, rule := range all {
 		inTerminal := i >= len(inName)+rules.FirstTerminal && i < len(inName)+rules.EndTerminal
 		match, target := splitRule(rule)
+		// 511 实测的终端分流规则写法(按来源认终端的规则只作用于 LAN 经 tun 进来的连接,
+		// 不接共享网络入站):AND,((IN-NAME,DEFAULT-TUN),(<来源条件>)),<出口>;
+		// 出口是代理类时后面再跟一条同来源的 REJECT(511 真机 .5 就是这么写的)。
+		if isTerminalSourceRule(match) {
+			wrapped := "AND,((IN-NAME,DEFAULT-TUN),(" + match + "))," + target
+			finalRules = append(finalRules, wrapped)
+			if classOf(decodeRuleTarget(target)) == "proxy" {
+				finalRules = append(finalRules, "AND,((IN-NAME,DEFAULT-TUN),("+match+")),"+blockTag)
+			}
+			continue
+		}
 		if classOf(decodeRuleTarget(target)) == "proxy" {
 			if ipv6Mode == "ipv4" {
 				if match == "MATCH" {
@@ -786,6 +810,10 @@ func proxyServerHosts(proxies []any) []string {
 		if m == nil {
 			continue
 		}
+		// 511 实测:链式代理(dialer-proxy)的服务器域名不进 fake-ip-filter / nameserver-policy
+		if strOf(m["dialer-proxy"]) != "" {
+			continue
+		}
 		hosts = append(hosts, strOf(m["server"]))
 	}
 	return normalizeProxyHosts(hosts)
@@ -860,6 +888,11 @@ func shareName(s map[string]any) string {
 		return shareNamePrefix + n
 	}
 	return shareNamePrefix + "x"
+}
+
+// isTerminalSourceRule 判断一条规则是不是终端分流产生的来源条件规则。
+func isTerminalSourceRule(match string) bool {
+	return strings.HasPrefix(match, "SRC-IP-CIDR,") || strings.HasPrefix(match, "OPENBOX-SRC-MAC,")
 }
 
 func splitRule(rule string) (match, target string) {
@@ -1764,4 +1797,28 @@ func toIntAny(v any) (int, bool) {
 		return int(n), true
 	}
 	return 0, false
+}
+
+// enabledChainDNS 取启用的链式代理名 → 可用的自定义 DNS(与 core PlanClientDNS 原先的继承口径一致,
+// 511 mihomo 的终端 DNS 实测仍会继承;sing-box 不继承,见 core/internal/config/clientdns.go)。
+func enabledChainDNS(list any) map[string]*RouteDNS {
+	out := map[string]*RouteDNS{}
+	arr, _ := list.([]any)
+	for _, it := range arr {
+		m, ok := it.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		if en, has := m["enabled"].(bool); has && !en {
+			continue
+		}
+		name := strings.TrimSpace(stringOf(m["name"]))
+		if name == "" {
+			continue
+		}
+		if d, ok := routeDNS(m["dns"]); ok {
+			out[name] = d
+		}
+	}
+	return out
 }

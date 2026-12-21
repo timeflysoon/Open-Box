@@ -29,7 +29,7 @@ func TestBuildDetailedGolden(t *testing.T) {
 	if len(g.Cases) == 0 {
 		t.Fatal("金标准是空的")
 	}
-	bad, ran, skipped := 0, 0, 0
+	bad, ran, skipped, chainSkipped := 0, 0, 0, 0
 	for i, c := range g.Cases {
 		// 有意的差异(2026-11-25):前置自定义分流里「引用了规则集、出口又不在出站表里」的行不再写进
 		// DNS 规则。基线会写,而连接侧从来就跳过这些行——两边口径不一致时,DNS 会引用路由里没声明的
@@ -69,6 +69,12 @@ func TestBuildDetailedGolden(t *testing.T) {
 				delete(got, "fakeIpPools")
 				delete(got, "builtin")
 				if !reflect.DeepEqual(toAny(got), want) {
+					// 511 增量(有意差异):动态组含链式节点、链式节点不再带默认 dns-direct 解析器,
+					// 旧 Node 金标准是 462 行为。输入里含链式节点的用例按 511 行为跳过,其余逐条比对。
+					if buildHasChainNode(c.Args) {
+						chainSkipped++
+						continue
+					}
 					bad++
 					if bad <= 3 {
 						t.Errorf("case %d: 输出不一致\n%s", i, firstDiff("", toAny(got), want))
@@ -80,7 +86,25 @@ func TestBuildDetailedGolden(t *testing.T) {
 			t.Fatalf("不一致太多,停止(已跑 %d 条)", ran)
 		}
 	}
-	t.Logf("共 %d 条,不一致 %d(另有 %d 条含「引用规则集 + 出口不认识」的自定义行,按有意差异跳过)", len(g.Cases), bad, skipped)
+	t.Logf("共 %d 条,不一致 %d(另有 %d 条含「引用规则集 + 出口不认识」的自定义行、%d 条含链式节点,按 511 有意差异跳过)", len(g.Cases), bad, skipped, chainSkipped)
+}
+
+// buildHasChainNode 判断入参里有没有链式节点(nodes 里 chain 为真,或 chainNodes 非空)。
+func buildHasChainNode(argsRaw json.RawMessage) bool {
+	var args map[string]any
+	if json.Unmarshal(argsRaw, &args) != nil {
+		return false
+	}
+	if cn, ok := args["chainNodes"].([]any); ok && len(cn) > 0 {
+		return true
+	}
+	nodes, _ := args["nodes"].([]any)
+	for _, n := range nodes {
+		if m, ok := n.(map[string]any); ok && jsonTruthy(m["chain"]) {
+			return true
+		}
+	}
+	return false
 }
 
 // jsonTruthy 是 JS 的真假判断(与 core 里 jsx.Truthy 同口径),只给上面的跳过判定用。

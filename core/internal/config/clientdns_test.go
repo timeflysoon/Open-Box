@@ -45,22 +45,18 @@ func TestPlanClientDNS(t *testing.T) {
 		map[string]any{"name": "chain-1", "enabled": true, "dns": map[string]any{"url": "tls://9.9.9.9"}},
 	}}
 	out, servers := PlanClientDNS(routes, profile)
-	if out[0].DNSTag != "dns-client-0" || out[0].DNS["url"] != "tls://9.9.9.9" {
-		t.Errorf("直选链式代理的终端应继承链路的 DNS: %+v", out[0])
+	// 511 实测:链式代理的 dns 不会被直选它的终端继承,只认规则自己的 dns
+	if out[0].DNSTag != "" || out[0].DNS != nil {
+		t.Errorf("链路的 DNS 不该被终端继承: %+v", out[0])
 	}
-	if out[1].DNSTag != "dns-client-1" || out[1].DNS["url"] != "udp://10.0.0.1" {
-		t.Errorf("规则自己的 DNS 优先: %+v", out[1])
+	if out[1].DNSTag != "dns-terminal-custom-b.upstream" || out[1].DNS["url"] != "udp://10.0.0.1" {
+		t.Errorf("规则自己的 DNS(511 tag 口径): %+v", out[1])
 	}
 	if out[2].DNSTag != "" || out[3].DNSTag != "" {
 		t.Errorf("没配的 / 不进内核的不该有专用解析器: %+v %+v", out[2], out[3])
 	}
-	if len(servers) != 2 {
+	if len(servers) != 1 || servers[0]["tag"] != "dns-terminal-custom-b.upstream" {
 		t.Errorf("servers=%v", servers)
-	}
-	// 链路停用就不继承
-	profile["chainProxies"].([]any)[0].(map[string]any)["enabled"] = false
-	if out, _ = PlanClientDNS(routes, profile); out[0].DNSTag != "" {
-		t.Errorf("停用的链路不该继承: %+v", out[0])
 	}
 }
 

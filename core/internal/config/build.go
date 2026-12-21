@@ -215,8 +215,9 @@ func BuildDetailed(args any) (map[string]any, error) {
 			return nil, err
 		}
 		resolver := nodeDns.Lookup(jsx.Get(n, "subscriptionId"))
-		if resolver == "" {
-			// 订阅没配节点 DNS:与 511 一样显式指到 dns-direct(而不是留给内核的 default_domain_resolver)
+		if resolver == "" && !jsx.Truthy(jsx.Get(n, "chain")) {
+			// 订阅没配节点 DNS:与 511 一样显式指到 dns-direct(而不是留给内核的 default_domain_resolver)。
+			// 链式代理不是订阅:511 实测链式节点不带 domain_resolver(既没有默认 dns-direct,也不吃链路的 dns 字段)。
 			resolver = "dns-direct"
 		}
 		outbounds = append(outbounds, WithNodeResolver(o, resolver))
@@ -294,8 +295,9 @@ func BuildDetailed(args any) (map[string]any, error) {
 		SystemDNS: asList(get("systemDns")), GroupTags: groupTags, Builtin: b, Selections: selections,
 		DirectHostSets: directHostSets, RuleLists: routing.ParseRuleLists(get("ruleLists")), ClientRoutes: clientRoutes,
 		KnownOutbounds: knownOutbounds, FilterRules: filtering.Rules, SkipRuleSetRows: skipRuleSetRows,
-		GhfastDirect: jsx.Truthy(get("ghfastDirect")),
-		Terminal:     routing.TerminalDNS{AutoRedirect: autoRedirect, DirectBypassOff: !directBypass, AdmitDirect: admitTag},
+		GhfastDirect:     jsx.Truthy(get("ghfastDirect")),
+		ClientDNSServers: clientDNSServers,
+		Terminal:         routing.TerminalDNS{AutoRedirect: autoRedirect, DirectBypassOff: !directBypass, AdmitDirect: admitTag},
 	}
 	if inlineHosts != nil {
 		dnsOpts.DirectDomains = inlineHosts.Domains
@@ -309,9 +311,6 @@ func BuildDetailed(args any) (map[string]any, error) {
 		for _, s := range nodeDns.Servers {
 			appendTo(dns, "servers", s)
 		}
-	}
-	for _, s := range clientDNSServers {
-		appendTo(dns, "servers", s)
 	}
 
 	// ---- 路由 ----

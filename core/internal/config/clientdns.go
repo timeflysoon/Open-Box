@@ -15,7 +15,9 @@ import (
 //   - 终端分流规则配了 dns:这些终端的 DNS 查询走这台服务器;
 //   - 链式代理配了 dns:终端分流直选这条链路(出口 = 链路名)、且那条规则自己没配 dns 时用它(终端 DNS 优先)。
 
-const ClientDNSTagPrefix = "dns-client-"
+// ClientDNSTagPrefix 是 511 的终端自定义 DNS tag 前缀:dns-terminal-custom-<routeId>.upstream
+// (bootstrap 再跟 -bootstrap)。
+const ClientDNSTagPrefix = "dns-terminal-custom-"
 
 // ClientDNSServers 把一份 { url, bootstrap? } 变成内核的 DNS 服务器(地址是域名时再加一台 udp 引导服务器)。
 // 地址不合法(协议不认、没主机、端口越界、域名没引导 DNS)返回 ok=false,调用方当没配。
@@ -103,55 +105,41 @@ func ValidateClientDNS(raw any) string {
 	return ""
 }
 
-// PlanClientDNS:给每条配了(或能从链式代理继承到)自定义 DNS 的终端规则分配专用解析器。
-// 返回填好 DNSTag 的规则(保持顺序)和要加进 dns.servers 的服务器;地址不合法的规则按没配处理。
-func PlanClientDNS(routes []clientroutes.Route, profile any) ([]clientroutes.Route, []map[string]any) {
-	chainDNS := map[string]map[string]any{}
-	if list, ok := jsx.Get(profile, "chainProxies").([]any); ok {
-		for _, c := range list {
-			if jsx.Get(c, "enabled") == false {
-				continue
-			}
-			name, _ := jsx.Get(c, "name").(string)
-			name = jsx.Trim(name)
-			if d := cleanChainDNS(jsx.Get(c, "dns")); name != "" && d != nil {
-				chainDNS[name] = d
-			}
+// safeTagPart 与 mihomo 端的 routeDNS tag 口径一致:只留字母数字下划线连字符,其余换成 _,最多 40 字符。
+func safeTagPart(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+		if b.Len() >= 40 {
+			break
 		}
 	}
+	return b.String()
+}
+
+// PlanClientDNS:给每条自己配了自定义 DNS 的终端规则分配专用解析器(tag = dns-terminal-custom-<routeId>.upstream,
+// 511 实测;链式代理的 dns 字段不会被终端规则继承,511 实测也不给链式节点带解析器)。
+// 返回填好 DNSTag 的规则(保持顺序)和要加进 dns.servers 的服务器;地址不合法的规则按没配处理。
+func PlanClientDNS(routes []clientroutes.Route, profile any) ([]clientroutes.Route, []map[string]any) {
 	out := make([]clientroutes.Route, len(routes))
 	servers := []map[string]any{}
 	for i, cr := range routes {
 		out[i] = cr
-		if cr.Bypass {
+		if cr.Bypass || cr.DNS == nil {
 			continue
 		}
-		dns := cr.DNS
-		if dns == nil {
-			dns = chainDNS[cr.Outbound]
-		}
-		if dns == nil {
-			continue
-		}
-		tag := ClientDNSTagPrefix + strconv.Itoa(i)
-		list, ok := ClientDNSServers(dns, tag)
+		tag := ClientDNSTagPrefix + safeTagPart(cr.ID) + ".upstream"
+		list, ok := ClientDNSServers(cr.DNS, tag)
 		if !ok {
 			continue
 		}
-		out[i].DNS = dns
 		out[i].DNSTag = tag
 		servers = append(servers, list...)
 	}
 	return out, servers
-}
-
-func cleanChainDNS(raw any) map[string]any {
-	m, ok := raw.(map[string]any)
-	if !ok {
-		return nil
-	}
-	if u, _ := m["url"].(string); jsx.Trim(u) == "" {
-		return nil
-	}
-	return m
 }

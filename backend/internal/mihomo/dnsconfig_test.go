@@ -316,8 +316,9 @@ func TestBuildDNSConfigTerminalDNSAndContainer(t *testing.T) {
 		t.Errorf("container 补丁键 = %v / %v / %v", cfg["openbox-lan-dns-listen"], cfg["openbox-real-ipv6"], cfg["openbox-upstream-dns"])
 	}
 	pb := cfg["openbox-dns-policy"].(*OrderedMap)
-	if v, _ := pb.Get("local"); v != false {
-		t.Errorf("container 的 local = %v", v)
+	// 511 实测(.5):有 openbox-terminal-dns 行时 openbox-dns-policy.local 是 true
+	if v, _ := pb.Get("local"); v != true {
+		t.Errorf("有终端 DNS 行时 local 应为 true,得到 %v", v)
 	}
 	// 终端 DNS:container 不带本地 nameserver 那一键
 	if cfg["openbox-terminal-dns"] == nil {

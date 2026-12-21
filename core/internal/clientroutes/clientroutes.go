@@ -273,15 +273,15 @@ type TerminalDNSOptions struct {
 // 配了自定义 DNS 的终端(DNSTag 非空)也要转,查询才能到专用解析器。
 // 拒绝的终端整台进内核,dnsmasq 模式下解析仍按域名规则答。没开分流解析(dns.split)时所有查询都是直连解析,不用转。
 func TerminalDNSRedirected(cr Route, o TerminalDNSOptions) bool {
-	if !o.AutoRedirect {
-		return false
-	}
 	if o.DNSMode != "dnsmasq" && o.DNSMode != "hijack" {
 		return false
 	}
-	// 配了自定义 DNS 的终端:查询要进内核才能按终端指到那台服务器,和有没有开分流解析无关
+	// 配了自定义 DNS 的终端:查询要进内核才能按终端指到那台服务器。511 实测与 autoRedirect / split 无关。
 	if cr.DNSTag != "" {
 		return true
+	}
+	if !o.AutoRedirect {
+		return false
 	}
 	if !o.SplitDNS {
 		return false
