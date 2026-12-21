@@ -970,3 +970,11 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - Bundle 外形：导出文件明文顶层及 map 键按字典序，`contentFilter.sets` 的 SetMeta 按字段声明顺序；`contentFilter.document` 是 JSON 字符串，`view.background` 在导出带 base64 `data`、token/公开无 data；`importCode` 旧版 v1；token 配置在开关打开时封 `{v,iv,data}`。`source.nodes` 补 `source`(clash/singbox/sharelink)，`source.profile` 补顶层 `custom/fallback*/policies`；fingerprint 不计 background.data。
 - 档案与内容过滤：内容过滤默认 YouTube/今日头条/知乎，保存/预览要求规则与 MITM 域名同时存在，脚本抓取失败硬错误，arguments 仅保留声明项并带默认值，新建 id 16 hex；快照默认 sha256 `3efc2cd3…` / size 227615，合并文档按存储顺序、Go json 默认 HTML 转义；真机 .5/.6 响应一致。
 - 已知保留差异（非本轮功能缺口）：例外 C `businessPreference`、例外 E `nodePorts` 及 main 既有扩展字段（`bandwidth.intervalUnit/startHour`、`dns.fakeIpRange`/`domainUpstreams`/`fakeIpFilter.entriesByMode` 等）；设备环境差异（背景 blur/transparent 设置、订阅节点快照与流量统计、设备各自编译的 .srs 版本、custom 端口规则、当前选择节点）；`upstreamRoutes.ruleIndex` 随 custom 规则存在与否差 1。
+
+# 2026-12-21 档案可选默认字段对齐 511（追加）
+
+- 511 全新档案（空库首次启动生成的 `openbox/profile`）实测：`bandwidth` 仅 `customUrl/endpoint/intervalHours/maxDownloadMB`（无 `intervalUnit/startHour`）；`dns` 无 `fakeIpRange/domainUpstreams/fakeIpFilter/filter`；`dns.rewrite={initialized:1,rules:[两条默认规则]}`；`updates.openbox={auto:false,hour:4}`（无 `days/channel`）；无顶层 `chainProxies`。
+- 511 补丁语义实测：`intervalUnit`/`startHour` 只在补丁显式提供时落盘（显式写默认值也保留）；`fakeIpRange` 未设置不出现、显式 `""` 保留；`fakeIpFilter` 只保存补丁给的字段（不自动补 `entries/entriesByMode`）；`domainUpstreams`/重写规则按补丁保存。
+- main 对齐：`DefaultDNS()` 去掉可选默认项并种入 rewrite 两条默认规则；`Default()` 去掉 `chainProxies`、`updates` 的 `days/channel`；`normalizeBandwidth()` 仅显式写入可选字段；新增一次性迁移清理旧 main 自动默认并保留非默认/用户显式值；`withLegacyTopLevel` 与 clientbuild 顶层 legacy 字段仅在缺失时由 routing 补，不覆盖官方老档案已有顶层值。
+- 夹具真机复验：把同一份 511 状态（SQLite + geo-cache/规则集）应用到 .6 新后端，`config`/`flags`/`ruleFiles`/`ruleSets`/`contentFilter`/`view` 全部 diff=0；`source.profile` 只剩例外 C `businessPreference`（及 E `nodePorts` 顶层键）；`source.subscriptions` 仍见 511 旧记录 `nodeDnsManual` 与 main `nodeDnsAuto`/`kernelStale` 的订阅结构差异，另行处理。
+- 旧记录订正：本文件 2026-12-09 小节称 `.5`/`.7` 完全没有 `domainUpstreams`/`filter`，仅对“全新 511 档案”成立；设备现有老档案可能保留这两个字段（main 迁移保留旧值）。

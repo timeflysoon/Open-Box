@@ -92,9 +92,12 @@ func (b *Builder) Build(ctx context.Context) (*Built, error) {
 	patch := Patch(prof)
 	merged := mergeProfile(prof, patch)
 	// 511 的 source.profile 与 /api/openbox/profile 一样带 routing 的 5 个旧顶层字段
-	// (custom / fallback* / policies);profile 服务内部只保存 routing.*,这里按响应形态补齐。
+	// (custom / fallback* / policies);已有顶层值(官方老档案)原样保留,缺了才从 routing 补。
 	if routing, ok := merged["routing"].(map[string]any); ok {
 		for _, k := range []string{"custom", "fallbackDefault", "fallbackIcon", "fallbackName", "policies"} {
+			if _, has := merged[k]; has {
+				continue
+			}
 			if v, has := routing[k]; has {
 				merged[k] = v
 			}

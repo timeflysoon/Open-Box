@@ -2,6 +2,7 @@ package profile
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -213,8 +214,138 @@ func (s *Service) fixLegacyTestURL(eff map[string]any) bool {
 	return changed
 }
 
+// legacyDefaultsRepairKey 是「把 main 旧版自动写进档案的可选默认值清回 511 形态」的一次性标记。
+const legacyDefaultsRepairKey = "openbox/repair/profile-defaults-511-20261221"
+
+// repairLegacyDefaults 清掉旧 main 自动落盘、而 511 未设置时不存在的可选默认值:
+// 只处理与旧 main 自动默认完全一致的形态,用户显式设置的非默认值保留。
+func (s *Service) repairLegacyDefaults() {
+	if _, done, err := s.st.SettingRaw(legacyDefaultsRepairKey); err != nil || done {
+		return
+	}
+	stored := map[string]any{}
+	if _, err := s.st.Load(storeName, &stored); err != nil {
+		return
+	}
+	if !repairLegacyProfileDefaults(Clone(stored).(map[string]any)) {
+		_ = s.st.PutSettingRaw(legacyDefaultsRepairKey, "1")
+		return
+	}
+	if err := s.st.Update(storeName, &stored, func() error {
+		repairLegacyProfileDefaults(stored)
+		return nil
+	}); err != nil {
+		s.log.Warn("清理旧版档案默认值失败,稍后重试", "err", err)
+		return
+	}
+	_ = s.st.PutSettingRaw(legacyDefaultsRepairKey, "1")
+}
+
+// repairLegacyProfileDefaults 是 repairLegacyDefaults 的纯函数部分,返回是否改动。
+func repairLegacyProfileDefaults(stored map[string]any) bool {
+	changed := false
+	if bw, ok := stored["bandwidth"].(map[string]any); ok {
+		unit, _ := bw["intervalUnit"].(string)
+		if unit == "hours" && numberEquals(bw["startHour"], 4) {
+			delete(bw, "intervalUnit")
+			delete(bw, "startHour")
+			changed = true
+		}
+	}
+	dns, _ := stored["dns"].(map[string]any)
+	if dns == nil {
+		return changed
+	}
+	if v, has := dns["fakeIpRange"]; has {
+		if s, ok := v.(string); ok && s == "" {
+			delete(dns, "fakeIpRange")
+			changed = true
+		}
+	}
+	if fif, ok := dns["fakeIpFilter"].(map[string]any); ok {
+		if raw, has := fif["entriesByMode"]; has {
+			if modes, ok := raw.(map[string]any); ok && emptyEntriesByMode(modes) {
+				delete(fif, "entriesByMode")
+				changed = true
+			}
+		}
+	}
+	if rw, ok := dns["rewrite"].(map[string]any); ok && isLegacyEmptyRewrite(rw) {
+		dns["rewrite"] = defaultDNSRewriteValue()
+		changed = true
+	}
+	if updates, ok := stored["updates"].(map[string]any); ok {
+		if obj, ok := updates["openbox"].(map[string]any); ok {
+			if ch, ok := obj["channel"].(string); ok && ch == "auto" {
+				delete(obj, "channel")
+				changed = true
+			}
+			if numberEquals(obj["days"], 1) {
+				delete(obj, "days")
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func numberEquals(v any, want float64) bool {
+	switch n := v.(type) {
+	case float64:
+		return n == want
+	case float32:
+		return float64(n) == want
+	case int:
+		return float64(n) == want
+	case int64:
+		return float64(n) == want
+	case json.Number:
+		f, err := n.Float64()
+		return err == nil && f == want
+	}
+	return false
+}
+
+func emptyEntriesByMode(modes map[string]any) bool {
+	for _, k := range []string{"blacklist", "whitelist", "rule"} {
+		v, has := modes[k]
+		if !has || v == nil {
+			continue
+		}
+		list, ok := v.([]any)
+		if !ok || len(list) > 0 {
+			return false
+		}
+	}
+	// 未知模式也必须有内容才算不空;空 map 也算旧默认形态。
+	return true
+}
+
+func isLegacyEmptyRewrite(rw map[string]any) bool {
+	enabled, hasEnabled := rw["enabled"].(bool)
+	if !hasEnabled || enabled {
+		return false
+	}
+	if init, has := rw["initialized"]; has && !numberEquals(init, 0) {
+		return false
+	}
+	if rules, has := rw["rules"]; has {
+		list, ok := rules.([]any)
+		if !ok || len(list) > 0 {
+			return false
+		}
+	}
+	for k := range rw {
+		if k != "enabled" && k != "initialized" && k != "rules" {
+			return false
+		}
+	}
+	return true
+}
+
 // Get 返回完整档案。读到旧版分流 / 旧版测速默认值时迁移并写回。
 func (s *Service) Get(ctx context.Context) (map[string]any, error) {
+	s.repairLegacyDefaults()
 	stored := map[string]any{}
 	if _, err := s.st.Load(storeName, &stored); err != nil {
 		return nil, fmt.Errorf("读取档案失败: %w", err)
@@ -231,6 +362,7 @@ func (s *Service) Get(ctx context.Context) (map[string]any, error) {
 // Patch 把 patch 深度合并进档案并保存,返回合并后的完整档案。
 // 校验失败返回 *ValidationError,不改动已保存的内容。
 func (s *Service) Patch(ctx context.Context, patch map[string]any) (map[string]any, error) {
+	s.repairLegacyDefaults()
 	var result map[string]any
 	stored := map[string]any{}
 	err := s.st.Update(storeName, &stored, func() error {
@@ -643,11 +775,18 @@ func normalizeBandwidth(clean map[string]any) error {
 	if err != nil {
 		return err
 	}
+	raw, _ := v.(map[string]any)
 	out := map[string]any{
 		"intervalHours": float64(norm.IntervalHours),
-		"intervalUnit":  norm.IntervalUnit,
 		"maxDownloadMB": float64(norm.MaxDownloadMB),
-		"startHour":     float64(norm.StartHour),
+	}
+	// 511:intervalUnit / startHour 只有补丁里显式写了才落盘(默认值不反向写回);
+	// 已有显式值时 merge 会保留。
+	if _, has := raw["intervalUnit"]; has {
+		out["intervalUnit"] = norm.IntervalUnit
+	}
+	if _, has := raw["startHour"]; has {
+		out["startHour"] = float64(norm.StartHour)
 	}
 	// 上游 v0.1.493 的测速站点:有才写,没写就不落盘(保持老档案形态,也让「没设过」可区分)
 	if norm.Endpoint != "" {

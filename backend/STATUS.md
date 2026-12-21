@@ -20,7 +20,9 @@
 - 内容过滤：默认三份 YouTube / 今日头条 / 知乎（内嵌 `defaults.json`）；Save/Preview 双条件（规则 + MITM 域名）与全角逗号文案、脚本抓取硬错误、仅保留声明 arguments 且默认值填充、新建 set id 16 位小写 hex；快照 sha256/size 按合并 Document 正文，默认 `3efc2cd3…` / 227615；真机保存/预览/错误路径逐项一致。
 - 架构对齐（`clientbuild`/`clientbuild.go`）：模板删 ghfast DNS/路由规则、`default_mark`、境外 FakeIP reject、仅路由器入站的规则、domain_resolver 取 server 字符串；`EngineVersionFor` 10/11/12/13；`source.upstreamRoutes` 与 dns-proxy detour；`source.engineVersion`；`Patch` 增 `disableBandwidth`；`source.nodes.source` fallback。
 - 测试：`go test ./internal/clientapp/... ./internal/clientbuild/... ./internal/shareservers/... ./internal/contentfilter/... ./internal/api/clientapp/... ./internal/api/contentfilter/... ./internal/api/profile/... ./internal/profile/... ./internal/singbox/...` 通过；`vue-tsc --noEmit`、`vite build` 通过。
-- 真机对比（.5 511 vs .6 main，干净 DB 后）：`source.profile` 仅剩例外 C `businessPreference` 与例外 E `nodePorts`；其余 bundle 差异为设备状态/环境（背景 blur 设置、订阅节点内容与统计、设备级规则集 srs 版本、custom 端口规则、选择器当前节点）；需注意 main 既有 `bandwidth.intervalUnit/startHour`、`dns.fakeIpRange`/`domainUpstreams`/`entriesByMode` 等非例外字段差异仍按既有设计保留，未在本轮扩展。
+
+- 追加（2026-12-21）：档案可选字段对齐 511 全新档案实测——`bandwidth.intervalUnit/startHour` 仅显式写入才输出；`dns.fakeIpRange`/`domainUpstreams`/`fakeIpFilter`/`filter` 未设置不预置；`dns.rewrite` 新档案默认 `initialized:1` + 两条默认规则；`updates.openbox` 默认仅 `auto/hour`；旧 main 自动落盘的默认值通过 `openbox/repair/profile-defaults-511-20261221` 一次性清理并保留非默认/显式值。夹具级真机复验（同一份 511 SQLite + 规则集/geo 数据、同背景/规则配置）：`config`、`flags`、`ruleFiles`、`ruleSets`、`contentFilter`、`view` 逐项 diff=0；`source.profile.routing.policies` 顶层旧字段改为保留已有值不再覆盖；已知剩余非本轮项：`source.subscriptions` 旧记录字段 `nodeDnsManual` 与 main `nodeDnsAuto`/`kernelStale` 命名差异（订阅接口结构，另行处理），例外 C `businessPreference`。
+- 真机对比（.5 511 vs .6 main，干净 DB 后）：`source.profile` 仅剩例外 C `businessPreference` 与例外 E `nodePorts`；其余 bundle 差异为设备状态/环境（背景 blur 设置、订阅节点内容与统计、设备级规则集 srs 版本、custom 端口规则、选择器当前节点）。
 
 ### 2026-12-17 内核基线钉死 v0.1.511
 - 按维护者取舍：main 发布/CI 默认内核以 `v0.1.511` 为基线源码；批次 5 删除业务优先后当前补丁版本为 sing-box `1.14.4-openbox-69`、mihomo `v1.19.34-openbox.30`，不再自动取备份仓最新 `v0.1.*`。

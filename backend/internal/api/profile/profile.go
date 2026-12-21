@@ -92,6 +92,9 @@ func withLegacyTopLevel(p map[string]any) map[string]any {
 		return p
 	}
 	for _, k := range []string{"custom", "fallbackDefault", "fallbackIcon", "fallbackName", "policies"} {
+		if _, has := p[k]; has {
+			continue
+		}
 		if v, ok := routing[k]; ok {
 			p[k] = v
 		}
