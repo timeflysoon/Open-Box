@@ -40,6 +40,9 @@ type DNSJob struct {
 	// Detour 非空时,被测上游经这个出站去连;它和它依赖的东西必须在 Material 里。
 	Detour   string
 	Material *Material
+	// Bootstrap 非空时作为解析被测上游域名(DoT / DoH 主机名)的 DNS 服务器(类型 udp / tcp + server + port);
+	// 会生成一台 tag 为 ob-dns-boot 的解析器,并被测试上游的 domain_resolver 引用。
+	Bootstrap map[string]any
 	// Name 是要查的域名(A 记录)。
 	Name    string
 	Timeout time.Duration
@@ -65,6 +68,18 @@ func buildDNSConfig(j DNSJob, port int) ([]byte, error) {
 		server["detour"] = j.Detour
 	}
 	servers := []any{server, map[string]any{"type": "local", "tag": dnsTag}}
+	if len(j.Bootstrap) > 0 {
+		boot := map[string]any{"tag": "ob-dns-boot"}
+		for k, v := range j.Bootstrap {
+			boot[k] = v
+		}
+		servers = append(servers, boot)
+		server["domain_resolver"] = "ob-dns-boot"
+	} else if host, _ := server["server"].(string); host != "" && net.ParseIP(host) == nil &&
+		(server["type"] == "tls" || server["type"] == "https") {
+		// DoT / DoH 主机名没有指定 bootstrap 时用本机解析器(与 sing-box 对域名 DNS 服务器的要求一致)
+		server["domain_resolver"] = dnsTag
+	}
 	outbounds := []any{map[string]any{"type": "direct", "tag": dnsDirectTag}}
 	var endpoints []any
 	if j.Material != nil {

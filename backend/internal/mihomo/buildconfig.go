@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/dnsfilter"
 	"github.com/timeflysoon/Open-Box/backend/internal/nodeport"
 )
 
@@ -410,8 +411,16 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 		return nil, err
 	}
 	terminalDNS := buildTerminalDNS(terminalRoutes, classOf, builtin, dnsMode, opts, upstreams, profile, ipv6Mode)
+	filterPath := ""
+	if filter := dnsfilter.FromProfile(profile); filter.Enabled && in.DataDir != "" {
+		candidate := filepath.Join(in.DataDir, "mihomo", "filter-"+dnsfilter.SettingsKey511(filter)+".json")
+		if d.FS.Exists(candidate) {
+			filterPath = candidate
+		}
+	}
 	dnsResult, err := BuildDNSConfig(d.FS, rulesDir, DNSBuildInput{
-		Profile: profile, Rules: rules.Rules, ClassOf: classOf, Kinds: kinds, Upstreams: upstreams,
+		Profile: profile, Rules: rules.Rules, ClassOf: classOf, Kinds: kinds, Upstreams: upstreams, SystemDNS: in.SystemDNS,
+		FilterPath:  filterPath,
 		TerminalDNS: terminalDNS, EndTerminal: rules.EndTerminal, DirectTerminal: rules.DirectTerminal,
 		FirstPolicy: rules.FirstPolicy, IPv6Mode: ipv6Mode, Platform: platform,
 		DeployedProviders: in.DeployedProviders, ProxyHosts: proxyHosts,

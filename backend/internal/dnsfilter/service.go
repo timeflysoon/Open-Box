@@ -3,6 +3,7 @@ package dnsfilter
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -67,9 +68,12 @@ type ProfileReader interface {
 type Service struct {
 	Profiles ProfileReader
 	Store    *store.Store
-	CacheDir string  // 名单原文缓存目录
-	RulesDir string  // 规则集目录(过滤产物的 .srs 放这里)
-	Fetch    Fetcher // 下载名单;nil 时只能用缓存
+	CacheDir string // 名单原文缓存目录
+	RulesDir string // 规则集目录(过滤产物的 .srs 放这里;511 与缓存同在 data/dns-filter)
+	// MihomoDir 是 mihomo 的 -d 目录(<DataDir>/mihomo):过滤产物写 filter-<key>.json,配置用
+	// openbox-dns-policy.filter 指过去。空 = 不写(测试/旧调用)。
+	MihomoDir string
+	Fetch     Fetcher // 下载名单;nil 时只能用缓存
 	// Write 把各组编成 <dir>/<tag>.srs(已有的跳过,不删任何文件)。
 	Write func(ctx context.Context, dir string, groups []Group) error
 	// Prune 删掉 dir 里不在 groups 里的 dns-filter-*.srs;只在新配置已成功应用后调用,可为 nil。
@@ -310,6 +314,11 @@ func (sv *Service) apply(ctx context.Context, update bool, listID string) error 
 		}
 		return fmt.Errorf("编译名单规则集失败: %w", err)
 	}
+	if s.Enabled && sv.MihomoDir != "" {
+		if err := writeMihomoFilterArtifact(sv.MihomoDir, art); err != nil {
+			return fmt.Errorf("写 mihomo 过滤产物失败: %w", err)
+		}
+	}
 	var core map[string]any
 	if s.Enabled {
 		core = art.ForCore(sv.RulesDir)
@@ -326,12 +335,44 @@ func (sv *Service) apply(ctx context.Context, update bool, listID string) error 
 	if sv.Prune != nil {
 		sv.Prune(sv.RulesDir, art.Groups)
 	}
+	sv.pruneMihomoFilters(art.Key)
 	uerr := sv.update(func(st *state) { st.Applied = &Applied{Enabled: s.Enabled, Key: art.Key} })
 	sv.mc.invalidate() // 刚应用完:查询记录的「被拦截」判断马上按新名单来,不等 TTL
 	if uerr != nil {
 		return fmt.Errorf("已应用,但记录状态失败: %w", uerr)
 	}
 	return nil
+}
+
+// writeMihomoFilterArtifact 把过滤产物写成 511 的 mihomo 过滤文件 <MihomoDir>/filter-<key>.json。
+func writeMihomoFilterArtifact(dir string, a *Artifact) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(a.ForMihomo())
+	if err != nil {
+		return err
+	}
+	return store.WriteFileAtomic(filepath.Join(dir, "filter-"+a.Key+".json"), data, 0o600)
+}
+
+// pruneMihomoFilters 删掉 mihomo 目录里不再引用的旧 filter-*.json(只在本次已成功应用之后调用)。
+func (sv *Service) pruneMihomoFilters(key string) {
+	if sv.MihomoDir == "" {
+		return
+	}
+	entries, err := os.ReadDir(sv.MihomoDir)
+	if err != nil {
+		return
+	}
+	keep := "filter-" + key + ".json"
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || name == keep || !strings.HasPrefix(name, "filter-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		_ = os.Remove(filepath.Join(sv.MihomoDir, name))
+	}
 }
 
 func mergeStats(st *state, stats map[string]listState) {

@@ -28,7 +28,7 @@
            只有一条分隔线,而不是各画一条 -->
       <div
         v-if="mode !== 'off'"
-        class="border-base-300/60 flex flex-col gap-3 border-t pt-3"
+        class="border-base-300/60 app-card-gap flex flex-col border-t pt-[var(--app-card-space)]"
       >
         <!-- FakeIP:走代理的域名不在本地解析,内核发占位地址,连接时把域名交给选中的节点 -->
         <div class="flex items-start gap-3">
@@ -47,7 +47,7 @@
         </div>
         <!-- FakeIP 网段:留空用内核默认(sing-box 198.19.0.0/16,Mihomo 198.18.0.0/16);和本机别的 TUN / 虚拟网卡冲突时改这里 -->
         <div
-          class="flex flex-col gap-1.5"
+          class="flex flex-col gap-1"
           :class="!fakeIp && 'opacity-50'"
         >
           <div class="flex flex-wrap items-center gap-2">
@@ -90,7 +90,7 @@
       <!-- 监听 53 端口:只有 systemd 部署能选(容器一直监听,openwrt 的 53 归 dnsmasq);开了以后旁路由终端可直接把本机 IP 设为 DNS -->
       <div
         v-if="platform === 'systemd'"
-        class="border-base-300/60 flex items-start gap-3 border-t pt-3"
+        class="border-base-300/60 flex items-start gap-3 border-t pt-[var(--app-card-space)]"
       >
         <input
           type="checkbox"
@@ -110,7 +110,8 @@
 </template>
 
 <script setup lang="ts">
-import { fetchServiceStatus, type OpenboxDnsMode, type OpenboxProfile } from '@/api/openbox'
+import type { OpenboxDnsMode, OpenboxProfile } from '@/api/openbox'
+import { refreshServiceStatus, serviceStatus } from '@/composables/kernelService'
 import { showNotification } from '@/helper/notification'
 import { computed, onMounted, ref, watch } from 'vue'
 
@@ -126,17 +127,11 @@ const NOTE_KEY: Record<OpenboxDnsMode, string> = {
 }
 const saving = ref(false)
 // 跑在 systemd 系统上时没有 dnsmasq 可转发:隐藏这一项,档案里写着 dnsmasq 的按防火墙劫持显示
-const platform = ref('openwrt')
 // 当前内核决定 FakeIP 的默认网段(Mihomo 与 sing-box 的缺省池不同),切换后要重选
-const kernel = ref('sing-box')
-onMounted(async () => {
-  try {
-    const status = await fetchServiceStatus()
-    platform.value = status.platform ?? 'openwrt'
-    kernel.value = status.core?.kernel ?? 'sing-box'
-  } catch {
-    // 拿不到就按 openwrt / sing-box 处理
-  }
+const platform = computed(() => serviceStatus.value?.platform ?? 'openwrt')
+const kernel = computed(() => serviceStatus.value?.core.kernel ?? 'sing-box')
+onMounted(() => {
+  if (!serviceStatus.value) void refreshServiceStatus()
 })
 // 「DNSmasq 转发」只在 OpenWrt 上有:dnsmasq 是 OpenWrt 的解析器;systemd 主机、容器(53 归内核)和
 // 开发机(platform 读不到)都没有可接管的 dnsmasq。对齐上游 v0.1.488:上游在这三种情况下都不给这个选项。
@@ -168,16 +163,41 @@ const save = async (patch: Record<string, unknown>) => {
 }
 
 const onFakeIp = (event: Event) => save({ fakeIpForProxy: (event.target as HTMLInputElement).checked })
-const onListen53 = (event: Event) => save({ listen53: (event.target as HTMLInputElement).checked })
+const onListen53 = async (event: Event) => {
+  const target = event.target as HTMLInputElement
+  const next = target.checked
+  const prev = props.profile.dns?.listen53 === true
+  saving.value = true
+  try {
+    await props.patchProfile({ dns: { listen53: next } })
+    showNotification({ content: 'dnsModeSaved', key: 'dns-listen53', type: 'alert-success' })
+  } catch (err) {
+    target.checked = prev
+    showNotification({
+      content: 'routingSaveFailed',
+      params: { message: err instanceof Error ? err.message : String(err) },
+      key: 'dns-listen53',
+      type: 'alert-error',
+      timeout: 10000,
+    })
+  } finally {
+    saving.value = false
+  }
+}
 
 // FakeIP 网段:留空 = 用内核默认。档案里存的是用户改过的值(与默认值相同时存空串,和上游一样)。
 const defaultRange = computed(() => (kernel.value === 'mihomo' ? '198.18.0.0/16' : '198.19.0.0/16'))
 const rangeCurrent = computed(() => (props.profile.dns?.fakeIpRange ?? '').trim())
-const rangeInput = ref(rangeCurrent.value)
-watch([rangeCurrent, defaultRange], () => {
-  rangeInput.value = rangeCurrent.value || defaultRange.value
-}, { immediate: true })
-const rangeDirty = computed(() => rangeInput.value.trim() !== (rangeCurrent.value || defaultRange.value))
+const rangeValue = computed(() => rangeCurrent.value || defaultRange.value)
+const rangeInput = ref(rangeValue.value)
+watch(rangeValue, (next, prev) => {
+  // 输入框还是旧值(或空)时才跟随档案刷新,不覆盖用户正在改的内容
+  if (rangeInput.value.trim() === (prev ?? '')) rangeInput.value = next
+})
+const rangeDirty = computed(() => {
+  const value = rangeInput.value.trim()
+  return value === '' ? rangeCurrent.value !== '' : value !== rangeValue.value
+})
 
 // 与上游同一口径:IPv4 CIDR、每段 0~255、掩码 /15~/24;留空也算合法(回到默认)
 const validRange = (value: string) => {
@@ -192,24 +212,30 @@ const validRange = (value: string) => {
 const saveRange = async () => {
   const value = rangeInput.value.trim()
   if (!validRange(value)) {
-    showNotification({ content: 'dnsFakeIpRangeInvalid', type: 'alert-error' })
+    showNotification({ content: 'dnsFakeIpRangeInvalid', key: 'dns-fakeip-range', type: 'alert-error' })
     return
   }
   // 填的就是默认值 → 存空串,老档案与上游面板一致
   const next = value === defaultRange.value ? '' : value
-  if (next === rangeCurrent.value) return
   saving.value = true
   try {
-    await props.patchProfile({ dns: { fakeIpRange: next } })
-    showNotification({ content: 'dnsModeSaved', type: 'alert-success' })
+    const profile = await props.patchProfile({ dns: { fakeIpRange: next } })
+    rangeInput.value = (profile.dns?.fakeIpRange ?? '').trim() || defaultRange.value
+    showNotification({ content: 'dnsModeSaved', key: 'dns-fakeip-range', type: 'alert-success' })
   } catch (err) {
-    showNotification({ content: 'routingSaveFailed', params: { message: err instanceof Error ? err.message : String(err) }, type: 'alert-error' })
+    showNotification({
+      content: 'routingSaveFailed',
+      params: { message: err instanceof Error ? err.message : String(err) },
+      key: 'dns-fakeip-range',
+      type: 'alert-error',
+    })
   } finally {
     saving.value = false
   }
 }
 
 const resetRange = () => {
+  if (!fakeIp.value || saving.value || rangeCurrent.value === '') return
   rangeInput.value = defaultRange.value
   return saveRange()
 }

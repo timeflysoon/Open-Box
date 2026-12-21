@@ -282,6 +282,8 @@ type DNSBuildInput struct {
 	ClassOf     func(name string) string
 	Kinds       map[string]string // 规则集名 → domain / ipcidr(只认 domain 的进 DNS)
 	Upstreams   DNSUpstreamSet    // core 的 mihomoDnsUpstreams
+	SystemDNS   []any             // 系统上游 DNS(domainUpstreams 的默认 bootstrap 用,与 core 的 wanServer 同源)
+	FilterPath  string            // 域名过滤产物文件(filter-<key>.json,绝对路径);空 = 没有已应用的过滤
 	TerminalDNS []any             // 终端分流那一侧的 DNS 行(3e-5 装配时给,空 = 没有)
 
 	EndTerminal    int // rules 的段下标(见 RulesModel)
@@ -380,8 +382,9 @@ func BuildDNSConfig(fs FS, rulesDir string, in DNSBuildInput) (*DNSBuildResult, 
 	directURLs := ServerURLs(directList, URLOptions{})
 	proxyURLs := ServerURLs(proxyList, URLOptions{Route: true, IPv4Only: in.IPv6Mode == "ipv4"})
 
-	// 有 openbox-* 参数(补丁内核才认的那种)时要打开 openbox-upstream-dns
-	openboxParam := hasOpenboxParam(directURLs)
+	// 有 openbox-* 参数(补丁内核才认的那种)或配置了指定域名 DNS 时要打开 openbox-upstream-dns
+	duInfo := collectDomainUpstreams(profile, in.SystemDNS)
+	openboxParam := hasOpenboxParam(directURLs) || len(duInfo.Entries) > 0
 	if split || len(in.TerminalDNS) > 0 {
 		openboxParam = openboxParam || hasOpenboxParam(proxyURLs)
 	}
@@ -415,6 +418,10 @@ func BuildDNSConfig(fs FS, rulesDir string, in DNSBuildInput) (*DNSBuildResult, 
 			rewriteFilter = append(rewriteFilter, match+",real-ip")
 			rewriteMatches = append(rewriteMatches, match)
 		}
+	}
+	// 指定域名 DNS:511 排在重写之后、本地主机名 / 站点集策略之前;值是单元素数组
+	for _, e := range duInfo.Entries {
+		policy.Set(e.PolicyKey, []string{e.URL})
 	}
 
 	// 内网主机名(单标签 / .lan 之类)走本地 DNS:container 平台没有本地 DNS,不用这条
@@ -514,6 +521,11 @@ func BuildDNSConfig(fs FS, rulesDir string, in DNSBuildInput) (*DNSBuildResult, 
 		userMode, userLines, userWarnings := userFakeIPFilter(dns, in.Kinds, providers)
 		filterMode = userMode
 		fakeIPFilter = append(fakeIPFilter, rewriteFilter...)
+		// 指定域名 DNS:511 紧跟重写之后、本地主机名与订阅加速域名之前
+		for _, e := range duInfo.Entries {
+			fakeIPFilter = append(fakeIPFilter, e.Kind+","+e.Domain+",real-ip")
+		}
+		fakeIPFilter = append(fakeIPFilter, localNameFilter...)
 		// 上游 v0.1.509 写死的三条订阅加速域名:直连 + 不进假 IP(真机 .5 mihomo.yaml
 		// 的 fake-ip-filter 第 3~5 条,顺序也照它)。462 没有这三条,属于 509 新增。
 		for _, h := range ghfastDirectHosts {
@@ -524,7 +536,6 @@ func BuildDNSConfig(fs FS, rulesDir string, in DNSBuildInput) (*DNSBuildResult, 
 		for _, h := range normalizeProxyHosts(in.ProxyHosts) {
 			fakeIPFilter = append(fakeIPFilter, "DOMAIN,"+h+",real-ip")
 		}
-		fakeIPFilter = append(fakeIPFilter, localNameFilter...)
 		fakeIPFilter = append(fakeIPFilter, userLines...)
 		warnings = append(warnings, userWarnings...)
 		// 只有用户真的选了集合模式才走集合分支;功能没启用(空模式)必须按 rule,
@@ -623,10 +634,15 @@ func BuildDNSConfig(fs FS, rulesDir string, in DNSBuildInput) (*DNSBuildResult, 
 	cfg.Set("proxy-server-nameserver", directURLs)
 	cfg.Set("direct-nameserver", directURLs)
 	cfg.Set("nameserver", serversFor(fallback))
-	// v0.1.496:把「指定域名 DNS」(dns.domainUpstreams)并进策略。此前 mihomo 一侧完全不读它,
-	// 导致面板配了这一项、档案里也有,但 mihomo 配置里没有对应策略——配了等于没配。
-	// 已有键(站点集策略)优先保留,只补空缺。
-	cfg.Set("nameserver-policy", mergedPolicy(policy, profile))
+	// 指定域名 DNS 已在重写之后、本地主机名 / 站点集策略之前并入 policy;这里按原顺序输出。
+	cfg.Set("nameserver-policy", policy)
+	if len(duInfo.Entries) > 0 {
+		list := make([]string, 0, len(duInfo.Entries))
+		for _, e := range duInfo.Entries {
+			list = append(list, e.Kind+","+e.Domain)
+		}
+		cfg.Set("openbox-domain-upstreams", list)
+	}
 	cfg.SetIf(openboxParam || in.IPv6Mode == "bypass" || platform == "container", "openbox-upstream-dns", true)
 	// 容器部署一直监听 53;systemd 部署由档案 dns.listen53 === true 打开(上游 v0.1.485,DNS 页「监听 53 端口」)
 	cfg.SetIf(platform == "container" || (platform == "systemd" && dns["listen53"] == true), "openbox-lan-dns-listen", "0.0.0.0:53")
@@ -638,6 +654,10 @@ func BuildDNSConfig(fs FS, rulesDir string, in DNSBuildInput) (*DNSBuildResult, 
 	policyBlock.Set("rewrite", nonNilStrings(rewriteMatches))
 	policyBlock.Set("local", len(in.TerminalDNS) > 0)
 	policyBlock.Set("suppress-https", split)
+	if in.FilterPath != "" {
+		// 511:域名过滤产物文件路径;打过补丁的 mihomo 读它执行名单拦截
+		policyBlock.Set("filter", in.FilterPath)
+	}
 	cfg.Set("openbox-dns-policy", policyBlock)
 
 	if len(in.TerminalDNS) > 0 {

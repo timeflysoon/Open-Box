@@ -169,10 +169,10 @@ func TestBuildDNSConfigRewriteAndFakeIP(t *testing.T) {
 		`DOMAIN-REGEX,^.+\.example\.com$,real-ip`,
 		"DOMAIN,a.test,real-ip",
 		`DOMAIN-REGEX,^.+\.wild\.test$,real-ip`,
+		"RULE-SET,ob-local-dns,real-ip",
 		"DOMAIN,ghfast.top,real-ip",
 		"DOMAIN,gh-proxy.com,real-ip",
 		"DOMAIN,gh.llkk.cc,real-ip",
-		"RULE-SET,ob-local-dns,real-ip",
 		"MATCH,real-ip",
 	}
 	if strings.Join(filter, "|") != strings.Join(wantFilter, "|") {

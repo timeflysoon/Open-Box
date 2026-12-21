@@ -12,7 +12,8 @@ func TestParseDoHURL(t *testing.T) {
 	}{
 		{"https://dns.google/dns-query", true, "dns.google", 0, "/dns-query"},
 		{"https://dns.google:8443/q?x=1", true, "dns.google", 8443, "/q?x=1"},
-		{"  https://1.1.1.1  ", true, "1.1.1.1", 0, "/"},
+		{"  https://1.1.1.1  ", true, "1.1.1.1", 0, "/dns-query"},
+		{"https://1.1.1.1/", true, "1.1.1.1", 0, "/dns-query"},
 		{"https://[2606:4700::1111]/dns-query", true, "2606:4700::1111", 0, "/dns-query"},
 		{"http://dns.google/dns-query", false, "", 0, ""},
 		{"https://:443/x", false, "", 0, ""},
@@ -70,21 +71,26 @@ func TestDoHUpstream(t *testing.T) {
 		t.Fatalf("默认 bootstrap %+v", e2)
 	}
 
-	// 地址里的端口优先;没写端口时用档案里的 port
+	// 511:DoH 端口只看地址内嵌端口,没写就 443;档案里的 port 字段不参与 https 地址。
 	prof3 := map[string]any{"dns": map[string]any{"direct": "https://1.1.1.1:8443/dns-query", "directProtocol": "https", "directPort": 9999.0}}
 	if u := directUpstream(prof3, sys); u.Port != 8443 || u.Domain {
-		t.Fatalf("地址端口优先 / IP 主机:%+v", u)
+		t.Fatalf("地址内嵌端口优先 / IP 主机:%+v", u)
+	}
+	if e := dnsServerEntries(directUpstream(prof3, sys), "t", "", prof3, sys)[0]; e["server_port"] != 8443 {
+		t.Fatalf("非默认端口要写 server_port:%+v", e)
 	}
 	prof4 := map[string]any{"dns": map[string]any{"direct": "https://1.1.1.1/dns-query", "directProtocol": "https", "directPort": 8443.0}}
 	u4 := directUpstream(prof4, sys)
-	if u4.Port != 8443 {
-		t.Fatalf("档案 port:%+v", u4)
+	if u4.Port != 443 || u4.Path != "/dns-query" {
+		t.Fatalf("档案 port 不参与 DoH(511 用 443):%+v", u4)
 	}
 	if n := len(dnsServerEntries(u4, "t", "", prof4, sys)); n != 1 {
 		t.Fatalf("IP 主机不应带 bootstrap,条目数 %d", n)
 	}
-	if e := dnsServerEntries(u4, "t", "", prof4, sys)[0]; e["server_port"] != 8443 {
-		t.Fatalf("非默认端口要写 server_port:%+v", e)
+	if e := dnsServerEntries(u4, "t", "", prof4, sys)[0]; e["path"] != "/dns-query" {
+		t.Fatalf("path 默认 /dns-query:%+v", e)
+	} else if _, has := e["server_port"]; has {
+		t.Fatalf("443 默认端口不写 server_port:%+v", e)
 	}
 
 	// 非法 https 地址:直连退成上游 DNS,代理退成 1.1.1.1(tcp 53)

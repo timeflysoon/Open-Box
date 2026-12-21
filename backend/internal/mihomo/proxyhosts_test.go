@@ -23,6 +23,7 @@ func TestFakeIPFilterCoversProxyHosts(t *testing.T) {
 	// 重写条目(a.test 在 fakeIPFilterInput 里) → ghfast 三条 → 代理域名(去重、丢 IP) → 其余
 	wantHead := []string{
 		"DOMAIN,a.test,real-ip",
+		"RULE-SET,ob-local-dns,real-ip",
 		"DOMAIN,ghfast.top,real-ip",
 		"DOMAIN,gh-proxy.com,real-ip",
 		"DOMAIN,gh.llkk.cc,real-ip",

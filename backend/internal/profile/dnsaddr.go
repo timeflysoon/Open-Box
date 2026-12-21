@@ -14,7 +14,7 @@ func validateDNSAddr(s, proto, label string) error {
 	switch strings.ToLower(strings.TrimSpace(proto)) {
 	case "https":
 		u, err := url.Parse(s)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
 			return fmt.Errorf(`%s must match the DNS protocol (IP address, DoT host, DoH URL or "wan")`, label)
 		}
 		if p := u.Port(); p != "" {

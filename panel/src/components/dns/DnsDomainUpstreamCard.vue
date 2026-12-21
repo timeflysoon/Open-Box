@@ -11,7 +11,7 @@
               class="toggle toggle-sm shrink-0"
               :aria-label="$t('dnsDomainUpstreamTitle')"
               :checked="enabled"
-              :disabled="saving"
+              :disabled="saving || busy"
               @change="toggleMaster"
             >
             <span
@@ -23,7 +23,7 @@
             v-tip="$t('dnsDomainUpstreamAdd')"
             type="button"
             class="btn btn-primary btn-sm btn-square shrink-0"
-            :disabled="saving"
+            :disabled="saving || busy"
             :aria-label="$t('dnsDomainUpstreamAdd')"
             @click="openEditor(null)"
           >
@@ -54,18 +54,33 @@
             :disabled="saving"
             @change="toggleRule(rule, ($event.target as HTMLInputElement).checked)"
           >
-          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 font-mono text-xs">
-            <span class="truncate">{{ domainText(rule) }}</span>
-            <span class="text-base-content/50">→</span>
-            <span class="truncate">{{ serverText(rule) }}</span>
-            <span
+          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs">
+              <span class="badge badge-xs badge-ghost shrink-0 font-sans">{{ $t(matchTypeLabelKey(rule)) }}</span>
+              <span
+                class="truncate"
+                :title="(rule.domains ?? []).join(', ')"
+              >{{ domainText(rule) }}</span>
+              <span
+                v-if="(rule.domains ?? []).length > 2"
+                class="badge badge-xs shrink-0"
+                :title="(rule.domains ?? []).join(', ')"
+              >{{ $t('dnsDomainUpstreamMoreDomains', { count: (rule.domains ?? []).length - 2 }) }}</span>
+              <span class="text-base-content/50">→</span>
+              <span
+                class="truncate"
+                :title="serverText(rule)"
+              >{{ serverText(rule) }}</span>
+            </div>
+            <p
               v-if="rule.note"
-              class="text-base-content/50 truncate"
-            >· {{ rule.note }}</span>
+              class="text-base-content/50 truncate text-xs"
+            >{{ rule.note }}</p>
           </div>
           <button
             type="button"
             class="btn btn-ghost btn-square btn-xs"
+            :disabled="saving"
             :aria-label="$t('groupEdit')"
             @click="openEditor(rule)"
           >
@@ -74,6 +89,7 @@
           <button
             type="button"
             class="btn btn-ghost btn-square btn-xs hover:text-error"
+            :disabled="saving"
             :aria-label="$t('delete')"
             @click="askDelete(rule)"
           >
@@ -86,7 +102,7 @@
     <DialogWrapper
       v-model="showEditor"
       :title="$t(editing ? 'dnsDomainUpstreamEditTitle' : 'dnsDomainUpstreamAddTitle')"
-      box-class="w-full max-w-xl"
+      box-class="w-full max-w-2xl"
     >
       <div
         v-if="draft"
@@ -121,40 +137,45 @@
           </p>
         </div>
         <div class="flex flex-col gap-1">
-          <label class="text-xs font-medium">{{ $t('dnsDomainUpstreamServer') }}</label>
-          <!-- 顺序与上游一致:协议 → 地址 → 端口;端口输入框宽度也是上游的 w-20 -->
-          <div class="flex flex-wrap items-center gap-2">
-            <DnsProtocolSelect v-model="draft.protocol" />
-            <input
-              v-model.trim="draft.server"
-              type="text"
-              class="input input-sm min-w-0 flex-1 font-mono"
-              :aria-label="$t(draft.protocol === 'https' ? 'dnsUpstreamDohHost' : draft.protocol === 'tls' ? 'dnsUpstreamDotHost' : 'subscriptionNodeDnsIpPlaceholder')"
-              :placeholder="serverPlaceholder"
-              autocomplete="off"
-              spellcheck="false"
-              @input="onServerInput"
-              @blur="onServerBlur"
-            >
-            <input
-              v-model.number="draft.port"
-              type="number"
-              min="1"
-              max="65535"
-              class="input input-sm w-20 shrink-0"
-              :aria-label="$t('port')"
-            >
-            <!-- DoT / DoH 的地址是域名时,另填解析这个域名用的 DNS(IP) -->
-            <input
-              v-if="showBootstrap"
-              v-model.trim="draft.bootstrapServer"
-              type="text"
-              class="input input-sm w-full font-mono sm:w-48"
-              :placeholder="$t('dnsUpstreamEncryptedBootstrap')"
-              :aria-label="$t('dnsUpstreamEncryptedBootstrap')"
-              autocomplete="off"
-              spellcheck="false"
-            >
+          <div class="flex items-center justify-between gap-2">
+            <label class="text-xs font-medium">{{ $t('dnsDomainUpstreamServer') }}</label>
+          </div>
+          <div class="flex flex-col gap-2">
+            <div class="flex items-start gap-2">
+              <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <DnsProtocolSelect v-model="draft.protocol" />
+                <input
+                  v-model.trim="draft.server"
+                  data-domain-dns-server
+                  type="text"
+                  class="input input-sm min-w-32 flex-1 font-mono"
+                  :aria-label="$t(draft.protocol === 'https' ? 'dnsUpstreamDohHost' : draft.protocol === 'tls' ? 'dnsUpstreamDotHost' : 'subscriptionNodeDnsIpPlaceholder')"
+                  :placeholder="serverPlaceholder"
+                  autocomplete="off"
+                  spellcheck="false"
+                  @input="onServerInput"
+                  @blur="onServerBlur"
+                >
+                <NumberStepper
+                  v-model="draft.port"
+                  :label="$t('port')"
+                  :min="1"
+                  :max="65535"
+                  integer
+                />
+                <!-- DoT / DoH 的地址是域名时,另填解析这个域名用的 DNS(IP) -->
+                <input
+                  v-if="showBootstrap"
+                  v-model.trim="draft.bootstrapServer"
+                  type="text"
+                  class="input input-sm w-full font-mono sm:w-40"
+                  :placeholder="$t('dnsUpstreamEncryptedBootstrap')"
+                  :aria-label="$t('dnsUpstreamEncryptedBootstrap')"
+                  autocomplete="off"
+                  spellcheck="false"
+                >
+              </div>
+            </div>
           </div>
           <p class="text-base-content/50 text-xs">{{ $t('dnsDomainUpstreamServerHint') }}</p>
         </div>
@@ -215,7 +236,11 @@
           :disabled="saving"
           @click="confirmDelete"
         >
-          {{ $t('confirm') }}
+          <span
+            v-if="saving"
+            class="loading loading-spinner loading-xs"
+          />
+          {{ $t('delete') }}
         </button>
       </template>
     </DialogWrapper>
@@ -226,9 +251,10 @@
 import type { OpenboxDnsBootstrap, OpenboxDnsDomainUpstreamRule, OpenboxProfile } from '@/api/openbox'
 import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import DnsProtocolSelect from '@/components/common/DnsProtocolSelect.vue'
+import NumberStepper from '@/components/common/NumberStepper.vue'
 import TagInput from '@/components/common/TagInput.vue'
-import { serviceStatus } from '@/composables/kernelService'
-import { dnsDefaultPort, isDnsHost, isDnsIp } from '@/helper/dnsProtocol'
+import { refreshServiceStatus, serviceStatus } from '@/composables/kernelService'
+import { dnsDefaultPort, dnsProtocolName, isDnsHost, isDnsIp } from '@/helper/dnsProtocol'
 import {
   dohUrl,
   isValidPort,
@@ -242,7 +268,7 @@ import {
   stripBrackets,
   type DohPath,
 } from '@/helper/dohAddress'
-import { showNotification } from '@/helper/notification'
+import { dismissNotification, showNotification } from '@/helper/notification'
 import { PencilSquareIcon, PlusIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import { useI18n } from 'vue-i18n'
 import { computed, nextTick, ref, watch } from 'vue'
@@ -250,6 +276,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 const props = defineProps<{
   profile: OpenboxProfile
   patchProfile: (patch: Record<string, unknown>) => Promise<OpenboxProfile>
+  patchProfileWithResult?: (patch: Record<string, unknown>) => Promise<{ profile: OpenboxProfile; applied?: { pendingRestart?: { pending: boolean; reasons?: string[]; details?: string[] } } }>
+  busy?: boolean
 }>()
 
 // 单条规则的域名上限,与上游面板一致
@@ -262,70 +290,92 @@ const rules = computed<OpenboxDnsDomainUpstreamRule[]>(() => props.profile.dns?.
 const enabled = computed(() => props.profile.dns?.domainUpstreams?.enabled === true)
 const saving = ref(false)
 
-// 生效状态徽标(对齐上游 v0.1.496):不只看档案里的开关,还要看内核此刻的状态。
+// 生效状态徽标(对齐上游 511):不只看档案里的开关,还要看内核此刻的状态与是否有启用规则。
 // 优先级与上游一致:
 //   1. 内核在跑且「指定域名 DNS」属于待重启变更 → 「待重启生效」(warning)
-//   2. 开关开着但内核没在跑 → 「未运行」
-//   3. 开关开着且有规则 → 「已启用」(控制接口接通时上游显示 dfEnabled;这里按能否读到服务状态区分)
-//   4. 开关开着但一条规则都没有 → 「已启用(无规则)」
-//   5. 开关关着 → dfDisabled
+//   2. 开关关着 → dfDisabled
+//   3. 开关开着但内核没在跑 → 「未运行」
+//   4. 开关开着且有启用的规则 → 有服务状态时 dfEnabled,否则 dnsDomainUpstreamBadgeEnabled
+//   5. 开关开着但一条启用的规则都没有 → 「已启用(无规则)」
+const hasEnabledRule = computed(() => rules.value.some((r) => r.enabled !== false))
+const pendingDomainUpstream = (pending?: { pending?: boolean; details?: string[]; reasons?: string[] } | null) => {
+  if (!pending?.pending) return false
+  const details = pending.details || []
+  return details.length > 0 ? details.includes('dns_domain_upstreams') : (pending.reasons || []).includes('dns')
+}
 const enabledBadge = computed<{ key: string; cls: string }>(() => {
-  if (!enabled.value) return { key: 'dfDisabled', cls: '' }
   const st = serviceStatus.value
-  const pending = st?.pendingRestart
-  // 与上游一致的判据:details 里有 dns_domain_upstreams 就认明细,否则看 reasons 里有没有 dns
-  const pendingThis = !!pending?.pending &&
-    (pending.details?.length
-      ? pending.details.includes('dns_domain_upstreams')
-      : (pending.reasons ?? []).includes('dns'))
-  if (st?.core?.running && pendingThis) {
+  if (st?.core?.running && pendingDomainUpstream(st.pendingRestart)) {
     return { key: 'dnsDomainUpstreamBadgePendingRestart', cls: 'badge-warning' }
   }
+  if (!enabled.value) return { key: 'dfDisabled', cls: '' }
   if (st && !st.core?.running) {
     return { key: 'dnsDomainUpstreamBadgeStopped', cls: '' }
   }
-  if (!rules.value.length) {
-    return { key: 'dnsDomainUpstreamBadgeNoRules', cls: '' }
+  if (hasEnabledRule.value) {
+    return st ? { key: 'dfEnabled', cls: 'badge-success' } : { key: 'dnsDomainUpstreamBadgeEnabled', cls: '' }
   }
-  return { key: 'dnsDomainUpstreamBadgeEnabled', cls: 'badge-success' }
+  return { key: 'dnsDomainUpstreamBadgeNoRules', cls: '' }
 })
 
 const { t } = useI18n()
-const domainText = (rule: OpenboxDnsDomainUpstreamRule) => {
-  const list = rule.domains ?? []
-  if (!list.length) return ''
-  const head = list.slice(0, 2).join(', ')
-  // 超过两个时按上游的写法补一句「+N 个域名」
-  return list.length > 2 ? `${head} ${t('dnsDomainUpstreamMoreDomains', { count: list.length - 2 })}` : head
-}
-const defaultPort = (protocol: string) => (protocol === 'tls' ? 853 : protocol === 'https' ? 443 : 53)
+const domainText = (rule: OpenboxDnsDomainUpstreamRule) => (rule.domains ?? []).slice(0, 2).join(', ')
+const matchTypeLabelKey = (rule: OpenboxDnsDomainUpstreamRule) =>
+  rule.matchType === 'domainSuffix' || (!rule.matchType && (rule.domains ?? []).some((d) => d.startsWith('*.')))
+    ? 'routingPolicyDomainSuffix'
+    : 'routingPolicyDomain'
 const serverText = (rule: OpenboxDnsDomainUpstreamRule) => {
-  const port = rule.port || defaultPort(rule.protocol || 'udp')
-  if (rule.protocol === 'https') return rule.server
-  if (rule.protocol === 'tls') return `${rule.server}:${port}`
-  return `${rule.server}:${port} (${(rule.protocol || 'udp').toUpperCase()})`
+  const protocol = (rule.protocol || (rule.server?.startsWith('https://') ? 'https' : rule.server?.startsWith('tls://') ? 'tls' : 'udp')) as Draft['protocol']
+  const label = dnsProtocolName(protocol)
+  const port = isValidPort(rule.port) ? rule.port : dnsDefaultPort(protocol)
+  if (protocol === 'https') return `${label} ${rule.server}`
+  const host = (rule.server ?? '').includes(':') && !rule.server.startsWith('[') ? `[${rule.server}]` : rule.server
+  return port === dnsDefaultPort(protocol) && protocol === 'udp' ? `${label} ${host}` : `${label} ${host}:${port}`
 }
 
-const notifyError = (err: unknown) =>
-  showNotification({ content: 'routingSaveFailed', params: { message: err instanceof Error ? err.message : String(err) }, type: 'alert-error' })
+const notifySaveError = (err: unknown) =>
+  showNotification({
+    content: 'routingSaveFailed',
+    params: { message: err instanceof Error ? err.message : String(err) },
+    key: 'dns-domain-upstream-save',
+    type: 'alert-error',
+  })
+const notifyValidate = (content: string, params?: Record<string, string>) =>
+  showNotification({ content, ...(params ? { params } : {}), key: 'dns-domain-upstream-validate', type: 'alert-error' })
 
 // 整份 rules 一次写回(数组整体替换);服务端校验不过会报错回来
 const persist = async (next: OpenboxDnsDomainUpstreamRule[], nextEnabled = enabled.value) => {
   saving.value = true
   try {
-    await props.patchProfile({ dns: { domainUpstreams: { enabled: nextEnabled, rules: next } } })
-    // 对齐上游 v0.1.496:内核在跑、且这次改动属于「要重启才生效」的,提示里要写清楚,
-    // 不然用户以为已经生效了。
-    const st = serviceStatus.value
-    const pendingThis = enabledBadge.value.key === 'dnsDomainUpstreamBadgePendingRestart'
-    if (st?.core?.running && pendingThis) {
-      showNotification({ content: 'dnsDomainUpstreamSavedRestart', type: 'alert-warning' })
+    const patch = { dns: { domainUpstreams: { enabled: nextEnabled, rules: next } } }
+    let applied: { pendingRestart?: { pending: boolean; reasons?: string[]; details?: string[] } } | undefined
+    if (props.patchProfileWithResult) {
+      applied = (await props.patchProfileWithResult(patch)).applied
     } else {
-      showNotification({ content: 'dnsDomainUpstreamSaved', type: 'alert-success' })
+      await props.patchProfile(patch)
+    }
+    if (applied?.pendingRestart) {
+      if (serviceStatus.value) {
+        serviceStatus.value = { ...serviceStatus.value, pendingRestart: applied.pendingRestart as typeof serviceStatus.value.pendingRestart }
+      } else {
+        void refreshServiceStatus()
+      }
+    }
+    const st = serviceStatus.value
+    const running = st ? st.core.running : true
+    const pending = applied?.pendingRestart
+      ? pendingDomainUpstream(applied.pendingRestart)
+      : !!st?.core?.running && pendingDomainUpstream(st?.pendingRestart)
+    if (running && pending) {
+      dismissNotification('dns-domain-upstream-save')
+      showNotification({ content: 'dnsDomainUpstreamSavedRestart', key: 'restart-pending', type: 'alert-warning', timeout: 8000 })
+    } else {
+      if (applied?.pendingRestart && !applied.pendingRestart.pending) dismissNotification('restart-pending')
+      showNotification({ content: 'dnsDomainUpstreamSaved', key: 'dns-domain-upstream-save', type: 'alert-success' })
     }
     return true
   } catch (err) {
-    notifyError(err)
+    notifySaveError(err)
     return false
   } finally {
     saving.value = false
@@ -343,8 +393,7 @@ interface Draft {
   domains: string[]
   server: string
   protocol: 'udp' | 'tcp' | 'tls' | 'https'
-  // 数字输入框清空时 v-model.number 给空串
-  port: number | string
+  port: number
   // DoH 地址里的路径,保存时原样带回
   dohPath?: DohPath
   // DoT / DoH 的地址是域名时,解析这个域名用的 DNS(引导 DNS)
@@ -546,27 +595,27 @@ const saveDraft = async () => {
   const domains: string[] = []
   for (const item of d.domains) {
     if (d.matchType === 'domain' && item.includes('*')) {
-      showNotification({ content: 'dnsDomainUpstreamBadExactDomain', type: 'alert-error' })
+      notifyValidate('dnsDomainUpstreamBadExactDomain')
       return
     }
     const h = normalizeHost(item, d.matchType)
     if (!h) {
-      showNotification({ content: 'dnsDomainUpstreamBadDomains', params: { max: String(MAX_DOMAINS) }, type: 'alert-error' })
+      notifyValidate('dnsDomainUpstreamBadDomains', { max: String(MAX_DOMAINS) })
       return
     }
     if (!domains.includes(h)) domains.push(h)
   }
   if (!domains.length || domains.length > MAX_DOMAINS) {
-    showNotification({ content: 'dnsDomainUpstreamBadDomains', params: { max: String(MAX_DOMAINS) }, type: 'alert-error' })
+    notifyValidate('dnsDomainUpstreamBadDomains', { max: String(MAX_DOMAINS) })
     return
   }
   if (!editing.value && rules.value.length >= MAX_RULES) {
-    showNotification({ content: 'routingSaveFailed', params: { message: `<= ${MAX_RULES}` }, type: 'alert-error' })
+    notifyValidate('routingSaveFailed', { message: `<= ${MAX_RULES}` })
     return
   }
   const resolved = resolveUpstream(d)
   if (!resolved.ok) {
-    showNotification({ content: resolved.key, type: 'alert-error' })
+    notifyValidate(resolved.key)
     return
   }
   const rule: OpenboxDnsDomainUpstreamRule = {

@@ -2378,10 +2378,11 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	filterFiles := singbox.FilterFiles{SingBox: cfg.SingBox}
 	filterSvc := &dnsfilter.Service{
 		Profiles: profileSvc, Store: st,
-		CacheDir: filepath.Join(cfg.DataDir, "dns-filter"), RulesDir: rulesDir,
-		Fetch: fetchList,
-		Write: filterFiles.Sync,
-		Prune: func(dir string, groups []dnsfilter.Group) { filterFiles.Prune(dir, groups) },
+		CacheDir: filepath.Join(cfg.DataDir, "dns-filter"), RulesDir: filepath.Join(cfg.DataDir, "dns-filter"),
+		MihomoDir: filepath.Join(cfg.DataDir, "mihomo"),
+		Fetch:     fetchList,
+		Write:     filterFiles.Sync,
+		Prune:     func(dir string, groups []dnsfilter.Group) { filterFiles.Prune(dir, groups) },
 		Running: func(ctx context.Context) (bool, error) {
 			info, err := svcCtl.Status(ctx, cfg.CoreService)
 			return info.Running, err

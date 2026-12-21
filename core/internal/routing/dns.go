@@ -395,6 +395,10 @@ func BuildDNS(profile any, o DNSOptions) (DNSResult, error) {
 	if dnsMode == "dnsmasq" {
 		matches := []map[string]any{}
 		for _, cr := range o.ClientRoutes {
+			// 511 split=false:只有配了自定义 DNS 的终端才生成这类本地主机名规则(「只让这些进内核」名单不生成)。
+			if !split && cr.DNSTag == "" {
+				continue
+			}
 			if !clientroutes.TerminalDNSRedirected(cr, tdo) {
 				continue
 			}
@@ -402,7 +406,7 @@ func BuildDNS(profile any, o DNSOptions) (DNSResult, error) {
 				matches = append(matches, m)
 			}
 		}
-		if admitInbound != "" {
+		if admitInbound != "" && split {
 			matches = append(matches, map[string]any{"inbound": []string{admitInbound}})
 		}
 		for _, m := range matches {
@@ -418,22 +422,29 @@ func BuildDNS(profile any, o DNSOptions) (DNSResult, error) {
 			servers = append(servers, e)
 		}
 		servers = append(servers, rewriteServers...)
-		servers = append(servers, localServers...)
-		for _, cs := range o.ClientDNSServers {
-			servers = append(servers, cs)
-		}
+		// 511 split=false:域名指定上游的 server 紧跟重写、排在终端自定义 DNS 与 dns-local 之前
 		duRules := domainUpstreamRules(profile, dnsConf, o.SystemDNS, func(up upstream, tag string) {
 			for _, e := range dnsServerEntries(up, tag, "", profile, o.SystemDNS) {
 				servers = append(servers, e)
 			}
 		})
+		for _, cs := range o.ClientDNSServers {
+			servers = append(servers, cs)
+		}
+		if len(localRules) > 0 || len(terminalLocalRules) > 0 {
+			servers = append(servers, localServers...)
+			if len(localServers) == 0 {
+				servers = append(servers, map[string]any{"type": "local", "tag": "dns-local"})
+			}
+		}
 		only := map[string]any{"servers": servers, "final": "dns-direct", "strategy": strategy, "reverse_mapping": true}
-		if len(rewriteRules) > 0 || len(localRules) > 0 || len(duRules) > 0 || len(filterRules) > 0 || len(terminalCustomRules) > 0 {
+		if len(rewriteRules) > 0 || len(localRules) > 0 || len(terminalLocalRules) > 0 || len(duRules) > 0 || len(filterRules) > 0 || len(terminalCustomRules) > 0 {
 			rules := []any{}
 			rules = append(rules, rewriteRules...)
 			rules = append(rules, localRules...)
-			rules = append(rules, duRules...)
+			rules = append(rules, terminalLocalRules...)
 			rules = append(rules, filterRules...)
+			rules = append(rules, duRules...)
 			if len(terminalCustomRules) > 0 {
 				ruleOwners = append(ruleOwners, RuleOwner{From: len(rules), To: len(rules) + len(terminalCustomRules), Kind: "client", Index: 0, Name: ""})
 				rules = append(rules, terminalCustomRules...)
@@ -468,6 +479,10 @@ func BuildDNS(profile any, o DNSOptions) (DNSResult, error) {
 		appendEntries(up, extraTag("dns-direct", i), "")
 	}
 	servers = append(servers, rewriteServers...)
+	// 511 split=true:域名指定上游的 server 紧跟重写、排在代理侧解析器之前。
+	duRules := domainUpstreamRules(profile, dnsConf, o.SystemDNS, func(up upstream, tag string) {
+		appendEntries(up, tag, "")
+	})
 	appendEntries(proxyUp, ProxyResolverTag, proxyDetour(proxyUp))
 	for i, up := range proxyExtras {
 		appendEntries(up, extraTag(ProxyResolverTag, i), proxyDetour(up))
@@ -477,19 +492,14 @@ func BuildDNS(profile any, o DNSOptions) (DNSResult, error) {
 		servers = append(servers, cs)
 	}
 
-	// 规则顺序和连接侧(routing)对齐:DNS 重写 → 本地主机名 → 前置自定义分流 → 订阅 / 节点站点直连 → 终端分流 → 站点集 → 兜底。
-	// 域名指定上游:排在重写与本地主机名之后、其余分流之前(推断,见 domainupstream.go)。
-	duRules := domainUpstreamRules(profile, dnsConf, o.SystemDNS, func(up upstream, tag string) {
-		appendEntries(up, tag, "")
-	})
-
+	// 511 规则顺序:重写 → 本地主机名 / 终端本地 → HTTPS 空应答 → 域名过滤 → 域名指定上游 → 直连主机 / 加速域名 → 终端自定义 → 站点集 → 兜底。
 	rules := []any{}
 	rules = append(rules, rewriteRules...)
 	rules = append(rules, localRules...)
-	rules = append(rules, duRules...)
 	rules = append(rules, terminalLocalRules...)
 	rules = append(rules, httpsRRRule())
 	rules = append(rules, filterRules...)
+	rules = append(rules, duRules...)
 
 	own := func(kind string, index int, name string, body func()) {
 		from := len(rules)

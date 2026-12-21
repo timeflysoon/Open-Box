@@ -1,6 +1,10 @@
 package mihomo
 
-import "testing"
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
 
 func duProfile(enabled bool, rules ...any) map[string]any {
 	return map[string]any{"dns": map[string]any{
@@ -13,13 +17,21 @@ func duRule(matchType string, domains []any, server, proto string, port float64)
 		"server": server, "protocol": proto, "port": port}
 }
 
-// 精确匹配写裸域名、后缀匹配写 +.domain,上游写成 协议://主机:端口。
+func duURLs(p map[string]any) map[string]string {
+	out := map[string]string{}
+	for _, e := range collectDomainUpstreams(p, []any{"223.5.5.5"}).Entries {
+		out[e.PolicyKey] = e.URL
+	}
+	return out
+}
+
+// 511:精确裸域名、后缀 +.domain;值是 URL 字符串(渲染进 nameserver-policy 时是单元素数组)。
 func TestDomainUpstreamsPolicyBasics(t *testing.T) {
 	p := duProfile(true,
 		duRule("domain", []any{"exact.test"}, "1.1.1.1", "udp", 53),
 		duRule("domainSuffix", []any{"suffix.test"}, "8.8.8.8", "tls", 853),
 	)
-	got := domainUpstreamsPolicy(p)
+	got := duURLs(p)
 	if got["exact.test"] != "udp://1.1.1.1:53" {
 		t.Fatalf("精确匹配不对: %v", got)
 	}
@@ -28,71 +40,100 @@ func TestDomainUpstreamsPolicyBasics(t *testing.T) {
 	}
 }
 
-// 总开关关着 → 整块不生效。
 func TestDomainUpstreamsDisabled(t *testing.T) {
-	p := duProfile(false, duRule("domain", []any{"a.test"}, "1.1.1.1", "udp", 53))
-	if got := domainUpstreamsPolicy(p); len(got) != 0 {
+	if got := duURLs(duProfile(false, duRule("domain", []any{"a.test"}, "1.1.1.1", "udp", 53))); len(got) != 0 {
 		t.Fatalf("总开关关着不该有策略: %v", got)
 	}
-}
-
-// 单条规则 enabled=false → 跳过。
-func TestDomainUpstreamsRuleDisabled(t *testing.T) {
 	r := duRule("domain", []any{"a.test"}, "1.1.1.1", "udp", 53)
 	r["enabled"] = false
-	p := duProfile(true, r)
-	if got := domainUpstreamsPolicy(p); len(got) != 0 {
+	if got := duURLs(duProfile(true, r)); len(got) != 0 {
 		t.Fatalf("停用的规则不该生效: %v", got)
 	}
 }
 
-// IPv6 上游要加方括号;域名前的 *. 与尾部点要规整。
 func TestDomainUpstreamsNormalization(t *testing.T) {
 	p := duProfile(true, duRule("domainSuffix", []any{"*.Example.Test."}, "2001:db8::1", "udp", 53))
-	got := domainUpstreamsPolicy(p)
+	got := duURLs(p)
 	if got["+.example.test"] != "udp://[2001:db8::1]:53" {
 		t.Fatalf("规整或 V6 方括号不对: %v", got)
 	}
 }
 
-// mergedPolicy 不能覆盖已有键(站点集策略优先)。
-func TestMergedPolicyKeepsExisting(t *testing.T) {
-	policy := NewOrdered()
-	policy.Set("+.suffix.test", []string{"tls://existing:853"})
-	p := duProfile(true, duRule("domainSuffix", []any{"suffix.test"}, "8.8.8.8", "udp", 53))
-	merged := mergedPolicy(policy, p)
-	v, ok := merged.Get("+.suffix.test")
-	if !ok {
-		t.Fatal("已有键应保留")
+// DoT / DoH 主机名带 openbox-bootstrap(默认系统上游 DNS udp 53);显式 bootstrap 照写;IP 上游不带。
+func TestDomainUpstreamsMihomoBootstrapURLs(t *testing.T) {
+	p := duProfile(true,
+		duRule("domain", []any{"tls.test"}, "dns.google", "tls", 853),
+		duRule("domain", []any{"tlsboot.test"}, "dns.quad9.net", "tls", 853),
+		duRule("domain", []any{"tlsip.test"}, "1.1.1.1", "tls", 853),
+	)
+	rules := p["dns"].(map[string]any)["domainUpstreams"].(map[string]any)["rules"].([]any)
+	rules[1].(map[string]any)["bootstrap"] = map[string]any{"server": "1.1.1.1", "protocol": "tcp", "port": 5353.0}
+	rules = append(rules,
+		map[string]any{"enabled": true, "matchType": "domain", "domains": []any{"wanboot.test"}, "server": "dns.google", "protocol": "tls", "port": 853.0,
+			"bootstrap": map[string]any{"server": "wan"}},
+		map[string]any{"enabled": true, "matchType": "domain", "domains": []any{"https.test"}, "server": "https://dns.google/"},
+	)
+	p["dns"].(map[string]any)["domainUpstreams"].(map[string]any)["rules"] = rules
+	got := duURLs(p)
+	if want := "tls://dns.google:853#openbox-bootstrap=udp%3A%2F%2F223.5.5.5%3A53"; got["tls.test"] != want {
+		t.Errorf("默认 bootstrap: %q,想要 %q", got["tls.test"], want)
 	}
-	if list, isList := v.([]string); !isList || len(list) != 1 || list[0] != "tls://existing:853" {
-		t.Fatalf("已有键被覆盖了: %v", v)
+	if want := "tls://dns.quad9.net:853#openbox-bootstrap=tcp%3A%2F%2F1.1.1.1%3A5353"; got["tlsboot.test"] != want {
+		t.Errorf("自定义 bootstrap: %q,想要 %q", got["tlsboot.test"], want)
+	}
+	if got["tlsip.test"] != "tls://1.1.1.1:853" {
+		t.Errorf("IP DoT 不带 bootstrap: %q", got["tlsip.test"])
+	}
+	if got["wanboot.test"] != "tls://dns.google:853#openbox-bootstrap=udp%3A%2F%2F223.5.5.5%3A53" {
+		t.Errorf("bootstrap wan 用默认: %q", got["wanboot.test"])
+	}
+	if want := "https://dns.google:443/dns-query#openbox-bootstrap=udp%3A%2F%2F223.5.5.5%3A53&openbox-node-post=true"; got["https.test"] != want {
+		t.Errorf("DoH root 路径/bootstrap: %q,想要 %q", got["https.test"], want)
 	}
 }
 
-// 没有 domainUpstreams 时 mergedPolicy 原样返回(不 panic、不新增键)。
-func TestMergedPolicyNoop(t *testing.T) {
-	policy := NewOrdered()
-	policy.Set("rule-set:x", "udp://1.1.1.1:53")
-	merged := mergedPolicy(policy, map[string]any{})
-	if _, ok := merged.Get("rule-set:x"); !ok {
-		t.Fatal("原有键丢了")
+// 511 顺序:精确按输入顺序在前;后缀按域名长度从长到短稳定排序在后;重复先到先得。
+func TestDomainUpstreamsOrderAndDedupe(t *testing.T) {
+	p := duProfile(true,
+		map[string]any{"enabled": true, "matchType": "domain", "domains": []any{"long.example", "a.example", "mid.example"}, "server": "8.8.8.8", "protocol": "udp", "port": 53.0},
+		map[string]any{"enabled": true, "matchType": "domainSuffix", "domains": []any{"z.example", "longer.example", "b.example"}, "server": "9.9.9.9", "protocol": "udp", "port": 53.0},
+		map[string]any{"enabled": true, "matchType": "domain", "domains": []any{"a.example", "dup.example"}, "server": "1.1.1.1", "protocol": "udp", "port": 53.0},
+		map[string]any{"enabled": true, "matchType": "domainSuffix", "domains": []any{"z.example", "dup.example"}, "server": "1.1.1.1", "protocol": "udp", "port": 53.0},
+	)
+	entries := collectDomainUpstreams(p, []any{"223.5.5.5"}).Entries
+	gotKeys := []string{}
+	for _, e := range entries {
+		gotKeys = append(gotKeys, e.PolicyKey+"="+e.URL)
+	}
+	want := []string{
+		"long.example=udp://8.8.8.8:53",
+		"a.example=udp://8.8.8.8:53",
+		"mid.example=udp://8.8.8.8:53",
+		"dup.example=udp://1.1.1.1:53",
+		"+.longer.example=udp://9.9.9.9:53",
+		"+.dup.example=udp://1.1.1.1:53",
+		"+.z.example=udp://9.9.9.9:53",
+		"+.b.example=udp://9.9.9.9:53",
+	}
+	if !reflect.DeepEqual(gotKeys, want) {
+		t.Fatalf("顺序/去重:\n got %v\nwant %v", gotKeys, want)
 	}
 }
 
-// 端到端:BuildDNSConfig 出来的 nameserver-policy 里必须真的有「指定域名 DNS」的条目。
-// 这是 v0.1.496 修的那个缺陷的回归测试——改之前 mihomo 一侧完全不读 domainUpstreams。
+// 端到端:nameserver-policy 值为单元素数组,且同时产出 fake-ip-filter / openbox-domain-upstreams / openbox-upstream-dns。
 func TestBuildDNSConfigIncludesDomainUpstreams(t *testing.T) {
 	profile := duProfile(true,
+		duRule("domain", []any{"exact.test"}, "8.8.8.8", "udp", 53),
 		duRule("domainSuffix", []any{"upstream.test"}, "9.9.9.9", "udp", 53),
 	)
-	// 补齐 BuildDNSConfig 需要的最小档案(照 dnsconfig_test.go 的既有写法)
 	profile["ipv6"] = false
-	profile["dns"].(map[string]any)["mode"] = "hijack"
-	profile["dns"].(map[string]any)["split"] = false
+	d := profile["dns"].(map[string]any)
+	d["mode"] = "hijack"
+	d["split"] = true
+	d["fakeIpForProxy"] = true
 	fs := newMemFS()
 	res, err := BuildDNSConfig(fs, "/d/mihomo/rules", DNSBuildInput{
-		Profile: profile, Upstreams: dnsTestUpstreams(), IPv6Mode: "off", Platform: "linux",
+		Profile: profile, Upstreams: dnsTestUpstreams(), SystemDNS: []any{"223.5.5.5"}, IPv6Mode: "off", Platform: "linux",
 	})
 	if err != nil {
 		t.Fatalf("生成 DNS 配置失败: %v", err)
@@ -109,29 +150,23 @@ func TestBuildDNSConfigIncludesDomainUpstreams(t *testing.T) {
 	if !ok {
 		t.Fatal("domainUpstreams 的条目没进 nameserver-policy")
 	}
-	if s, _ := v.(string); s != "udp://9.9.9.9:53" {
-		t.Fatalf("条目值不对: %v", v)
+	if list, ok := v.([]string); !ok || len(list) != 1 || list[0] != "udp://9.9.9.9:53" {
+		t.Fatalf("条目值应为单元素数组: %#v", v)
 	}
-}
-
-// 同一域名被多条规则覆盖时只保留一条(先到先得),不产生重复上游。
-// 对应 v0.1.496「修正同一 IP 不同协议/端口或引导 DNS 的上游去重冲突」:
-// 若把同一地址按不同协议重复写进同一个域名条目,Mihomo 会当成重复上游。
-func TestDomainUpstreamsNoDuplicatePerDomain(t *testing.T) {
-	p := duProfile(true,
-		duRule("domainSuffix", []any{"dup.test"}, "1.1.1.1", "udp", 53),
-		duRule("domainSuffix", []any{"dup.test"}, "1.1.1.1", "tcp", 53),
-		duRule("domain", []any{"dup.test"}, "1.1.1.1", "tls", 853),
-	)
-	got := domainUpstreamsPolicy(p)
-	// 后缀与精确是两个不同的键,各自只保留第一条
-	if v := got["+.dup.test"]; v != "udp://1.1.1.1:53" {
-		t.Fatalf("后缀键应只保留第一条规则: %v", v)
+	list, ok := res.Config.Get("openbox-domain-upstreams")
+	if !ok || !reflect.DeepEqual(list, []string{"DOMAIN,exact.test", "DOMAIN-SUFFIX,upstream.test"}) {
+		t.Fatalf("openbox-domain-upstreams = %#v", list)
 	}
-	if v := got["dup.test"]; v != "tls://1.1.1.1:853" {
-		t.Fatalf("精确键应只保留第一条规则: %v", v)
+	if v, _ := res.Config.Get("openbox-upstream-dns"); v != true {
+		t.Fatalf("openbox-upstream-dns 应为 true: %#v", v)
 	}
-	if len(got) != 2 {
-		t.Fatalf("不该产生多余键: %v", got)
+	ff, _ := res.Config.Get("fake-ip-filter")
+	lines, _ := ff.([]string)
+	joined := strings.Join(lines, "\n")
+	idxDomain := strings.Index(joined, "DOMAIN,exact.test,real-ip")
+	idxLocal := strings.Index(joined, "RULE-SET,ob-local-dns,real-ip")
+	idxGh := strings.Index(joined, "DOMAIN,ghfast.top,real-ip")
+	if idxDomain < 0 || idxLocal < 0 || idxGh < 0 || !(idxDomain < idxLocal && idxLocal < idxGh) {
+		t.Fatalf("fake-ip-filter 顺序应为 域名指定上游 → 本地主机名 → ghfast:\n%s", joined)
 	}
 }

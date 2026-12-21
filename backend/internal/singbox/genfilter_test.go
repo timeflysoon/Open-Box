@@ -3,6 +3,7 @@ package singbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -58,22 +59,18 @@ func TestBuildPassesFilterArtifactToCore(t *testing.T) {
 	}
 }
 
-func TestBuildFilterNotReadyDoesNotBreakBuild(t *testing.T) {
+func TestBuildFilterNotReadyMatches511(t *testing.T) {
 	e, s, _ := filterEnv(t)
-	for name, src := range map[string]FilterSource{
-		"没接过滤来源":  nil,
-		"还没按设置应用": fakeFilter{key: dnsfilter.SettingsKey(s), enabled: true, ready: false},
-	} {
-		if src != nil {
-			e.gen.WithFilter(src)
-		}
-		b, err := e.gen.Build(context.Background())
-		if err != nil {
-			t.Fatalf("%s: 不该报错: %v", name, err)
-		}
-		if raw, _ := json.Marshal(b.Config); strings.Contains(string(raw), dnsfilter.TagPrefix) {
-			t.Errorf("%s: 过滤没生效时配置里不该有过滤规则集", name)
-		}
+	// 没接过滤来源(测试里才有的状态):沿用旧行为,生成时当作过滤没开,不报错。
+	if b, err := e.gen.Build(context.Background()); err != nil {
+		t.Fatalf("没接过滤来源不该报错: %v", err)
+	} else if raw, _ := json.Marshal(b.Config); strings.Contains(string(raw), dnsfilter.TagPrefix) {
+		t.Errorf("过滤没生效时配置里不该有过滤规则集")
+	}
+	// 511:接了过滤来源、档案开了过滤但名单还没按当前设置应用 → 生成配置直接报 ErrDNSFilterNotReady。
+	e.gen.WithFilter(fakeFilter{key: dnsfilter.SettingsKey(s), enabled: true, ready: false})
+	if _, err := e.gen.Build(context.Background()); !errors.Is(err, ErrDNSFilterNotReady) {
+		t.Fatalf("还没按设置应用应报 ErrDNSFilterNotReady,实际 %v", err)
 	}
 	// 档案本身不能被改动(只是生成时当作关)
 	prof, _ := e.prof.Get(context.Background())

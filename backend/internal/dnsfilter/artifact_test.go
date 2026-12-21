@@ -45,6 +45,10 @@ func TestCompileGroupsAndTags(t *testing.T) {
 	if len(art.Allow) != 1 || len(art.AllowImportant) != 1 || len(art.UserAllow) != 1 {
 		t.Fatalf("放行组数不对: %+v", art)
 	}
+	if art.Blocks[0].Tag != "dns-filter-a-important" || art.Blocks[1].Tag != "dns-filter-a-block" ||
+		art.Allow[0] != "dns-filter-a-allow" || art.AllowImportant[0] != "dns-filter-a-allow-important" || art.UserAllow[0] != "dns-filter-user-allow" {
+		t.Fatalf("511 的 tag 命名不对: blocks=%v allow=%v allowImportant=%v userAllow=%v", art.Blocks, art.Allow, art.AllowImportant, art.UserAllow)
+	}
 	byTag := map[string]Group{}
 	for _, g := range art.Groups {
 		if !strings.HasPrefix(g.Tag, TagPrefix+"a-") && !strings.HasPrefix(g.Tag, TagPrefix+"user-") {
@@ -73,17 +77,17 @@ func TestCompileGroupsAndTags(t *testing.T) {
 		t.Errorf("泛域名放行只匹配子域: %v", user)
 	}
 
-	// 同样的输入 → 同样的 tag;内容变了 → tag 变了
+	// 511:tag 是名单 id + 种类(不随内容变);内容变了靠规则对象/ContentKey 变,落盘时原子覆盖
 	again := Compile(s, map[string]*Parsed{"a": mustParse(t, listBody)})
-	if !reflect.DeepEqual(art.Blocks, again.Blocks) || !reflect.DeepEqual(art.Allow, again.Allow) {
-		t.Error("相同输入的 tag 应当稳定")
+	if !reflect.DeepEqual(art.Blocks, again.Blocks) || !reflect.DeepEqual(art.Allow, again.Allow) || art.ContentKey != again.ContentKey {
+		t.Error("相同输入的 tag/内容应当稳定")
 	}
 	changed := Compile(s, map[string]*Parsed{"a": mustParse(t, listBody+"||more.test^\n")})
-	if changed.Blocks[1].Tag == art.Blocks[1].Tag {
-		t.Error("内容变了 tag 应当变")
+	if changed.Blocks[1].Tag != art.Blocks[1].Tag || changed.Blocks[0].Tag != art.Blocks[0].Tag {
+		t.Error("tag 只由 id 与种类决定,不该随内容变")
 	}
-	if changed.Blocks[0].Tag != art.Blocks[0].Tag {
-		t.Error("没变的组 tag 不该变(文件不用重编)")
+	if changed.ContentKey == art.ContentKey {
+		t.Error("内容变了 ContentKey 应当变")
 	}
 }
 
@@ -97,7 +101,7 @@ func TestCompileSkipsDisabledAndMissing(t *testing.T) {
 		"off": mustParse(t, "||a.test^\n"),
 		"ok":  mustParse(t, "||b.test^\n"),
 	})
-	if len(art.Blocks) != 1 || !strings.HasPrefix(art.Blocks[0].Tag, TagPrefix+"ok-") {
+	if len(art.Blocks) != 1 || art.Blocks[0].Tag != TagPrefix+"ok-block" {
 		t.Fatalf("只该有 ok 一份: %+v", art.Blocks)
 	}
 	if len(art.UserAllow) != 0 {
@@ -110,20 +114,26 @@ func TestSettingsKey(t *testing.T) {
 	base.AllowDomains = []string{"b.com", "a.com"}
 	k := SettingsKey(base)
 
+	// 511 的 filterKey 不含 autoUpdate
 	same := base
-	same.Lists = []List{{ID: "a", Name: "改名了", URL: "https://x/a", Enabled: true}, {ID: "z", URL: "https://x/z", Enabled: false}}
-	same.AllowDomains = []string{"a.com", "b.com"}
 	same.AutoUpdate = AutoUpdate{Enabled: true, Days: 7, Hour: 3}
-	same.Enabled = false
 	if SettingsKey(same) != k {
-		t.Error("名字、关着的名单、放行域名顺序、自动更新计划、总开关都不该影响 key")
+		t.Error("自动更新计划不该影响 key")
 	}
+	name := base
+	name.Lists = []List{{ID: "a", Name: "改名了", URL: "https://x/a", Enabled: true}}
 	url := base
-	url.Lists = []List{{ID: "a", URL: "https://x/other", Enabled: true}}
+	url.Lists = []List{{ID: "a", Name: "A", URL: "https://x/other", Enabled: true}}
 	allow := base
 	allow.AllowDomains = []string{"a.com"}
-	if SettingsKey(url) == k || SettingsKey(allow) == k {
-		t.Error("地址或放行域名变了 key 应当变")
+	off := base
+	off.Enabled = false
+	listOff := base
+	listOff.Lists = []List{{ID: "a", Name: "A", URL: "https://x/a", Enabled: false}}
+	for name, other := range map[string]Settings{"名字": name, "地址": url, "放行域名": allow, "总开关": off, "名单开关": listOff} {
+		if SettingsKey(other) == k {
+			t.Errorf("%s 变了 key 应当变", name)
+		}
 	}
 	if len(k) != 16 {
 		t.Errorf("key 应为 16 位十六进制: %q", k)
@@ -150,5 +160,50 @@ func TestForCoreShape(t *testing.T) {
 func TestSettingsKey511Default(t *testing.T) {
 	if got := SettingsKey511(Default()); got != "9c84f4ffb8b87c31" {
 		t.Fatalf("SettingsKey511 default = %s", got)
+	}
+}
+
+// 511 的 mihomo 过滤产物 {names, rules, sets}:块 tag→名单名、NXDOMAIN 规则(important 在前)、每组 tag→规则数组。
+func TestForMihomoShape(t *testing.T) {
+	s := settingsWith(List{ID: "a", Name: "A", URL: "https://x/a", Enabled: true})
+	s.AllowDomains = []string{"good.example"}
+	art := Compile(s, map[string]*Parsed{"a": mustParse(t, listBody)})
+	m := art.ForMihomo()
+	names, _ := m["names"].(map[string]any)
+	if names["dns-filter-a-important"] != "A" || names["dns-filter-a-block"] != "A" || len(names) != 2 {
+		t.Fatalf("names = %#v", names)
+	}
+	if _, has := names["dns-filter-user-allow"]; has {
+		t.Fatalf("names 只放块规则集: %#v", names)
+	}
+	rules, _ := m["rules"].([]any)
+	if len(rules) != 2 {
+		t.Fatalf("应有 important/普通两条 NXDOMAIN 规则: %#v", rules)
+	}
+	first := rules[0].(map[string]any)
+	if first["action"] != "predefined" || first["rcode"] != "NXDOMAIN" || first["type"] != "logical" || first["mode"] != "and" {
+		t.Fatalf("规则形状: %#v", first)
+	}
+	parts := first["rules"].([]any)
+	if len(parts) != 2 {
+		t.Fatalf("应含块 + 反选放行集合两部分: %#v", parts)
+	}
+	excluded := parts[1].(map[string]any)["rule_set"].([]any)
+	if !reflect.DeepEqual(excluded, []any{"dns-filter-user-allow", "dns-filter-a-allow-important"}) {
+		t.Fatalf("important 轮只排除 userAllow + allowImportant: %#v", excluded)
+	}
+	second := rules[1].(map[string]any)["rules"].([]any)[1].(map[string]any)["rule_set"].([]any)
+	if len(second) != 3 || second[2] != "dns-filter-a-allow" {
+		t.Fatalf("普通轮应再加 allow: %#v", second)
+	}
+	sets, _ := m["sets"].(map[string]any)
+	for _, tag := range []string{"dns-filter-a-important", "dns-filter-a-block", "dns-filter-a-allow", "dns-filter-a-allow-important", "dns-filter-user-allow"} {
+		v, ok := sets[tag].([]any)
+		if !ok || len(v) != 1 {
+			t.Errorf("sets[%s] = %#v", tag, sets[tag])
+		}
+	}
+	if _, ok := sets["dns-filter-a-block"].([]any)[0].(map[string]any)["domain_suffix"]; !ok {
+		t.Errorf("sets 内容丢了规则对象: %#v", sets["dns-filter-a-block"])
 	}
 }

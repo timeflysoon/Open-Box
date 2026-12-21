@@ -13,17 +13,14 @@
             class="flex flex-wrap gap-2"
             @submit.prevent="searchRecords"
           >
-            <!-- 上游是「relative 容器 + join-item w-full 的 text 输入框」:宽度还是 w-52,
-                 但 type=text 不会带浏览器自带的搜索清除按钮(Chrome 的 search 输入框会多一个 ✕) -->
-            <div class="relative w-52">
-              <input
-                v-model="search"
-                type="text"
-                class="input join-item input-sm w-full"
-                :placeholder="$t('dfSearch')"
-                :aria-label="$t('dfSearch')"
-              />
-            </div>
+            <TextInput
+              v-model="search"
+              class="w-52"
+              :placeholder="$t('dfSearch')"
+              :aria-label="$t('dfSearch')"
+              clearable
+              @clear="searchRecords"
+            />
             <select
               v-model="result"
               class="select select-sm w-32"
@@ -147,6 +144,7 @@
 <script setup lang="ts">
 import { fetchDnsFilterRecords, type DnsFilterQueryLog, type DnsFilterRecord } from '@/api/openbox'
 import AppPagination from '@/components/common/AppPagination.vue'
+import TextInput from '@/components/common/TextInput.vue'
 import { showNotification } from '@/helper/notification'
 import { ArrowPathIcon } from '@heroicons/vue/24/outline'
 import { onMounted, ref } from 'vue'

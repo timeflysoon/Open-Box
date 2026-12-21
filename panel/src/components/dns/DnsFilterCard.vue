@@ -66,7 +66,7 @@
             :checked="list.enabled"
             :aria-label="`${$t('dfSwitch')} ${list.name}`"
             :disabled="busy || saving"
-            @change="changeList(list, { enabled: !list.enabled })"
+            @change="changeList(list, { enabled: !list.enabled }, $event)"
           />
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
             <span class="truncate font-medium">{{ list.name }}</span>
@@ -298,7 +298,7 @@
       v-model="showDelete"
       :title="$t('dfConfirmDelete')"
     >
-      <div class="flex flex-col gap-4 p-2">
+      <div class="flex flex-col gap-4">
         <div>
           <p class="text-sm">{{ deleting?.name }}</p>
           <p class="text-base-content/60 font-mono text-xs break-all">{{ deleting?.url }}</p>
@@ -387,13 +387,20 @@ const save = async (settings: DnsFilterSettings) => {
     saving.value = false
   }
 }
-const toggle = (event: Event) =>
-  save({ ...props.status.settings, enabled: (event.target as HTMLInputElement).checked })
-const changeList = (list: DnsFilterList, patch: Partial<DnsFilterList>) =>
-  save({
+const toggle = async (event: Event) => {
+  const target = event.target as HTMLInputElement
+  const prev = props.status.settings.enabled
+  if (!(await save({ ...props.status.settings, enabled: target.checked }))) target.checked = prev
+}
+const changeList = async (list: DnsFilterList, patch: Partial<DnsFilterList>, event?: Event) => {
+  const prev = list.enabled
+  const ok = await save({
     ...props.status.settings,
     lists: props.status.settings.lists.map((l) => (l.id === list.id ? { ...l, ...patch } : l)),
   })
+  const target = event?.target as HTMLInputElement | undefined
+  if (!ok && target) target.checked = prev
+}
 const saveAutoPlan = (patch: Partial<typeof autoPlan.value>) =>
   save({
     ...props.status.settings,

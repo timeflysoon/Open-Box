@@ -26,6 +26,9 @@ const fileRuntime = "runtime" // {"clashApiSecret": "..."}
 // ErrCoreUnavailable:openbox-core 不可用。
 var ErrCoreUnavailable = errors.New("openbox-core 不可用,无法生成配置")
 
+// ErrDNSFilterNotReady:档案开了域名过滤,但当前设置还没应用出对应的名单产物(511 实测的 500 文案)。
+var ErrDNSFilterNotReady = errors.New("域名过滤名单尚未准备好,请更新名单后应用 DNS 设置")
+
 // Caller 是用到的核心调用(*core.Client 满足)。
 type Caller interface {
 	CallInto(ctx context.Context, method string, args []any, out any, opts ...core.CallOption) error
@@ -374,14 +377,17 @@ func (g *Generator) BuildWith(ctx context.Context, o *Override) (*Built, error) 
 	var filterArt map[string]any
 	var filterKey string
 	if enabled := dnsFilterEnabled(prof); enabled {
-		ready := false
 		if g.filter != nil {
-			var err error
-			if filterArt, filterKey, _, ready, err = g.filter.CoreArtifact(ctx, prof); err != nil {
+			art, key, _, ready, err := g.filter.CoreArtifact(ctx, prof)
+			if err != nil {
 				return nil, fmt.Errorf("读取域名过滤状态失败: %w", err)
 			}
-		}
-		if !ready {
+			if ready {
+				filterArt, filterKey = art, key
+			}
+			// 511:已启用过滤但还没按当前设置应用名单产物时,生成配置(预览 / 部署)直接报
+			// 「域名过滤名单尚未准备好,请更新名单后应用 DNS 设置」,不把过滤悄悄当成关。
+		} else {
 			p, filterArt = filterOff(p), nil
 		}
 	}
@@ -456,6 +462,10 @@ func (g *Generator) BuildWith(ctx context.Context, o *Override) (*Built, error) 
 		FlipBypassCandidates []string          `json:"flipBypassCandidates"`
 	}
 	if err := g.core.CallInto(ctx, "configDetailed", []any{args}, &res); err != nil {
+		var ce *core.CoreError
+		if errors.As(err, &ce) && ce.Message == ErrDNSFilterNotReady.Error() {
+			return nil, ErrDNSFilterNotReady
+		}
 		return nil, err
 	}
 	flipNames := res.FlipNames

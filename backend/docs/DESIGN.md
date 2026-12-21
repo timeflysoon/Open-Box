@@ -108,3 +108,9 @@
 
 ### 9.7 与上游的已知差异
 选中项不 `PUT /proxies` 回内核;guest / iot 类接口仍按地址收。**双内核的预检、切换、回滚都需要真机验证**(两个方向、故意让某一步失败看回滚、NDJSON 逐项到达)。
+
+### DNS 设置页(2026-12-21 511 对齐补充)
+- 档案 `dns.domainUpstreams` 的规整/校验与配置产物:core sing-box 与 backend mihomo 都按 511 输出(`dns-domain-N` server、先精确后后缀且后缀按长度降序稳定、同 tag 相邻合并、DoT/DoH bootstrap、mihomo `openbox-domain-upstreams` / `fake-ip-filter` / `nameserver-policy` 单元素数组与 `openbox-upstream-dns`)。
+- 域名过滤:过滤产物规则集与名单缓存同在 `<DataDir>/dns-filter/`,tag 用 511 的 `dns-filter-<id>-block|important|allow|allow-important` / `dns-filter-user-allow`(分片 `-2…`),设置指纹用 511 `filterKey`(`SettingsKey511`);`Apply` 另写 `<DataDir>/mihomo/filter-<key>.json`(`{names,rules,sets}`),mihomo 装配在 `dns.openbox-dns-policy.filter` 引用。过滤已开但名单产物未按当前设置应用时,配置生成(含 `/api/openbox/config/preview`)返回 511 的 500 文案。
+- `/api/openbox/dns/upstream-test`:临时 sing-box 按 511 请求契约(协议必填、按协议默认端口、DoT/DoH 主机名引用 bootstrap 解析器、DoH URL 拆路径)执行,直连失败补短探测映射 511 文案。
+- 与 511 仍存的已知限制集中在域名过滤解析器的通配符/条件修饰符语法(见 `STATUS.md`「DNS 设置页对齐」)。

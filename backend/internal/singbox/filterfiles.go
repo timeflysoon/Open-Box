@@ -10,9 +10,9 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/dnsfilter"
 )
 
-// 域名过滤的规则集(自己的设计,没有参照上游):每组一个 <tag>.srs,tag 里带内容哈希,
-// 所以文件名相同就是内容相同,已经有的不用重编。编用已安装的 sing-box(rule-set compile),
-// 得到的二进制格式版本和内核一致。编译(Sync)和清理(Prune)分开:清理只在新配置应用成功之后做。
+// 域名过滤的规则集:每组一个 <tag>.srs(511 的 tag 是 名单 id + 种类,不随内容变)。
+// 编用已安装的 sing-box(rule-set compile),得到的二进制格式版本和内核一致;compileSRS 自己比较内容,
+// 一样就不改写、变了才原子覆盖。编译(Sync)和清理(Prune)分开:清理只在新配置应用成功之后做。
 
 var filterFileRe = regexp.MustCompile(`^` + regexp.QuoteMeta(dnsfilter.TagPrefix) + `.+\.srs$`)
 
@@ -21,14 +21,11 @@ type FilterFiles struct {
 	SingBox string // sing-box 可执行文件;空 = "sing-box"
 }
 
-// Sync 把 groups 编成 <dir>/<tag>.srs,已存在的跳过。只写不删:部署失败回滚时旧配置还要用旧文件。
+// Sync 把 groups 编成 <dir>/<tag>.srs;同样的内容不改写,内容变了原子覆盖。只写不删:部署失败回滚时旧配置还要用旧文件。
 func (f FilterFiles) Sync(ctx context.Context, dir string, groups []dnsfilter.Group) error {
 	for _, g := range groups {
 		name := g.Tag + ".srs"
 		path := filepath.Join(dir, name)
-		if hasSRS(path) {
-			continue
-		}
 		src, err := marshalSource(g.Rule)
 		if err != nil {
 			return fmt.Errorf("%s: %w", g.Tag, err)

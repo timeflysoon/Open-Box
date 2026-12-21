@@ -142,26 +142,56 @@ type Tester struct {
 }
 
 // Test 做一次测试。参数不合法返回 *InputError;现在测不了返回 *UnavailableError;
+func defaultPortOf(proto string) int {
+	switch proto {
+	case "tls":
+		return 853
+	case "https":
+		return 443
+	}
+	return defaultPort
+}
+
+// validDoTHost:DoT 地址可为 IP 或主机名(含单标签,如 localhost);每段只认字母数字和连字符。
+func validDoTHost(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsUnspecified()
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // 测了但没通(超时、被拒绝、上游回错误码)是正常结果:OK 为假,Error 写原因。
 func (t *Tester) Test(ctx context.Context, req Request) (Result, error) {
 	side := strings.TrimSpace(req.Side)
 	if side != "direct" && side != "proxy" {
 		return Result{}, &InputError{"side must be direct or proxy"}
 	}
-	proto := strings.ToLower(strings.TrimSpace(req.Protocol))
-	if proto == "" {
-		proto = map[string]string{"direct": "udp", "proxy": "tcp"}[side] // 与 core 的默认一致
-	}
+	proto := req.Protocol
 	if proto != "udp" && proto != "tcp" && proto != "tls" && proto != "https" {
 		return Result{}, &InputError{"protocol must be one of udp, tcp, tls, https"}
 	}
 	port := req.Port
 	if !req.portSet && port == 0 {
-		port = defaultPort
+		port = defaultPortOf(proto)
 	}
 	if port < 1 || port > 65535 {
 		return Result{}, &InputError{"端口填 1~65535"}
 	}
+	bootServer, bootProto, bootPort := "", "udp", defaultPort
 	if len(req.Bootstrap) > 0 && strings.TrimSpace(string(req.Bootstrap)) != "null" {
 		var b map[string]any
 		if err := json.Unmarshal(req.Bootstrap, &b); err != nil || b == nil {
@@ -173,18 +203,23 @@ func (t *Tester) Test(ctx context.Context, req Request) (Result, error) {
 			if !ok || (strings.TrimSpace(s) != "wan" && (net.ParseIP(ip) == nil || net.ParseIP(ip).IsUnspecified())) {
 				return Result{}, &InputError{`bootstrap.server must be an IP address or "wan"`}
 			}
+			if strings.TrimSpace(s) != "wan" {
+				bootServer = ip
+			}
 		}
 		if v, has := b["protocol"]; has && v != nil {
 			s, ok := v.(string)
 			if !ok || (s != "udp" && s != "tcp") {
 				return Result{}, &InputError{"bootstrap.protocol must be udp or tcp"}
 			}
+			bootProto = s
 		}
 		if v, has := b["port"]; has && v != nil {
 			f, ok := v.(float64)
 			if !ok || f < 1 || f > 65535 || f != float64(int(f)) {
 				return Result{}, &InputError{"bootstrap.port must be 1-65535"}
 			}
+			bootPort = int(f)
 		}
 	}
 
@@ -192,25 +227,66 @@ func (t *Tester) Test(ctx context.Context, req Request) (Result, error) {
 	server := strings.TrimSpace(req.Server)
 	detourTag := ""
 	var material *probe.Material
+	queryHost, queryPath := "", ""
+	useBootstrap := false
 	switch {
 	case server == WanToken:
 		// 上游 DNS 固定直连、固定 UDP 53(协议和端口跟着系统的上游走,请求里的不看)
 		res.Wan, res.Protocol, res.Port = true, "udp", defaultPort
 		res.Server, res.Note = t.wanServer(ctx)
+		queryHost = res.Server
 	default:
-		if proto == "https" {
+		switch proto {
+		case "https":
+			// 511:DoH 地址必须是完整 https:// 地址,不带查询串 / 用户信息 / 片段;路径空或 "/" 用 /dns-query
 			u, err := url.Parse(server)
-			if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+			if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 				return Result{}, &InputError{"DoH 地址需为有效 HTTPS URL"}
 			}
-		}
-		ip := strings.TrimSuffix(strings.TrimPrefix(server, "["), "]")
-		if p := net.ParseIP(ip); p == nil || p.IsUnspecified() {
-			if proto != "https" {
+			if ps := u.Port(); ps != "" {
+				n, perr := strconv.Atoi(ps)
+				if perr != nil || n < 1 || n > 65535 {
+					return Result{}, &InputError{"DoH 地址需为有效 HTTPS URL"}
+				}
+				res.Port = n
+			}
+			queryHost = u.Hostname()
+			queryPath = u.EscapedPath()
+			if queryPath == "" || queryPath == "/" {
+				queryPath = "/dns-query"
+			}
+			res.Server = server
+			useBootstrap = net.ParseIP(queryHost) == nil && bootServer != ""
+		case "tls":
+			host := server
+			if len(server) >= 6 && strings.EqualFold(server[:6], "tls://") {
+				u, err := url.Parse(server)
+				if err != nil || !strings.EqualFold(u.Scheme, "tls") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.Path != "" {
+					return Result{}, &InputError{"DoT 地址需为有效域名、IP 或 tls:// 地址"}
+				}
+				if ps := u.Port(); ps != "" {
+					n, perr := strconv.Atoi(ps)
+					if perr != nil || n < 1 || n > 65535 {
+						return Result{}, &InputError{"DoT 地址需为有效域名、IP 或 tls:// 地址"}
+					}
+					res.Port = n
+				}
+				host = u.Hostname()
+			}
+			if !validDoTHost(host) {
+				return Result{}, &InputError{"DoT 地址需为有效域名、IP 或 tls:// 地址"}
+			}
+			queryHost = host
+			res.Server = server
+			useBootstrap = net.ParseIP(queryHost) == nil && bootServer != ""
+		default:
+			// 511:udp / tcp 只收裸 IP(方括号 IPv6 也不行)
+			if p := net.ParseIP(server); p == nil || p.IsUnspecified() {
 				return Result{}, &InputError{"只填 IP 地址"}
 			}
+			queryHost = server
+			res.Server = server
 		}
-		res.Server = ip
 		if side == "proxy" {
 			var err error
 			detourTag, material, err = t.proxyPath(ctx, &res)
@@ -223,12 +299,22 @@ func (t *Tester) Test(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 
-	srv := map[string]any{"type": res.Protocol, "server": res.Server}
-	if res.Port != defaultPort {
+	srv := map[string]any{"type": res.Protocol, "server": queryHost}
+	if res.Port != defaultPortOf(res.Protocol) {
 		srv["server_port"] = res.Port
 	}
+	if proto == "https" && res.Protocol == "https" && queryPath != "" {
+		srv["path"] = queryPath
+	}
+	var jobBoot map[string]any
+	if useBootstrap {
+		jobBoot = map[string]any{"type": bootProto, "server": bootServer}
+		if bootPort != defaultPort {
+			jobBoot["server_port"] = bootPort
+		}
+	}
 	out, err := t.Query.QueryDNS(ctx, probe.DNSJob{
-		Server: srv, Detour: detourTag, Material: material, Name: t.testName(ctx, side),
+		Server: srv, Detour: detourTag, Material: material, Bootstrap: jobBoot, Name: t.testName(ctx, side),
 	})
 	switch {
 	case errors.Is(err, probe.ErrNoSingBox):
@@ -236,8 +322,71 @@ func (t *Tester) Test(ctx context.Context, req Request) (Result, error) {
 	case err != nil:
 		return Result{}, err
 	}
-	res.OK, res.Ms, res.Error = out.OK, out.Ms, out.Error
+	res.OK, res.Ms = out.OK, out.Ms
+	if !out.OK {
+		res.Error = probeErrorText(out)
+		if side == "direct" && !res.Wan && strings.Contains(res.Error, "超时没有应答") {
+			bootSrv, bootPr, bootPt := "", "", 0
+			if useBootstrap {
+				bootSrv, bootPr, bootPt = bootServer, bootProto, bootPort
+			}
+			if msg := diagnoseDirectFailure(ctx, proto, queryHost, res.Port, queryPath, res.Server, bootSrv, bootPr, bootPt); msg != "" {
+				res.Error = msg
+			}
+		}
+	}
 	return res, nil
+}
+
+// probeErrorText 把测速内核的结果翻成 511 实测的文案。
+func probeErrorText(out probe.DNSResult) string {
+	msg := out.Error
+	why := strings.TrimSpace(extractKernelReason(msg))
+	if why != "" {
+		low := strings.ToLower(why)
+		switch {
+		case strings.Contains(low, "connection refused"):
+			return "连接被拒绝:该地址在此协议的端口上没有服务"
+		case strings.Contains(low, "connection reset") || strings.Contains(low, "reset by peer") || strings.Contains(low, "broken pipe"):
+			return "连接被重置:该地址在此协议的端口上没有服务,或被拦"
+		case strings.Contains(why, "unexpected status"):
+			if i := strings.Index(why, "unexpected status"); i >= 0 {
+				return why[i:]
+			}
+		case strings.HasPrefix(why, "lookup ") || strings.Contains(why, "write request: dns:"):
+			return why
+		case strings.Contains(low, "nxdomain") || strings.Contains(low, "servfail") || strings.Contains(low, "refused"):
+			// 落到下面的通用 rcode / 超时判断
+		}
+	}
+	if strings.Contains(msg, "NXDOMAIN") {
+		return "上游回了 NXDOMAIN:它不认测速地址的域名,换一台上游"
+	}
+	if out.Reason == "timeout" || strings.Contains(msg, "超时") {
+		return "超时没有应答:该地址可能不支持此协议,或这条线路不通"
+	}
+	low := strings.ToLower(msg)
+	switch {
+	case strings.Contains(low, "connection refused"):
+		return "连接被拒绝:该地址在此协议的端口上没有服务"
+	case strings.Contains(low, "connection reset") || strings.Contains(low, "reset by peer") || strings.Contains(low, "broken pipe"):
+		return "连接被重置:该地址在此协议的端口上没有服务,或被拦"
+	}
+	if why != "" {
+		return why
+	}
+	return msg
+}
+
+// extractKernelReason 取 probe 附加的「(内核报: ...)」正文。
+func extractKernelReason(msg string) string {
+	const marker = "(内核报:"
+	if i := strings.Index(msg, marker); i >= 0 {
+		s := msg[i+len(marker):]
+		s = strings.TrimSuffix(strings.TrimSpace(s), ")")
+		return s
+	}
+	return ""
 }
 
 // wanServer 取「上游 DNS」此刻的第一台;读不到按地区退回(与 core 的 wanFallbackUpstream 一致),并写进 note。

@@ -20,7 +20,7 @@ import (
 // TagPrefix 是过滤规则集 tag 和文件名的共同前缀;清理旧文件时只认这个前缀。
 const TagPrefix = "dns-filter-"
 
-// 一组条目的种类,参与 tag 的哈希,免得同一份名单里内容相同的不同种类撞 tag。
+// 一组条目的种类(511 的产物 tag 直接由名单 id + 种类名拼成,带 -2/-3 分片后缀)。
 const (
 	kindBlock          = "b"
 	kindBlockImportant = "bi"
@@ -31,9 +31,10 @@ const (
 
 // Group 是要编成一个 .srs 的一组条目。
 type Group struct {
-	Tag  string
-	Rule map[string]any // sing-box 规则集源码里的一条规则:domain / domain_suffix / domain_regex
-	N    int            // 条目数
+	Tag      string
+	Rule     map[string]any // sing-box 规则集源码里的一条规则:domain / domain_suffix / domain_regex
+	N        int            // 条目数
+	ListName string         // 所属名单的显示名(mihomo 过滤产物里的 names 用)
 }
 
 // Block 对应 core 的 blocks 项。
@@ -53,28 +54,9 @@ type Artifact struct {
 	UserAllow      []string
 }
 
-// SettingsKey 是设置的指纹:只看会改变过滤结果的部分(启用的名单的 id 和地址,以及放行域名),
-// 开关、名单名字、自动更新计划不参与。core 用它判断「产物是不是按当前设置编的」。
-func SettingsKey(s Settings) string {
-	type listKey struct {
-		ID  string `json:"id"`
-		URL string `json:"url"`
-	}
-	v := struct {
-		Lists []listKey `json:"lists"`
-		Allow []string  `json:"allow"`
-	}{Lists: []listKey{}, Allow: []string{}}
-	for _, l := range s.Lists {
-		if l.Enabled {
-			v.Lists = append(v.Lists, listKey{l.ID, l.URL})
-		}
-	}
-	v.Allow = append(v.Allow, s.AllowDomains...)
-	sort.Strings(v.Allow)
-	b, _ := json.Marshal(v)
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:8])
-}
+// SettingsKey 是设置的指纹:511 的 filterKey(filterSettings 完整设置不含 autoUpdate 的规范化 JSON,
+// 与 config.meta.json 的 dnsFilter.key 一致)。core / 面板 / 部署元数据都用它判断「产物是不是按当前设置编的」。
+func SettingsKey(s Settings) string { return SettingsKey511(s) }
 
 // Compile 把各份名单的解析结果和设置里的放行域名编成产物。parsed 的键是名单 id,没有数据的名单直接略过。
 // 按设置里名单的顺序处理,结果与 map 遍历顺序无关。
@@ -115,6 +97,7 @@ func Compile(s Settings, parsed map[string]*Parsed) *Artifact {
 		}
 		for _, kind := range []string{kindBlockImportant, kindBlock, kindAllowImportant, kindAllow} {
 			g := makeGroup(l.ID, kind, by[kind])
+			g.ListName = l.Name
 			if !add(g) {
 				continue
 			}
@@ -214,7 +197,7 @@ func splitGroup(g Group) []Group {
 		for k, v := range cur {
 			rule[k] = v
 		}
-		out = append(out, Group{Tag: tag, Rule: rule, N: n})
+		out = append(out, Group{Tag: tag, Rule: rule, N: n, ListName: g.ListName})
 		cur = map[string][]string{}
 		n = 0
 	}
@@ -240,12 +223,11 @@ func expandList(in []string, expand func(string) []string) []string {
 	return out
 }
 
-// makeGroup 把一组条目排序去重后拼成一条规则;tag 由 id、种类和内容决定,内容不变 tag 就不变(文件不用重编)。
+// makeGroup 把一组条目排序去重后拼成一条规则;511 的 tag:<id>-block / -important / -allow / -allow-important,
+// 用户放行是 user-allow(分片由 chunkArtifact/splitGroup 追加 -2、-3…)。
 func makeGroup(id, kind string, fields map[string][]string) Group {
 	rule := map[string]any{}
 	n := 0
-	h := sha256.New()
-	h.Write([]byte(kind))
 	for _, f := range []string{TypeDomain, TypeDomainSuffix, TypeDomainRegex} {
 		vals := uniqSorted(fields[f])
 		if len(vals) == 0 {
@@ -253,17 +235,24 @@ func makeGroup(id, kind string, fields map[string][]string) Group {
 		}
 		rule[f] = vals
 		n += len(vals)
-		h.Write([]byte{0})
-		h.Write([]byte(f))
-		for _, v := range vals {
-			h.Write([]byte{0})
-			h.Write([]byte(v))
-		}
 	}
 	if n == 0 {
 		return Group{}
 	}
-	return Group{Tag: TagPrefix + id + "-" + hex.EncodeToString(h.Sum(nil)[:8]), Rule: rule, N: n}
+	label := id + "-" + kind
+	switch kind {
+	case kindBlock:
+		label = id + "-block"
+	case kindBlockImportant:
+		label = id + "-important"
+	case kindAllow:
+		label = id + "-allow"
+	case kindAllowImportant:
+		label = id + "-allow-important"
+	case kindUser:
+		label = "user-allow"
+	}
+	return Group{Tag: TagPrefix + label, Rule: rule, N: n}
 }
 
 func uniqSorted(in []string) []string {
@@ -338,6 +327,64 @@ func (a *Artifact) ForCore(dir string) map[string]any {
 		"key": a.Key, "contentKey": a.ContentKey, "sets": sets, "blocks": blocks,
 		"allow": strs(a.Allow), "allowImportant": strs(a.AllowImportant), "userAllow": strs(a.UserAllow),
 	}
+}
+
+// ForMihomo 拼成 511 的 mihomo 过滤产物(filter-<key>.json):{names, rules, sets}。
+//   - names:块规则集 tag → 名单显示名(511 只给 block / important 块,不含放行集合)
+//   - rules:命中块且不在放行集合里的 NXDOMAIN 规则(important 轮在前、普通轮在后)
+//   - sets:规则集 tag → 规则对象数组(每个 tag 一个 chunk)
+func (a *Artifact) ForMihomo() map[string]any {
+	names := map[string]any{}
+	for _, b := range a.Blocks {
+		for _, g := range a.Groups {
+			if g.Tag == b.Tag && g.ListName != "" {
+				names[b.Tag] = g.ListName
+				break
+			}
+		}
+	}
+	ruleSet := func(tags []string) []any {
+		out := make([]any, 0, len(tags))
+		for _, t := range tags {
+			out = append(out, t)
+		}
+		return out
+	}
+	rules := []any{}
+	for _, important := range []bool{true, false} {
+		for _, b := range a.Blocks {
+			if b.Important != important {
+				continue
+			}
+			excluded := make([]string, 0, len(a.UserAllow)+len(a.AllowImportant)+len(a.Allow))
+			excluded = append(excluded, a.UserAllow...)
+			excluded = append(excluded, a.AllowImportant...)
+			if !important {
+				excluded = append(excluded, a.Allow...)
+			}
+			parts := []any{map[string]any{"rule_set": []any{b.Tag}}}
+			if len(excluded) > 0 {
+				parts = append(parts, map[string]any{"rule_set": ruleSet(excluded), "invert": true})
+			}
+			var rule map[string]any
+			if len(parts) == 1 {
+				rule = parts[0].(map[string]any)
+			} else {
+				rule = map[string]any{"type": "logical", "mode": "and", "rules": parts}
+			}
+			rule["action"] = "predefined"
+			rule["rcode"] = "NXDOMAIN"
+			rules = append(rules, rule)
+		}
+	}
+	sets := map[string]any{}
+	for _, g := range a.Groups {
+		if _, exists := sets[g.Tag]; exists {
+			continue
+		}
+		sets[g.Tag] = []any{g.Rule}
+	}
+	return map[string]any{"names": names, "rules": rules, "sets": sets}
 }
 
 // SettingsKey511 是 511 config.meta.json 的 dnsFilter.key：完整设置（不含 autoUpdate）的 JSON

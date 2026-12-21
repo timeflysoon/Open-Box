@@ -3,54 +3,59 @@
     v-model="open"
     :title="$t('dfPreviewTitle')"
     box-class="w-full max-w-2xl"
+    content-class="flex flex-col overflow-hidden!"
   >
-    <div class="flex flex-col gap-3">
-      <div class="min-w-0">
-        <p class="text-sm font-medium">{{ list.name }}</p>
+    <template #toolbar>
+      <div class="app-card-gap flex flex-col">
+        <div class="flex min-w-0 flex-col gap-1">
+          <p class="text-sm font-medium">{{ list.name }}</p>
+          <p
+            class="text-base-content/60 truncate font-mono text-xs"
+            :title="list.url"
+          >
+            {{ list.url }}
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          <select
+            v-model="action"
+            class="select select-sm w-32 shrink-0"
+            :aria-label="$t('dfResult')"
+          >
+            <option value="all">{{ $t('all') }}</option>
+            <option value="allow">{{ $t('dfPreviewFilterAllow') }}</option>
+            <option value="block">{{ $t('dfPreviewFilterBlock') }}</option>
+          </select>
+          <TextInput
+            v-model="keyword"
+            class="min-w-0 flex-1"
+            :placeholder="$t('dfSearch')"
+            clearable
+          />
+        </div>
         <p
-          class="text-base-content/60 truncate font-mono text-xs"
-          :title="list.url"
+          v-if="data"
+          class="text-base-content/60 flex flex-wrap gap-x-3 gap-y-1 text-xs"
         >
-          {{ list.url }}
+          <span>{{ $t(data.source === 'downloaded' ? 'dfPreviewDownloaded' : 'dfPreviewUrl') }}</span>
+          <span>{{
+            keyword.trim() || action !== 'all'
+              ? $t('geoEntriesCountFiltered', { matched: data.total, total: data.count })
+              : $t('geoEntriesCount', { total: data.count })
+          }}</span>
+          <span
+            v-if="data.unsupported"
+            class="text-warning"
+            :title="data.unsupportedExamples.join('\n')"
+            >{{ $t('dfSkipped', { n: data.unsupported }) }}</span
+          >
         </p>
       </div>
-      <div class="flex items-center gap-2">
-        <select
-          v-model="action"
-          class="select select-sm w-32 shrink-0"
-          :aria-label="$t('dfResult')"
-        >
-          <option value="all">{{ $t('all') }}</option>
-          <option value="allow">{{ $t('dfPreviewFilterAllow') }}</option>
-          <option value="block">{{ $t('dfPreviewFilterBlock') }}</option>
-        </select>
-        <TextInput
-          v-model="keyword"
-          class="min-w-0 flex-1"
-          :placeholder="$t('dfSearch')"
-          clearable
-        />
-      </div>
-      <p
-        v-if="data"
-        class="text-base-content/60 flex flex-wrap gap-x-3 gap-y-1 text-xs"
-      >
-        <span>{{ $t(data.source === 'downloaded' ? 'dfPreviewDownloaded' : 'dfPreviewUrl') }}</span>
-        <span>{{
-          keyword.trim() || action !== 'all'
-            ? $t('geoEntriesCountFiltered', { matched: data.total, total: data.count })
-            : $t('geoEntriesCount', { total: data.count })
-        }}</span>
-        <span
-          v-if="data.unsupported"
-          class="text-warning"
-          :title="data.unsupportedExamples.join('\n')"
-          >{{ $t('dfSkipped', { n: data.unsupported }) }}</span
-        >
-      </p>
+    </template>
+    <div class="app-card-gap flex min-h-0 flex-1 flex-col">
       <div
         ref="entriesContainer"
-        class="border-base-300/60 h-80 overflow-y-auto rounded-lg border"
+        class="border-base-300/60 h-80 min-h-0 overflow-y-auto overscroll-contain rounded-lg border"
         :aria-busy="loading"
       >
         <div
@@ -106,7 +111,9 @@
       <AppPagination
         v-model:page="page"
         v-model:page-size="pageSize"
+        class="shrink-0"
         :total="data?.total || 0"
+        :page-sizes="[10, 20, 50, 100]"
         :disabled="loading"
         @change="load"
       />

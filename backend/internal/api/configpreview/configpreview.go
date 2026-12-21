@@ -24,6 +24,9 @@ func Register(mux *http.ServeMux, d Deps) {
 				switch {
 				case errors.Is(err, singbox.ErrCoreUnavailable):
 					httpx.Error(w, http.StatusServiceUnavailable, err.Error())
+				case errors.Is(err, singbox.ErrDNSFilterNotReady):
+					// 511 实测:开了域名过滤但名单还没按当前设置应用时,预览返回 500 和这句原文
+					httpx.Message(w, http.StatusInternalServerError, err.Error())
 				case errors.As(err, &ce):
 					// 核心的错误信息本来就是给人看的(如「出站名称重复」)
 					httpx.Error(w, http.StatusBadRequest, ce.Message)

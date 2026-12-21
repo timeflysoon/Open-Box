@@ -728,12 +728,27 @@ export const fetchProfileDefaults = async (region: string): Promise<OpenboxProfi
   return data.defaults
 }
 
-export const saveProfile = async (patch: Record<string, unknown>): Promise<OpenboxProfile> => {
-  const data = await requestJson<{ profile: OpenboxProfile }>('/api/openbox/profile', {
+export interface OpenboxProfileApplied {
+  ok?: boolean
+  changed?: number
+  skipped?: string
+  message?: string
+  reason?: string
+  pendingRestart?: { pending: boolean; reasons?: string[]; details?: string[] }
+}
+export interface OpenboxProfileSaveResult {
+  profile: OpenboxProfile
+  applied?: OpenboxProfileApplied
+}
+// 保存档案并带回 applied(511 的指定域名 DNS 等卡片按 applied.pendingRestart 决定提示)
+export const saveProfileWithResult = async (patch: Record<string, unknown>): Promise<OpenboxProfileSaveResult> => {
+  return requestJson<OpenboxProfileSaveResult>('/api/openbox/profile', {
     method: 'PUT',
     body: JSON.stringify(patch),
   })
-  return data.profile
+}
+export const saveProfile = async (patch: Record<string, unknown>): Promise<OpenboxProfile> => {
+  return (await saveProfileWithResult(patch)).profile
 }
 
 export const fetchSubscriptions = async (): Promise<OpenboxSubscription[]> => {

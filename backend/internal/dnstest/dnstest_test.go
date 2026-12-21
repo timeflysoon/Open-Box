@@ -56,15 +56,17 @@ func newTester(q Querier) *Tester {
 func TestTest_InputErrors(t *testing.T) {
 	tt := newTester(&fakeQuery{})
 	for name, req := range map[string]Request{
-		"side 为空":  {Server: "1.1.1.1"},
-		"side 不认识": {Side: "both", Server: "1.1.1.1"},
-		"域名不收":     {Side: "direct", Server: "dns.google"},
-		"协议不支持":    {Side: "direct", Server: "1.1.1.1", Protocol: "quic"},
-		"端口太大":     {Side: "direct", Server: "1.1.1.1", Port: 70000},
-		"端口为负":     {Side: "direct", Server: "1.1.1.1", Port: -1},
-		"端口显式 0":   {Side: "direct", Server: "1.1.1.1", portSet: true},
-		"0.0.0.0":  {Side: "direct", Server: "0.0.0.0"},
-		"空地址":      {Side: "direct"},
+		"side 为空":   {Protocol: "udp", Server: "1.1.1.1"},
+		"side 不认识":  {Side: "both", Protocol: "udp", Server: "1.1.1.1"},
+		"协议为空":      {Side: "direct", Server: "1.1.1.1"},
+		"协议大写":      {Side: "direct", Server: "1.1.1.1", Protocol: "UDP"},
+		"域名不收(udp)": {Side: "direct", Protocol: "udp", Server: "dns.google"},
+		"协议不支持":     {Side: "direct", Server: "1.1.1.1", Protocol: "quic"},
+		"端口太大":      {Side: "direct", Protocol: "udp", Server: "1.1.1.1", Port: 70000},
+		"端口为负":      {Side: "direct", Protocol: "udp", Server: "1.1.1.1", Port: -1},
+		"端口显式 0":    {Side: "direct", Protocol: "udp", Server: "1.1.1.1", portSet: true},
+		"0.0.0.0":   {Side: "direct", Protocol: "udp", Server: "0.0.0.0"},
+		"空地址":       {Side: "direct", Protocol: "udp"},
 	} {
 		_, err := tt.Test(context.Background(), req)
 		var ie *InputError
@@ -76,7 +78,7 @@ func TestTest_InputErrors(t *testing.T) {
 
 func TestTest_Direct(t *testing.T) {
 	fq := &fakeQuery{res: probe.DNSResult{OK: true, Ms: 23}}
-	res, err := newTester(fq).Test(context.Background(), Request{Side: "direct", Server: " [2001:4860:4860::8888] ", Protocol: "UDP", Port: 5353})
+	res, err := newTester(fq).Test(context.Background(), Request{Side: "direct", Server: "2001:4860:4860::8888", Protocol: "udp", Port: 5353})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,11 +94,19 @@ func TestTest_Direct(t *testing.T) {
 		t.Errorf("上游对象不对: %v", j.Server)
 	}
 
-	// 默认端口不写 server_port;协议缺省:直连 udp
+	// 默认端口不写 server_port:udp 53 / tls 853 / https 443
 	fq.got = nil
-	_, _ = newTester(fq).Test(context.Background(), Request{Side: "direct", Server: "223.5.5.5"})
+	_, _ = newTester(fq).Test(context.Background(), Request{Side: "direct", Server: "223.5.5.5", Protocol: "udp"})
 	if _, has := fq.got[0].Server["server_port"]; has || fq.got[0].Server["type"] != "udp" {
 		t.Errorf("默认值不对: %v", fq.got[0].Server)
+	}
+	fq.got = nil
+	resTLS, err := newTester(fq).Test(context.Background(), Request{Side: "direct", Server: "dns.alidns.com", Protocol: "tls"})
+	if err != nil || resTLS.Port != 853 || resTLS.Server != "dns.alidns.com" {
+		t.Fatalf("tls 默认端口:%+v %v", resTLS, err)
+	}
+	if _, has := fq.got[0].Server["server_port"]; has || fq.got[0].Server["type"] != "tls" || fq.got[0].Server["server"] != "dns.alidns.com" {
+		t.Errorf("tls 任务不对: %v", fq.got[0].Server)
 	}
 }
 
@@ -122,7 +132,7 @@ func TestTest_Wan(t *testing.T) {
 		tt.WAN = func() []string { return nil }
 		r := region
 		tt.Region = func(context.Context) string { return r }
-		res, _ := tt.Test(context.Background(), Request{Side: "direct", Server: "wan"})
+		res, _ := tt.Test(context.Background(), Request{Side: "direct", Server: "wan", Protocol: "udp"})
 		if res.Server != want || !strings.Contains(res.Note, want) {
 			t.Errorf("地区 %q: %+v", region, res)
 		}
@@ -152,7 +162,7 @@ func TestTest_ProxyNoExit(t *testing.T) {
 	fq := &fakeQuery{}
 	tt := newTester(fq)
 	tt.Config = func(context.Context) (map[string]any, error) { return cfgWith("", ob("direct", "直连")), nil }
-	res, err := tt.Test(context.Background(), Request{Side: "proxy", Server: "1.1.1.1"})
+	res, err := tt.Test(context.Background(), Request{Side: "proxy", Server: "1.1.1.1", Protocol: "tcp"})
 	if err != nil || res.OK || !strings.Contains(res.Error, "找不到代理出口") || res.Server != "1.1.1.1" || len(fq.got) != 0 {
 		t.Errorf("res=%+v err=%v 查询=%d", res, err, len(fq.got))
 	}
@@ -162,7 +172,7 @@ func TestTest_Errors(t *testing.T) {
 	ctx := context.Background()
 	// 没有 sing-box → 503
 	tt := newTester(&fakeQuery{err: probe.ErrNoSingBox})
-	_, err := tt.Test(ctx, Request{Side: "direct", Server: "1.1.1.1"})
+	_, err := tt.Test(ctx, Request{Side: "direct", Server: "1.1.1.1", Protocol: "udp"})
 	var ue *UnavailableError
 	if !errors.As(err, &ue) {
 		t.Errorf("想要 *UnavailableError: %v", err)
@@ -170,17 +180,17 @@ func TestTest_Errors(t *testing.T) {
 	// 核心不可用 → 503;别的生成错误是普通错误
 	tt = newTester(&fakeQuery{})
 	tt.Config = func(context.Context) (map[string]any, error) { return nil, singbox.ErrCoreUnavailable }
-	if _, err = tt.Test(ctx, Request{Side: "proxy", Server: "1.1.1.1"}); !errors.As(err, &ue) {
+	if _, err = tt.Test(ctx, Request{Side: "proxy", Server: "1.1.1.1", Protocol: "tcp"}); !errors.As(err, &ue) {
 		t.Errorf("核心不可用想要 *UnavailableError: %v", err)
 	}
 	tt.Config = func(context.Context) (map[string]any, error) { return nil, errors.New("坏了") }
-	if _, err = tt.Test(ctx, Request{Side: "proxy", Server: "1.1.1.1"}); err == nil || errors.As(err, &ue) {
+	if _, err = tt.Test(ctx, Request{Side: "proxy", Server: "1.1.1.1", Protocol: "tcp"}); err == nil || errors.As(err, &ue) {
 		t.Errorf("普通错误不该是 503: %v", err)
 	}
 	// 测了没通:正常结果,错误原因原样带回
 	tt = newTester(&fakeQuery{res: probe.DNSResult{Error: "超时:8 秒内没有答复", Reason: "timeout"}})
-	res, err := tt.Test(ctx, Request{Side: "direct", Server: "10.255.255.1"})
-	if err != nil || res.OK || res.Error != "超时:8 秒内没有答复" || res.Server != "10.255.255.1" {
+	res, err := tt.Test(ctx, Request{Side: "direct", Server: "10.255.255.1", Protocol: "udp"})
+	if err != nil || res.OK || res.Error != "超时没有应答:该地址可能不支持此协议,或这条线路不通" || res.Server != "10.255.255.1" {
 		t.Errorf("res=%+v err=%v", res, err)
 	}
 }

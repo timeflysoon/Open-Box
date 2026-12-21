@@ -43,6 +43,8 @@
         <DnsDomainUpstreamCard
           :profile="profile"
           :patch-profile="patchProfile"
+          :patch-profile-with-result="patchProfileWithResult"
+          :busy="busy"
         />
         <DnsRewriteCard
           :profile="profile"
@@ -76,6 +78,7 @@ import {
   fetchProfile,
   flushDnsCache,
   saveProfile,
+  saveProfileWithResult,
   type DnsFilterStatus,
   type OpenboxProfile,
 } from '@/api/openbox'
@@ -109,6 +112,11 @@ const load = async () => {
 const patchProfile = async (patch: Record<string, unknown>) => {
   profile.value = await saveProfile(patch)
   return profile.value
+}
+const patchProfileWithResult = async (patch: Record<string, unknown>) => {
+  const result = await saveProfileWithResult(patch)
+  profile.value = result.profile
+  return result
 }
 const apply = async (update: boolean, listId = '') => {
   busy.value = true

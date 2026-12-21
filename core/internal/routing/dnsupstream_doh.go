@@ -30,8 +30,9 @@ func parseDoHURL(raw any) (host string, port int, path string, ok bool) {
 		port = n
 	}
 	path = u.EscapedPath()
-	if path == "" {
-		path = "/"
+	if path == "" || path == "/" {
+		// 511:地址里没写路径或只写 "/" 时生成默认 /dns-query
+		path = "/dns-query"
 	}
 	if u.RawQuery != "" {
 		path += "?" + u.RawQuery
@@ -39,7 +40,8 @@ func parseDoHURL(raw any) (host string, port int, path string, ok bool) {
 	return u.Hostname(), port, path, true
 }
 
-// dohUpstreamOf:协议是 https 且地址不是 wan 时的 upstream。地址里的端口优先,其次档案里的 port,最后 443。
+// dohUpstreamOf:协议是 https 且地址不是 wan 时的 upstream。511 实测:端口只看地址内嵌端口,
+// 没写就用 443(档案里的 port 字段不参与 DoH 地址);路径默认 /dns-query。
 // 地址不合法:invalid 是 wan 就退成上游 DNS,否则退成 invalid(fallbackProtocol,默认端口)。
 func dohUpstreamOf(profile, raw, port any, fallbackProtocol, invalid string, systemDNS []any) upstream {
 	host, urlPort, path, ok := parseDoHURL(raw)
@@ -51,7 +53,7 @@ func dohUpstreamOf(profile, raw, port any, fallbackProtocol, invalid string, sys
 	}
 	p := urlPort
 	if p == 0 {
-		p = dnsPortOr(port, "https")
+		p = DefaultDoHPort
 	}
 	return upstream{Protocol: "https", Server: host, Port: p, Domain: !isValidDNSUpstream(host), Path: path}
 }

@@ -378,6 +378,9 @@ func (s *Service) Patch(ctx context.Context, patch map[string]any) (map[string]a
 		if err := checkLegacyPatch(clean); err != nil {
 			return &ValidationError{Msg: err.Error()}
 		}
+		if err := checkDNSRawEnums(clean); err != nil {
+			return &ValidationError{Msg: err.Error()}
+		}
 		if err := checkCustomPolicyPatch(clean); err != nil {
 			return &ValidationError{Msg: err.Error()}
 		}
@@ -622,6 +625,9 @@ func prepare(cur, patch map[string]any) map[string]any {
 	}
 	if list, ok := out["chainProxies"].([]any); ok {
 		out["chainProxies"] = keepChainSummaries(cur, list)
+	}
+	if dns, ok := out["dns"].(map[string]any); ok {
+		out["dns"] = normalizeDNSUpstreamPatch(dns)
 	}
 	return out
 }
