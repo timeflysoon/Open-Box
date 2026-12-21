@@ -111,6 +111,6 @@
 
 ### DNS 设置页(2026-12-21 511 对齐补充)
 - 档案 `dns.domainUpstreams` 的规整/校验与配置产物:core sing-box 与 backend mihomo 都按 511 输出(`dns-domain-N` server、先精确后后缀且后缀按长度降序稳定、同 tag 相邻合并、DoT/DoH bootstrap、mihomo `openbox-domain-upstreams` / `fake-ip-filter` / `nameserver-policy` 单元素数组与 `openbox-upstream-dns`)。
-- 域名过滤:过滤产物规则集与名单缓存同在 `<DataDir>/dns-filter/`,tag 用 511 的 `dns-filter-<id>-block|important|allow|allow-important` / `dns-filter-user-allow`(分片 `-2…`),设置指纹用 511 `filterKey`(`SettingsKey511`);`Apply` 另写 `<DataDir>/mihomo/filter-<key>.json`(`{names,rules,sets}`),mihomo 装配在 `dns.openbox-dns-policy.filter` 引用。过滤已开但名单产物未按当前设置应用时,配置生成(含 `/api/openbox/config/preview`)返回 511 的 500 文案。
+- 域名过滤:过滤产物规则集与名单缓存同在 `<DataDir>/dns-filter/`,tag 用 511 的 `dns-filter-<id>-block|important|allow|allow-important` / `dns-filter-user-allow`(分片 `-2…`),设置指纹用 511 `filterKey`(`SettingsKey511`);`Apply` 另写 `<DataDir>/mihomo/filter-<key>.json`(`{names,rules,sets}`),mihomo 装配在 `dns.openbox-dns-policy.filter` 引用。过滤已开但名单产物未按当前设置应用时,配置生成(含 `/api/openbox/config/preview`)返回 511 的 500 文案。解析器按 462/511 `engine/dns-filter.mjs` 支持完整 adblock/hosts/regex 语法与 `$important`/`$dnstype`/`$denyallow`/`$dnsrewrite` 条件;分组保序去重后按 `chunkRules` 以 25000 条切分(大规则继续拆段并保留附加条件),用户 `allowDomains` 合并为单条规则集 match(泛域名 `*.x` 只匹配子域);mihomo 产物 sets 仅对 `domain`/`domain_suffix` 排序去重(与 511 一致),`domain_regex`/`query_type` 保序;matcher 按 `CheckQuery(domain,qtype)` 支持条件规则。
 - `/api/openbox/dns/upstream-test`:临时 sing-box 按 511 请求契约(协议必填、按协议默认端口、DoT/DoH 主机名引用 bootstrap 解析器、DoH URL 拆路径)执行,直连失败补短探测映射 511 文案。
-- 与 511 仍存的已知限制集中在域名过滤解析器的通配符/条件修饰符语法(见 `STATUS.md`「DNS 设置页对齐」)。
+- 与 511 仍存的已知限制:域名过滤查询记录分类(`dnsqlog`/`Classify`)尚未接入 QType(带 `$dnstype` 条件的规则不参与记录分类);二进制名单正文沿用 main `ErrBinary` 判定;其余解析/产物见 `STATUS.md`「DNS 设置页对齐」。

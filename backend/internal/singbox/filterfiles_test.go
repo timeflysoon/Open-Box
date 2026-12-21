@@ -37,7 +37,7 @@ func groupsFor(t *testing.T) []dnsfilter.Group {
 	s.Enabled = true
 	s.Lists = []dnsfilter.List{{ID: "a", URL: "https://x/a", Enabled: true}}
 	s.AllowDomains = []string{"keep.test"}
-	p, err := dnsfilter.ParseList([]byte("||ads.test^\n||imp.test^$important\n@@||ok.ads.test^\n"))
+	p, err := dnsfilter.ParseList([]byte("||ads.test^\n|exact.test\n||imp.test^$important\n@@||ok.ads.test^\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,20 +77,34 @@ func TestFilterFilesSyncRecompilesChecksAndWritesSource(t *testing.T) {
 	changed := make([]dnsfilter.Group, len(groups))
 	copy(changed, groups)
 	for i := range changed {
-		r := map[string]any{}
-		for k, v := range groups[i].Rule {
-			r[k] = v
+		srcRules := groups[i].SourceRules()
+		newRules := make([]map[string]any, len(srcRules))
+		for j, rule := range srcRules {
+			r := map[string]any{}
+			for k, v := range rule {
+				r[k] = v
+			}
+			if _, has := r[dnsfilter.TypeDomain]; has {
+				r[dnsfilter.TypeDomain] = []string{"updated.test"}
+			}
+			newRules[j] = r
 		}
-		if _, has := r[dnsfilter.TypeDomain]; has {
-			r[dnsfilter.TypeDomain] = []string{"updated.test"}
+		changed[i].Rules = newRules
+		if len(newRules) > 0 {
+			changed[i].Rule = newRules[0]
 		}
-		changed[i].Rule = r
 	}
 	if err := f.Sync(context.Background(), dir, changed); err != nil {
 		t.Fatal(err)
 	}
 	for _, g := range changed {
-		if g.Rule[dnsfilter.TypeDomain] == nil {
+		hasDomain := false
+		for _, r := range g.SourceRules() {
+			if r[dnsfilter.TypeDomain] != nil {
+				hasDomain = true
+			}
+		}
+		if !hasDomain {
 			continue
 		}
 		b, _ := os.ReadFile(filepath.Join(dir, g.Tag+".srs"))

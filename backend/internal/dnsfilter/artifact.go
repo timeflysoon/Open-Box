@@ -4,10 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"sort"
-	"strings"
+	"strconv"
 )
 
 // 名单「应用」的产物。自己的设计,依据 core 的 dnsFilter 入参约定(core/internal/dnsfilter 的包注释和测试数据里的形状)
@@ -29,12 +28,34 @@ const (
 	kindUser           = "u"
 )
 
-// Group 是要编成一个 .srs 的一组条目。
+// Group 是要编成一个 .srs 的一组条目(511 的规则集源码是 {version:4, rules:[...]} 的规则数组)。
 type Group struct {
-	Tag      string
-	Rule     map[string]any // sing-box 规则集源码里的一条规则:domain / domain_suffix / domain_regex
-	N        int            // 条目数
-	ListName string         // 所属名单的显示名(mihomo 过滤产物里的 names 用)
+	Tag string
+	// Rule 保留为第一条规则(旧调用方/测试用);Rules 是完整规则数组。
+	Rule     map[string]any
+	Rules    []map[string]any
+	N        int    // 组内域名条目数(matchEntries 合计)
+	ListName string // 所属名单的显示名(mihomo 过滤产物里的 names 用)
+}
+
+// SourceRules 返回该规则集的规则数组;旧构造只填 Rule 时按单条规则处理。
+func (g Group) SourceRules() []map[string]any {
+	if len(g.Rules) > 0 {
+		return g.Rules
+	}
+	if g.Rule != nil {
+		return []map[string]any{g.Rule}
+	}
+	return []map[string]any{}
+}
+
+// Source 生成 sing-box rule-set 源码 JSON:{"version":4,"rules":[...]}。
+func (g Group) Source() ([]byte, error) {
+	type source struct {
+		Version int              `json:"version"`
+		Rules   []map[string]any `json:"rules"`
+	}
+	return json.Marshal(source{Version: 4, Rules: g.SourceRules()})
 }
 
 // Block 对应 core 的 blocks 项。
@@ -58,217 +79,223 @@ type Artifact struct {
 // 与 config.meta.json 的 dnsFilter.key 一致)。core / 面板 / 部署元数据都用它判断「产物是不是按当前设置编的」。
 func SettingsKey(s Settings) string { return SettingsKey511(s) }
 
-// Compile 把各份名单的解析结果和设置里的放行域名编成产物。parsed 的键是名单 id,没有数据的名单直接略过。
-// 按设置里名单的顺序处理,结果与 map 遍历顺序无关。
+// ChunkEntries 是单份规则集的条目上限(与上游 DNS_FILTER_SET_ENTRIES 一致)。
+const ChunkEntries = 25000
+
+var domainFields = []string{TypeDomain, TypeDomainSuffix, TypeDomainRegex}
+
+func valuesOf(v any) []string {
+	switch x := v.(type) {
+	case []string:
+		return x
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, v := range x {
+			if s, ok := v.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// matchEntries 对应 462 的 matchEntries:统计一条 match 的 domain / domain_suffix / domain_regex 条目数。
+func matchEntries(match map[string]any) int {
+	n := 0
+	for _, field := range domainFields {
+		n += len(valuesOf(match[field]))
+	}
+	return n
+}
+
+func cloneMatch(match map[string]any) map[string]any {
+	out := make(map[string]any, len(match))
+	for _, field := range domainFields {
+		if vals := valuesOf(match[field]); len(vals) > 0 {
+			out[field] = append([]string(nil), vals...)
+		}
+	}
+	for k, v := range match {
+		if k == "type" || k == "mode" || k == "rules" || k == "invert" || k == "query_type" {
+			continue
+		}
+		if _, has := out[k]; !has {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func ruleShape(rule map[string]any) (match map[string]any, extra []any, logical bool) {
+	if rule["type"] == "logical" {
+		parts, _ := rule["rules"].([]any)
+		if len(parts) > 0 {
+			if m, ok := parts[0].(map[string]any); ok {
+				return m, parts[1:], true
+			}
+		}
+	}
+	return rule, []any{}, false
+}
+
+func chunkRule(part map[string]any, extra []any) map[string]any {
+	parts := make([]any, 0, len(extra)+1)
+	parts = append(parts, part)
+	parts = append(parts, extra...)
+	return andRule(parts)
+}
+
+// chunkRules 逐条照 462 的 chunkRules:按域名条目数把规则切成多份;单条超过上限时按
+// domain / domain_suffix / domain_regex 顺序切段并给每段保留同样附加条件,先填满当前份再开新份。
+func chunkRules(rules []map[string]any, max int) [][]map[string]any {
+	chunks := [][]map[string]any{{}}
+	used := 0
+	push := func(rule map[string]any, size int) {
+		if used+size > max && len(chunks[len(chunks)-1]) > 0 {
+			chunks = append(chunks, []map[string]any{})
+			used = 0
+		}
+		chunks[len(chunks)-1] = append(chunks[len(chunks)-1], rule)
+		used += size
+	}
+	for _, rule := range rules {
+		match, extra, _ := ruleShape(rule)
+		size := matchEntries(match)
+		if size <= max {
+			push(rule, size)
+			continue
+		}
+		type pair struct {
+			field string
+			value string
+		}
+		pairs := []pair{}
+		for _, field := range domainFields {
+			for _, value := range valuesOf(match[field]) {
+				pairs = append(pairs, pair{field, value})
+			}
+		}
+		for i := 0; i < len(pairs); {
+			room := max
+			if len(chunks[len(chunks)-1]) > 0 {
+				room = max - used
+			}
+			if room <= 0 {
+				room = max
+			}
+			take := len(pairs) - i
+			if take > room {
+				take = room
+			}
+			part := map[string]any{}
+			for _, p := range pairs[i : i+take] {
+				part[p.field] = append(valuesOf(part[p.field]), p.value)
+			}
+			for _, field := range domainFields {
+				if vals, ok := part[field].([]string); ok {
+					part[field] = vals
+				}
+			}
+			push(chunkRule(part, extra), take)
+			i += take
+		}
+	}
+	out := chunks[:0]
+	for _, c := range chunks {
+		if len(c) > 0 {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func chunkEntryCount(chunk []map[string]any) int {
+	n := 0
+	for _, rule := range chunk {
+		match, _, _ := ruleShape(rule)
+		n += matchEntries(match)
+	}
+	return n
+}
+
+func parsedRulesOf(p *Parsed, kind string) []map[string]any {
+	switch kind {
+	case "block":
+		return p.Rules.Block
+	case "allow":
+		return p.Rules.Allow
+	case "blockImportant":
+		return p.Rules.BlockImportant
+	case "allowImportant":
+		return p.Rules.AllowImportant
+	}
+	return nil
+}
+
+// Compile 把各份名单的解析结果和设置里的放行域名编成 511 产物:
+// 每份名单按 blockImportant(important) / block / allow / allowImportant(allow-important) 顺序,
+// 每类按 25000 条切成 tag `dns-filter-<id>-<label>[-N]` 的多份规则集;用户放行单独一份 user-allow。
 func Compile(s Settings, parsed map[string]*Parsed) *Artifact {
 	a := &Artifact{Key: SettingsKey(s), ContentKey: contentKey(s, parsed), Groups: []Group{}, Blocks: []Block{}, Allow: []string{}, AllowImportant: []string{}, UserAllow: []string{}}
-	seen := map[string]bool{}
-	add := func(g Group) bool {
-		if g.N == 0 || seen[g.Tag] {
-			return false
-		}
-		seen[g.Tag] = true
-		a.Groups = append(a.Groups, g)
-		return true
+	kinds := []struct {
+		kind  string
+		label string
+	}{
+		{"blockImportant", "important"},
+		{"block", "block"},
+		{"allow", "allow"},
+		{"allowImportant", "allow-important"},
 	}
 	for _, l := range s.Lists {
 		p := parsed[l.ID]
 		if !l.Enabled || p == nil {
 			continue
 		}
-		by := map[string]map[string][]string{}
-		for _, e := range p.Entries {
-			kind := kindBlock
-			switch {
-			case e.Action == ActionAllow && e.Important:
-				kind = kindAllowImportant
-			case e.Action == ActionAllow:
-				kind = kindAllow
-			case e.Important:
-				kind = kindBlockImportant
-			}
-			if e.Type != TypeDomain && e.Type != TypeDomainSuffix && e.Type != TypeDomainRegex {
-				continue
-			}
-			if by[kind] == nil {
-				by[kind] = map[string][]string{}
-			}
-			by[kind][e.Type] = append(by[kind][e.Type], e.Value)
-		}
-		for _, kind := range []string{kindBlockImportant, kindBlock, kindAllowImportant, kindAllow} {
-			g := makeGroup(l.ID, kind, by[kind])
-			g.ListName = l.Name
-			if !add(g) {
-				continue
-			}
-			switch kind {
-			case kindBlockImportant:
-				a.Blocks = append(a.Blocks, Block{Tag: g.Tag, Important: true})
-			case kindBlock:
-				a.Blocks = append(a.Blocks, Block{Tag: g.Tag})
-			case kindAllowImportant:
-				a.AllowImportant = append(a.AllowImportant, g.Tag)
-			case kindAllow:
-				a.Allow = append(a.Allow, g.Tag)
+		for _, k := range kinds {
+			chunks := chunkRules(parsedRulesOf(p, k.kind), ChunkEntries)
+			for idx, chunk := range chunks {
+				tag := TagPrefix + l.ID + "-" + k.label
+				if idx > 0 {
+					tag += "-" + strconv.Itoa(idx+1)
+				}
+				first := chunk[0]
+				g := Group{Tag: tag, Rules: chunk, Rule: first, N: chunkEntryCount(chunk), ListName: l.Name}
+				a.Groups = append(a.Groups, g)
+				switch k.kind {
+				case "blockImportant":
+					a.Blocks = append(a.Blocks, Block{Tag: tag, Important: true})
+				case "block":
+					a.Blocks = append(a.Blocks, Block{Tag: tag})
+				case "allow":
+					a.Allow = append(a.Allow, tag)
+				case "allowImportant":
+					a.AllowImportant = append(a.AllowImportant, tag)
+				}
 			}
 		}
 	}
-	// 用户放行:511 的文案是「*.example.com 只匹配子域名」,所以泛域名不能写成
-	// domain_suffix(那会把根域也放行),和 462 的 allowDomainCondition 一样用正则。
-	user := map[string][]string{}
-	for _, d := range s.AllowDomains {
-		d = strings.ToLower(strings.TrimSpace(d))
-		switch {
-		case d == "":
-		case strings.HasPrefix(d, "*."):
-			base := strings.TrimPrefix(d, "*.")
-			user[TypeDomainRegex] = append(user[TypeDomainRegex], `^.+\.`+strings.ReplaceAll(base, ".", `\.`)+`$`)
-		default:
-			user[TypeDomain] = append(user[TypeDomain], d)
+	if len(s.AllowDomains) > 0 {
+		// 511 的 user-allow 集合编成一条规则(domain 与 domain_regex 同在一张 match 里),不是每条域名一条规则。
+		user := map[string]any{}
+		n := 0
+		for _, raw := range s.AllowDomains {
+			if cond, ok := allowDomainCondition(raw); ok {
+				for _, field := range domainFields {
+					if vals := valuesOf(cond[field]); len(vals) > 0 {
+						user[field] = append(valuesOf(user[field]), vals...)
+						n += len(vals)
+					}
+				}
+			}
+		}
+		if n > 0 {
+			g := Group{Tag: TagPrefix + "user-allow", Rules: []map[string]any{user}, Rule: user, N: n}
+			a.Groups = append(a.Groups, g)
+			a.UserAllow = append(a.UserAllow, g.Tag)
 		}
 	}
-	if g := makeGroup("user", kindUser, user); add(g) {
-		a.UserAllow = append(a.UserAllow, g.Tag)
-	}
-	chunkArtifact(a)
 	return a
-}
-
-// ChunkEntries 是单份规则集的条目上限(与上游 DNS_FILTER_SET_ENTRIES 一致),
-// 控制内核编译时的峰值内存。只切单字段名单;多字段规则原样保留。
-const ChunkEntries = 25000
-
-func chunkArtifact(a *Artifact) {
-	renamed := map[string][]string{}
-	groups := make([]Group, 0, len(a.Groups))
-	for _, g := range a.Groups {
-		if g.N <= ChunkEntries {
-			groups = append(groups, g)
-			renamed[g.Tag] = []string{g.Tag}
-			continue
-		}
-		parts := splitGroup(g)
-		groups = append(groups, parts...)
-		tags := make([]string, len(parts))
-		for i := range parts {
-			tags[i] = parts[i].Tag
-		}
-		renamed[g.Tag] = tags
-	}
-	a.Groups = groups
-	if len(renamed) == 0 {
-		return
-	}
-	expand := func(tag string) []string {
-		if v, ok := renamed[tag]; ok {
-			return v
-		}
-		return []string{tag}
-	}
-	if len(a.Blocks) > 0 {
-		blocks := make([]Block, 0, len(a.Blocks))
-		for _, b := range a.Blocks {
-			for _, tag := range expand(b.Tag) {
-				blocks = append(blocks, Block{Tag: tag, Important: b.Important})
-			}
-		}
-		a.Blocks = blocks
-	}
-	a.Allow = expandList(a.Allow, expand)
-	a.AllowImportant = expandList(a.AllowImportant, expand)
-	a.UserAllow = expandList(a.UserAllow, expand)
-}
-
-// splitGroup 按条目上限切分一条规则:按 domain / domain_suffix / domain_regex 顺序
-// 依次填满一份,附加条件不变。旧 Node 的 chunkRules 也是同样的「保留附加条件」。
-func splitGroup(g Group) []Group {
-	out := []Group{}
-	cur := map[string][]string{}
-	n := 0
-	flush := func() {
-		if n == 0 {
-			return
-		}
-		tag := g.Tag
-		if len(out) > 0 {
-			tag = fmt.Sprintf("%s-%d", g.Tag, len(out)+1)
-		}
-		rule := map[string]any{}
-		for k, v := range cur {
-			rule[k] = v
-		}
-		out = append(out, Group{Tag: tag, Rule: rule, N: n, ListName: g.ListName})
-		cur = map[string][]string{}
-		n = 0
-	}
-	for _, f := range []string{TypeDomain, TypeDomainSuffix, TypeDomainRegex} {
-		vals, _ := g.Rule[f].([]string)
-		for _, v := range vals {
-			cur[f] = append(cur[f], v)
-			n++
-			if n == ChunkEntries {
-				flush()
-			}
-		}
-	}
-	flush()
-	return out
-}
-
-func expandList(in []string, expand func(string) []string) []string {
-	out := make([]string, 0, len(in))
-	for _, tag := range in {
-		out = append(out, expand(tag)...)
-	}
-	return out
-}
-
-// makeGroup 把一组条目排序去重后拼成一条规则;511 的 tag:<id>-block / -important / -allow / -allow-important,
-// 用户放行是 user-allow(分片由 chunkArtifact/splitGroup 追加 -2、-3…)。
-func makeGroup(id, kind string, fields map[string][]string) Group {
-	rule := map[string]any{}
-	n := 0
-	for _, f := range []string{TypeDomain, TypeDomainSuffix, TypeDomainRegex} {
-		vals := uniqSorted(fields[f])
-		if len(vals) == 0 {
-			continue
-		}
-		rule[f] = vals
-		n += len(vals)
-	}
-	if n == 0 {
-		return Group{}
-	}
-	label := id + "-" + kind
-	switch kind {
-	case kindBlock:
-		label = id + "-block"
-	case kindBlockImportant:
-		label = id + "-important"
-	case kindAllow:
-		label = id + "-allow"
-	case kindAllowImportant:
-		label = id + "-allow-important"
-	case kindUser:
-		label = "user-allow"
-	}
-	return Group{Tag: TagPrefix + label, Rule: rule, N: n}
-}
-
-func uniqSorted(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := append([]string(nil), in...)
-	sort.Strings(out)
-	j := 0
-	for i, v := range out {
-		if i == 0 || v != out[j-1] {
-			out[j] = v
-			j++
-		}
-	}
-	return out[:j]
 }
 
 // contentKey 是名单正文的指纹(设置相同时,名单内容变了 key 也会变)。
@@ -382,9 +409,56 @@ func (a *Artifact) ForMihomo() map[string]any {
 		if _, exists := sets[g.Tag]; exists {
 			continue
 		}
-		sets[g.Tag] = []any{g.Rule}
+		list := make([]any, 0, len(g.SourceRules()))
+		for _, r := range g.SourceRules() {
+			list = append(list, mihomoNormalizeRule(r))
+		}
+		sets[g.Tag] = list
 	}
 	return map[string]any{"names": names, "rules": rules, "sets": sets}
+}
+
+// mihomoNormalizeRule 对齐 511 mihomo 过滤产物:sets 里只把 domain 与 domain_suffix
+// 数组排序去重(含嵌套 logical 规则里的 denyallow 等条件),domain_regex / query_type 保持原顺序。
+func mihomoNormalizeRule(rule map[string]any) map[string]any {
+	out := make(map[string]any, len(rule))
+	for k, v := range rule {
+		switch x := v.(type) {
+		case []string:
+			if k == "domain" || k == "domain_suffix" {
+				vals := append([]string(nil), x...)
+				sort.Strings(vals)
+				uniq := vals[:0]
+				for _, s := range vals {
+					if len(uniq) == 0 || uniq[len(uniq)-1] != s {
+						uniq = append(uniq, s)
+					}
+				}
+				out[k] = append([]string(nil), uniq...)
+			} else {
+				out[k] = append([]string(nil), x...)
+			}
+		case []any:
+			if k == "rules" {
+				parts := make([]any, 0, len(x))
+				for _, part := range x {
+					if m, ok := part.(map[string]any); ok {
+						parts = append(parts, mihomoNormalizeRule(m))
+					} else {
+						parts = append(parts, part)
+					}
+				}
+				out[k] = parts
+			} else {
+				out[k] = x
+			}
+		case map[string]any:
+			out[k] = mihomoNormalizeRule(x)
+		default:
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // SettingsKey511 是 511 config.meta.json 的 dnsFilter.key：完整设置（不含 autoUpdate）的 JSON

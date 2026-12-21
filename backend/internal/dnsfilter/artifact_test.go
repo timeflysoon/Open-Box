@@ -66,15 +66,20 @@ func TestCompileGroupsAndTags(t *testing.T) {
 	if _, ok := normal["domain_regex"]; !ok {
 		t.Error("正则条目丢了")
 	}
-	user := byTag[art.UserAllow[0]].Rule
-	if !reflect.DeepEqual(user["domain"], []string{"exact.org"}) {
-		t.Errorf("用户精确放行: %v", user)
+	// 511:用户放行是一份规则集里的一条规则(domain 与 domain_regex 合并到同一张 match),不是每条域名一条规则
+	userRules := byTag[art.UserAllow[0]].SourceRules()
+	if len(userRules) != 1 {
+		t.Fatalf("用户放行规则数 = %d: %#v", len(userRules), userRules)
 	}
-	if _, ok := user["domain_suffix"]; ok {
-		t.Errorf("泛域名放行不能写成 domain_suffix(会连根域一起放行): %v", user)
-	}
-	if !reflect.DeepEqual(user["domain_regex"], []string{`^.+\.safe\.com$`}) {
+	user := userRules[0]
+	if !reflect.DeepEqual(user[TypeDomainRegex], []string{`^.+\.safe\.com$`}) {
 		t.Errorf("泛域名放行只匹配子域: %v", user)
+	}
+	if !reflect.DeepEqual(user[TypeDomain], []string{"exact.org", "exact.org"}) {
+		t.Errorf("用户精确放行规则: %v", user)
+	}
+	if _, ok := user[TypeDomainSuffix]; ok {
+		t.Errorf("泛域名放行不能写成 domain_suffix(会连根域一起放行): %v", user)
 	}
 
 	// 511:tag 是名单 id + 种类(不随内容变);内容变了靠规则对象/ContentKey 变,落盘时原子覆盖
@@ -205,5 +210,33 @@ func TestForMihomoShape(t *testing.T) {
 	}
 	if _, ok := sets["dns-filter-a-block"].([]any)[0].(map[string]any)["domain_suffix"]; !ok {
 		t.Errorf("sets 内容丢了规则对象: %#v", sets["dns-filter-a-block"])
+	}
+}
+
+// 511 的 mihomo 过滤产物只对 domain / domain_suffix(含嵌套 logical 条件)排序去重;
+// domain_regex 与 query_type 保持解析顺序(与 511 实测 filter JSON 字节级一致)。
+func TestForMihomoNormalizesOnlyDomainSuffix(t *testing.T) {
+	body := "||z.example.com^\n||a.example.com^\n/zregex/\n/aregex/\n||q.example.com^$dnstype=AAAA|A\n||r.example.com^$denyallow=z.example.com|a.example.com\n"
+	s := settingsWith(List{ID: "a", Name: "A", URL: "https://x/a", Enabled: true})
+	art := Compile(s, map[string]*Parsed{"a": mustParse(t, body)})
+	sets := art.ForMihomo()["sets"].(map[string]any)
+	rules := sets["dns-filter-a-block"].([]any)
+	if len(rules) != 3 {
+		t.Fatalf("rules = %#v", rules)
+	}
+	m := rules[0].(map[string]any)
+	if !reflect.DeepEqual(m["domain_suffix"], []string{"a.example.com", "z.example.com"}) {
+		t.Fatalf("domain_suffix 应排序: %#v", m["domain_suffix"])
+	}
+	if !reflect.DeepEqual(m["domain_regex"], []string{"zregex", "aregex"}) {
+		t.Fatalf("domain_regex 应保持原序: %#v", m["domain_regex"])
+	}
+	qt := rules[1].(map[string]any)["rules"].([]any)[1].(map[string]any)
+	if !reflect.DeepEqual(qt["query_type"], []string{"AAAA", "A"}) {
+		t.Fatalf("query_type 应保持原序: %#v", qt["query_type"])
+	}
+	deny := rules[2].(map[string]any)["rules"].([]any)[1].(map[string]any)
+	if !reflect.DeepEqual(deny["domain_suffix"], []string{"a.example.com", "z.example.com"}) {
+		t.Fatalf("denyallow 的 domain_suffix 应排序: %#v", deny["domain_suffix"])
 	}
 }

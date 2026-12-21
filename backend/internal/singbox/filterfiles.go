@@ -26,7 +26,7 @@ func (f FilterFiles) Sync(ctx context.Context, dir string, groups []dnsfilter.Gr
 	for _, g := range groups {
 		name := g.Tag + ".srs"
 		path := filepath.Join(dir, name)
-		src, err := marshalSource(g.Rule)
+		src, err := g.Source()
 		if err != nil {
 			return fmt.Errorf("%s: %w", g.Tag, err)
 		}

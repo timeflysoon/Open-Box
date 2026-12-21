@@ -424,7 +424,7 @@ func (sv *Service) loadList(ctx context.Context, l List, force bool) (*Parsed, l
 	if err != nil {
 		return fail("名单解析失败:" + err.Error())
 	}
-	if len(p.Entries) == 0 {
+	if p.RuleCount() == 0 {
 		// 内容不是名单(比如返回了网页)或者全是不支持的写法:不能拿它覆盖缓存、也不能当成一份空名单
 		return fail(fmt.Sprintf("名单里没有一条能用的规则(%d 条写法不支持)", p.Unsupported))
 	}
@@ -439,7 +439,7 @@ func (sv *Service) loadList(ctx context.Context, l List, force bool) (*Parsed, l
 		}
 	}
 	return p, listState{
-		URL: l.URL, Path: path, Hash: hash, Count: len(p.Entries), Unsupported: p.Unsupported,
+		URL: l.URL, Path: path, Hash: hash, Count: p.RuleCount(), Unsupported: p.Unsupported,
 		UnsupportedExamples: p.UnsupportedExamples, UpdatedAt: sv.now().UnixMilli(),
 	}, nil
 }
