@@ -112,8 +112,14 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 		return Result{OK: false, Reason: "error", Message: "配置文件写不回去:" + err.Error()}
 	}
 	if track != nil {
-		// 记不上只影响右上角提示(会多报一次重启),不影响这次换的结果
-		_ = track.RecordNodes(ctx)
+		// 记不上只影响右上角提示(会多报一次重启),不影响这次换的结果。
+		// mihomo 是整份配置 reload(不是 sing-box 那种只换出站):此刻的输入全都被内核用上了,
+		// 整份重记基线(511 实测:改分流热更新后 pendingRestart=false)。
+		if wt, ok := track.(WholeTracker); ok {
+			_ = wt.RecordWhole(ctx)
+		} else {
+			_ = track.RecordNodes(ctx)
+		}
 	}
 	if s.SyncPlan != nil {
 		s.SyncPlan(ctx, built.Failover)

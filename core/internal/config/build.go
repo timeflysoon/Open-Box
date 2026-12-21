@@ -189,6 +189,9 @@ func BuildDetailed(args any) (map[string]any, error) {
 	userGroupOutbounds := asList(toAny(emitRes.Outbounds))
 
 	// ---- 站点集 selector ----
+	if err := routing.ValidatePolicyIPCIDR(jsx.Get(profile, "routing")); err != nil {
+		return nil, err
+	}
 	routingConf := routing.NormalizeRouting(jsx.Get(profile, "routing"))
 	groupTags := emitRes.PublicTags
 	policyMemberTags := routing.PolicyOutboundOptions(groupTags, b)

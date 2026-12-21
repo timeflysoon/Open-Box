@@ -361,6 +361,47 @@ func (s *Service) UpdateServer(ctx context.Context, id string, change func(serve
 	return out, nil
 }
 
+// UpdateTargetOverrides 在存储锁里读出 routing.targetOverrides(深拷贝),交给 change 改,把返回的新列表按 Patch 的
+// 同一套校验写回(只换 targetOverrides,routing 其它部分不动)。change 返回错误就什么都不写。
+func (s *Service) UpdateTargetOverrides(ctx context.Context, change func(list []any) ([]any, error)) ([]any, error) {
+	var out []any
+	stored := map[string]any{}
+	err := s.st.Update(storeName, &stored, func() error {
+		cur := effective(stored)
+		s.migrate(ctx, cur)
+		routing, _ := cur["routing"].(map[string]any)
+		raw := routing["targetOverrides"]
+		if raw == nil {
+			raw = []any{}
+		}
+		list, _ := raw.([]any)
+		if list == nil {
+			list = []any{}
+		}
+		next, err := change(Clone(list).([]any))
+		if err != nil {
+			return err
+		}
+		if next == nil {
+			next = []any{}
+		}
+		clean := prepare(cur, map[string]any{"routing": map[string]any{"targetOverrides": next}})
+		merged := Merge(cur, clean)
+		s.migrate(ctx, merged)
+		if err := CheckWithReserved(merged, s.reservedFor(ctx)); err != nil {
+			return &ValidationError{Msg: err.Error()}
+		}
+		stored = merged
+		r, _ := merged["routing"].(map[string]any)
+		out, _ = r["targetOverrides"].([]any)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // UpdatePolicies 在存储锁里读出 routing.policies(深拷贝),交给 change 改,把返回的新列表按 Patch 的同一套校验写回
 // (只换 policies,routing 其它部分不动)。change 返回错误就什么都不写;写回的内容不合格回 *ValidationError、不落盘。
 // 返回写回后的 policies。读、改、写在同一把锁里,不会和别处对档案的保存互相覆盖。

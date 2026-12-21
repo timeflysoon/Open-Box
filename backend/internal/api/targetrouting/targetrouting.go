@@ -21,20 +21,33 @@ const maxBody = 64 << 10
 // (与服务状态的 pendingRestart、订阅保存的 applied 同一个口径)。
 type PendingFunc func(ctx context.Context) (pending bool, reasons []string)
 
+// ApplyResult 是一次在线热更新(hotapply.Service.RunNow)的返回摘要。
+type ApplyResult struct {
+	OK      bool
+	Changed int
+	Skipped string
+	Message string
+}
+
+// ApplyFunc 是增删之后同步跑的一轮在线热更新(511:和档案保存同一套,响应带 changed)。
+type ApplyFunc func(ctx context.Context) ApplyResult
+
 // Deps 是本分组的依赖。
 type Deps struct {
 	Service *targetrouting.Service
 	Pending PendingFunc // 为空 = applied 恒为「没应用」
+	Apply   ApplyFunc   // 为空 = 不做在线热更新(单测 / 未装配),退回旧口径
 }
 
 type handlers struct {
 	s       *targetrouting.Service
 	pending PendingFunc
+	apply   ApplyFunc
 }
 
 // Register 把本分组的接口挂到 mux 上。
 func Register(mux *http.ServeMux, d Deps) {
-	h := &handlers{s: d.Service, pending: d.Pending}
+	h := &handlers{s: d.Service, pending: d.Pending, apply: d.Apply}
 	mux.HandleFunc("/api/openbox/profile/target-routing", httpx.Methods(map[string]http.HandlerFunc{
 		http.MethodGet:    h.get,
 		http.MethodPost:   h.post,
@@ -101,15 +114,23 @@ type pendingRestart struct {
 	Reasons []string `json:"reasons"`
 }
 
-// applied 是保存之后「内核用上没有」(前端 OpenboxTargetRoutingApplied):增删只改档案、从不自动重启内核,
-// 所以内核在跑时 ok=false、pendingRestart.pending=true;档案没变时 skipped="unchanged"。
+// applied 是保存之后「内核用上没有」(前端 OpenboxTargetRoutingApplied)。511 实测:增删之后同步做一轮在线热更新
+// (和档案保存同一套),成功回 ok:true + changed(变化的顶层配置段落数),最终待重启看 pendingRestart;
+// 没接 Apply(单测 / 未装配)或档案没变时退回旧口径:ok = !pending、changed=0,档案没变时 skipped="unchanged"。
 type applied struct {
+	Changed        int            `json:"changed"`
 	OK             bool           `json:"ok"`
 	Skipped        string         `json:"skipped,omitempty"`
+	Message        string         `json:"message,omitempty"`
 	PendingRestart pendingRestart `json:"pendingRestart"`
 }
 
 func (h *handlers) applied(ctx context.Context, c *targetrouting.Change) applied {
+	a := applied{}
+	if h.apply != nil && c.Changed {
+		r := h.apply(ctx)
+		a.OK, a.Changed, a.Message = r.OK, r.Changed, r.Message
+	}
 	var pending bool
 	var reasons []string
 	if h.pending != nil {
@@ -118,7 +139,10 @@ func (h *handlers) applied(ctx context.Context, c *targetrouting.Change) applied
 	if reasons == nil {
 		reasons = []string{}
 	}
-	a := applied{OK: !pending, PendingRestart: pendingRestart{Pending: pending, Reasons: reasons}}
+	if h.apply == nil || !c.Changed {
+		a.OK = !pending
+	}
+	a.PendingRestart = pendingRestart{Pending: pending, Reasons: reasons}
 	if !c.Changed {
 		a.Skipped = "unchanged"
 	}

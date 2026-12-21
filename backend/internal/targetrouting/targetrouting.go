@@ -41,8 +41,9 @@ const (
 
 // 命中的来源。
 const (
-	SourcePolicy  = "policy"
-	SourceRuleset = "ruleset"
+	SourcePolicy   = "policy"
+	SourceRuleset  = "ruleset"
+	SourceOverride = "override" // 511:目标覆写(routing.targetOverrides)命中
 )
 
 // ErrCoreUnavailable 表示没有可用的 openbox-core(站点集的规范化在核心里)。
@@ -67,6 +68,8 @@ type Source interface {
 // Store 在存储锁里读改写站点集列表(*profile.Service 满足它)。
 type Store interface {
 	UpdatePolicies(ctx context.Context, change func(list []any) ([]any, error)) ([]any, error)
+	// UpdateTargetOverrides 改 routing.targetOverrides(511 的目标覆写),change 返回的新列表 entire 替换。
+	UpdateTargetOverrides(ctx context.Context, change func(list []any) ([]any, error)) ([]any, error)
 }
 
 // Service 是「改分流」服务。
@@ -303,6 +306,33 @@ func (s *Service) Find(ctx context.Context, text, typ string, first bool) (*Firs
 		out.Addition = &add
 	}
 	m := &matcher{t: t, regex: map[string]*regexp.Regexp{}}
+	// 目标覆写(511 增量):命中的 source=override、可删;排在站点集自己的命中之前。
+	if len(rt.TargetOverrides) > 0 {
+		active := map[string]policyentries.Policy{}
+		for _, p := range rt.Policies {
+			if p.Enabled {
+				active[p.ID] = p
+			}
+		}
+		for _, ov := range rt.TargetOverrides {
+			if len(out.Matches) >= maxMatches {
+				out.Incomplete = true
+				break
+			}
+			p, ok := active[ov.PolicyID]
+			if !ok {
+				continue
+			}
+			typ, val, ok := overrideHit(ov.Target, t)
+			if !ok {
+				continue
+			}
+			out.Matches = append(out.Matches, Match{Source: SourceOverride, Name: p.Name, PolicyID: p.ID, Type: typ, Value: val, Removable: true})
+			if first {
+				break
+			}
+		}
+	}
 	for _, p := range rt.Policies {
 		if !p.Enabled {
 			continue
@@ -349,6 +379,33 @@ func (s *Service) Find(ctx context.Context, text, typ string, first bool) (*Firs
 		out.Matches = out.Matches[:1]
 	}
 	return out, nil
+}
+
+// overrideHit:目标覆写(精确域名 / 单个 IP)是否命中这次查询(511:域名比小写全等,IP 比单个地址;子域不算)。
+func overrideHit(ov string, t target) (typ, value string, ok bool) {
+	if a, isIP := parseAddr(stripBrackets(strings.TrimSpace(ov))); isIP {
+		if !t.isIP || t.prefix.Bits() != a.BitLen() || t.prefix.Addr() != a {
+			return "", "", false
+		}
+		return typeIP, a.String(), true
+	}
+	d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(ov), "."))
+	if t.isIP || d == "" || t.host != d {
+		return "", "", false
+	}
+	return TypeDomain, d, true
+}
+
+// canonOverride 把覆写的 target 规整成可比较的样子:IP 走 parseAddr 规范化,域名小写去尾点。
+func canonOverride(v string) string {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return ""
+	}
+	if a, ok := parseAddr(stripBrackets(s)); ok {
+		return a.String()
+	}
+	return strings.ToLower(strings.TrimSuffix(s, "."))
 }
 
 // ---- 增删 ----
@@ -537,6 +594,9 @@ func (s *Service) Remove(ctx context.Context, req RemoveRequest) (*Change, error
 	if strings.TrimSpace(req.Value) == "" {
 		return nil, &InputError{Msg: "Invalid rule"}
 	}
+	if req.Source == SourceOverride {
+		return s.removeOverride(ctx, req)
+	}
 	if req.Source != SourcePolicy {
 		return nil, &InputError{Msg: "This rule cannot be deleted here"}
 	}
@@ -572,4 +632,40 @@ func (s *Service) Remove(ctx context.Context, req RemoveRequest) (*Change, error
 		}
 		return nil
 	})
+}
+
+// removeOverride 删一条目标覆写(511:DELETE 的 source=override;按 value 与 policyId 匹配,
+// 找不到回 409 同一句 The routing rule has changed;已删掉时 Changed=false 不写盘)。
+func (s *Service) removeOverride(ctx context.Context, req RemoveRequest) (*Change, error) {
+	pid := strings.TrimSpace(req.PolicyID)
+	want := canonOverride(req.Value)
+	if pid == "" || want == "" {
+		return nil, &InputError{Msg: "This rule cannot be deleted here"}
+	}
+	removed := false
+	_, err := s.store.UpdateTargetOverrides(ctx, func(list []any) ([]any, error) {
+		keep := make([]any, 0, len(list))
+		for _, it := range list {
+			if m, ok := it.(map[string]any); ok && !removed {
+				pidv, _ := m["policyId"].(string)
+				tv, _ := m["target"].(string)
+				if strings.TrimSpace(pidv) == pid && canonOverride(tv) == want {
+					removed = true
+					continue
+				}
+			}
+			keep = append(keep, it)
+		}
+		if !removed {
+			return nil, errUnchanged
+		}
+		return keep, nil
+	})
+	if errors.Is(err, errUnchanged) {
+		return nil, &ConflictError{Msg: "The routing rule has changed"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &Change{Changed: true}, nil
 }

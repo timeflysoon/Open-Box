@@ -31,8 +31,9 @@ func (fakeSrc) ExpandPolicy(_ context.Context, p policyentries.Policy) ([]policy
 }
 
 type memStore struct {
-	list []any
-	err  error
+	list      []any
+	overrides []any
+	err       error
 }
 
 func (m *memStore) UpdatePolicies(_ context.Context, change func([]any) ([]any, error)) ([]any, error) {
@@ -44,6 +45,22 @@ func (m *memStore) UpdatePolicies(_ context.Context, change func([]any) ([]any, 
 		return nil, err
 	}
 	m.list = next
+	return next, nil
+}
+
+func (m *memStore) UpdateTargetOverrides(_ context.Context, change func([]any) ([]any, error)) ([]any, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	cur := m.overrides
+	if cur == nil {
+		cur = []any{}
+	}
+	next, err := change(profile.Clone(cur).([]any))
+	if err != nil {
+		return nil, err
+	}
+	m.overrides = next
 	return next, nil
 }
 

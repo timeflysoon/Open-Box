@@ -85,6 +85,14 @@ type Routing struct {
 	Fallback struct {
 		Name string `json:"name"`
 	} `json:"fallback"`
+	// TargetOverrides 是 511 的目标覆写(routing.targetOverrides):目标 → 站点集 id,按列表原顺序。
+	TargetOverrides []TargetOverride `json:"targetOverrides"`
+}
+
+// TargetOverride 是目标覆写一项:Target 是域名(小写)或 IP(netip 规范写法)。
+type TargetOverride struct {
+	Target   string `json:"target"`
+	PolicyID string `json:"policyId"`
 }
 
 // Profiles 读取档案(测试里用假实现)。

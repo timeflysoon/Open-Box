@@ -706,6 +706,22 @@ func BuildDNS(profile any, o DNSOptions) (DNSResult, error) {
 		ruleOwners = append(ruleOwners, RuleOwner{From: clientFrom, To: len(rules), Kind: "client", Index: 0, Name: ""})
 	}
 
+	// 目标覆写(511 增量):域名型的覆写按站点集的 DNS 规则同一套走(挂该站点集的开关),排在站点集 DNS 规则之前
+	for _, ov := range conf.TargetOverrides {
+		policy, idx, ok := activePolicyByID(conf.ActivePolicies, ov.PolicyID)
+		if !ok {
+			continue
+		}
+		if _, isIP := ov.IPAddr(); isIP {
+			continue
+		}
+		flag, _ := flipFlags.Get(policy.Name)
+		pseudo := Policy{Domain: []string{ov.Target}}
+		own("policy", idx, policy.Name, func() {
+			pushFlipPair(policyDnsRule(pseudo, "", o.RuleLists), ProxyResolverTag, flag)
+		})
+	}
+
 	for index, policy := range conf.ActivePolicies {
 		index, policy := index, policy
 		if !hasDomainCondition(policy, o.RuleLists) {

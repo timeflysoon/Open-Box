@@ -497,6 +497,9 @@ type Routing struct {
 	Policies       []Policy     `json:"policies"`
 	ActivePolicies []Policy     `json:"activePolicies"`
 	Fallback       Fallback     `json:"fallback"`
+	// TargetOverrides 是 511 的目标覆写(routing.targetOverrides):把某个目标(域名 / IP)钉到某个站点集,
+	// 在路由 / DNS 规则里排在所有站点集自己的规则之前。按列表原顺序。
+	TargetOverrides []TargetOverride `json:"targetOverrides,omitempty"`
 	// 随包规则库里已经没有的规则集,按「谁引用的」列出来(停用的不算);没有就不带这个字段
 	MissingRulesets []MissingRuleset `json:"missingRulesets,omitempty"`
 }
@@ -510,6 +513,103 @@ type Fallback struct {
 	Name    string `json:"name"`
 	Icon    string `json:"icon"`
 	Default string `json:"default"`
+}
+
+// TargetOverride 是 511 的目标覆写(routing.targetOverrides)一项:Target 是域名(小写、去尾点)或 IP(netip 规范写法)。
+type TargetOverride struct {
+	Target   string `json:"target"`
+	PolicyID string `json:"policyId"`
+}
+
+// IPAddr 报告 Target 是不是 IP 字面量;是的话返回规范化地址。
+func (t TargetOverride) IPAddr() (netip.Addr, bool) {
+	a, err := netip.ParseAddr(t.Target)
+	if err != nil || a.Zone() != "" {
+		return netip.Addr{}, false
+	}
+	return a, true
+}
+
+// normalizeTargetOverrides 整理 routing.targetOverrides:保留合法项(域名 / IP)、按 511 的写法规范化。
+// 不是数组、项不是对象、target 不合法、policyId 不是字符串的都丢掉(normalize 不报错;校验在面板侧)。
+func normalizeTargetOverrides(raw any) []TargetOverride {
+	arr, ok := asArray(raw)
+	if !ok {
+		return nil
+	}
+	out := []TargetOverride{}
+	for _, it := range arr {
+		m, ok := asObject(it)
+		if !ok {
+			continue
+		}
+		t, ok := nonEmpty(m["target"])
+		if !ok {
+			continue
+		}
+		pid, ok := m["policyId"].(string)
+		if !ok {
+			continue
+		}
+		t = strings.TrimSpace(t)
+		if a, err := netip.ParseAddr(t); err == nil && a.Zone() == "" {
+			t = a.String()
+		} else {
+			t = strings.TrimSuffix(strings.ToLower(t), ".")
+			if t == "" || !domainLikeTarget(t) {
+				continue
+			}
+		}
+		out = append(out, TargetOverride{Target: t, PolicyID: pid})
+	}
+	return out
+}
+
+// domainLikeTarget 是域名式目标的粗校验(和面板侧 511 的 targetOverrides 校验同一口径):
+// 标签只含字母数字和连字符、不以连字符开头结尾。
+func domainLikeTarget(s string) bool {
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(s, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// activePolicyByID 在已启用的站点集里按 id 找(目标覆写用)。找不到返回 ok=false。
+func activePolicyByID(list []Policy, id string) (Policy, int, bool) {
+	if id == "" {
+		return Policy{}, -1, false
+	}
+	for i, p := range list {
+		if p.ID == id {
+			return p, i, true
+		}
+	}
+	return Policy{}, -1, false
+}
+
+// ValidatePolicyIPCIDR 校验站点集手写的 ipCidr 每一项(511:无效时报 `无效的目标 IP 网段: <值>`,在生成配置时冒出来)。
+func ValidatePolicyIPCIDR(routing any) error {
+	conf := normalizeRouting(routing)
+	for _, p := range conf.Policies {
+		for _, c := range p.IPCidr {
+			v := strings.TrimSpace(c)
+			if !validIPCidr(v) {
+				return fmt.Errorf("无效的目标 IP 网段: %s", c)
+			}
+		}
+	}
+	return nil
 }
 
 func normalizeRouting(routing any) Routing {
@@ -566,6 +666,7 @@ func normalizeRouting(routing any) Routing {
 		Policies:        policies,
 		ActivePolicies:  active,
 		Fallback:        Fallback{Name: fallbackName, Icon: fallbackIcon, Default: fbDefault},
+		TargetOverrides: normalizeTargetOverrides(raw["targetOverrides"]),
 		MissingRulesets: missing,
 	}
 }

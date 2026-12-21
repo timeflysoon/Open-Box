@@ -1901,8 +1901,15 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 	peSvc := policyentries.New(profileSvc, peCore, lists).WithGeo(geoLib)
 	policiesapi.Register(srv.Mux(), policiesapi.Deps{Entries: peSvc})
-	// 连接页「改分流」:按目标查命中的目标分流、在站点集里增删手写规则。只改档案,不自动重启内核(applied 用同一个待重启判断)
-	targetroutingapi.Register(srv.Mux(), targetroutingapi.Deps{Service: targetrouting.New(peSvc, profileSvc), Pending: pendingRestart})
+	// 连接页「改分流」:按目标查命中的目标分流、在站点集里增删手写规则。增删后同步跑一轮在线热更新(511:响应带 changed),
+	// 不自动重启内核;applied 用同一个待重启判断。
+	targetroutingapi.Register(srv.Mux(), targetroutingapi.Deps{
+		Service: targetrouting.New(peSvc, profileSvc), Pending: pendingRestart,
+		Apply: func(ctx context.Context) targetroutingapi.ApplyResult {
+			r := hotSvc.RunNow(ctx)
+			return targetroutingapi.ApplyResult{OK: r.OK, Changed: r.Changed, Skipped: r.Skipped, Message: r.Message}
+		},
+	})
 
 	// DNS 域名过滤:设置读写、名单预览、下载名单并应用(应用 = 编规则集 + 走一次完整部署:校验 → 原子替换 → 重启 → 健康检查 → 失败回滚)。
 	// 内核没在运行时只更新名单、不部署,不会为了应用名单把代理启动起来。

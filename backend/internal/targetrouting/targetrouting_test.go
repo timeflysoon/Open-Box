@@ -230,8 +230,9 @@ func TestFindErrors(t *testing.T) {
 
 // memStore 是内存版站点集存储:change 返回错误就什么都不留(和真实存储一样)。
 type memStore struct {
-	list   []any
-	writes int
+	list      []any
+	overrides []any
+	writes    int
 }
 
 func (m *memStore) UpdatePolicies(_ context.Context, change func([]any) ([]any, error)) ([]any, error) {
@@ -240,6 +241,20 @@ func (m *memStore) UpdatePolicies(_ context.Context, change func([]any) ([]any, 
 		return nil, err
 	}
 	m.list = next
+	m.writes++
+	return next, nil
+}
+
+func (m *memStore) UpdateTargetOverrides(_ context.Context, change func([]any) ([]any, error)) ([]any, error) {
+	cur := m.overrides
+	if cur == nil {
+		cur = []any{}
+	}
+	next, err := change(profile.Clone(cur).([]any))
+	if err != nil {
+		return nil, err
+	}
+	m.overrides = next
 	m.writes++
 	return next, nil
 }

@@ -88,6 +88,9 @@ func normalizeCIDR(s string) string {
 
 // MihomoTargetRules 的入参见上。
 func MihomoTargetRules(args any) (*MihomoRulesResult, error) {
+	if err := ValidatePolicyIPCIDR(jsx.Get(args, "routing")); err != nil {
+		return nil, err
+	}
 	conf := normalizeRouting(jsx.Get(args, "routing"))
 	lists := parseRuleLists(jsx.Get(args, "ruleLists"))
 	kinds, _ := jsx.Get(args, "providers").(map[string]any)
@@ -230,6 +233,29 @@ func MihomoTargetRules(args any) (*MihomoRulesResult, error) {
 		} else {
 			direct = append(direct, rs...)
 		}
+	}
+
+	// 目标覆写(511 增量):按列表顺序排在站点集规则之前;出口是该站点集(selector 名)
+	for _, ov := range conf.TargetOverrides {
+		policy, _, ok := activePolicyByID(conf.ActivePolicies, ov.PolicyID)
+		if !ok {
+			continue
+		}
+		target, ok := targetOf(policy.Name)
+		if !ok {
+			continue
+		}
+		var m map[string]any
+		if a, isIP := ov.IPAddr(); isIP {
+			m = map[string]any{"ip_cidr": []string{netip.PrefixFrom(a, a.BitLen()).String()}}
+		} else {
+			m = map[string]any{"domain": []string{ov.Target}}
+		}
+		rs, err := convert(m, target)
+		if err != nil {
+			return nil, err
+		}
+		policies = append(policies, rs...)
 	}
 
 	// 站点集:每个拆成「看域名」「看 IP」「看端口」三份,按用户排的顺序

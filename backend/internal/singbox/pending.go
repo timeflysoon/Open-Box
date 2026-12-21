@@ -544,6 +544,21 @@ func (a *Applied) AdoptBaseline(ctx context.Context, deployedFile string) (bool,
 // 否则原因清掉了、明细还挂在那里(前端按明细说话,会继续提示「节点和节点组」)。
 var nodesDetailCodes = []string{DetailNodesAndGroups, DetailChainProxies}
 
+// RecordWhole 把「此刻的全部输入」记为已应用(整份配置热加载之后用,如 mihomo 的 PUT /configs 整份 reload)。
+// 没有记录时什么都不做(从没通过本后端部署过,本来就不判断待重启)。
+func (a *Applied) RecordWhole(ctx context.Context) error {
+	var rec appliedFile
+	ok, err := a.Store.Load(fileApplied, &rec)
+	if err != nil || !ok {
+		return err
+	}
+	fp, err := a.Source.Fingerprint(ctx)
+	if err != nil || len(fp) == 0 {
+		return err
+	}
+	return a.Record(fp)
+}
+
 // RecordNodes 只把「节点」这一组记成已应用。
 //
 // 用在「出站已经在线换进内核、但内核没重启」之后(见 backend/internal/hotapply):内核里的出站

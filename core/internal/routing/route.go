@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"net/netip"
 	"strings"
 
 	"github.com/timeflysoon/Open-Box/core/internal/clientroutes"
@@ -459,6 +460,20 @@ func BuildRoute(routing any, rulesetDir string, o RouteOptions) (map[string]any,
 		}
 		match["outbound"] = cr.Outbound
 		pushRule(match, false)
+	}
+
+	// 目标覆写(511 增量):把某个目标钉到某个站点集。全部覆写按列表顺序排在所有站点集自己的规则之前;
+	// 出口就是站点集的名字(selector),和站点集规则同一套 pushRule(开关 / QUIC 拒绝都跟着走)。
+	for _, ov := range conf.TargetOverrides {
+		policy, _, ok := activePolicyByID(conf.ActivePolicies, ov.PolicyID)
+		if !ok {
+			continue
+		}
+		if a, isIP := ov.IPAddr(); isIP {
+			pushRule(map[string]any{"ip_cidr": []string{netip.PrefixFrom(a, a.BitLen()).String()}, "outbound": policy.Name}, true)
+		} else {
+			pushRule(map[string]any{"domain": []string{ov.Target}, "outbound": policy.Name}, false)
+		}
 	}
 
 	// 站点集按用户排的顺序逐条匹配。每个站点集拆成「看域名」「看 IP」两份:看 IP 的那份带着「连接没有域名」的前提;
