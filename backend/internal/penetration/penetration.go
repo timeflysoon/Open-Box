@@ -147,10 +147,21 @@ func ParseTarget(raw string) (routedecide.Target, error) {
 
 // Query 做一次推算。读不到配置返回 error(接口回 500 / 提示还没部署);其余问题写进响应字段。
 func (s *Service) Query(ctx context.Context, raw string) (*Result, error) {
+	return s.query(ctx, raw, 0, "")
+}
+
+// QueryWithOptions 同 Query,但带上已知的目标端口与连接网络类型(tcp / udp)。
+// DNS 上游测试的「按目标分流」用它按上游协议与端口推算会走哪条线路;端口 0 / 网络空保持 Query 的口径。
+func (s *Service) QueryWithOptions(ctx context.Context, raw string, port int, network string) (*Result, error) {
+	return s.query(ctx, raw, port, network)
+}
+
+func (s *Service) query(ctx context.Context, raw string, port int, network string) (*Result, error) {
 	t, err := ParseTarget(raw)
 	if err != nil {
 		return nil, err
 	}
+	t.Port, t.Network = port, network
 	cfg, err := s.Config()
 	if err != nil {
 		return nil, err

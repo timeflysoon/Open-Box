@@ -514,6 +514,41 @@ func TestDecideFlipRuleUnknownStateIsOff(t *testing.T) {
 	}
 }
 
+// 已知目标端口 / 网络类型时(DNS 上游按目标分流)按实际端口和 tcp/udp 判;
+// 不知道端口时(规则路由 / 真实路由)仍记成前提,行为不变。
+func TestDecideKnownPortAndNetwork(t *testing.T) {
+	v := view(t, `{"route":{"final":"F","rules":[
+		{"action":"reject","network":"udp","port":443},
+		{"outbound":"A","port":53},
+		{"outbound":"B","port_range":"8000:9000"},
+		{"outbound":"C","network":"udp","ip_cidr":["1.1.1.0/24"]}
+	]}}`)
+	ctx := context.Background()
+	ip1111 := netip.MustParseAddr("1.1.1.1")
+	if d := Decide(ctx, v, defaultSets(), Target{IP: ip1111, Port: 53, Network: "udp"}); d.Outbound != "A" || d.Index == nil || *d.Index != 1 || len(d.Assumed) != 0 {
+		t.Fatalf("udp/53 应命中第 2 条 A: %+v", d)
+	}
+	if d := Decide(ctx, v, defaultSets(), Target{IP: ip1111, Port: 8080, Network: "tcp"}); d.Outbound != "B" || d.Index == nil || *d.Index != 2 {
+		t.Fatalf("tcp/8080 应命中 port_range B: %+v", d)
+	}
+	if d := Decide(ctx, v, defaultSets(), Target{IP: ip1111, Port: 54, Network: "udp"}); d.Outbound != "C" || d.Index == nil || *d.Index != 3 {
+		t.Fatalf("udp/54 应落到 udp IP 规则 C: %+v", d)
+	}
+	if d := Decide(ctx, v, defaultSets(), Target{IP: ip1111, Port: 54, Network: "tcp"}); d.Outbound != "F" || d.Index != nil {
+		t.Fatalf("tcp/54 不该命中 udp 规则: %+v", d)
+	}
+	// 不知道端口:端口条件记成前提,不命中只靠端口的 A/B,继续落到 C(含 C 的 ip/network)
+	d := Decide(ctx, v, defaultSets(), Target{IP: ip1111, Network: "udp"})
+	if d.Outbound != "C" || d.Index == nil || *d.Index != 3 || len(d.Assumed) != 3 {
+		t.Fatalf("未知端口应记前提后落到 C: %+v", d)
+	}
+	// 未知网络按 TCP:UDP 专用的 C 不参与
+	d = Decide(ctx, v, defaultSets(), Target{IP: ip1111, Port: 54})
+	if d.Outbound != "F" || d.Index != nil {
+		t.Fatalf("默认网络按 TCP: %+v", d)
+	}
+}
+
 // 扁平化的 noDomain 守卫 + ip_version:6 不能把 IPv4 目标翻成命中(否则 v6 reject 会误伤 1.1.1.1)。
 func TestFlattenedNoDomainGuardKeepsIPv4Out(t *testing.T) {
 	cfg := map[string]any{

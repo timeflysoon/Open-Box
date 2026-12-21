@@ -12,7 +12,7 @@ func feed(l *Log, at time.Time, msg string) { l.Feed("Oct 28 10:15:00 dnsmasq[1]
 
 func TestQueryAnswerCorrelation(t *testing.T) {
 	l := New()
-	l.Classify = func(d string) (bool, string) { return d == "ads.example.com", "AdList" }
+	l.Classify = func(d, _ string) (bool, string) { return d == "ads.example.com", "AdList" }
 	feed(l, t0, "query[A] ok.example.com from 192.168.1.5")
 	feed(l, t0.Add(20*time.Millisecond), "forwarded ok.example.com to 127.0.0.1")
 	feed(l, t0.Add(48*time.Millisecond), "reply ok.example.com is 1.2.3.4")
@@ -55,9 +55,40 @@ func TestQueryAnswerCorrelation(t *testing.T) {
 	}
 }
 
+func TestClassifyUsesQueryType(t *testing.T) {
+	l := New()
+	var seen []string
+	l.Classify = func(d, qtype string) (bool, string) {
+		seen = append(seen, d+"/"+qtype)
+		return d == "qt.example.com" && qtype == "A", "AdList"
+	}
+	for i, qt := range []string{"A", "AAAA"} {
+		at := t0.Add(time.Duration(i) * time.Second)
+		feed(l, at, "query["+qt+"] qt.example.com from 192.168.1.5")
+		feed(l, at.Add(time.Millisecond), "reply qt.example.com is NXDOMAIN")
+	}
+	p := l.Records(Query{})
+	got := map[string]Record{}
+	for _, r := range p.Rows {
+		got[r.QType] = r
+	}
+	if r := got["A"]; r.Result != ResultBlocked || r.List != "AdList" {
+		t.Fatalf("A 查询应命中 $dnstype 规则: %+v", r)
+	}
+	if r := got["AAAA"]; r.Result != ResultAllowed || r.List != "" {
+		t.Fatalf("AAAA 查询不应命中 A-only 规则: %+v", r)
+	}
+	if len(seen) != 2 || seen[0] != "qt.example.com/A" || seen[1] != "qt.example.com/AAAA" {
+		t.Fatalf("分类器应收到配对的查询类型: %v", seen)
+	}
+	if s := l.Summarize(t0.Add(2 * time.Second)); s.Blocked != 1 || s.Queries != 2 {
+		t.Fatalf("统计应按实际拦截计数: %+v", s)
+	}
+}
+
 func TestRecordFilters(t *testing.T) {
 	l := New()
-	l.Classify = func(d string) (bool, string) { return d == "ads.example.com", "AdList" }
+	l.Classify = func(d, _ string) (bool, string) { return d == "ads.example.com", "AdList" }
 	for _, c := range []struct{ d, src, ans string }{
 		{"ads.example.com", "192.168.1.5", "NXDOMAIN"}, {"ok.example.com", "192.168.1.6", "1.2.3.4"}, {"a.org", "192.168.1.5", "5.6.7.8"},
 	} {
@@ -122,7 +153,7 @@ func TestPendingExpires(t *testing.T) {
 
 func TestSummarize(t *testing.T) {
 	l := New()
-	l.Classify = func(d string) (bool, string) { return d == "ads.org", "L" }
+	l.Classify = func(d, _ string) (bool, string) { return d == "ads.org", "L" }
 	at := t0 // 10:15
 	for i := 0; i < 3; i++ {
 		feed(l, at, "query[A] ok.org from 1.1.1.1")

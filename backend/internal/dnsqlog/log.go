@@ -59,8 +59,9 @@ type pend struct {
 	hour int64
 }
 
-// Classifier 判断一个域名是不是被已应用的名单拦截,返回命中的名单名。只在应答是 NXDOMAIN 时才会问。
-type Classifier func(domain string) (blocked bool, list string)
+// Classifier 判断一个域名在给定查询类型下是不是被已应用的名单拦截,返回命中的名单名。
+// 只在应答是 NXDOMAIN 时才会问;qtype 来自配对到这条应答的查询记录(可为空)。
+type Classifier func(domain, qtype string) (blocked bool, list string)
 
 // Log 收日志行、关联「查询 → 应答」、保存最近的记录和按小时统计。零值不可用,用 New。并发安全。
 type Log struct {
@@ -171,7 +172,7 @@ func (l *Log) onAnswer(p Line, now time.Time) {
 	} else {
 		l.pending[p.Domain] = q[1:]
 	}
-	res, list := l.classify(p)
+	res, list := l.classify(p, w.rec.QType)
 	w.rec.Result, w.rec.List = res, list
 	b := l.hours[w.hour]
 	if res == ResultBlocked && b != nil {
@@ -188,7 +189,7 @@ func (l *Log) onAnswer(p Line, now time.Time) {
 	l.dirty = true
 }
 
-func (l *Log) classify(p Line) (result, list string) {
+func (l *Log) classify(p Line, qtype string) (result, list string) {
 	ans := strings.ToUpper(p.Answer)
 	if p.Kind == KindLocal {
 		return ResultLocal, ""
@@ -196,7 +197,7 @@ func (l *Log) classify(p Line) (result, list string) {
 	switch {
 	case ans == "NXDOMAIN":
 		if l.Classify != nil {
-			if blocked, name := l.Classify(p.Domain); blocked {
+			if blocked, name := l.Classify(p.Domain, qtype); blocked {
 				return ResultBlocked, name
 			}
 		}

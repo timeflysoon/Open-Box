@@ -15,7 +15,7 @@ var logNow = time.Date(2026, 10, 28, 10, 15, 0, 0, time.UTC)
 
 func sampleLog() *dnsqlog.Log {
 	l := dnsqlog.New()
-	l.Classify = func(d string) (bool, string) { return d == "ads.example.com", "AdList" }
+	l.Classify = func(d, _ string) (bool, string) { return d == "ads.example.com", "AdList" }
 	l.SetConnected(true)
 	feed := func(at time.Time, msg string) { l.Feed("Oct 28 10:15:00 dnsmasq[1]: "+msg, at) }
 	feed(logNow, "query[A] ads.example.com from 192.168.1.5")

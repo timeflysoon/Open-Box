@@ -1,37 +1,34 @@
 // Package dnstest 实现 DNS 上游测试(/api/openbox/dns/upstream-test)的服务层。
 //
-// 自己的设计,依据前端 testDnsUpstream / OpenboxDnsUpstreamTestResult 的注释和 DnsUpstreamCard.vue 的用法,没有参照上游:
-//   - 保存前真的让内核按所选协议向那台服务器查一次(内核层见 internal/probe 的 QueryDNS);
-//   - server 可填「上游 DNS」记号 wan:固定直连、固定 UDP 53,测的是系统此刻的上游 DNS 的第一台,读不到按地区退回;
-//   - direct 侧从路由器直连;proxy 侧经生成配置里的兜底出站(route.final)去连——和 core 生成 DNS 时给代理侧写的 detour 一致。
-//     兜底出站是自动选择组时,实际走哪个节点由内核按延迟挑,这里只能如实写组名。
+// 对齐 462 明文 api/dns-upstream-test.mjs 与 511 实测行为:
+//   - 写一份临时 sing-box 配置,让内核跑 `sing-box tools fetch -c <配置> <测速地址>`;
+//     解析成功与否看 stderr 里的 `lookup <host>: ...`(与 462 describeFetchFailure 同一套文案),
+//     ms 是整个临时内核进程的耗时;
+//   - 直连侧 / 「上游 DNS」固定只用候选上游一条解析器,默认出站 direct;
+//   - 代理侧先按「目标分流」判候选上游地址(带协议对应的 tcp/udp 与端口)走哪条线路:
+//     拒绝 → 直接报错;命中直连(站点集当前选直连也算)→ 从路由器直连测并写 note;
+//     走代理 → 按命中的线路导出节点出站和节点 DNS 解析器,候选上游 detour 到这条线路,
+//     取测速地址本身走 direct 出站,测测速地址域名时仍问候选上游(即 462 的代理侧配置)。
 //
-// 测试用的域名取自档案:代理侧 testUrl 的主机、直连侧 directTestUrl 的主机;取不到用内置的默认值。
-// 没有做的:解析之后再去请求测速地址那一步(前端的 warning 字段保留给以后,现在不会出现)。
+// 请求校验/响应字段在 511 基础上含 DoT/DoH 与 bootstrap(462 只收 UDP/TCP IP,
+// 511 实测接受 DoT/DoH 并按同样 tools fetch 流程返回 warning/ms)。
 package dnstest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
+	"os"
+	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
-
-	"github.com/timeflysoon/Open-Box/backend/internal/probe"
-	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
-)
-
-const (
-	// WanToken 是「上游 DNS」记号(与前端、core 一致)。
-	WanToken        = "wan"
-	defaultPort     = 53
-	defaultProxyNS  = "www.gstatic.com"
-	defaultDirNS    = "connectivitycheck.platform.hicloud.com"
-	wanFallbackCN   = "223.5.5.5" // 读不到系统上游 DNS 时,与 core 的 wanFallbackUpstream 一致
-	wanFallbackIntl = "1.1.1.1"
+	"time"
 )
 
 // InputError 表示请求本身不合法(接口回 400)。
@@ -44,6 +41,23 @@ type UnavailableError struct{ Msg string }
 
 func (e *UnavailableError) Error() string { return e.Msg }
 
+// ErrNoSingBox 是找不到 sing-box 可执行文件时的内部错误(接口层映射成 503)。
+var ErrNoSingBox = errors.New("找不到 sing-box 可执行文件")
+
+const (
+	// WanToken 是「上游 DNS」记号(与前端、core 一致)。
+	WanToken        = "wan"
+	defaultPort     = 53
+	defaultProxyNS  = "www.gstatic.com"
+	defaultDirNS    = "connectivitycheck.platform.hicloud.com"
+	wanFallbackCN   = "223.5.5.5" // 读不到系统上游 DNS 时,与 core 的 wanFallbackUpstream 一致
+	wanFallbackIntl = "1.1.1.1"
+	// DefaultDirectTestURL 与 462 engine/test-url.mjs 的 DEFAULT_DIRECT_TEST_URL 一致。
+	DefaultDirectTestURL = "http://connectivitycheck.platform.hicloud.com/generate_204"
+	// DEFAULT_TIMEOUT_MS(462):临时配置进程最多等 15 秒;内核自己 DNS 超时约 10 秒。
+	defaultTimeoutMs = 15000
+)
+
 // Request 与前端 OpenboxDnsUpstreamTestPayload 一致。
 type Request struct {
 	Side      string          `json:"side"`
@@ -54,7 +68,7 @@ type Request struct {
 	portSet   bool
 }
 
-// UnmarshalJSON 记录 port 是否显式给出（511:缺省为 53，显式 0/越界是 400）。
+// UnmarshalJSON 记录 port 是否显式给出(511:缺省为 53,显式 0/越界是 400)。
 func (r *Request) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		Side      string          `json:"side"`
@@ -123,25 +137,48 @@ type Result struct {
 	Error    string   `json:"error,omitempty"`
 }
 
-// Querier 让内核查一次(*probe.Runner 实现它),测试里换假的。
-type Querier interface {
-	QueryDNS(ctx context.Context, j probe.DNSJob) (probe.DNSResult, error)
+// RouteResult 是目标分流对候选上游地址的推算结果(462 api/dns-upstream-route.mjs routeForUpstream)。
+type RouteResult struct {
+	Outbound  string
+	Action    string
+	Reject    bool
+	OwnerKind string
+	OwnerName string
+	Chain     []string
+	RuleIndex int // 命中的规则下标(0 起);没命中是 -1
+	DirectTag string
+	BlockTag  string
+	Error     string // 推算失败(软错误):按直连兜底并写 note
+}
+
+// ProxySet 是某条分流出口对应的临时节点出站与节点 DNS 解析器(462 api/node-latency.mjs upstreamOutbounds)。
+type ProxySet struct {
+	Via        string
+	Outbounds  []any
+	DNSServers []any
 }
 
 // Tester 是 DNS 上游测试服务。
 type Tester struct {
-	Query Querier
 	// WAN 返回系统此刻的上游 DNS;为空或返回空都按「读不到」处理。
 	WAN func() []string
 	// Region 返回档案里的 DNS 地区("cn" / "intl");为空或别的值按 "cn"。
 	Region func(ctx context.Context) string
-	// Profile 读完整档案(取 testUrl / directTestUrl);读不到用默认域名。
+	// Profile 读完整档案(取 directTestUrl / ipv6 / dns.direct 等);读不到用空档案。
 	Profile func(ctx context.Context) (map[string]any, error)
-	// Config 生成完整的 sing-box 配置(只有代理侧要用:取兜底出站和它的节点)。
-	Config func(ctx context.Context) (map[string]any, error)
+	// RouteFor 按目标分流推算候选上游会走哪条线路(462 routeForUpstream)。nil = 不推算(按直连)。
+	RouteFor func(ctx context.Context, server string, port int, network string) RouteResult
+	// OutboundsFor 取分流出口对应的临时节点出站与节点 DNS 解析器(462 upstreamOutbounds);出错时回退直连并写 note。
+	OutboundsFor func(ctx context.Context, upstream string) (ProxySet, error)
+	// Exec 执行一次 `sing-box tools fetch -c <配置路径> <URL>`;nil 时按 Bin 真起进程(测试里换掉)。
+	Exec func(ctx context.Context, cfgPath, url string) (code int, stderr string, err error)
+	// Bin 是 sing-box 可执行文件路径;Dir 放临时配置(0700),空用系统临时目录。
+	Bin      string
+	Dir      string
+	Platform string // 默认 runtime.GOOS;linux 时临时配置带 default_mark(462 probeRoute)
 }
 
-// Test 做一次测试。参数不合法返回 *InputError;现在测不了返回 *UnavailableError;
+// defaultPortOf 返回协议默认端口。
 func defaultPortOf(proto string) int {
 	switch proto {
 	case "tls":
@@ -174,7 +211,221 @@ func validDoTHost(host string) bool {
 	return true
 }
 
-// 测了但没通(超时、被拒绝、上游回错误码)是正常结果:OK 为假,Error 写原因。
+type bootInfo struct {
+	server string
+	proto  string
+	port   int
+}
+
+// profileOf 取档案;读不到按空档案,不把测试失败。
+func (t *Tester) profileOf(ctx context.Context) map[string]any {
+	if t.Profile == nil {
+		return map[string]any{}
+	}
+	p, err := t.Profile(ctx)
+	if err != nil || p == nil {
+		return map[string]any{}
+	}
+	return p
+}
+
+// probeURL 对应 462 probeUrl(profile.directTestUrl, DEFAULT_DIRECT_TEST_URL):
+// 配置的测速地址必须带域名，否则退回默认那条(IP 地址不会发生 DNS 解析)。
+func probeURL(profile map[string]any) (string, string) {
+	urlOf := func(raw string) (string, string) {
+		s := strings.TrimSpace(raw)
+		u, err := url.Parse(s)
+		if err != nil || u.Hostname() == "" {
+			return "", ""
+		}
+		return s, u.Hostname()
+	}
+	if raw, _ := profile["directTestUrl"].(string); raw != "" {
+		if s, host := urlOf(raw); s != "" && net.ParseIP(host) == nil {
+			return s, host
+		}
+	}
+	s, host := urlOf(DefaultDirectTestURL)
+	return s, host
+}
+
+// dnsStrategy 对应 462 engine/dns.mjs 的 dnsStrategy。
+func dnsStrategy(profile map[string]any) string {
+	if v, _ := profile["ipv6"].(bool); v {
+		return "prefer_ipv4"
+	}
+	return "ipv4_only"
+}
+
+// directUpstreamEntry 对应 462 engine/dns.mjs 的 directUpstream + dnsServerEntry:
+// 档案里的直连 DNS(默认 wan)化成一条 DNS 服务器对象,供代理侧临时配置解析节点/域名。
+func directUpstreamEntry(profile map[string]any, wan []string, region string, tag string) map[string]any {
+	raw, proto, port := "", "udp", defaultPort
+	if dns, ok := profile["dns"].(map[string]any); ok {
+		raw, _ = dns["direct"].(string)
+		if p, ok := dns["directProtocol"].(string); ok && p != "" {
+			proto = p
+		}
+		if n, ok := number(dns["directPort"]); ok && n >= 1 && n <= 65535 {
+			port = n
+		}
+	}
+	raw = strings.TrimSpace(raw)
+	server := normalizeUpstream(raw)
+	if server == "" || raw == WanToken {
+		fb := wanFallbackCN
+		if region == "intl" {
+			fb = wanFallbackIntl
+		}
+		server = fb
+		for _, s := range wan {
+			if s = strings.TrimSpace(s); s != "" {
+				server = s
+				break
+			}
+		}
+		proto, port = "udp", defaultPort
+	}
+	if proto != "udp" && proto != "tcp" && proto != "tls" && proto != "https" {
+		proto = "udp"
+	}
+	entry := map[string]any{"type": proto, "server": server, "tag": tag}
+	if port != defaultPortOf(proto) {
+		entry["server_port"] = port
+	}
+	return entry
+}
+
+func number(v any) (int, bool) {
+	switch x := v.(type) {
+	case float64:
+		if x == float64(int(x)) {
+			return int(x), true
+		}
+	case int:
+		return x, true
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(x)); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// normalizeUpstream 把档案里可能遗留的 URL / [IPv6] 折成裸主机;折不出返回空串。
+func normalizeUpstream(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	host := raw
+	if i := strings.Index(host, "://"); i >= 0 {
+		u, err := url.Parse(host)
+		if err != nil {
+			return ""
+		}
+		host = u.Hostname()
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if net.ParseIP(host) == nil {
+		return ""
+	}
+	return host
+}
+
+// routeWithMark 对应 462 probeRoute:linux 上临时实例打内核自身流量标记(0x2024)。
+func (t *Tester) routeWithMark(route map[string]any) map[string]any {
+	platform := t.Platform
+	if platform == "" {
+		platform = runtime.GOOS
+	}
+	if platform == "linux" {
+		route["default_mark"] = 0x2024
+	}
+	return route
+}
+
+func cloneMap(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// probeConfig 生成临时配置(对应 462 api/dns-upstream-test.mjs 的 config)。
+// 返回配置、用于 stderr 匹配的测速地址主机名、以及需要被清理的额外字段。
+func (t *Tester) probeConfig(profile map[string]any, candidate map[string]any, boot *bootInfo, wan []string, region string, proxy *ProxySet, candidateDetour string) map[string]any {
+	needResolver := false
+	host, _ := candidate["server"].(string)
+	if net.ParseIP(host) == nil {
+		typ, _ := candidate["type"].(string)
+		if typ == "tls" || typ == "https" {
+			needResolver = true
+		}
+	}
+	if proxy == nil {
+		servers := []any{}
+		srv := cloneMap(candidate)
+		srv["tag"] = "probe"
+		if needResolver {
+			if boot != nil {
+				bootSrv := map[string]any{"type": boot.proto, "server": boot.server, "tag": "probe-bootstrap"}
+				if boot.port != defaultPort {
+					bootSrv["server_port"] = boot.port
+				}
+				servers = append(servers, bootSrv)
+				srv["domain_resolver"] = "probe-bootstrap"
+			} else {
+				servers = append(servers, map[string]any{"type": "local", "tag": "probe-local"})
+				srv["domain_resolver"] = "probe-local"
+			}
+		}
+		servers = append([]any{srv}, servers...)
+		route := map[string]any{"default_domain_resolver": "probe"}
+		return map[string]any{
+			"log":       map[string]any{"level": "error", "timestamp": false},
+			"dns":       map[string]any{"servers": servers, "final": "probe", "strategy": dnsStrategy(profile)},
+			"outbounds": []any{map[string]any{"type": "direct", "tag": "direct"}},
+			"route":     t.routeWithMark(route),
+		}
+	}
+	// 代理侧:直连侧解析器(给节点域名 / bootstrap)+ 候选上游(经分流 detour)+ 节点自带解析器。
+	directSrv := directUpstreamEntry(profile, wan, region, "bootstrap")
+	srv := cloneMap(candidate)
+	srv["tag"] = "probe"
+	if candidateDetour != "" {
+		srv["detour"] = candidateDetour
+	}
+	servers := []any{directSrv, srv}
+	if needResolver {
+		if boot != nil {
+			bootSrv := map[string]any{"type": boot.proto, "server": boot.server, "tag": "probe-bootstrap"}
+			if boot.port != defaultPort {
+				bootSrv["server_port"] = boot.port
+			}
+			servers = append(servers, bootSrv)
+			srv["domain_resolver"] = "probe-bootstrap"
+		} else {
+			srv["domain_resolver"] = "bootstrap"
+		}
+	}
+	if proxy != nil {
+		servers = append(servers, proxy.DNSServers...)
+	}
+	outbounds := []any{map[string]any{"type": "direct", "tag": "direct", "domain_resolver": map[string]any{"server": "probe"}}}
+	if proxy != nil {
+		outbounds = append(outbounds, proxy.Outbounds...)
+	}
+	route := map[string]any{"default_domain_resolver": "bootstrap", "final": "direct"}
+	return map[string]any{
+		"log":       map[string]any{"level": "error", "timestamp": false},
+		"dns":       map[string]any{"servers": servers, "final": "bootstrap", "strategy": dnsStrategy(profile)},
+		"outbounds": outbounds,
+		"route":     t.routeWithMark(route),
+	}
+}
+
+// Test 做一次测试。参数不合法返回 *InputError;现在测不了返回 *UnavailableError。
 func (t *Tester) Test(ctx context.Context, req Request) (Result, error) {
 	side := strings.TrimSpace(req.Side)
 	if side != "direct" && side != "proxy" {
@@ -191,12 +442,15 @@ func (t *Tester) Test(ctx context.Context, req Request) (Result, error) {
 	if port < 1 || port > 65535 {
 		return Result{}, &InputError{"端口填 1~65535"}
 	}
-	bootServer, bootProto, bootPort := "", "udp", defaultPort
+	boot := (*bootInfo)(nil)
 	if len(req.Bootstrap) > 0 && strings.TrimSpace(string(req.Bootstrap)) != "null" {
 		var b map[string]any
 		if err := json.Unmarshal(req.Bootstrap, &b); err != nil || b == nil {
 			return Result{}, &InputError{"bootstrap must be an object"}
 		}
+		var bs, bp string
+		bp = "udp"
+		bport := defaultPort
 		if v, has := b["server"]; has && v != nil {
 			s, ok := v.(string)
 			ip := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(s), "["), "]")
@@ -204,7 +458,7 @@ func (t *Tester) Test(ctx context.Context, req Request) (Result, error) {
 				return Result{}, &InputError{`bootstrap.server must be an IP address or "wan"`}
 			}
 			if strings.TrimSpace(s) != "wan" {
-				bootServer = ip
+				bs = ip
 			}
 		}
 		if v, has := b["protocol"]; has && v != nil {
@@ -212,30 +466,57 @@ func (t *Tester) Test(ctx context.Context, req Request) (Result, error) {
 			if !ok || (s != "udp" && s != "tcp") {
 				return Result{}, &InputError{"bootstrap.protocol must be udp or tcp"}
 			}
-			bootProto = s
+			bp = s
 		}
 		if v, has := b["port"]; has && v != nil {
 			f, ok := v.(float64)
 			if !ok || f < 1 || f > 65535 || f != float64(int(f)) {
 				return Result{}, &InputError{"bootstrap.port must be 1-65535"}
 			}
-			bootPort = int(f)
+			bport = int(f)
+		}
+		if bs != "" {
+			boot = &bootInfo{server: bs, proto: bp, port: bport}
+		}
+	}
+	if t.Exec == nil {
+		bin := t.Bin
+		if bin == "" {
+			bin = "sing-box"
+		}
+		if _, err := exec.LookPath(bin); err != nil {
+			return Result{}, &UnavailableError{"找不到 sing-box 可执行文件,无法测试"}
 		}
 	}
 
 	res := Result{Protocol: proto, Port: port}
 	server := strings.TrimSpace(req.Server)
-	detourTag := ""
-	var material *probe.Material
-	queryHost, queryPath := "", ""
-	useBootstrap := false
-	switch {
-	case server == WanToken:
-		// 上游 DNS 固定直连、固定 UDP 53(协议和端口跟着系统的上游走,请求里的不看)
+	profile := t.profileOf(ctx)
+	var wan []string
+	if t.WAN != nil {
+		wan = t.WAN()
+	}
+	region := "cn"
+	if t.Region != nil {
+		if r := t.Region(ctx); r != "" {
+			region = r
+		}
+	}
+	queryHost := ""
+	queryPath := ""
+	wanMode := false
+	if server == WanToken {
+		wanMode = true
 		res.Wan, res.Protocol, res.Port = true, "udp", defaultPort
-		res.Server, res.Note = t.wanServer(ctx)
+		var note string
+		res.Server, note = t.wanServer(ctx)
+		if side == "proxy" && note == "" {
+			res.Note = "上游 DNS 固定直连,从路由器直接测"
+		} else if note != "" {
+			res.Note = note
+		}
 		queryHost = res.Server
-	default:
+	} else {
 		switch proto {
 		case "https":
 			// 511:DoH 地址必须是完整 https:// 地址,不带查询串 / 用户信息 / 片段;路径空或 "/" 用 /dns-query
@@ -256,7 +537,6 @@ func (t *Tester) Test(ctx context.Context, req Request) (Result, error) {
 				queryPath = "/dns-query"
 			}
 			res.Server = server
-			useBootstrap = net.ParseIP(queryHost) == nil && bootServer != ""
 		case "tls":
 			host := server
 			if len(server) >= 6 && strings.EqualFold(server[:6], "tls://") {
@@ -278,7 +558,6 @@ func (t *Tester) Test(ctx context.Context, req Request) (Result, error) {
 			}
 			queryHost = host
 			res.Server = server
-			useBootstrap = net.ParseIP(queryHost) == nil && bootServer != ""
 		default:
 			// 511:udp / tcp 只收裸 IP(方括号 IPv6 也不行)
 			if p := net.ParseIP(server); p == nil || p.IsUnspecified() {
@@ -287,109 +566,240 @@ func (t *Tester) Test(ctx context.Context, req Request) (Result, error) {
 			queryHost = server
 			res.Server = server
 		}
-		if side == "proxy" {
-			var err error
-			detourTag, material, err = t.proxyPath(ctx, &res)
-			if err != nil {
-				return Result{}, err
-			}
-			if res.Error != "" { // 找不到代理出口:如实告诉用户,不是请求的错
-				return res, nil
-			}
-		}
 	}
 
-	srv := map[string]any{"type": res.Protocol, "server": queryHost}
+	// 候选上游在临时配置里的 DNS server 对象。
+	candidate := map[string]any{"type": res.Protocol, "server": queryHost}
 	if res.Port != defaultPortOf(res.Protocol) {
-		srv["server_port"] = res.Port
+		candidate["server_port"] = res.Port
 	}
-	if proto == "https" && res.Protocol == "https" && queryPath != "" {
-		srv["path"] = queryPath
+	if res.Protocol == "https" && queryPath != "" {
+		candidate["path"] = queryPath
 	}
-	var jobBoot map[string]any
-	if useBootstrap {
-		jobBoot = map[string]any{"type": bootProto, "server": bootServer}
-		if bootPort != defaultPort {
-			jobBoot["server_port"] = bootPort
+	cfg := map[string]any(nil)
+	proxySet := (*ProxySet)(nil)
+	detour := ""
+	if side == "proxy" && !wanMode {
+		if t.RouteFor != nil {
+			rr := t.RouteFor(ctx, queryHost, res.Port, networkOf(res.Protocol))
+			ownerName := ""
+			if rr.OwnerKind == "policy" || rr.OwnerKind == "custom" {
+				ownerName = rr.OwnerName
+			}
+			reject := rr.Reject || rr.Action == "reject" || (rr.BlockTag != "" && rr.Outbound == rr.BlockTag)
+			switch {
+			case rr.Error != "":
+				res.Note = fmt.Sprintf("按目标分流判不出 %s 走哪条线路(%s),这次从路由器直连测", res.Server, rr.Error)
+			case reject:
+				label := ""
+				if ownerName != "" {
+					label = fmt.Sprintf(",「%s」", ownerName)
+				}
+				return Result{OK: false, Ms: 0, Server: res.Server, Protocol: res.Protocol, Port: res.Port,
+					Error: fmt.Sprintf("目标分流拒绝访问 %s(第 %d 条%s),内核不会去问它", res.Server, rr.RuleIndex+1, label)}, nil
+			case rr.Outbound == "" || rr.Outbound == rr.DirectTag || (len(rr.Chain) > 0 && rr.Chain[len(rr.Chain)-1] == rr.DirectTag):
+				res.Note = fmt.Sprintf("按目标分流,%s 走直连", res.Server)
+				if ownerName != "" {
+					res.Note += fmt.Sprintf("(「%s」)", ownerName)
+				}
+			default:
+				hops := rr.Chain
+				if len(hops) == 0 {
+					hops = []string{rr.Outbound}
+				}
+				shown := hops
+				if ownerName != "" && len(hops) > 1 && hops[0] == ownerName {
+					shown = hops[1:]
+				}
+				if t.OutboundsFor == nil {
+					res.Note = fmt.Sprintf("目标分流给 %s 的线路「%s」此刻测不了(未接入节点出站),这次从路由器直连测", res.Server, rr.Outbound)
+				} else if up, err := t.OutboundsFor(ctx, rr.Outbound); err != nil || len(up.Outbounds) == 0 {
+					why := "节点出站为空"
+					if err != nil {
+						why = err.Error()
+					}
+					res.Note = fmt.Sprintf("目标分流给 %s 的线路「%s」此刻测不了(%s),这次从路由器直连测", res.Server, rr.Outbound, why)
+				} else {
+					proxySet = &up
+					detour = up.Via
+					res.Via = strings.Join(shown, " → ")
+					res.Chain = append([]string(nil), shown...)
+					if ownerName != "" {
+						res.Policy = ownerName
+					} else {
+						res.Policy = rr.Outbound
+					}
+				}
+			}
 		}
 	}
-	out, err := t.Query.QueryDNS(ctx, probe.DNSJob{
-		Server: srv, Detour: detourTag, Material: material, Bootstrap: jobBoot, Name: t.testName(ctx, side),
-	})
-	switch {
-	case errors.Is(err, probe.ErrNoSingBox):
-		return Result{}, &UnavailableError{"找不到 sing-box 可执行文件,无法测试"}
-	case err != nil:
+	cfg = t.probeConfig(profile, candidate, boot, wan, region, proxySet, detour)
+
+	cfgBytes, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
 		return Result{}, err
 	}
-	res.OK, res.Ms = out.OK, out.Ms
-	if !out.OK {
-		res.Error = probeErrorText(out)
-		if side == "direct" && !res.Wan && strings.Contains(res.Error, "超时没有应答") {
-			bootSrv, bootPr, bootPt := "", "", 0
-			if useBootstrap {
-				bootSrv, bootPr, bootPt = bootServer, bootProto, bootPort
-			}
-			if msg := diagnoseDirectFailure(ctx, proto, queryHost, res.Port, queryPath, res.Server, bootSrv, bootPr, bootPt); msg != "" {
-				res.Error = msg
-			}
-		}
+	dir := t.Dir
+	if dir == "" {
+		dir = os.TempDir()
 	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return Result{}, fmt.Errorf("创建临时目录失败: %w", err)
+	}
+	f, err := os.CreateTemp(dir, "dnstest-*.json")
+	if err != nil {
+		return Result{}, fmt.Errorf("创建临时配置失败: %w", err)
+	}
+	cfgPath := f.Name()
+	defer os.Remove(cfgPath)
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return Result{}, err
+	}
+	if _, err := f.Write(cfgBytes); err != nil {
+		f.Close()
+		return Result{}, err
+	}
+	if err := f.Close(); err != nil {
+		return Result{}, err
+	}
+	probeURLVal, probeHost := probeURL(profile)
+	startedAt := time.Now()
+	code, stderr, runErr := t.runFetch(ctx, cfgPath, probeURLVal)
+	ms := int(time.Since(startedAt).Milliseconds())
+	if errors.Is(runErr, ErrNoSingBox) {
+		return Result{}, &UnavailableError{"找不到 sing-box 可执行文件,无法测试"}
+	}
+	if runErr != nil {
+		return Result{}, runErr
+	}
+	res.Ms = ms
+	if code == 0 {
+		res.OK = true
+		return res, nil
+	}
+	if strings.TrimSpace(stderr) == "" {
+		res.Error = "超时没有应答:该地址可能不支持此协议,或这条线路不通"
+		return res, nil
+	}
+	failure := describeFetchFailure(stderr, probeHost)
+	if failure.dnsFailed {
+		res.Error = failure.reason
+		return res, nil
+	}
+	res.OK = true
+	res.Warning = "解析成功,但取测速地址失败:" + failure.reason
 	return res, nil
 }
 
-// probeErrorText 把测速内核的结果翻成 511 实测的文案。
-func probeErrorText(out probe.DNSResult) string {
-	msg := out.Error
-	why := strings.TrimSpace(extractKernelReason(msg))
-	if why != "" {
-		low := strings.ToLower(why)
-		switch {
-		case strings.Contains(low, "connection refused"):
-			return "连接被拒绝:该地址在此协议的端口上没有服务"
-		case strings.Contains(low, "connection reset") || strings.Contains(low, "reset by peer") || strings.Contains(low, "broken pipe"):
-			return "连接被重置:该地址在此协议的端口上没有服务,或被拦"
-		case strings.Contains(why, "unexpected status"):
-			if i := strings.Index(why, "unexpected status"); i >= 0 {
-				return why[i:]
-			}
-		case strings.HasPrefix(why, "lookup ") || strings.Contains(why, "write request: dns:"):
-			return why
-		case strings.Contains(low, "nxdomain") || strings.Contains(low, "servfail") || strings.Contains(low, "refused"):
-			// 落到下面的通用 rcode / 超时判断
+// networkOf 把协议映射到目标分流的网络类型(462 dns-upstream-route: udp → udp,其余 tcp)。
+func networkOf(proto string) string {
+	if proto == "udp" {
+		return "udp"
+	}
+	return "tcp"
+}
+
+// describeFetchFailure 从 tools fetch 的 stderr 最后一行取失败原因(462 describeFetchFailure 逐行移植)。
+type fetchFailure struct {
+	dnsFailed bool
+	reason    string
+}
+
+func describeFetchFailure(stderr, host string) fetchFailure {
+	stripAnsi := regexpAnsi(stderr)
+	rawLines := strings.Split(stripAnsi, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, l := range rawLines {
+		if s := strings.TrimSpace(l); s != "" {
+			lines = append(lines, s)
 		}
 	}
-	if strings.Contains(msg, "NXDOMAIN") {
-		return "上游回了 NXDOMAIN:它不认测速地址的域名,换一台上游"
+	last := ""
+	if len(lines) > 0 {
+		last = lines[len(lines)-1]
 	}
-	if out.Reason == "timeout" || strings.Contains(msg, "超时") {
-		return "超时没有应答:该地址可能不支持此协议,或这条线路不通"
+	at := -1
+	if host != "" {
+		at = strings.Index(last, "lookup "+host+": ")
 	}
-	low := strings.ToLower(msg)
+	if at < 0 {
+		reason := cutRunes(stripFatalPrefix(last), 200)
+		return fetchFailure{dnsFailed: false, reason: reason}
+	}
+	inner := strings.TrimSpace(last[at+len("lookup "+host+": "):])
+	if strings.HasPrefix(inner, "(") && strings.HasSuffix(inner, ")") {
+		inner = inner[1 : len(inner)-1]
+	}
+	first := inner
+	if i := strings.Index(first, " | "); i >= 0 {
+		first = first[:i]
+	}
+	if strings.HasPrefix(first, "exchange4:") {
+		first = strings.TrimSpace(strings.TrimPrefix(first, "exchange4:"))
+	} else if strings.HasPrefix(first, "exchange6:") {
+		first = strings.TrimSpace(strings.TrimPrefix(first, "exchange6:"))
+	}
+	lower := strings.ToLower(first)
+	var reason string
 	switch {
-	case strings.Contains(low, "connection refused"):
-		return "连接被拒绝:该地址在此协议的端口上没有服务"
-	case strings.Contains(low, "connection reset") || strings.Contains(low, "reset by peer") || strings.Contains(low, "broken pipe"):
-		return "连接被重置:该地址在此协议的端口上没有服务,或被拦"
+	case strings.Contains(lower, "context deadline exceeded") || strings.Contains(lower, "i/o timeout"):
+		reason = "超时没有应答:该地址可能不支持此协议,或这条线路不通"
+	case strings.Contains(lower, "connection refused"):
+		reason = "连接被拒绝:该地址在此协议的端口上没有服务"
+	case strings.Contains(lower, "reset by peer"):
+		reason = "连接被重置:该地址在此协议的端口上没有服务,或被拦"
+	case strings.Contains(lower, "x509") || strings.Contains(lower, "certificate") || strings.Contains(lower, "tls") || strings.Contains(lower, "handshake"):
+		reason = "TLS 握手失败:" + first
+	default:
+		upper := strings.ToUpper(first)
+		for _, code := range []string{"NXDOMAIN", "SERVFAIL", "REFUSED", "FORMERR", "NOTIMP"} {
+			if strings.HasPrefix(upper, code) {
+				reason = "上游回了 " + code + ":它不认测速地址的域名,换一台上游"
+				break
+			}
+		}
+		if reason == "" {
+			reason = first
+		}
 	}
-	if why != "" {
-		return why
-	}
-	return msg
+	return fetchFailure{dnsFailed: true, reason: cutRunes(reason, 200)}
 }
 
-// extractKernelReason 取 probe 附加的「(内核报: ...)」正文。
-func extractKernelReason(msg string) string {
-	const marker = "(内核报:"
-	if i := strings.Index(msg, marker); i >= 0 {
-		s := msg[i+len(marker):]
-		s = strings.TrimSuffix(strings.TrimSpace(s), ")")
-		return s
+func regexpAnsi(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && !(s[j] >= 0x40 && s[j] <= 0x7e) {
+				j++
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(s[i])
 	}
-	return ""
+	return b.String()
 }
 
-// wanServer 取「上游 DNS」此刻的第一台;读不到按地区退回(与 core 的 wanFallbackUpstream 一致),并写进 note。
+func stripFatalPrefix(s string) string {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "FATAL[") {
+		if i := strings.Index(s, "]"); i >= 0 {
+			s = strings.TrimSpace(s[i+1:])
+		}
+	}
+	return s
+}
+
+func cutRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) > max {
+		return string(r[:max])
+	}
+	return s
+}
+
 func (t *Tester) wanServer(ctx context.Context) (server, note string) {
 	if t.WAN != nil {
 		for _, s := range t.WAN() {
@@ -405,105 +815,37 @@ func (t *Tester) wanServer(ctx context.Context) (server, note string) {
 	return fb, "读不到系统的上游 DNS,这里测的是退回用的 " + fb
 }
 
-// proxyPath 为代理侧找出口:生成配置,取 route.final(兜底出站),摘出它和它依赖的东西。
-// 填好 res.Via / Chain / Policy / Note。找不到出口时在 res.Error 里写原因(返回 nil 错误)。
-func (t *Tester) proxyPath(ctx context.Context, res *Result) (string, *probe.Material, error) {
-	if t.Config == nil {
-		return "", nil, &UnavailableError{"配置生成不可用,没法测代理侧"}
+func (t *Tester) runFetch(ctx context.Context, cfgPath, url string) (int, string, error) {
+	if t.Exec != nil {
+		code, stderr, err := t.Exec(ctx, cfgPath, url)
+		return code, stderr, err
 	}
-	cfg, err := t.Config(ctx)
-	switch {
-	case errors.Is(err, singbox.ErrCoreUnavailable):
-		return "", nil, &UnavailableError{err.Error()}
-	case err != nil:
-		return "", nil, fmt.Errorf("生成配置失败: %w", err)
+	bin := t.Bin
+	if bin == "" {
+		bin = "sing-box"
 	}
-	route, _ := cfg["route"].(map[string]any)
-	final, _ := route["final"].(string)
-	mat := probe.Subset(cfg, []string{final})
-	if final == "" || len(mat.Outbounds) == 0 {
-		res.Error = "找不到代理出口:配置里没有兜底出站(还没有订阅或节点?),没法测代理侧"
-		return "", nil, nil
+	if _, err := exec.LookPath(bin); err != nil {
+		return 0, "", ErrNoSingBox
 	}
-	res.Policy = final
-	res.Via, res.Chain, res.Note = describePath(cfg, final)
-	return final, mat, nil
-}
-
-// testName 取测试用的域名:代理侧用 testUrl 的主机,直连侧用 directTestUrl 的主机;取不到或是 IP 用默认值。
-func (t *Tester) testName(ctx context.Context, side string) string {
-	key, def := "testUrl", defaultProxyNS
-	if side == "direct" {
-		key, def = "directTestUrl", defaultDirNS
-	}
-	if t.Profile == nil {
-		return def
-	}
-	p, err := t.Profile(ctx)
+	cctx, cancel := context.WithTimeout(ctx, defaultTimeoutMs*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin, "tools", "fetch", "-c", cfgPath, url)
+	var stderr bytes.Buffer
+	cmd.Stdout = io.Discard
+	cmd.Stderr = &stderr
+	err := cmd.Run()
 	if err != nil {
-		return def
-	}
-	raw, _ := p[key].(string)
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Hostname() == "" || net.ParseIP(u.Hostname()) != nil {
-		return def
-	}
-	return u.Hostname()
-}
-
-// describePath 沿着出站 tag 往下走,说明这条线路实际经哪个节点:
-// selector 取它当前的默认成员(没写就取第一个);urltest 由内核按延迟挑,停在组名并说明;
-// 走到节点时沿 detour 往回列出逐跳线路(链首在前);走到 direct 说明是直连。
-func describePath(cfg map[string]any, tag string) (via string, chain []string, note string) {
-	byTag := map[string]map[string]any{}
-	if list, ok := cfg["outbounds"].([]any); ok {
-		for _, o := range list {
-			if m, ok := o.(map[string]any); ok {
-				if tg, _ := m["tag"].(string); tg != "" {
-					byTag[tg] = m
-				}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			if cctx.Err() == context.DeadlineExceeded {
+				return ee.ExitCode(), "", nil
 			}
+			return ee.ExitCode(), stderr.String(), nil
 		}
+		if cctx.Err() == context.DeadlineExceeded {
+			return 124, "", nil
+		}
+		return 0, stderr.String(), err
 	}
-	cur := tag
-	for i := 0; i < 16; i++ {
-		e, ok := byTag[cur]
-		if !ok {
-			return cur, nil, ""
-		}
-		typ, _ := e["type"].(string)
-		switch typ {
-		case "selector":
-			next, _ := e["default"].(string)
-			if next == "" {
-				if members, _ := e["outbounds"].([]any); len(members) > 0 {
-					next, _ = members[0].(string)
-				}
-			}
-			if next == "" || next == cur {
-				return cur, nil, ""
-			}
-			cur = next
-			continue
-		case "urltest":
-			return cur, nil, fmt.Sprintf("出口是自动选择组「%s」,实际走哪个节点由内核按延迟挑,这里只能写组名", cur)
-		case "loadbalance":
-			return cur, nil, fmt.Sprintf("出口是负载均衡组「%s」,实际走哪个节点由内核按连接数分配,这里只能写组名", cur)
-		case "direct":
-			return "", nil, fmt.Sprintf("兜底出口「%s」现在是直连,所以这次是从路由器直连测的", tag)
-		}
-		hops := []string{cur}
-		for j := 0; j < 8; j++ {
-			d, _ := byTag[hops[0]]["detour"].(string)
-			if d == "" || byTag[d] == nil {
-				break
-			}
-			hops = append([]string{d}, hops...)
-		}
-		if len(hops) > 1 {
-			chain = hops
-		}
-		return cur, chain, ""
-	}
-	return cur, nil, ""
+	return 0, stderr.String(), nil
 }

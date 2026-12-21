@@ -1291,25 +1291,21 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Log: log,
 	}
 
+	// 上游测试:写临时配置跑 `sing-box tools fetch`,按 462/511 的 fetch 失败文案与耗时返回;
+	// 代理侧的目标分流与节点出站在下面 penetration / generator 建好后接到同一个 Tester 上。
+	dnsTester := &dnstest.Tester{
+		WAN:     wanDNS,
+		Region:  dnsRegion,
+		Profile: profileSvc.Get,
+		Bin:     cfg.SingBox,
+		Dir:     probeDir,
+	}
 	// 上游 DNS(只读):从 netifd / systemd-resolved 记录的文件里读,不碰任何系统设置
 	dnsapi.Register(srv.Mux(), dnsapi.Deps{
 		WAN:      wanDNS,
 		Region:   dnsRegion,
 		Detector: egressDetector,
-		// 上游测试:临时 sing-box 让内核真查一次;代理侧经生成配置里的兜底出站
-		Test: (&dnstest.Tester{
-			Query:   probeRunner,
-			WAN:     wanDNS,
-			Region:  dnsRegion,
-			Profile: profileSvc.Get,
-			Config: func(ctx context.Context) (map[string]any, error) {
-				b, err := gen.Build(ctx)
-				if err != nil {
-					return nil, err
-				}
-				return b.Config, nil
-			},
-		}).Test,
+		Test:     dnsTester.Test,
 		// 清 DNS 缓存:内核(读正式配置里的控制接口)、dnsmasq(给进程发 SIGHUP)、systemd-resolved
 		Flush: dnsFlushLayers.Flush,
 	})
@@ -2398,7 +2394,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 查询记录与统计:读 dnsmasq 的查询日志(路径由 -dns-query-log / OPENBOX_DNS_QUERY_LOG 给,默认在内存盘,写 off 就不读);
 	// 应答是 NXDOMAIN 的域名拿已应用的名单对一遍,对上了才标「被拦截」
 	qlog := dnsqlog.New()
-	qlog.Classify = filterSvc.Classify
+	qlog.Classify = filterSvc.ClassifyQuery
 	// 日志文件放内存盘,写得多:读完超过上限就清空,但只清我们让 dnsmasq 写的那个文件,用户自己指定的日志不碰
 	qlog.TrimAbove = dnsqlog.DefaultTrimAbove
 	qlog.Owned = func() bool { return takeover.LogOwned(cfg.DNSQueryLog) }
@@ -2746,7 +2742,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 	// 第一层:原样回传部署时写进 config.meta.json 的 firstLayer(上游 v0.1.511 的口径),不再自己推算。
 	penetrationFirstLayer := penetration.MetaFirstLayer(cfg.ConfigDir)
-	penetrationapi.Register(srv.Mux(), penetrationapi.Deps{Service: &penetration.Service{
+	penetrationSvc := &penetration.Service{
 		Config: penetrationConfig,
 		Sets:   func(c map[string]any) routedecide.Sets { return penetrationSets.Bind(dnsdecide.SetDefsFromConfig(c)) },
 		DNS:    dnsPredictor,
@@ -2798,7 +2794,55 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		// 入口预判:按已部署配置里「首包预判放行」规则的取反条件判这次连接在入口放不放行
 		// (上游 preMatchVerdict)。有没有这类规则由 Service.Query 先看一遍,没有就不调。
 		PreMatch: penetration.PreMatchVerdict,
-	}})
+	}
+	penetrationapi.Register(srv.Mux(), penetrationapi.Deps{Service: penetrationSvc})
+	// DNS 上游测试的代理侧(462 api/dns-upstream-route.mjs routeForUpstream / node-latency.mjs upstreamOutbounds):
+	// 候选上游按目标分流(带协议与端口)判线路;命中节点/代理时把该线路的节点出站与节点 DNS 解析器放进临时配置。
+	dnsTester.RouteFor = func(ctx context.Context, server string, port int, network string) dnstest.RouteResult {
+		res, err := penetrationSvc.QueryWithOptions(ctx, server, port, network)
+		if err != nil {
+			return dnstest.RouteResult{Error: err.Error(), RuleIndex: -1}
+		}
+		if res.MatchError != "" {
+			return dnstest.RouteResult{Error: res.MatchError, RuleIndex: -1}
+		}
+		directTag, blockTag := builtinNames(ctx)
+		rr := dnstest.RouteResult{DirectTag: directTag, BlockTag: blockTag, RuleIndex: -1, Chain: append([]string(nil), res.Chain...)}
+		if res.Matched != nil {
+			rr.RuleIndex = res.Matched.Index
+			rr.Outbound = res.Matched.Outbound
+			rr.Action = res.Matched.Action
+		}
+		if res.FinalOutbound != nil {
+			rr.Outbound = *res.FinalOutbound
+		}
+		if res.Owner != nil {
+			rr.OwnerKind, rr.OwnerName = res.Owner.Kind, res.Owner.Name
+		}
+		// 462 routeForUpstream:命中动作 reject,或出口正好是内置拒绝出站,都算拒绝。
+		if res.Matched != nil && res.Matched.Action == "reject" {
+			rr.Reject = true
+		}
+		if blockTag != "" && rr.Outbound == blockTag {
+			rr.Reject = true
+		}
+		return rr
+	}
+	dnsTester.OutboundsFor = func(ctx context.Context, upstream string) (dnstest.ProxySet, error) {
+		built, err := gen.Build(ctx)
+		if err != nil {
+			return dnstest.ProxySet{}, err
+		}
+		selections := map[string]string{}
+		if proxies, perr := kctl.Proxies(ctx); perr == nil {
+			for _, p := range proxies {
+				if p.Now != "" {
+					selections[p.Name] = p.Now
+				}
+			}
+		}
+		return upstreamOutbounds(built.Config, upstream, selections)
+	}
 
 	// 每日流量:后台每 10 秒读一次内核的连接快照(/connections),按天、按小时、按终端 / 节点 / 访问目标
 	// 记进 data/openbox.sqlite 的 traffic_daily(官方同一张表,两边互相能读);

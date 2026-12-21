@@ -86,10 +86,19 @@ func TestServiceClassify(t *testing.T) {
 	if b, _ := sv.Classify("ads.example.com"); b {
 		t.Fatal("还没应用过,不该标被拦截")
 	}
-	set(true, "||example.com^\n")
+	set(true, "||example.com^\n||only4.test^$dnstype=AAAA\n")
 	sv.mc.invalidate() // 真实流程里 apply 成功后会做这一步
 	if b, l := sv.Classify("ads.example.com"); !b || l != "AdList" {
 		t.Fatalf("应用后应命中: %v %q", b, l)
+	}
+	if b, _ := sv.Classify("only4.test"); b {
+		t.Error("不知道查询类型时带 dnstype 条件的规则不应参与")
+	}
+	if b, _ := sv.ClassifyQuery("only4.test", "A"); b {
+		t.Error("A 查询不应命中 $dnstype=AAAA 规则")
+	}
+	if b, l := sv.ClassifyQuery("only4.test", "AAAA"); !b || l != "AdList" {
+		t.Errorf("AAAA 查询应命中: %v %q", b, l)
 	}
 	// 30 秒内不重建:改了缓存文件也不变;过了 TTL 才重新读
 	set(true, "||other.org^\n")
