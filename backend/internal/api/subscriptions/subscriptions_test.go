@@ -874,14 +874,22 @@ proxies:
 		t.Fatalf("detectedNodeDns = %v", m["detectedNodeDns"])
 	}
 
-	// 带着 auto 保存:记录里 nodeDnsAuto 为 true
+	// 带着 auto 保存:511 输出 nodeDnsManual(自动填为 false,省略该键)
 	e.create(t, "auto", "https://sub.example.com/x", map[string]any{"nodeDns": detected, "nodeDnsAuto": true})
 	recs := e.list(t)
-	if got := recs[0]["nodeDnsAuto"]; got != true {
-		t.Fatalf("nodeDnsAuto = %v, want true", got)
+	if _, has := recs[0]["nodeDnsManual"]; has {
+		t.Fatalf("auto 记录不应输出 nodeDnsManual: %v", recs[0]["nodeDnsManual"])
+	}
+	if _, has := recs[0]["nodeDnsAuto"]; has {
+		t.Fatalf("响应不应输出输入字段 nodeDnsAuto: %v", recs[0]["nodeDnsAuto"])
+	}
+	if v, has := recs[0]["kernelStale"]; !has {
+		t.Fatalf("列表响应应有 kernelStale(含 0): %v", recs[0])
+	} else if v != float64(0) {
+		t.Fatalf("kernelStale = %v, want 0", v)
 	}
 
-	// 手填(不带 nodeDnsAuto):false
+	// 手填(不带 nodeDnsAuto):manual=true
 	code, m = e.do("POST", "/api/openbox/subscriptions", map[string]any{
 		"name": "manual", "url": "https://sub.example.com/x",
 		"renameOptions": map[string]any{"enabled": false},
@@ -891,10 +899,46 @@ proxies:
 		t.Fatalf("create manual: %d %v", code, m)
 	}
 	recs = e.list(t)
+	var manualID string
 	for _, r := range recs {
 		if r["name"] == "manual" {
-			if got := r["nodeDnsAuto"]; got != false {
-				t.Fatalf("手填的 nodeDnsAuto = %v, want false", got)
+			manualID, _ = r["id"].(string)
+			if got := r["nodeDnsManual"]; got != true {
+				t.Fatalf("手填的 nodeDnsManual = %v, want true", got)
+			}
+		}
+	}
+	if manualID == "" {
+		t.Fatal("manual record not found")
+	}
+	// PATCH 带 nodeDnsAuto:true -> 转回自动(manual 键消失)
+	code, m = e.do("PATCH", "/api/openbox/subscriptions/"+manualID, map[string]any{
+		"nodeDns": map[string]any{"url": "https://1.1.1.1/dns-query"}, "nodeDnsAuto": true,
+	})
+	if code != 200 {
+		t.Fatalf("patch auto: %d %v", code, m)
+	}
+	recs = e.list(t)
+	for _, r := range recs {
+		if r["id"] == manualID {
+			if _, has := r["nodeDnsManual"]; has {
+				t.Fatalf("PATCH auto 后不应输出 nodeDnsManual: %v", r["nodeDnsManual"])
+			}
+		}
+	}
+	// PATCH 清空 nodeDns(不带 auto)对既往自动记录:仍自动(无 nodeDns/nodeDnsManual)
+	code, m = e.do("PATCH", "/api/openbox/subscriptions/"+manualID, map[string]any{"nodeDns": nil})
+	if code != 200 {
+		t.Fatalf("patch clear: %d %v", code, m)
+	}
+	recs = e.list(t)
+	for _, r := range recs {
+		if r["id"] == manualID {
+			if _, has := r["nodeDns"]; has {
+				t.Fatalf("清空后不应有 nodeDns: %v", r["nodeDns"])
+			}
+			if _, has := r["nodeDnsManual"]; has {
+				t.Fatalf("自动记录清空后仍不应有 nodeDnsManual: %v", r["nodeDnsManual"])
 			}
 		}
 	}

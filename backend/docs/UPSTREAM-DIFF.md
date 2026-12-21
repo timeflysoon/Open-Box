@@ -976,5 +976,13 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 511 全新档案（空库首次启动生成的 `openbox/profile`）实测：`bandwidth` 仅 `customUrl/endpoint/intervalHours/maxDownloadMB`（无 `intervalUnit/startHour`）；`dns` 无 `fakeIpRange/domainUpstreams/fakeIpFilter/filter`；`dns.rewrite={initialized:1,rules:[两条默认规则]}`；`updates.openbox={auto:false,hour:4}`（无 `days/channel`）；无顶层 `chainProxies`。
 - 511 补丁语义实测：`intervalUnit`/`startHour` 只在补丁显式提供时落盘（显式写默认值也保留）；`fakeIpRange` 未设置不出现、显式 `""` 保留；`fakeIpFilter` 只保存补丁给的字段（不自动补 `entries/entriesByMode`）；`domainUpstreams`/重写规则按补丁保存。
 - main 对齐：`DefaultDNS()` 去掉可选默认项并种入 rewrite 两条默认规则；`Default()` 去掉 `chainProxies`、`updates` 的 `days/channel`；`normalizeBandwidth()` 仅显式写入可选字段；新增一次性迁移清理旧 main 自动默认并保留非默认/用户显式值；`withLegacyTopLevel` 与 clientbuild 顶层 legacy 字段仅在缺失时由 routing 补，不覆盖官方老档案已有顶层值。
-- 夹具真机复验：把同一份 511 状态（SQLite + geo-cache/规则集）应用到 .6 新后端，`config`/`flags`/`ruleFiles`/`ruleSets`/`contentFilter`/`view` 全部 diff=0；`source.profile` 只剩例外 C `businessPreference`（及 E `nodePorts` 顶层键）；`source.subscriptions` 仍见 511 旧记录 `nodeDnsManual` 与 main `nodeDnsAuto`/`kernelStale` 的订阅结构差异，另行处理。
+- 夹具真机复验：把同一份 511 状态（SQLite + geo-cache/规则集）应用到 .6 新后端，`config`/`flags`/`ruleFiles`/`ruleSets`/`contentFilter`/`view` 全部 diff=0；`source.profile` 只剩例外 C `businessPreference`（及 E `nodePorts` 顶层键）。
 - 旧记录订正：本文件 2026-12-09 小节称 `.5`/`.7` 完全没有 `domainUpstreams`/`filter`，仅对“全新 511 档案”成立；设备现有老档案可能保留这两个字段（main 迁移保留旧值）。
+
+# 2026-12-21 订阅记录 schema 对齐 511（追加）
+
+- 511 真实接口实测（.5）：GET `/api/openbox/subscriptions` 记录字段含 `nodeDnsManual`（true=手填，自动/未设置省略该键）、`kernelStale`（始终输出含 0）；无 `nodeDnsAuto`。创建/更新输入仍是 `nodeDnsAuto`：`true` 转自动（记录不写 manual），`false`/不传且有 `nodeDns` 转为`nodeDnsManual:true`；PATCH `nodeDns:null` 不带 auto 保留原 manual，带 auto:true 清成自动；创建 `nodeDns:null` 不写 manual。旧记录原样有 `nodeDnsManual:true`。
+- bundle 投影：511 导出 `source.subscriptions` 是存储记录原样（有 `nodeDnsManual`、无 `kernelStale`、`nodeDns:null` 时省略该键）；main 之前用 Record 结构体直出导致带 `kernelStale`/`nodeDnsAuto`、缺 `nodeDnsManual`。
+- 修复：`subs.Record` 改 `NodeDNSManual bool json:"nodeDnsManual,omitempty"`、`NodeDNS map json:"nodeDns,omitempty"`、`KernelStale int json:"-"`；自定义 `UnmarshalJSON` 兼容旧 main 落盘 `nodeDnsAuto`（false+有 nodeDns → manual true，true → 自动 false）；列表 handler 响应现算并补回 `kernelStale`；客户端输入逻辑改 `nodeDNSManualAfterSet`；前端 `OpenboxSubscription` 响应类型与 `AddSubscriptionDialog` 自动填 DNS 判断改 `nodeDnsManual`（请求 payload 保持 `nodeDnsAuto`）。
+- 夹具真机复验（.5 原 511 + .6 新后端加载同一份 511 SQLite/geo 数据）：`/api/openbox/subscriptions` 两边 JSON 完全相等；导出 bundle 的 `config/flags/ruleFiles/ruleSets/contentFilter/view` 全 diff=0，`source` 只剩例外 C `businessPreference`。
+- 旧记录订正：本文件 2026-12-09 小节称 `nodeDnsAuto` 只有 main 有、属误读：511 是输入字段叫 `nodeDnsAuto`、存储与响应字段叫 `nodeDnsManual`；`kernelStale` 在 511 列表响应也存在，只是不落盘、不进 bundle。

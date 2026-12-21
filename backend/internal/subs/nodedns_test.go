@@ -1,6 +1,7 @@
 package subs
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -91,23 +92,71 @@ func TestDetectNodeDNSPassesValidation(t *testing.T) {
 	}
 }
 
-// nodeDnsAuto 只有「有值 + 前端标了 auto」才算自动。
-func TestNodeDNSIsAuto(t *testing.T) {
+// nodeDNSManualAfterSet 对齐 511:nodeDnsAuto=true 为自动(manual=false),false/不带且有值为手填(manual=true),
+// 不带且 nodeDns=null(清空)保持原 manual 值。
+func TestNodeDNSManualAfterSet(t *testing.T) {
 	yes := true
 	no := false
 	val := map[string]any{"url": "https://1.1.1.1/dns-query"}
 	cases := []struct {
-		in   Input
-		want bool
+		in      Input
+		current bool
+		want    bool
 	}{
-		{Input{NodeDNS: val, NodeDNSAuto: &yes}, true},
-		{Input{NodeDNS: val, NodeDNSAuto: &no}, false},
-		{Input{NodeDNS: val}, false},
-		{Input{NodeDNS: nil, NodeDNSAuto: &yes}, false},
+		{Input{NodeDNS: val, NodeDNSAuto: &yes}, false, false},
+		{Input{NodeDNS: val, NodeDNSAuto: &no}, false, true},
+		{Input{NodeDNS: val}, false, true},
+		{Input{NodeDNS: nil, NodeDNSAuto: &yes}, true, false},
+		{Input{NodeDNS: nil}, true, true},
+		{Input{NodeDNS: nil}, false, false},
 	}
 	for i, c := range cases {
-		if got := nodeDNSIsAuto(c.in); got != c.want {
+		if got := nodeDNSManualAfterSet(c.in, c.current); got != c.want {
 			t.Errorf("case %d: got %v want %v", i, got, c.want)
 		}
+	}
+}
+
+// 旧 main 落盘的 nodeDnsAuto 要迁移成 511 的 nodeDnsManual;新 JSON 不输出 nodeDnsAuto/kernelStale/空字段。
+func TestRecordLegacyNodeDNSAutoUnmarshal(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"旧手填", `{"nodeDns":{"url":"https://1.1.1.1/dns-query"},"nodeDnsAuto":false}`, true},
+		{"旧自动", `{"nodeDns":{"url":"https://1.1.1.1/dns-query"},"nodeDnsAuto":true}`, false},
+		{"旧无 DNS", `{"nodeDns":null,"nodeDnsAuto":false}`, false},
+		{"已有 manual", `{"nodeDns":{"url":"https://1.1.1.1/dns-query"},"nodeDnsManual":true}`, true},
+		{"无标记有值", `{"nodeDns":{"url":"https://1.1.1.1/dns-query"}}`, false},
+	}
+	for _, c := range cases {
+		var r Record
+		if err := json.Unmarshal([]byte(c.raw), &r); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if r.NodeDNSManual != c.want {
+			t.Errorf("%s: NodeDNSManual=%v want %v", c.name, r.NodeDNSManual, c.want)
+		}
+		if c.want && len(r.NodeDNS) == 0 {
+			t.Errorf("%s: nodeDns 丢了: %#v", c.name, r.NodeDNS)
+		}
+	}
+	b, err := json.Marshal(Record{ID: "x", NodeDNSManual: false, KernelStale: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	for _, k := range []string{"nodeDns", "nodeDnsManual", "nodeDnsAuto", "kernelStale"} {
+		if _, has := m[k]; has {
+			t.Errorf("新序列化不应输出 %s: %s", k, b)
+		}
+	}
+	b2, _ := json.Marshal(Record{ID: "x", NodeDNSManual: true, NodeDNS: map[string]any{"url": "https://1.1.1.1/dns-query"}})
+	var m2 map[string]any
+	_ = json.Unmarshal(b2, &m2)
+	if m2["nodeDnsManual"] != true || m2["nodeDns"] == nil {
+		t.Errorf("手填应输出 nodeDnsManual/nodeDns: %s", b2)
 	}
 }

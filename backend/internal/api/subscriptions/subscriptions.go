@@ -394,7 +394,23 @@ func (h *handlers) list(w http.ResponseWriter, r *http.Request) {
 			recs[i].DirectNodes = &v
 		}
 	}
-	httpx.JSONSorted(w, http.StatusOK, map[string]any{"subscriptions": recs})
+	// KernelStale 不落盘、也不进 bundle(Record 里 json:"-");列表响应现算后显式带回显式 0。
+	out := make([]any, len(recs))
+	for i := range recs {
+		raw, err := json.Marshal(recs[i])
+		if err != nil {
+			httpx.Error(w, http.StatusInternalServerError, "读取订阅失败: "+err.Error())
+			return
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			httpx.Error(w, http.StatusInternalServerError, "读取订阅失败: "+err.Error())
+			return
+		}
+		m["kernelStale"] = recs[i].KernelStale
+		out[i] = m
+	}
+	httpx.JSONSorted(w, http.StatusOK, map[string]any{"subscriptions": out})
 }
 
 // fillKernelStale 给每条订阅补上 KernelStale:本订阅的节点里有多少个还没进已部署的内核配置。

@@ -740,14 +740,14 @@ const currentDnsJson = () => JSON.stringify(effectiveNodeDns.value ?? null)
 const maybeFillDetectedNodeDns = async (detected?: { url?: string; bootstrap?: string } | null) => {
   if (!detected?.url) return
   const sub = props.subscription
-  // 记录里明确是手填的(auto 为 false)且已经有值:一个字都不动
-  if (sub && sub.nodeDnsAuto === false && sub.nodeDns?.url) return
+  // 记录里明确是手填的(nodeDnsManual):一个字都不动（511 登录/预览自动填逻辑同此）
+  if (sub?.nodeDnsManual) return
   const current = currentDnsJson()
   if (autoDnsSnapshot.value) {
     // 自动填过:值变了说明用户自己改过,不再覆盖
     if (current !== autoDnsSnapshot.value) return
-  } else if (current !== 'null' && !sub?.nodeDnsAuto) {
-    // 还没自动填过但已经有值,又不是记录里自动填的:那是用户手填的
+  } else if (current !== 'null' && !sub) {
+    // 新建还没有订阅记录,但用户已经先手填了:不覆盖
     return
   }
   Object.assign(nodeDnsDraft, createDnsDraft(detected))

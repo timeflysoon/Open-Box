@@ -456,9 +456,9 @@ export interface OpenboxSubscription {
   renameOptions?: OpenboxRenameOptions
   // 这份订阅的节点域名专用解析(DoH);没配就是没有这个字段
   nodeDns?: OpenboxSubscriptionNodeDns | null
-  // nodeDns 是预览时按订阅原文的 dns 段自动填的(上游 nodeDnsAuto):false / 没有 = 用户手填,
-  // 下次预览不再用检测值覆盖它
-  nodeDnsAuto?: boolean
+  // nodeDns 是用户手填的(上游 511 响应字段 nodeDnsManual);true = 手填,false / 没有 = 预览时
+  // 按订阅原文 dns 段自动填的,下次预览可被检测值覆盖
+  nodeDnsManual?: boolean
   createdAt: number
   updatedAt: number
   usage?: OpenboxSubscriptionUsage | null

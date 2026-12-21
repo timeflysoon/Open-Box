@@ -67,16 +67,16 @@ type Record struct {
 	Format     string         `json:"format"`
 	NodeCount  int            `json:"nodeCount"`
 	Rename     map[string]any `json:"renameOptions,omitempty"`
-	NodeDNS    map[string]any `json:"nodeDns"`
-	// NodeDNSAuto 表示 nodeDns 是预览时按原文预填的(上游 v0.1.500 的 nodeDnsAuto),
-	// 不是用户手填。false 就是手填 —— 下次预览不再用检测值覆盖它。
-	NodeDNSAuto bool           `json:"nodeDnsAuto"`
-	CreatedAt   int64          `json:"createdAt"`
-	UpdatedAt   int64          `json:"updatedAt"`
-	Usage       *sub.Usage     `json:"usage"`
-	UserAgent   string         `json:"userAgent,omitempty"`
-	Account     map[string]any `json:"account,omitempty"`
-	Skipped     []sub.Skipped  `json:"skipped,omitempty"` // 最近一次解析没能导入的条目(前端不读,留给诊断)
+	NodeDNS    map[string]any `json:"nodeDns,omitempty"`
+	// NodeDNSManual 为真表示 nodeDns 是用户手填的;false/省略表示预览按原文自动填的
+	// (或没配)。511 存储与响应字段是 nodeDnsManual(请求输入仍是 nodeDnsAuto)。
+	NodeDNSManual bool           `json:"nodeDnsManual,omitempty"`
+	CreatedAt     int64          `json:"createdAt"`
+	UpdatedAt     int64          `json:"updatedAt"`
+	Usage         *sub.Usage     `json:"usage"`
+	UserAgent     string         `json:"userAgent,omitempty"`
+	Account       map[string]any `json:"account,omitempty"`
+	Skipped       []sub.Skipped  `json:"skipped,omitempty"` // 最近一次解析没能导入的条目(前端不读,留给诊断)
 	// BandwidthCheck 是「定期带宽检查」(前端 bandwidthCheck)。只影响自动测速入队,不进 sing-box 配置。
 	BandwidthCheck bool `json:"bandwidthCheck"`
 	// FetchError 是最近一次建订阅时全部 URL 拉取失败的原因(0 节点占位记录)。
@@ -90,8 +90,30 @@ type Record struct {
 	DirectSubscription *bool `json:"directSubscription,omitempty"`
 	DirectNodes        *bool `json:"directNodes,omitempty"`
 	// KernelStale 是「本订阅有多少节点还没进已部署的内核配置」(上游 v0.1.499 的
-	// 「订阅节点尚未同步到内核」提示用)。不落盘,只在列表接口的响应里现算现给。
-	KernelStale int `json:"kernelStale"`
+	// 「订阅节点尚未同步到内核」提示用)。不落盘,只在列表接口的响应里现算现给,
+	// 不进存储也不进 client bundle 的 source.subscriptions。
+	KernelStale int `json:"-"`
+}
+
+// UnmarshalJSON 兼容旧 main 落盘的 nodeDnsAuto:false/true,换算成 511 的 nodeDnsManual。
+// 511 存储/响应只有 nodeDnsManual(true 才写),请求输入才用 nodeDnsAuto。
+func (rec *Record) UnmarshalJSON(data []byte) error {
+	type plain Record
+	var out plain
+	if err := json.Unmarshal(data, &out); err != nil {
+		return err
+	}
+	var legacy struct {
+		NodeDNSAuto *bool `json:"nodeDnsAuto"`
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return err
+	}
+	if legacy.NodeDNSAuto != nil && !out.NodeDNSManual && out.NodeDNS != nil && !*legacy.NodeDNSAuto {
+		out.NodeDNSManual = true
+	}
+	*rec = Record(out)
+	return nil
 }
 
 // subsFile / nodesFile 是旧的落盘格式(main 早期版本)。
@@ -945,10 +967,19 @@ func normalizeAutoUpdate(m map[string]any) {
 // ValidateNodeDNS 校验一份订阅的节点 DNS({url, bootstrap}),给别的包(装配 Mihomo 配置)复用同一套规则。
 func ValidateNodeDNS(m map[string]any) error { return validateNodeDNS(m) }
 
-// nodeDNSIsAuto 判断这次存进来的 nodeDns 是不是预览时自动填的:必须有值,且前端标了 nodeDnsAuto。
-// 清空(nodeDns 传 null)一律按手填算 —— 清空本来就是用户动作,不该再被检测值填回去。
-func nodeDNSIsAuto(in Input) bool {
-	return in.NodeDNSAuto != nil && *in.NodeDNSAuto && len(in.NodeDNS) > 0
+// nodeDNSManualAfterSet 计算 511 的 nodeDnsManual:
+//   - 输入带 nodeDnsAuto:true -> 自动填,manual=false;
+//   - 输入带 nodeDnsAuto:false -> 手填,manual=true;
+//   - 没带 nodeDnsAuto:有 nodeDns 值 -> 手填 true;nodeDns 为 null(清空) -> 保持原值
+//     (511 实测:旧 manual=true 清空后仍 true,旧 false 新建清空仍 false)。
+func nodeDNSManualAfterSet(in Input, current bool) bool {
+	if in.NodeDNSAuto != nil {
+		return !*in.NodeDNSAuto
+	}
+	if in.NodeDNS != nil {
+		return true
+	}
+	return current
 }
 
 func validateNodeDNS(m map[string]any) error {
@@ -1130,7 +1161,7 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 		rec := Record{ID: newID(), Name: name, Enabled: true, Format: "unknown", NodeCount: 0,
 			Rename: in.Rename, NodeDNS: in.NodeDNS, AutoUpdate: in.AutoUpdate, CreatedAt: ts, UpdatedAt: ts,
 			UserAgent: r.ua, FetchError: shareFetchError(r.urls[0], err)}
-		rec.NodeDNSAuto = nodeDNSIsAuto(in)
+		rec.NodeDNSManual = nodeDNSManualAfterSet(in, false)
 		if in.Enabled != nil {
 			rec.Enabled = *in.Enabled
 		}
@@ -1181,7 +1212,7 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 		Rename: in.Rename, NodeDNS: in.NodeDNS, AutoUpdate: in.AutoUpdate,
 		CreatedAt: ts, UpdatedAt: ts, Usage: usage, UserAgent: r.ua, Skipped: skipped,
 	}
-	rec.NodeDNSAuto = nodeDNSIsAuto(in)
+	rec.NodeDNSManual = nodeDNSManualAfterSet(in, false)
 	if in.Enabled != nil {
 		rec.Enabled = *in.Enabled
 	}
@@ -1379,7 +1410,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	}
 	if in.NodeDNSSet {
 		rec.NodeDNS = in.NodeDNS
-		rec.NodeDNSAuto = nodeDNSIsAuto(in)
+		rec.NodeDNSManual = nodeDNSManualAfterSet(in, rec.NodeDNSManual)
 	}
 	if in.Enabled != nil {
 		rec.Enabled = *in.Enabled
