@@ -710,7 +710,8 @@ func decodeChainReq(raw []byte) (chainReq, string) {
 	return req, ""
 }
 
-func probeableNode(cfg map[string]any, leaf string) bool {
+// probeableOutbound 返回配置里 tag 对应的可测出站(节点 / 链式节点);组和内置直连、拒绝不算。
+func probeableOutbound(cfg map[string]any, tag string) map[string]any {
 	for _, k := range []string{"outbounds", "endpoints"} {
 		list, _ := cfg[k].([]any)
 		for _, item := range list {
@@ -718,19 +719,81 @@ func probeableNode(cfg map[string]any, leaf string) bool {
 			if m == nil {
 				continue
 			}
-			tag, _ := m["tag"].(string)
-			if tag != leaf {
+			t, _ := m["tag"].(string)
+			if t != tag {
 				continue
 			}
 			typ, _ := m["type"].(string)
 			switch typ {
 			case "selector", "urltest", "fallback", "loadbalance", "direct", "block":
-				return false
+				return nil
 			}
-			return true
+			return m
 		}
 	}
-	return false
+	return nil
+}
+
+func probeableNode(cfg map[string]any, leaf string) bool { return probeableOutbound(cfg, leaf) != nil }
+
+// maxChainProbeDepth 是链式代理测速时顺着上游 detour 往下落的最大层数(462 api/node-latency.mjs
+// upstreamOutbounds / 511 同为 8 层,超过报「上游的链式代理嵌套太深」)。
+const maxChainProbeDepth = 8
+
+// chainProxyUpstreams 从档案里取启用的链式代理名 → 上游(detour)。和 462 chainNodes 一样只要解析得出节点的。
+func chainProxyUpstreams(prof map[string]any) map[string]string {
+	out := map[string]string{}
+	list, _ := prof["chainProxies"].([]any)
+	for _, it := range list {
+		m, ok := it.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		if en, has := m["enabled"].(bool); has && !en {
+			continue
+		}
+		name, _ := m["name"].(string)
+		name = strings.TrimSpace(name)
+		up, _ := m["upstream"].(string)
+		up = strings.TrimSpace(up)
+		if name == "" || up == "" {
+			continue
+		}
+		link, _ := m["link"].(string)
+		if _, err := sub.ParseChainNode(link); err != nil {
+			continue
+		}
+		out[name] = up
+	}
+	return out
+}
+
+// resolveProbeUpstream 对应 462 api/node-latency.mjs upstreamOutbounds(511 同):
+// 先看上游此刻选中的节点;上游本身是链式代理时顺着它的 detour 再落一层(最多 8 层),
+// 直到落到不是链式代理的节点。leaf 是最终经手的第一层节点(via 用),errMsg 是 409 的原文。
+func resolveProbeUpstream(cfg map[string]any, chains map[string]string, upstream string) (leaf, errMsg string) {
+	name := upstream
+	for depth := 0; depth < maxChainProbeDepth; depth++ {
+		cur := ResolveVia(cfg, name)
+		var detour string
+		if ob := probeableOutbound(cfg, cur); ob != nil {
+			detour, _ = ob["detour"].(string)
+		} else if up, ok := chains[cur]; ok {
+			// 核心可能把成环 / 上游无效的链式节点从配置里剔掉,但它仍是可测的节点(462 nodeByTag 也收)
+			detour = up
+		} else {
+			return "", fmt.Sprintf("上游「%s」此刻落在「%s」,不是可以测的节点", name, cur)
+		}
+		if depth == 0 {
+			leaf = cur
+		}
+		detour = strings.TrimSpace(detour)
+		if detour == "" {
+			return leaf, ""
+		}
+		name = detour
+	}
+	return "", "上游的链式代理嵌套太深"
 }
 
 func (h *handlers) chain(w http.ResponseWriter, r *http.Request) {
@@ -773,9 +836,10 @@ func (h *handlers) chain(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, "生成配置失败")
 		return
 	}
-	leaf := ResolveVia(base.Config, req.Upstream)
-	if !probeableNode(base.Config, leaf) {
-		httpx.Error(w, http.StatusConflict, fmt.Sprintf("上游「%s」此刻落在「%s」,不是可以测的节点", req.Upstream, leaf))
+	prof, _ := h.Profiles.Get(ctx)
+	leaf, upErr := resolveProbeUpstream(base.Config, chainProxyUpstreams(prof), req.Upstream)
+	if upErr != "" {
+		httpx.Error(w, http.StatusConflict, upErr)
 		return
 	}
 	ov, err := singbox.ChainOverride(chainProbeTag, req.Link, req.Upstream)
@@ -808,7 +872,7 @@ func (h *handlers) chain(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, "测速失败")
 		return
 	}
-	out := map[string]any{"via": ResolveVia(built.Config, req.Upstream), "ok": res[0].OK}
+	out := map[string]any{"via": leaf, "ok": res[0].OK}
 	if len(res) > 1 {
 		if res[1].OK {
 			out["ip"] = map[string]any{"ok": true, "url": res[1].URL, "body": res[1].Body}

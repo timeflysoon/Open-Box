@@ -297,7 +297,10 @@ func (s *Service) Patch(ctx context.Context, patch map[string]any) (map[string]a
 		if err := CheckWithReserved(next, s.reservedFor(ctx)); err != nil {
 			return &ValidationError{Msg: err.Error()}
 		}
-		if s.nameGuard != nil && (patch["routing"] != nil || patch["chainProxies"] != nil) {
+		// 出站名冲突检查只跟着链式代理走(511):站点集叫成链式代理的名字 511 允许保存,
+		// 站点集撞节点组 / 兜底由上面的 CheckWithReserved 先拦;只在这次改了 chainProxies 时
+		// 才拿链式代理名去和节点、节点组、站点集(含兜底)比。
+		if s.nameGuard != nil && patch["chainProxies"] != nil {
 			if err := s.nameGuard(ctx, next); err != nil {
 				return &ValidationError{Msg: err.Error()}
 			}

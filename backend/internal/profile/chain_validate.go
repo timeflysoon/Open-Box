@@ -50,6 +50,10 @@ func checkChainProxies(p map[string]any) error {
 		if !isStr || name == "" || utf8.RuneCountInString(nameRaw) > 64 {
 			return fmt.Errorf("链式代理的名称不能为空(最多 64 个字符)")
 		}
+		// 511:链式代理名就是出站 tag,"." / ".." / 含 "/" 一律不行
+		if outboundNameInvalid(name) {
+			return fmt.Errorf("链式代理名称「%s」不能为 .、.. 或包含 /", name)
+		}
 		if names[name] {
 			return fmt.Errorf("链式代理名称重复:「%s」", name)
 		}

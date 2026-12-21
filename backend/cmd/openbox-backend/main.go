@@ -778,6 +778,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	profileSvc := profile.New(st, coreAPI, log)
 	subsSvc := subs.New(st, nil)
 	groupsSvc := nodegroups.New(st, groupsCore, subsSvc, nodegroups.ChainsFromProfile(profileSvc))
+	groupsSvc.SetNameInfo(nodegroups.NameInfoFromProfile(profileSvc))
 	profileSvc.SetNameGuard(func(ctx context.Context, next map[string]any) error {
 		nodes, err := subsSvc.PoolNodes(ctx)
 		if err != nil {

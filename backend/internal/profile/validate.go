@@ -895,9 +895,29 @@ func checkEntryDNS(p map[string]any) error {
 			if err := validateEntryDNSValue(raw); err != nil {
 				return fmt.Errorf("%s%s", prefix, err.Error())
 			}
+			// 511:终端分流里「不进内核」「只让这些进内核」没有固定出口,配了自定义 DNS(有 url)
+			// 就没有意义,保存时直接拒绝。dns 是空对象 / url 为空时视同没配(与 511 一致)。
+			if key == "clientRoutes" && entryDNSUrlSet(raw) {
+				if b, _ := m["bypass"].(bool); b {
+					return fmt.Errorf("clientRoutes[].dns requires a fixed outbound")
+				}
+				if a, _ := m["admit"].(bool); a {
+					return fmt.Errorf("clientRoutes[].dns requires a fixed outbound")
+				}
+			}
 		}
 	}
 	return nil
+}
+
+// entryDNSUrlSet 报告条目里的自定义 DNS 是否填了 url(去空白后非空)。
+func entryDNSUrlSet(raw any) bool {
+	m, ok := raw.(map[string]any)
+	if !ok || m == nil {
+		return false
+	}
+	u, _ := m["url"].(string)
+	return strings.TrimSpace(u) != ""
 }
 
 func validateEntryDNSValue(raw any) error {

@@ -79,7 +79,9 @@ func newEnv(t *testing.T) *env {
 	e := &env{subs: subs.New(st, nil)}
 	e.prof = profile.New(st, profile.CoreAdapter{C: cc}, nil)
 	mux := http.NewServeMux()
-	Register(mux, Deps{Groups: nodegroups.New(st, nodegroups.CoreAdapter{C: cc}, e.subs, nodegroups.ChainsFromProfile(e.prof))})
+	gs := nodegroups.New(st, nodegroups.CoreAdapter{C: cc}, e.subs, nodegroups.ChainsFromProfile(e.prof))
+	gs.SetNameInfo(nodegroups.NameInfoFromProfile(e.prof))
+	Register(mux, Deps{Groups: gs})
 	e.h = mux
 	return e
 }
@@ -460,5 +462,61 @@ func TestDynamicGroupScopeSkipsChainCycle(t *testing.T) {
 	code, res := e.do("PUT", "/api/openbox/groups", map[string]any{"groups": groups})
 	if code != 200 || res["ok"] != true || len(list(res, "dropped")) != 0 {
 		t.Fatalf("code=%d %v", code, res)
+	}
+}
+
+// 511 实测(.5)的节点组保存校验:重名 / 站点集 / 链式代理 / 兜底 / 内置出口 / 原始字段校验。
+func TestPutGroupValidation511(t *testing.T) {
+	e := newEnv(t)
+	e.addSub(t, "牛逼", "HK 01")
+	if _, err := e.prof.Patch(context.Background(), map[string]any{
+		"chainProxies": []any{map[string]any{"id": "c1", "enabled": true, "name": "链甲", "link": "trojan://p@h.example.com:443#x", "upstream": "HK 01"}},
+		"routing": map[string]any{"policies": []any{map[string]any{
+			"id": "p1", "name": "Speed", "default": "direct", "domain": []any{}, "domainKeyword": []any{}, "domainSuffix": []any{}, "ipCidr": []any{}, "rulesets": []any{},
+		}}},
+	}); err != nil {
+		t.Fatalf("准备档案失败: %v", err)
+	}
+	g := func(over map[string]any) map[string]any {
+		m := map[string]any{"id": "g1", "name": "X1", "type": "selector", "mode": "static", "members": []any{}}
+		for k, v := range over {
+			m[k] = v
+		}
+		return m
+	}
+	cases := []struct {
+		name   string
+		groups []any
+		want   string
+	}{
+		{"重名", []any{g(map[string]any{"id": "a", "name": "同名"}), g(map[string]any{"id": "b", "name": "同名"})}, "分组名称重复:同名"},
+		{"兜底", []any{g(map[string]any{"name": "其他"})}, "「其他」是兜底站点集占着的名字,分组不能叫这个"},
+		{"站点集", []any{g(map[string]any{"name": "Speed"})}, "「Speed」已经是一个站点集的名字,分组不能和站点集同名"},
+		{"dnsmasq", []any{g(map[string]any{"name": "dnsmasq"})}, "「dnsmasq」已经是一个站点集的名字,分组不能和站点集同名"},
+		{"链式代理", []any{g(map[string]any{"name": "链甲"})}, "「链甲」已经是一个链式代理的名字,分组不能和它同名"},
+		{"节点", []any{g(map[string]any{"name": "HK 01"})}, "名称「HK 01」重复:订阅「牛逼」的节点和节点组同名,不能保存。请换一个名字"},
+		{"内置直连", []any{g(map[string]any{"name": "直连"})}, "分组名称重复:直连"},
+		{"类型不合法", []any{g(map[string]any{"name": "X8", "type": "bogus"})}, "分组「X8」的类型不合法:bogus"},
+		{"模式不合法", []any{g(map[string]any{"name": "X9", "mode": "bogus"})}, "分组「X9」的成员模式不合法:bogus"},
+		{"内部前缀", []any{g(map[string]any{"name": "__fo:x"})}, "分组名不能以「__fo:」开头,这个前缀留给内部出站"},
+		{"点名", []any{g(map[string]any{"name": "."})}, "分组名「.」不能为 .、.. 或包含 /"},
+		{"斜杠名", []any{g(map[string]any{"name": "a/b"})}, "分组名「a/b」不能为 .、.. 或包含 /"},
+		{"状态码写法", []any{g(map[string]any{"name": "X15", "type": "urltest", "expectedStatus": "abc"})}, "分组「X15」的可接受状态码写法不对:abc(状态码或范围,用 / 隔开,如 200-399 或 204)"},
+	}
+	for _, c := range cases {
+		code, m := e.do("PUT", "/api/openbox/groups", map[string]any{"groups": c.groups})
+		if code != 400 {
+			t.Errorf("%s: code=%d %v", c.name, code, m)
+			continue
+		}
+		if got, _ := m["error"].(string); got != c.want {
+			t.Errorf("%s: error=%q want %q", c.name, got, c.want)
+		}
+	}
+	// 合法状态码与普通组名照常保存。
+	if code, m := e.do("PUT", "/api/openbox/groups", map[string]any{"groups": []any{
+		g(map[string]any{"name": "XOK", "type": "urltest", "expectedStatus": "200-399/204"}),
+	}}); code != 200 {
+		t.Fatalf("合法组应能保存: %d %v", code, m)
 	}
 }

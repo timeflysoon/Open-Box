@@ -67,15 +67,63 @@ type Catalog interface {
 	Catalog(ctx context.Context) ([]subs.Record, []subs.CatalogNode, error)
 }
 
+// NameInfo 是节点组重名检查要用的站点集信息(来自档案 routing)。
+type NameInfo struct {
+	Policies []string // routing.policies[].name(含停用的)
+	Fallback string   // 兜底站点集名;空 = 默认「其他」
+}
+
 // Service 是节点组服务。
 type Service struct {
 	st     *store.Store
 	core   Core
 	cat    Catalog
 	chains Chains
+	// nameInfo 读站点集名(可为 nil):保存节点组时组名不能和站点集 / 兜底同名。
+	nameInfo func(ctx context.Context) (NameInfo, error)
 	// onRenamed 在组名改了之后被调(可为 nil),把选中项快照里的旧组名迁到新组名。
 	// 用回调而不是直接依赖 mihomo 包,是为了让 nodegroups 不认识「选中项」这件事。
 	onRenamed func(renamed []Renamed)
+}
+
+// SetNameInfo 设置站点集名来源(main.go 从档案服务接线)。不设置时只跳过站点集 / 兜底那几条同名检查。
+func (s *Service) SetNameInfo(fn func(ctx context.Context) (NameInfo, error)) { s.nameInfo = fn }
+
+// NameInfoFromProfile 从档案的 routing 里取站点集名和兜底名。
+func NameInfoFromProfile(p *profile.Service) func(ctx context.Context) (NameInfo, error) {
+	return func(ctx context.Context) (NameInfo, error) {
+		prof, err := p.Get(ctx)
+		if err != nil {
+			return NameInfo{}, err
+		}
+		info := NameInfo{Fallback: "其他"}
+		routing, _ := prof["routing"].(map[string]any)
+		if routing == nil {
+			return info, nil
+		}
+		if list, ok := routing["policies"].([]any); ok {
+			for _, it := range list {
+				m, ok := it.(map[string]any)
+				if !ok {
+					continue
+				}
+				if name, _ := m["name"].(string); strings.TrimSpace(name) != "" {
+					info.Policies = append(info.Policies, strings.TrimSpace(name))
+				}
+			}
+		}
+		if name, _ := routing["fallbackName"].(string); strings.TrimSpace(name) != "" {
+			info.Fallback = strings.TrimSpace(name)
+		}
+		return info, nil
+	}
+}
+
+func (s *Service) profileNameInfo(ctx context.Context) (NameInfo, error) {
+	if s.nameInfo == nil {
+		return NameInfo{Fallback: "其他"}, nil
+	}
+	return s.nameInfo(ctx)
 }
 
 // SetOnRenamed 设置「组名改了之后」的回调(main.go 用来同步选中项快照)。
@@ -385,16 +433,40 @@ func (s *Service) checkedGroups(ctx context.Context, in []any, tags func() (map[
 		if !ok {
 			return nil, nil, bad("分组定义不是对象")
 		}
-		if t := str(m, "type"); t != "" {
+		// 以下按 462 api/groups.mjs / 511 实测:类型、成员模式、内部前缀、名字里的 . / .. / 、
+		// 可接受状态码写错了要在归一化之前直接说出来,不能被归一化成默认值蒙混过去。
+		if v, has := m["type"]; has && v != nil {
 			valid := false
-			for _, x := range Types {
-				if t == x {
-					valid = true
-					break
+			if t, isStr := v.(string); isStr {
+				for _, x := range Types {
+					if t == x {
+						valid = true
+						break
+					}
 				}
 			}
 			if !valid {
-				return nil, nil, bad("分组「%s」的类型不合法:%s", str(m, "name"), t)
+				return nil, nil, bad("分组「%s」的类型不合法:%v", rawGroupName(m), v)
+			}
+		}
+		if v, has := m["mode"]; has && v != nil {
+			ms, isStr := v.(string)
+			if !isStr || (ms != "static" && ms != "dynamic") {
+				return nil, nil, bad("分组「%s」的成员模式不合法:%v", rawGroupName(m), v)
+			}
+		}
+		if name, isStr := m["name"].(string); isStr {
+			t := strings.TrimSpace(name)
+			if strings.HasPrefix(t, "__fo:") {
+				return nil, nil, bad("分组名不能以「__fo:」开头,这个前缀留给内部出站")
+			}
+			if t == "." || t == ".." || strings.Contains(t, "/") {
+				return nil, nil, bad("分组名「%s」不能为 .、.. 或包含 /", t)
+			}
+		}
+		if v, has := m["expectedStatus"]; has && v != nil {
+			if !validExpectedStatusValue(v) {
+				return nil, nil, bad("分组「%s」的可接受状态码写法不对:%v(状态码或范围,用 / 隔开,如 200-399 或 204)", rawGroupName(m), v)
 			}
 		}
 	}
@@ -431,10 +503,7 @@ func (s *Service) checkedGroups(ctx context.Context, in []any, tags func() (map[
 			return nil, nil, bad("节点组名称不能超过 %d 个字符:%s", MaxNameRunes, name)
 		}
 		if byName[name] {
-			return nil, nil, bad("节点组名称重复:%s", name)
-		}
-		if tagSet[name] {
-			return nil, nil, bad("节点组名称与节点重名:%s", name)
+			return nil, nil, bad("分组名称重复:%s", name)
 		}
 		byName[name] = true
 		if id := str(m, "id"); id != "" {
@@ -442,6 +511,171 @@ func (s *Service) checkedGroups(ctx context.Context, in []any, tags func() (map[
 		}
 	}
 	return norm, byID, nil
+}
+
+// rawGroupName 取用户提交的原始组名(报「分组「X」…」时用,未归一化的空名就是空串)。
+func rawGroupName(m map[string]any) string {
+	if s, ok := m["name"].(string); ok {
+		return s
+	}
+	if v, has := m["name"]; has && v != nil {
+		return fmt.Sprint(v)
+	}
+	return ""
+}
+
+var groupExpectedPartRe = regexp.MustCompile(`^\d{3}(?:\s*-\s*\d{3})?$`)
+
+// validExpectedStatusValue 与 462 engine/test-url.mjs normalizeExpectedStatus / core
+// NormalizeExpectedStatus 同一口径:空 / "*" / null 合法(不限);否则是 100-599 的状态码或区间,
+// 用 / 或 , 隔开,区间前小后大。
+func validExpectedStatusValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	text := strings.TrimSpace(s)
+	if text == "" || text == "*" {
+		return true
+	}
+	parts := strings.FieldsFunc(text, func(r rune) bool { return r == '/' || r == ',' })
+	anyPart := false
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		anyPart = true
+		if !groupExpectedPartRe.MatchString(p) {
+			return false
+		}
+		lo, hi := p, p
+		if i := strings.IndexByte(p, '-'); i >= 0 {
+			lo, hi = strings.TrimSpace(p[:i]), strings.TrimSpace(p[i+1:])
+		}
+		from, err1 := strconv.Atoi(lo)
+		to, err2 := strconv.Atoi(hi)
+		if err1 != nil || err2 != nil || from < 100 || to > 599 || to < from {
+			return false
+		}
+	}
+	return anyPart
+}
+
+// checkGroupNameConflicts 对应 462 api/groups.mjs / 511 实测的保存节点组重名检查:
+//  1. 组名不能是兜底站点集占着的名字(默认「其他」或档案里的 routing.fallbackName),也不能是
+//     站点集名或 dnsmasq 回送出站;
+//  2. 组名不能和启用的链式代理同名;
+//  3. saveNameError:组名不能和节点、内置出口重名(节点报「订阅「X」的节点」)。
+//
+// 重复组名(含覆盖内置直连 / 拒绝)在 checkedGroups 里已经按「分组名称重复:X」拦掉了。
+func (s *Service) checkGroupNameConflicts(norm []any, nodes []AvailableNode, info NameInfo) error {
+	fallback := info.Fallback
+	if fallback == "" {
+		fallback = "其他"
+	}
+	polSet := map[string]bool{}
+	for _, p := range info.Policies {
+		polSet[p] = true
+	}
+	chainSet := map[string]bool{}
+	for _, n := range nodes {
+		if n.Chain {
+			if nm := strings.TrimSpace(n.Name); nm != "" {
+				chainSet[nm] = true
+			}
+		}
+	}
+	for _, g := range norm {
+		m, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := str(m, "name")
+		if name == "其他" || name == fallback {
+			return bad("「%s」是兜底站点集占着的名字,分组不能叫这个", name)
+		}
+		if polSet[name] || name == "dnsmasq" {
+			return bad("「%s」已经是一个站点集的名字,分组不能和站点集同名", name)
+		}
+		if chainSet[name] {
+			return bad("「%s」已经是一个链式代理的名字,分组不能和它同名", name)
+		}
+	}
+
+	// saveNameError(owners, ['group','builtin']):按名字首次出现的顺序找第一处涉及节点组 / 内置出口的冲突。
+	type owner struct{ name, kind, label string }
+	owners := []owner{}
+	for _, n := range nodes {
+		nm := strings.TrimSpace(n.Name)
+		if nm == "" {
+			continue
+		}
+		if n.Chain {
+			owners = append(owners, owner{nm, "chain", "链式代理"})
+			continue
+		}
+		label := "节点"
+		if sub := strings.TrimSpace(n.Subscription); sub != "" {
+			label = fmt.Sprintf("订阅「%s」的节点", sub)
+		}
+		owners = append(owners, owner{nm, "node", label})
+	}
+	for _, g := range norm {
+		m, _ := g.(map[string]any)
+		kind, label := "group", "节点组"
+		if k, _ := m["kind"].(string); k != "" {
+			kind, label = "builtin", "内置出口"
+		}
+		owners = append(owners, owner{str(m, "name"), kind, label})
+	}
+	for _, p := range info.Policies {
+		owners = append(owners, owner{p, "policy", "站点集"})
+	}
+	owners = append(owners, owner{fallback, "policy", "站点集"})
+
+	order := []string{}
+	byName := map[string][]owner{}
+	for _, o := range owners {
+		if _, seen := byName[o.name]; !seen {
+			order = append(order, o.name)
+		}
+		byName[o.name] = append(byName[o.name], o)
+	}
+	for _, nm := range order {
+		list := byName[nm]
+		if len(list) < 2 {
+			continue
+		}
+		allNodes, relevant := true, false
+		for _, o := range list {
+			if o.kind != "node" {
+				allNodes = false
+			}
+			if o.kind == "group" || o.kind == "builtin" {
+				relevant = true
+			}
+		}
+		if allNodes || !relevant {
+			continue
+		}
+		labels := []string{}
+		seenLabel := map[string]bool{}
+		for _, o := range list {
+			if !seenLabel[o.label] {
+				seenLabel[o.label] = true
+				labels = append(labels, o.label)
+			}
+		}
+		if len(labels) > 1 {
+			return bad("名称「%s」重复:%s同名,不能保存。请换一个名字", nm, strings.Join(labels, "和"))
+		}
+		return bad("名称「%s」重复:两个%s同名,不能保存。请换一个名字", nm, labels[0])
+	}
+	return nil
 }
 
 // nodeTags 是当前节点清单里的全部名字。
@@ -467,6 +701,13 @@ func (s *Service) Save(ctx context.Context, in []any) (*SaveResult, error) {
 		return tagSet, err
 	})
 	if err != nil {
+		return nil, err
+	}
+	info, err := s.profileNameInfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkGroupNameConflicts(norm, nodes, info); err != nil {
 		return nil, err
 	}
 
@@ -564,7 +805,19 @@ func (s *Service) finish(ctx context.Context, norm []any, nodes []AvailableNode,
 // (启用订阅的节点 + 启用的链式代理),组名不能与它们重名。返回规范化后的组。
 func (s *Service) CheckRestore(ctx context.Context, in []any, tags map[string]bool) ([]any, error) {
 	norm, _, err := s.checkedGroups(ctx, in, func() (map[string]bool, error) { return tags, nil })
-	return norm, err
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range norm {
+		m, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name := str(m, "name"); tags[name] {
+			return nil, bad("名称「%s」重复:节点和节点组同名,不能保存。请换一个名字", name)
+		}
+	}
+	return norm, nil
 }
 
 // Restore 把 in 整份写成节点组,给备份导入用。和 Save 的区别:不对旧档做「改名迁移」——
@@ -579,6 +832,13 @@ func (s *Service) Restore(ctx context.Context, in []any) (*SaveResult, error) {
 		return tagSet, err
 	})
 	if err != nil {
+		return nil, err
+	}
+	info, err := s.profileNameInfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkGroupNameConflicts(norm, nodes, info); err != nil {
 		return nil, err
 	}
 	return s.finish(ctx, norm, nodes, tagSet, nil)
