@@ -2,7 +2,6 @@ package dnsfilter
 
 import (
 	"encoding/json"
-	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -120,9 +119,12 @@ func TestParseListMixed(t *testing.T) {
 }
 
 func TestParseListErrors(t *testing.T) {
-	for name, body := range map[string]string{"空": "", "只有注释": "! a\n# b\n[x]\n"} {
-		if _, err := ParseList([]byte(body)); !errors.Is(err, ErrNoRules) {
-			t.Errorf("%s:%v", name, err)
+	// 511/462 预览对空内容、只有注释、页面规则行都返回 200 的解析结果(0 规则、0 unsupported),
+	// 应用时由调用方按 0 条规则报错。
+	for name, body := range map[string]string{"空": "", "只有注释": "! a\n# b\n[x]\n", "页面元素行": "##.a\n#@#.b\n"} {
+		p, err := ParseList([]byte(body))
+		if err != nil || p.RuleCount() != 0 || p.Unsupported != 0 || p.UnsupportedExamples == nil {
+			t.Errorf("%s:%v %+v", name, err, p)
 		}
 	}
 	// 只有不支持的行:不报错,让预览能显示「跳过了多少条」
@@ -132,8 +134,15 @@ func TestParseListErrors(t *testing.T) {
 			t.Errorf("%s:%v %+v", name, err, p)
 		}
 	}
-	if _, err := ParseList([]byte("abc\x00def")); !errors.Is(err, ErrBinary) {
-		t.Errorf("二进制:%v", err)
+	// 511/462:二进制正文不整份拒绝,按 Buffer.toString('utf8') 宽松解码后逐行 unsupported。
+	bin := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x61, 0x62, 0x63, 0x00, 0x64, 0x65, 0x66}
+	p, err := ParseList(bin)
+	want := []string{"\ufffdPNG", "\x1a", "\x00\x00\x00\rIHDRabc\x00def"}
+	if err != nil || p.RuleCount() != 0 || p.Unsupported != 3 || !reflect.DeepEqual(p.UnsupportedExamples, want) {
+		t.Errorf("二进制正文:%v %+v", err, p)
+	}
+	if decodeUTF8Lossy([]byte{0xe2, 0x82}) != "\ufffd" || decodeUTF8Lossy([]byte{0xff, 0xfe}) != "\ufffd\ufffd" {
+		t.Errorf("宽松 UTF-8 解码不符 WHATWG: %q / %q", decodeUTF8Lossy([]byte{0xe2, 0x82}), decodeUTF8Lossy([]byte{0xff, 0xfe}))
 	}
 	// 511/462:单行 >4096 只是本行 unsupported,不再整份报错
 	for _, n := range []int{4097, 10000, 1024 * 100} {
@@ -142,9 +151,6 @@ func TestParseListErrors(t *testing.T) {
 		if err != nil || p.Unsupported != 1 || p.RuleCount() != 0 {
 			t.Errorf("超长行 %d:%v %+v", n, err, p)
 		}
-	}
-	if _, err := ParseList([]byte("##.a\n#@#.b\n")); !errors.Is(err, ErrNoRules) {
-		t.Errorf("页面元素规则行应按注释跳过:%v", err)
 	}
 }
 

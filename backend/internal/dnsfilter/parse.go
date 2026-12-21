@@ -1,12 +1,12 @@
 package dnsfilter
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // 名单解析器:对齐上游 v0.1.462/511 的 parseDnsFilter(engine/dns-filter.mjs)。
@@ -34,12 +34,6 @@ const (
 	maxParseCount          = 250000
 	maxExampleLen          = 200
 )
-
-// ErrNoRules 在名单里一条可用规则都没有时返回。
-var ErrNoRules = errors.New("名单里没有可用的规则")
-
-// ErrBinary 在内容看起来是二进制时返回。
-var ErrBinary = errors.New("这不是文本名单(像是二进制文件)")
 
 // ErrTooMany 只为兼容旧错误映射保留;511 的解析器不再以条数超限整体报错(每行按 unsupported 计)。
 var ErrTooMany = errors.New("名单条目超过上限")
@@ -473,17 +467,15 @@ func parseLineWithBudget(original string, budget *regexCounter) (lineResult, boo
 }
 
 // ParseList 解析名单文本(511/462 parseDnsFilter)。识别失败的行计入 unsupported,不整体报错;
-// 只有二进制内容返回 ErrBinary、没有任何识别行且没有 unsupported 行返回 ErrNoRules。
+// 511/462 没有"看起来是二进制就整份拒绝":内容按 Buffer.toString('utf8') 的宽松解码后按行解析,
+// 二进制字节变成 U+FFFD / 控制字符后通常全是 unsupported(0 条可用规则由调用方在应用时报错)。
 func ParseList(body []byte) (*Parsed, error) {
-	if looksBinary(body) {
-		return nil, ErrBinary
-	}
 	out := &Parsed{Entries: []Entry{}, UnsupportedExamples: []string{},
 		Rules: ParsedRules{Block: []map[string]any{}, Allow: []map[string]any{}, BlockImportant: []map[string]any{}, AllowImportant: []map[string]any{}}}
 	budget := &regexCounter{}
 	var groups []*parsedGroup
 	byKey := map[string]*parsedGroup{}
-	trimmed := strings.TrimPrefix(string(body), "\ufeff")
+	trimmed := strings.TrimPrefix(decodeUTF8Lossy(body), "\ufeff")
 	for _, raw := range strings.Split(trimmed, "\n") {
 		line := jsTrim(raw)
 		if line == "" || strings.HasPrefix(line, "!") || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") {
@@ -569,9 +561,6 @@ func ParseList(body []byte) (*Parsed, error) {
 		}
 		appendRule(g.kind, andRule(parts))
 	}
-	if out.Count == 0 && out.Unsupported == 0 {
-		return nil, ErrNoRules
-	}
 	return out, nil
 }
 
@@ -595,9 +584,70 @@ func parseLine(line string) ([]Entry, bool) {
 	return out, true
 }
 
-func looksBinary(b []byte) bool {
-	if len(b) > 8192 {
-		b = b[:8192]
+// decodeUTF8Lossy 按 WHATWG/JS Buffer.toString('utf8') 的规则把字节解成字符串:
+// 非法的前导/续字节各产生一个 U+FFFD;被截断的多字节序列在结尾只产生一个 U+FFFD
+// (与 Go 的 range 对每个坏字节都产 RuneError 不同,后者是 511/462 的 Buffer 原文口径)。
+func decodeUTF8Lossy(b []byte) string {
+	if utf8.Valid(b) {
+		return string(b)
 	}
-	return bytes.IndexByte(b, 0) >= 0
+	var out strings.Builder
+	out.Grow(len(b) + 8)
+	var cp rune
+	needed, seen := 0, 0
+	var lower, upper byte = 0x80, 0xbf
+	for i := 0; i < len(b); {
+		c := b[i]
+		if needed == 0 {
+			switch {
+			case c <= 0x7f:
+				out.WriteByte(c)
+				i++
+			case c >= 0xc2 && c <= 0xdf:
+				needed, cp, seen = 1, rune(c&0x1f), 0
+				lower, upper = 0x80, 0xbf
+				i++
+			case c >= 0xe0 && c <= 0xef:
+				needed, cp, seen = 2, rune(c&0x0f), 0
+				lower, upper = 0x80, 0xbf
+				if c == 0xe0 {
+					lower = 0xa0
+				} else if c == 0xed {
+					upper = 0x9f
+				}
+				i++
+			case c >= 0xf0 && c <= 0xf4:
+				needed, cp, seen = 3, rune(c&0x07), 0
+				lower, upper = 0x80, 0xbf
+				if c == 0xf0 {
+					lower = 0x90
+				} else if c == 0xf4 {
+					upper = 0x8f
+				}
+				i++
+			default:
+				out.WriteRune(utf8.RuneError)
+				i++
+			}
+			continue
+		}
+		if c < lower || c > upper {
+			out.WriteRune(utf8.RuneError)
+			needed, seen, cp = 0, 0, 0
+			lower, upper = 0x80, 0xbf
+			continue // reprocess this byte as a new lead
+		}
+		lower, upper = 0x80, 0xbf
+		cp = (cp << 6) | rune(c&0x3f)
+		seen++
+		i++
+		if seen == needed {
+			out.WriteRune(cp)
+			needed, seen, cp = 0, 0, 0
+		}
+	}
+	if needed != 0 {
+		out.WriteRune(utf8.RuneError)
+	}
+	return out.String()
 }

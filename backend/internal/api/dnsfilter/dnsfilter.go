@@ -181,7 +181,7 @@ func (h *handlers) previewList(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusBadRequest, in.Msg)
 		case errors.As(err, &fe):
 			httpx.Error(w, http.StatusBadRequest, fe.Msg)
-		case errors.Is(err, dnsfilter.ErrNoRules), errors.Is(err, dnsfilter.ErrBinary), errors.Is(err, dnsfilter.ErrTooMany):
+		case errors.Is(err, dnsfilter.ErrTooMany):
 			httpx.Error(w, http.StatusBadRequest, err.Error())
 		default:
 			httpx.Error(w, http.StatusBadRequest, err.Error())

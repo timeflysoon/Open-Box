@@ -121,10 +121,18 @@ func TestPreviewErrorsAreNotCached(t *testing.T) {
 		t.Fatal("失败不该进缓存:", err)
 	}
 	pv2 := NewPreviewer(func(context.Context, string) ([]byte, error) { return []byte("! 空\n"), nil })
-	if _, err := pv2.Preview(context.Background(), PreviewQuery{URL: "u"}); !errors.Is(err, ErrNoRules) {
-		t.Fatal(err)
+	r, err := pv2.Preview(context.Background(), PreviewQuery{URL: "u"})
+	if err != nil || r.Count != 0 || r.Unsupported != 0 || r.Rows == nil {
+		t.Fatalf("511/462 空评论内容预览应 200 空结果: %+v %v", r, err)
 	}
-	if len(pv2.cache) != 0 {
-		t.Fatal("解析失败不该进缓存")
+	if len(pv2.cache) != 1 {
+		t.Fatal("成功解析(0 规则)应进缓存")
 	}
+	if pv3 := NewPreviewer(func(context.Context, string) ([]byte, error) { return []byte("：\xff\xfe"), nil }); pv3 != nil {
+		// 无效 UTF-8 不再整份报错(二进制的宽松解码见 ParseList 测试)
+		if _, err := pv3.Preview(context.Background(), PreviewQuery{URL: "u"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = errors.Is
 }

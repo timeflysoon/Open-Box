@@ -51,6 +51,8 @@ type listState struct {
 	UnsupportedExamples []string `json:"unsupportedExamples,omitempty"`
 	UpdatedAt           int64    `json:"updatedAt"` // 毫秒
 	Error               string   `json:"error,omitempty"`
+	FailedAt            int64    `json:"failedAt,omitempty"`
+	FailedUrl           string   `json:"failedUrl,omitempty"`
 }
 
 type state struct {
@@ -151,16 +153,17 @@ func (sv *Service) Status(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 	out := BuildStatus(s)
-	for _, l := range s.Lists {
-		if ls, ok := st.Lists[l.ID]; ok && ls.URL == l.URL {
-			path, hash := ls.Path, ls.Hash
-			if path == "" || hash == "" {
-				if _, p, h, ok := sv.readListCache(l.ID, ls); ok {
-					path, hash = p, h
-				}
+	out.Lists = map[string]ListStat{}
+	for id, ls := range st.Lists {
+		path, hash := ls.Path, ls.Hash
+		if ls.URL != "" && (path == "" || hash == "") {
+			if _, p, h, ok := sv.readListCache(id, ls); ok {
+				path, hash = p, h
 			}
-			out.Lists[l.ID] = ListStat{URL: l.URL, Path: path, Hash: hash, Count: ls.Count, Unsupported: ls.Unsupported, UnsupportedExamples: ls.UnsupportedExamples, UpdatedAt: ls.UpdatedAt, Error: ls.Error}
 		}
+		out.Lists[id] = ListStat{URL: ls.URL, Path: path, Hash: hash, Count: ls.Count, Unsupported: ls.Unsupported,
+			UnsupportedExamples: ls.UnsupportedExamples, UpdatedAt: ls.UpdatedAt, Error: ls.Error,
+			FailedAt: ls.FailedAt, FailedUrl: ls.FailedUrl}
 	}
 	out.Pending = pending(s, st.Applied)
 	out.Applied = st.Applied
@@ -300,6 +303,12 @@ func (sv *Service) apply(ctx context.Context, update bool, listID string) error 
 			if p != nil {
 				parsed[l.ID] = p
 			}
+			if err != nil && p == nil && force {
+				// 511 prepareDnsFilter:点名更新 / 更新全部时,新名单下载或解析失败(没有旧缓存可用)直接抛错:
+				// 先把这份失败状态(以及前面已成功的名单状态)落库,再回 400 "<名单名>: <原因>"。
+				_ = sv.update(func(st *state) { mergeStats(st, stats) })
+				return &InputError{Msg: l.Name + ": " + err.Error()}
+			}
 		}
 		art = Compile(s, parsed)
 		if len(art.Blocks) == 0 {
@@ -406,12 +415,14 @@ func (sv *Service) loadList(ctx context.Context, l List, force bool) (*Parsed, l
 		return cached, prev, nil
 	}
 	fail := func(msg string) (*Parsed, listState, error) {
+		failedAt := sv.now().UnixMilli()
 		if cached != nil {
 			prev.Error = msg + "(沿用上次下载的内容)"
 			prev.Path, prev.Hash = cachedPath, cachedHash
+			prev.FailedAt, prev.FailedUrl = failedAt, l.URL
 			return cached, prev, errors.New(msg)
 		}
-		return nil, listState{URL: l.URL, Error: msg}, errors.New(msg)
+		return nil, listState{Error: msg, FailedAt: failedAt, FailedUrl: l.URL}, errors.New(msg)
 	}
 	if sv.Fetch == nil {
 		return fail("没有配置名单下载服务")
@@ -425,8 +436,9 @@ func (sv *Service) loadList(ctx context.Context, l List, force bool) (*Parsed, l
 		return fail("名单解析失败:" + err.Error())
 	}
 	if p.RuleCount() == 0 {
-		// 内容不是名单(比如返回了网页)或者全是不支持的写法:不能拿它覆盖缓存、也不能当成一份空名单
-		return fail(fmt.Sprintf("名单里没有一条能用的规则(%d 条写法不支持)", p.Unsupported))
+		// 511/462:没有任何识别出的规则(空正文、评论、网页或二进制字节宽松解码后全是 unsupported):
+		// 不覆盖缓存、不当作空名单;点名更新时接口直接回 400 "<名单名>: <这句话>"。
+		return fail("名单没有可用的 DNS 规则（不接受网页或空正文）")
 	}
 	hash := contentHash16(body)
 	path := sv.cachePathWithHash(l.ID, hash)

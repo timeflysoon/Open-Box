@@ -150,6 +150,46 @@ func TestApplyUpdateOnlyOneList(t *testing.T) {
 	}
 }
 
+// 511/462:空正文、评论、二进制等解析出 0 条规则的名单,点名更新(update=true / listId)时
+// 直接回 "<名单名>: 名单没有可用的 DNS 规则（不接受网页或空正文）",并把这 0 统计的失败状态落库;
+// 不是 main 以前的 ErrBinary / "名单里没有一条能用的规则"。
+func TestApplyZeroRulesBinaryFailureMatches511(t *testing.T) {
+	s := settingsWith(List{ID: "bin", Name: "Binary", URL: "https://x/bin", Enabled: true})
+	h := newHarness(t, s)
+	h.bodies["https://x/bin"] = string([]byte{0x89, 0x50, 0x4e, 0x47, 0x00, 0x01})
+	st, err := h.apply(true, "")
+	var in *InputError
+	if !errors.As(err, &in) || err.Error() != "Binary: 名单没有可用的 DNS 规则（不接受网页或空正文）" {
+		t.Fatalf("err = %v st=%+v", err, st)
+	}
+	if h.deploys != 0 || len(h.written) != 0 {
+		t.Error("失败不该部署或写规则集")
+	}
+	cur, err := h.sv.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := cur.Lists["bin"]
+	if ls.URL != "" || ls.Path != "" || ls.Hash != "" || ls.Count != 0 || ls.Unsupported != 0 || ls.UpdatedAt != 0 ||
+		ls.FailedUrl != "https://x/bin" || ls.FailedAt != 1_700_000_000_000 || ls.Error != "名单没有可用的 DNS 规则（不接受网页或空正文）" {
+		t.Fatalf("失败状态: %+v", ls)
+	}
+	b, _ := json.Marshal(cur)
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	lm := m["lists"].(map[string]any)["bin"].(map[string]any)
+	for _, k := range []string{"url", "path", "hash"} {
+		if _, has := lm[k]; has {
+			t.Errorf("失败的新名单不该输出 %s: %v", k, lm)
+		}
+	}
+	for _, k := range []string{"count", "unsupported", "updatedAt", "error", "failedAt", "failedUrl"} {
+		if _, has := lm[k]; !has {
+			t.Errorf("失败状态缺少 %s: %v", k, lm)
+		}
+	}
+}
+
 func TestApplyFetchFailureKeepsCache(t *testing.T) {
 	h := newHarness(t, twoLists())
 	h.bodies["https://x/a"] = "||a.test^\n"
@@ -355,8 +395,10 @@ func TestPendingAndCoreArtifactReadiness(t *testing.T) {
 	if st, _ := h.sv.Status(ctx); !st.Pending {
 		t.Error("名单地址变了应是待应用")
 	}
-	if st, _ := h.sv.Status(ctx); st.Lists["a"].Count != 0 {
-		t.Errorf("地址变了,旧地址的统计不该显示: %+v", st.Lists["a"])
+	// 511 的 /dns-filter lists 是落库名单状态的快照(按 id 保留,直到下次成功应用/清理):
+	// 改了 URL 还没应用时,旧 URL 的统计仍然会在状态里。
+	if st, _ := h.sv.Status(ctx); st.Lists["a"].URL != "https://x/a" || st.Lists["a"].Count != 1 {
+		t.Errorf("地址变了但还没应用,旧状态应原样保留: %+v", st.Lists["a"])
 	}
 }
 

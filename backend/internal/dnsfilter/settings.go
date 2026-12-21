@@ -274,14 +274,16 @@ func (s Settings) ToMap() map[string]any {
 
 // ListStat 对应前端 DnsFilterStatus.lists 里的一项(名单下载解析后的统计)。
 type ListStat struct {
-	URL                 string   `json:"url"`
-	Path                string   `json:"path"`
-	Hash                string   `json:"hash"`
+	URL                 string   `json:"url,omitempty"`
+	Path                string   `json:"path,omitempty"`
+	Hash                string   `json:"hash,omitempty"`
 	Count               int      `json:"count"`
 	Unsupported         int      `json:"unsupported"`
 	UnsupportedExamples []string `json:"unsupportedExamples,omitempty"`
 	UpdatedAt           int64    `json:"updatedAt"`
 	Error               string   `json:"error,omitempty"`
+	FailedAt            int64    `json:"failedAt,omitempty"`
+	FailedUrl           string   `json:"failedUrl,omitempty"`
 }
 
 // Applied 对应前端 DnsFilterStatus.applied:上次应用时的开关和设置指纹。
