@@ -101,19 +101,31 @@ func (rec *Record) UnmarshalJSON(data []byte) error {
 	type plain Record
 	var out plain
 	if err := json.Unmarshal(data, &out); err != nil {
-		return err
+		return recordTypeError(err)
 	}
 	var legacy struct {
 		NodeDNSAuto *bool `json:"nodeDnsAuto"`
 	}
 	if err := json.Unmarshal(data, &legacy); err != nil {
-		return err
+		return recordTypeError(err)
 	}
 	if legacy.NodeDNSAuto != nil && !out.NodeDNSManual && out.NodeDNS != nil && !*legacy.NodeDNSAuto {
 		out.NodeDNSManual = true
 	}
 	*rec = Record(out)
 	return nil
+}
+
+// recordTypeError 给 Record 自定义反序列化里冒出的类型错误补上 subscriptions 前缀,
+// 让备份导入接口能按字段路径识别「订阅 / 节点形状不对」(否则内部字段名只有 id / name)。
+func recordTypeError(err error) error {
+	var te *json.UnmarshalTypeError
+	if errors.As(err, &te) && te.Field != "" && !strings.HasPrefix(te.Field, "subscriptions") {
+		cp := *te
+		cp.Field = "subscriptions." + te.Field
+		return &cp
+	}
+	return err
 }
 
 // subsFile / nodesFile 是旧的落盘格式(main 早期版本)。
