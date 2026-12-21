@@ -44,7 +44,7 @@ func groupsFor(t *testing.T) []dnsfilter.Group {
 	return dnsfilter.Compile(s, map[string]*dnsfilter.Parsed{"a": p}).Groups
 }
 
-func TestFilterFilesSyncCompilesOnceAndWritesSource(t *testing.T) {
+func TestFilterFilesSyncRecompilesChecksAndWritesSource(t *testing.T) {
 	bin, log := fakeCompiler(t)
 	dir := filepath.Join(t.TempDir(), "rules")
 	groups := groupsFor(t)
@@ -69,8 +69,34 @@ func TestFilterFilesSyncCompilesOnceAndWritesSource(t *testing.T) {
 	if calls() != len(groups) {
 		t.Fatalf("编译次数 %d 应等于组数 %d", calls(), len(groups))
 	}
-	if err := f.Sync(context.Background(), dir, groups); err != nil || calls() != len(groups) {
-		t.Fatalf("文件已存在不该重编: calls=%d err=%v", calls(), err)
+	// 511 的 tag 改为 名单 id + 种类(不随内容变):每次应用都要让 compileSRS 校验内容(相同不改写、变了原子覆盖)
+	if err := f.Sync(context.Background(), dir, groups); err != nil || calls() != 2*len(groups) {
+		t.Fatalf("第二次 Sync 应再调用编译器做内容比较: calls=%d err=%v", calls(), err)
+	}
+	// 同 tag 内容变了必须覆盖旧文件(不能因为文件已存在就跳过)
+	changed := make([]dnsfilter.Group, len(groups))
+	copy(changed, groups)
+	for i := range changed {
+		r := map[string]any{}
+		for k, v := range groups[i].Rule {
+			r[k] = v
+		}
+		if _, has := r[dnsfilter.TypeDomain]; has {
+			r[dnsfilter.TypeDomain] = []string{"updated.test"}
+		}
+		changed[i].Rule = r
+	}
+	if err := f.Sync(context.Background(), dir, changed); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range changed {
+		if g.Rule[dnsfilter.TypeDomain] == nil {
+			continue
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, g.Tag+".srs"))
+		if !strings.Contains(string(b), "updated.test") {
+			t.Fatalf("同 tag 内容变了应覆盖:%s", b)
+		}
 	}
 }
 
