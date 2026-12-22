@@ -1005,3 +1005,14 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 产物与图标资源：511 `CountryFlag` 彩色品牌标识走 `/assets/<id>-<hash>.svg` 资源（`brands.ts` 只留元数据 + Vite `?url` 映射 `brandAssetUrl`），根元素用 `v-tip="title ?? code"`、不再输出原生 `title`，img 支持 `loading`，自定义图标中 `data:image/svg+xml;base64,` 且含 `currentColor` 的经解码 + DOMPurify（`USE_PROFILES:{svg,svgFilters}`）内联；`iconUrl.ts`/`iconSvg.ts` 同步改为资源 URL/懒取原文；`vite.config.ts` `assetsInlineLimit` 额外排除 `/assets/brands/`。main 已补齐 616 个品牌 SVG（`panel/src/assets/brands/*.svg`，与 511 对应资源内容忽略行尾全部相同）、511 新增的 6 个 misc SVG（`dragon`/`play` 及 `-tile`/`-soft`）、`misc-icons.ts` 411 条（9 条关键词补齐、顺序对齐）；构建后 `panel/dist/assets` 的 1087 个 SVG basename 与 511 一一对应、内容（忽略行尾）diff=0；两机面板页 `<img>` 资源路径结构一致（仅哈希因构建来源不同）。JS 懒加载结构对齐后 main 产出 89 个 JS chunk（511 91 个）；JS 内容/哈希与 vendor 手动分组名未逐字复刻（不影响功能）。
 - 存储/备份/播种/App 链路（无后端代码改动，按既有 511 对齐实测）：`.5/.6` `/api/storage` GET 条目均可读；PATCH `config/test-sites` 为自定义（icon/name/url 改、空名称、非法 URL）后两边 `/client/v1/{routerId}/regions` 的 `testSites`（含按默认素材补的 `iconSvg`）与 `testSettings` JSON 完全相等，恢复后均回到原值；`/api/openbox/site-latency` POST `baidu` 两机均 200 并写 history；`/api/openbox/backup` 的 `panelSettings` 含 `config/test-sites` 且不含 password 键；`/api/openbox/site-latency/history` GET 200 同形。
 - 已知剩余差异（如实记录）：① 两机设备快照本身的面板设置值不同（`.6` 为历史快照 90/10/空背景地址，`.5` 为 75/7/local-image-…；默认播种/修复逻辑由 `panelseed` 单测覆盖）；② 侧边栏折叠按钮、顶部内核待重启徽标等全局 chrome 的 class/aria/状态差异不在本轮「前端面板」内容范围内；③ JS chunk 哈希/分块（vendor 命名）差异属构建输出，不影响功能。
+
+
+# 2026-12-22 「后端设置」页签对齐 v0.1.511（真机 .5 vs .6 追加）
+
+- 基准：.5=v0.1.511(sing-box)，.6=main（mihomo→切 sing-box 复验→切回 mihomo）；对照 511 compiled KernelPage chunk、真机 DOM 与后端只读接口。A~G 例外未动。
+- 页签结构与弹窗：页签主内容改为三张大卡（overflow-hidden）+ 子卡 embedded；container 条件隐藏 IPv6/时区/更新控件；恢复出厂按钮 Teleport 页签栏并改 10 秒倒计时 DialogWrapper；KernelService TUN、带宽说明、恢复出厂、时区下拉内容/class 与 511 规范化 DOM 相等（.6 与 .5）。
+- 带宽/评分/时区：BandwidthSettingsCard 根结构、HelpTrigger aria、周期校验/startHour 规整/错误 key、无 saving 禁用态；HelpDialog 文字 class/示例数值/endpoint 自定义地址显示/打开聚焦；NodeScoreWeightSlider 百分号 font-normal；TimezoneSelect 使用 anchoredDropdown（minWidth 320、transform-origin + ob-pop-in 动画）；排除例外 C businessPreference。
+- 内核参数与备份：DirectBypass/BlockQuic/BypassPorts/TlsSniff/Ipv6/Tun、TestUrl/TrafficRetention/Diagnostics/Backup embedded 与 class、Backup 导入 panelSettings 归一化与刷新订阅筛选（enabled/urlEntries）、OpenboxUpdate 控件不写 channel、RouterKernelSwitch 预检弹窗结构与错误 toast。
+- 内核切换实测：CDP 设置页 Ui 选择目标 → 预检通过 → 点击切换并重启；.6 Mihomo→Sing-Box→Mihomo 成功，API kernel/version 最终回到 Mihomo，.5 保持 Sing-Box。
+- 后端只读对照：.5/.6 /api/openbox/profile 的 backend settings 字段、bandwidth、system/timezone、kernel/version、service/status、update/status、diagnostics 键形与值一致（设备状态差异除外）；本轮未改 backend/core 代码，现有定向 go test 通过（internal/mihomo 的 Windows 路径/权限失败为已知环境限制）。
+- 已知剩余：例外 A 教程按钮/main 不引用、例外 C 业务优选表单、隐藏的 main 额外 DialogWrapper 实例、SVG 属性顺序与设备动态值；时区 popover 实测 2px 底部几何差（组件/内容相同）。

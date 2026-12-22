@@ -4,8 +4,7 @@
   <!-- 整张卡片都能拖文件进来导入:拖到上面时描一圈虚线、盖一层「松开导入」。dragenter / dragleave
        在子元素之间来回触发,用计数器判断是不是真的离开了卡片 -->
   <div
-    class="card bg-base-100 border-base-300/60 relative border transition-colors"
-    :class="dragging && 'border-primary'"
+    :class="[embedded ? 'relative bg-transparent' : 'card bg-base-100 border-base-300/60 relative border transition-colors', dragging && 'border-primary']"
     @dragenter.prevent="onDragEnter"
     @dragover.prevent
     @dragleave="onDragLeave"
@@ -22,13 +21,13 @@
       </div>
     </div>
     <div class="card-body gap-3 p-4">
-      <div>
+      <div class="flex flex-col gap-1">
         <h2 class="text-base font-semibold">{{ $t('backupTitle') }}</h2>
         <p class="text-base-content/60 text-xs">{{ $t('backupDescription') }}</p>
       </div>
 
       <!-- 导出:[导出] [包含订阅和节点] [包含终端分流] [包含共享网络]。按钮放最前面,和下面的「导入」左对齐 -->
-      <div class="flex flex-wrap items-center gap-3">
+      <div class="flex flex-wrap items-center app-inline-gap gap-y-3">
         <button
           type="button"
           class="btn btn-sm"
@@ -64,7 +63,7 @@
       </div>
 
       <!-- 导入:[导入] 选文件 → 确认 → 写库 -->
-      <div class="flex flex-wrap items-center gap-3">
+      <div class="flex flex-wrap items-center app-inline-gap gap-y-3">
         <button
           type="button"
           class="btn btn-sm"
@@ -170,7 +169,11 @@ import {
   type OpenboxProfile,
   type OpenboxSubscription,
 } from '@/api/openbox'
-import { applyManagedStorageSnapshot } from '@/helper/persistentStorage'
+import {
+  applyManagedStorageSnapshot,
+  normalizeManagedStorageSnapshot,
+  stabilizeManagedStorageSnapshot,
+} from '@/helper/persistentStorage'
 import { loadOpenboxSubscriptions, openboxSubscriptions } from '@/store/openboxSubscriptions'
 import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import { showNotification } from '@/helper/notification'
@@ -179,7 +182,7 @@ import dayjs from 'dayjs'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-const props = defineProps<{ profile: OpenboxProfile | null }>()
+const props = defineProps<{ profile: OpenboxProfile | null; embedded?: boolean }>()
 const emit = defineEmits<{ imported: [] }>()
 const { t } = useI18n()
 
@@ -341,9 +344,21 @@ const confirmImport = async () => {
     // 粘贴保存的没链接,跳过。刷完再提示。节点进内核仍要重启内核——和订阅的规矩一样,不自动重启
     let refreshed = 0
     let failed = 0
+    type RefreshableSubscription = Partial<OpenboxSubscription> & {
+      enabled?: boolean
+      urlEntries?: { enabled?: boolean }[]
+    }
     const toRefresh =
       r.imported.subscriptions > 0 && Array.isArray(file.subscriptions)
-        ? (file.subscriptions as Partial<OpenboxSubscription>[]).filter((s) => s && typeof s.id === 'string' && ((Array.isArray(s.urls) && s.urls.length > 0) || Boolean(s.url)))
+        ? (file.subscriptions as RefreshableSubscription[]).filter(
+            (s) =>
+              s &&
+              typeof s.id === 'string' &&
+              s.enabled !== false &&
+              (Array.isArray(s.urlEntries)
+                ? s.urlEntries.some((entry) => entry?.enabled === true)
+                : (Array.isArray(s.urls) && s.urls.length > 0) || Boolean(s.url)),
+          )
         : []
     if (toRefresh.length) {
       refreshProgress.value = { done: 0, total: toRefresh.length }
@@ -369,7 +384,11 @@ const confirmImport = async () => {
     // 带了面板设置:本地快照换成文件里的,再刷新页面让语言 / 主题 / 圆角这些立刻生效
     // (useStorage 的值是启动时读的,不刷新不会变);提示留到刷新回来再弹
     if (r.imported.panelSettings || r.imported.backgroundImage) {
-      if (file.panelSettings) applyManagedStorageSnapshot(file.panelSettings)
+      if (file.panelSettings) {
+        applyManagedStorageSnapshot(
+          stabilizeManagedStorageSnapshot(normalizeManagedStorageSnapshot(file.panelSettings)),
+        )
+      }
       try { sessionStorage.setItem(IMPORTED_FLAG, JSON.stringify(done)) } catch { /* ignore */ }
       window.setTimeout(() => window.location.reload(), 300)
       return

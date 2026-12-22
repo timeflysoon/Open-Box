@@ -1,9 +1,9 @@
 <template>
   <!-- 导出诊断包:反馈问题时一键把版本、固件、内核状态、脱敏配置和最近日志打成一个文件
        (server/api/diagnostics.mjs)。GitHub 上来回追问三四轮都拿不齐这些。 -->
-  <div class="card bg-base-100 border-base-300/60 border">
+  <div :class="embedded ? 'bg-transparent' : 'card bg-base-100 border-base-300/60 border'">
     <div class="card-body gap-3 p-4">
-      <div>
+      <div class="flex flex-col gap-1">
         <h2 class="text-base font-semibold">{{ $t('diagnosticsTitle') }}</h2>
         <!-- 说明里的「GitHub issue」做成指向仓库 issue 页的链接。上游 v0.1.488 的样子是
              半粗体 + 主题色混 30% 正文色,文字包一层 span,后面跟一个小箭头(chevron-right) -->
@@ -48,6 +48,7 @@ import { ArrowDownTrayIcon, ChevronRightIcon } from '@heroicons/vue/24/outline'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+defineProps<{ embedded?: boolean }>()
 const { t } = useI18n()
 const LINK_TEXT = 'GitHub issue'
 const descParts = computed(() => {

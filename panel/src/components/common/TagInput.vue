@@ -37,7 +37,7 @@
         data-tag-input
         type="text"
         :class="[
-          'min-h-6 w-24 min-w-0 max-w-full shrink-0 grow px-0 only:ps-2',
+          'min-h-6 w-24 min-w-0 max-w-full grow shrink-0 px-0 only:ps-2',
           collapsed && 'invisible',
           caret !== null && 'caret-transparent',
         ]"

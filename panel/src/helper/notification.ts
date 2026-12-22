@@ -105,6 +105,7 @@ const setAlert = (
   params: Record<string, string>,
   type: string,
   alertKey: string,
+  raw: boolean,
 ): HTMLElement | null => {
   alert.className = `alert flex p-2 pr-5 relative ${type}`
 
@@ -112,7 +113,7 @@ const setAlert = (
   contentDiv.className = 'break-all whitespace-pre-wrap'
   // 文案里会带服务端错误原文,而错误原文又可能来自订阅内容(节点名、type 字段),
   // 必须按纯文本渲染——用 innerHTML 就是一条从恶意机场到面板会话的 XSS 通道。
-  contentDiv.textContent = t(content, params)
+  contentDiv.textContent = raw ? content : t(content, params)
 
   const closeButton = document.createElement('button')
   closeButton.className = 'absolute top-0 right-0 btn btn-xs btn-circle btn-ghost'
@@ -147,12 +148,14 @@ const setAlert = (
 export const showNotification = ({
   content,
   params = {},
+  raw = false,
   key,
   type = 'alert-warning',
   timeout = 3000,
 }: {
   content: string
   params?: Record<string, string>
+  raw?: boolean
   key?: string
   type?: 'alert-warning' | 'alert-success' | 'alert-error' | 'alert-info' | ''
   timeout?: number
@@ -163,14 +166,14 @@ export const showNotification = ({
     const { alert, timer } = alertMap.get(alertKey)!
     clearTimeout(timer)
 
-    const progressBar = setAlert(alert, content, params, type, alertKey)
+    const progressBar = setAlert(alert, content, params, type, alertKey, raw)
     setTimer(alert, timeout, alertKey, progressBar)
     return
   }
 
   const alert = document.createElement('div')
 
-  const progressBar = setAlert(alert, content, params, type, alertKey)
+  const progressBar = setAlert(alert, content, params, type, alertKey, raw)
   toastRef?.value?.insertBefore(alert, toastRef?.value?.firstChild)
   setTimer(alert, timeout, alertKey, progressBar)
 }

@@ -164,7 +164,7 @@ const onWheel = (e: WheelEvent) => {
   if (!el || el.scrollWidth <= el.clientWidth) return
   if (Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return
   e.preventDefault()
-  el.scrollLeft += e.deltaY
+  el.scrollBy({ left: e.deltaY })
 }
 
 let resizeObserver: ResizeObserver | undefined

@@ -25,7 +25,7 @@
       >
         <div class="app-card-gap flex flex-col text-sm">
           <div class="flex flex-wrap items-center gap-2">
-            <label class="w-28 shrink-0 text-sm">{{ $t('tunStackLabel') }}</label>
+            <span class="w-28 shrink-0 text-sm">{{ $t('tunStackLabel') }}</span>
             <select
               class="select select-sm w-36 pe-8 truncate"
               :value="stack"
@@ -43,7 +43,7 @@
             <p class="text-base-content/60 basis-full text-xs">{{ $t('tunStackNote') }}</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <label class="w-28 shrink-0 text-sm">{{ $t('tunMtuLabel') }}</label>
+            <span class="w-28 shrink-0 text-sm">{{ $t('tunMtuLabel') }}</span>
             <input
               type="number"
               class="input input-sm w-28"
@@ -57,7 +57,7 @@
             <p class="text-base-content/60 basis-full text-xs">{{ $t('tunMtuNote') }}</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <label class="w-28 shrink-0 text-sm">{{ $t('tunMssLabel') }}</label>
+            <span class="w-28 shrink-0 text-sm">{{ $t('tunMssLabel') }}</span>
             <input
               type="number"
               class="input input-sm w-28"

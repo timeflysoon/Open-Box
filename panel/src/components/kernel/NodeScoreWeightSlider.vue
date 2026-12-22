@@ -18,7 +18,7 @@
           />
           {{ $t(seg.label) }}
         </span>
-        <strong class="font-semibold">{{ round(model[seg.key]) }}%</strong>
+        <strong class="font-semibold">{{ round(model[seg.key]) }}<span class="font-normal">%</span></strong>
       </span>
     </div>
     <div

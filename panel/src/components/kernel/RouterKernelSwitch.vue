@@ -26,48 +26,37 @@
       footer-class="flex-wrap"
       @update:model-value="onDialogToggle"
     >
-      <div class="flex flex-col">
         <p v-if="selected">
           {{ $t('routerKernelConfirm', { kernel: KERNEL_NAMES[selected] }) }}
         </p>
-        <p
-          v-if="failed"
-          class="text-error mt-2 text-sm"
-        >
-          {{ $t('routerKernelPreflightError') }}
-          <span
-            v-if="failedMessage"
-            class="text-base-content/60 block text-xs break-words"
-          >{{ failedMessage }}</span>
-        </p>
         <ul
-          class="divide-base-content/10 mt-2 divide-y"
+          class="divide-base-content/10 mt-[var(--app-card-space)] divide-y"
           :aria-label="$t('routerKernelPreflightLabel')"
           :aria-busy="!!controller"
         >
           <li
             v-for="item in items"
             :key="item.id"
-            class="flex items-start gap-2 py-2"
+            class="flex items-start gap-2 py-2 first:pt-0 last:pb-0"
           >
             <CheckCircleIcon
               v-if="item.status === 'passed'"
-              class="text-success mt-0.5 size-5 shrink-0"
+              class="text-success size-5 shrink-0"
               aria-hidden="true"
             />
             <XCircleIcon
               v-else-if="item.status === 'failed'"
-              class="text-error mt-0.5 size-5 shrink-0"
+              class="text-error size-5 shrink-0"
               aria-hidden="true"
             />
             <ClockIcon
               v-else-if="item.status === 'pending'"
-              class="text-base-content/60 mt-0.5 size-5 shrink-0"
+              class="text-base-content/60 size-5 shrink-0"
               aria-hidden="true"
             />
             <MinusCircleIcon
               v-else
-              class="text-base-content/60 mt-0.5 size-5 shrink-0"
+              class="text-base-content/60 size-5 shrink-0"
               aria-hidden="true"
             />
             <div class="min-w-0 flex-1">
@@ -96,7 +85,6 @@
             </div>
           </li>
         </ul>
-      </div>
       <template #footer>
         <button
           v-if="!controller && !canSwitch"
@@ -137,6 +125,7 @@ import { fetchKernelSwitchPreflight, KERNEL_SWITCH_CHECK_IDS, switchRouterKernel
 import { showNotification } from '@/helper/notification'
 import { CheckCircleIcon, ClockIcon, MinusCircleIcon, XCircleIcon } from '@heroicons/vue/24/outline'
 import { computed, onBeforeUnmount, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 type ItemStatus = OpenboxKernelSwitchCheck['status'] | 'waiting' | 'pending'
 interface CheckItem {
@@ -146,6 +135,7 @@ interface CheckItem {
 }
 
 const props = defineProps<{ kernelVersion: OpenboxKernelVersion | null }>()
+const { t } = useI18n()
 const emit = defineEmits<{ switched: [] }>()
 
 const KERNEL_NAMES: Record<OpenboxRouterKernel, string> = { 'sing-box': 'Sing-Box', mihomo: 'Mihomo' }
@@ -156,8 +146,6 @@ const current = computed(() => props.kernelVersion?.kernel ?? null)
 const selected = ref<OpenboxRouterKernel | null>(null)
 const checks = ref<OpenboxKernelSwitchCheck[]>([])
 const controller = ref<AbortController | null>(null)
-const failed = ref(false)
-const failedMessage = ref('')
 const switching = ref(false)
 
 const items = computed<CheckItem[]>(() =>
@@ -173,7 +161,6 @@ const canSwitch = computed(
   () =>
     !switching.value &&
     !controller.value &&
-    !failed.value &&
     !!selected.value &&
     !!current.value &&
     selected.value !== current.value &&
@@ -188,8 +175,6 @@ const runPreflight = async () => {
   const mine = new AbortController()
   controller.value = mine
   checks.value = []
-  failed.value = false
-  failedMessage.value = ''
   let last = -Infinity
   try {
     await fetchKernelSwitchPreflight(kernel, mine.signal, async (check) => {
@@ -202,8 +187,14 @@ const runPreflight = async () => {
     })
   } catch (error) {
     if (controller.value !== mine || mine.signal.aborted) return
-    failed.value = true
-    failedMessage.value = error instanceof Error ? error.message : String(error)
+    const message = error instanceof Error ? error.message : String(error)
+    showNotification({
+      content: message ? t('routerKernelPreflightError') + ' ' + message : t('routerKernelPreflightError'),
+      raw: true,
+      key: 'kernel-switch-preflight',
+      type: 'alert-error',
+      timeout: 6000,
+    })
   } finally {
     if (controller.value === mine) controller.value = null
   }
@@ -214,8 +205,6 @@ const reset = () => {
   controller.value = null
   selected.value = null
   checks.value = []
-  failed.value = false
-  failedMessage.value = ''
 }
 
 const onSelect = (kernel: OpenboxRouterKernel) => {

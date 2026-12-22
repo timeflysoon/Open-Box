@@ -1,120 +1,78 @@
 <template>
   <div class="flex h-full min-h-0 flex-col overflow-hidden">
-    <div
-      class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
-      :style="padding"
-    >
+    <Teleport defer to="#settings-header-actions">
+      <button v-tip="$t('factoryReset')" type="button" class="btn btn-sm btn-square text-error" :disabled="resetBusy" :aria-label="$t('factoryReset')" @click="resetOpen = true">
+        <span v-if="resetBusy" class="loading loading-spinner loading-xs" />
+        <ExclamationTriangleIcon v-else class="h-4 w-4" />
+      </button>
+    </Teleport>
+    <div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto" :style="padding">
       <div class="flex flex-col app-page-content app-card-gap">
-        <!-- 顶部总卡片:标识、平台、版本、状态、启停、更新都在这一张里 -->
-        <KernelServiceCard
-          :status="status"
-          :kernel-version="kernelVersion"
-          :profile="profile"
-          :patch-profile="patchProfile"
-          @refresh="loadStatus"
-        >
-          <!-- 内核切换(sing-box / Mihomo):选另一个内核后先预检,通过才切换并重启 -->
+        <KernelServiceCard :status="status" :kernel-version="kernelVersion" :profile="profile" :patch-profile="patchProfile" @refresh="loadStatus">
           <template #kernel-controls>
-            <RouterKernelSwitch
-              :kernel-version="kernelVersion"
-              @switched="loadStatus"
-            />
+            <RouterKernelSwitch :kernel-version="kernelVersion" @switched="loadStatus" />
           </template>
         </KernelServiceCard>
-
-        <!-- Docker 旁路由:容器自检和升级方法,只在容器里跑时出现 -->
-        <ContainerCard
-          v-if="serviceStatus?.platform === 'container'"
-          :status="serviceStatus"
-        />
-
-        <!-- 内核参数:DNS 劫持、直连、IPv6、测速地址。改动写进档案,重启内核后生效。
-             相邻的设置合成三张大卡片,卡片之间用分隔线隔开。 -->
+        <ContainerCard v-if="serviceStatus?.platform === 'container'" :status="serviceStatus" />
         <template v-if="profile">
-          <!-- 与上游一致:一张大卡片,子卡片用 embedded,之间用分隔线隔开;kernel-group 只借用本页的胶囊形控件样式 -->
-          <div class="card bg-base-100 border-base-300/60 kernel-group overflow-hidden border">
-            <DirectBypassCard
-              :profile="profile"
-              :patch-profile="patchProfile"
-              embedded
-            />
+          <div class="card bg-base-100 border-base-300/60 overflow-hidden border">
+            <DirectBypassCard :profile="profile" :patch-profile="patchProfile" embedded />
             <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
-            <BlockQuicCard
-              :profile="profile"
-              :patch-profile="patchProfile"
-              embedded
-            />
+            <BlockQuicCard :profile="profile" :patch-profile="patchProfile" embedded />
             <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
-            <BypassPortsCard
-              :profile="profile"
-              :patch-profile="patchProfile"
-              embedded
-            />
+            <BypassPortsCard :profile="profile" :patch-profile="patchProfile" embedded />
             <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
-            <!-- Mihomo 才有:额外 TLS 嗅探端口 -->
             <template v-if="kernelVersion?.kernel === 'mihomo'">
-              <MihomoTlsSniffPortsCard
-                :profile="profile"
-                :patch-profile="patchProfile"
-              />
+              <MihomoTlsSniffPortsCard :profile="profile" :patch-profile="patchProfile" />
               <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
             </template>
-            <!-- 容器(Docker 旁路由)里没有 IPv6 开关 -->
             <template v-if="serviceStatus?.platform !== 'container'">
-              <Ipv6Card
-                :profile="profile"
-                :patch-profile="patchProfile"
-                embedded
-              />
+              <Ipv6Card :profile="profile" :patch-profile="patchProfile" embedded />
               <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
             </template>
-            <TunOptionsCard
-              :profile="profile"
-              :patch-profile="patchProfile"
-              embedded
-            />
+            <TunOptionsCard :profile="profile" :patch-profile="patchProfile" embedded />
           </div>
-
-          <div class="card bg-base-100 border-base-300/60 border">
-            <div class="kernel-group">
-              <TestUrlCard
-                :profile="profile"
-                :patch-profile="patchProfile"
-              />
-              <BandwidthSettingsCard
-                :profile="profile"
-                :patch-profile="patchProfile"
-              />
-              <TrafficRetentionCard
-                :profile="profile"
-                :patch-profile="patchProfile"
-              />
-              <!-- 路由器系统时区:定时任务按路由器本地时间跑 -->
-              <TimezoneCard />
-            </div>
+          <div class="card bg-base-100 border-base-300/60 overflow-hidden border">
+            <TestUrlCard :profile="profile" :patch-profile="patchProfile" embedded />
+            <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
+            <BandwidthSettingsCard :profile="profile" :patch-profile="patchProfile" />
+            <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
+            <TrafficRetentionCard :profile="profile" :patch-profile="patchProfile" embedded />
+            <template v-if="serviceStatus?.platform !== 'container'">
+              <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
+              <TimezoneCard embedded />
+            </template>
           </div>
-
-          <div class="card bg-base-100 border-base-300/60 border">
-            <div class="kernel-group">
-              <!-- 导出 / 导入:导入后档案换了,重新拉一遍状态和档案 -->
-              <BackupCard
-                :profile="profile"
-                @imported="onImported"
-              />
-              <!-- 导出诊断包:反馈问题用,和备份放一起 -->
-              <DiagnosticsCard />
-            </div>
+          <div class="card bg-base-100 border-base-300/60 overflow-hidden border">
+            <BackupCard :profile="profile" embedded @imported="onImported" />
+            <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
+            <DiagnosticsCard embedded />
           </div>
         </template>
       </div>
     </div>
+    <DialogWrapper v-model="resetOpen" :title="$t('factoryReset')">
+      <div class="app-card-gap flex flex-col">
+        <p class="text-sm">{{ $t('factoryResetConfirm') }}</p>
+        <p class="text-base-content/60 text-xs">{{ $t('factoryResetKeepHint') }}</p>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn btn-sm" @click="resetOpen = false">{{ $t('cancel') }}</button>
+          <button type="button" class="btn btn-sm btn-error" :disabled="resetBusy || resetCountdown > 0" @click="runFactoryReset">
+            <span v-if="resetBusy" class="loading loading-spinner loading-xs" />
+            {{ resetCountdown > 0 ? $t('confirmIn', { seconds: resetCountdown }) : $t('confirm') }}
+          </button>
+        </div>
+      </template>
+    </DialogWrapper>
   </div>
 </template>
 
 <script setup lang="ts">
 import { refreshServiceStatus, serviceStatus } from '@/composables/kernelService'
 import type { OpenboxKernelVersion, OpenboxProfile, OpenboxServiceStatus } from '@/api/openbox'
-import { fetchKernelVersion, fetchProfile, saveProfile } from '@/api/openbox'
+import { factoryReset, fetchKernelVersion, fetchProfile, saveProfile } from '@/api/openbox'
 import ContainerCard from '@/components/kernel/ContainerCard.vue'
 import KernelServiceCard from '@/components/kernel/KernelServiceCard.vue'
 import DirectBypassCard from '@/components/kernel/DirectBypassCard.vue'
@@ -128,105 +86,73 @@ import TrafficRetentionCard from '@/components/kernel/TrafficRetentionCard.vue'
 import TimezoneCard from '@/components/kernel/TimezoneCard.vue'
 import DiagnosticsCard from '@/components/kernel/DiagnosticsCard.vue'
 import TunOptionsCard from '@/components/kernel/TunOptionsCard.vue'
+import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import Ipv6Card from '@/components/routing/Ipv6Card.vue'
 import TestUrlCard from '@/components/routing/TestUrlCard.vue'
 import { usePaddingForViews } from '@/composables/paddingViews'
 import { showNotification } from '@/helper/notification'
-import { onMounted, ref } from 'vue'
+import { ExclamationTriangleIcon } from '@heroicons/vue/24/outline'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-const { padding } = usePaddingForViews({
-  offsetTop: 0,
-  offsetBottom: 0,
-})
-
+const { padding } = usePaddingForViews({ offsetTop: 0, offsetBottom: 0 })
 const status = ref<OpenboxServiceStatus | null>(null)
 const kernelVersion = ref<OpenboxKernelVersion | null>(null)
 const profile = ref<OpenboxProfile | null>(null)
 
-// 首次加载和每个动作(启动/停止/重启/自启开关)之后的刷新都走这里
 const loadStatus = async () => {
-  // 服务状态和版本并行请求,但先把服务状态交给卡片;版本命令较慢时不再拖住整张卡片。
-  const statusRequest = refreshServiceStatus().then((fetchedStatus) => {
-    status.value = fetchedStatus ?? null
-  })
-  const versionRequest = fetchKernelVersion().then((fetchedVersion) => {
-    kernelVersion.value = fetchedVersion
-  })
+  const statusRequest = refreshServiceStatus().then((fetchedStatus) => { status.value = fetchedStatus ?? null })
+  const versionRequest = fetchKernelVersion().then((fetchedVersion) => { kernelVersion.value = fetchedVersion })
   const results = await Promise.allSettled([statusRequest, versionRequest])
   const error = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')?.reason
   if (error) {
-    showNotification({
-      content: 'kernelLoadFailed',
-      params: { message: error instanceof Error ? error.message : String(error) },
-      type: 'alert-error',
-    })
+    showNotification({ content: 'kernelLoadFailed', params: { message: error instanceof Error ? error.message : String(error) }, type: 'alert-error' })
   }
 }
-
 const loadProfile = async () => {
-  try {
-    profile.value = await fetchProfile()
-  } catch (error) {
-    showNotification({
-      content: 'routingLoadFailed',
-      params: { message: error instanceof Error ? error.message : String(error) },
-      type: 'alert-error',
-    })
+  try { profile.value = await fetchProfile() } catch (error) {
+    showNotification({ content: 'routingLoadFailed', params: { message: error instanceof Error ? error.message : String(error) }, type: 'alert-error' })
   }
 }
-
-// 两张参数卡片的改动都经这里写档案,成功后用服务端返回的新档案刷新
 const patchProfile = async (patch: Record<string, unknown>): Promise<OpenboxProfile> => {
   const updated = await saveProfile(patch)
   profile.value = updated
   return updated
 }
-
 const onImported = () => Promise.all([loadStatus(), loadProfile()])
 
-onMounted(async () => {
-  await Promise.all([loadStatus(), loadProfile()])
+const RESET_COUNTDOWN_SECONDS = 10
+const resetOpen = ref(false)
+const resetBusy = ref(false)
+const resetCountdown = ref(0)
+let resetTimer: ReturnType<typeof setInterval> | undefined
+const stopResetTimer = () => { if (resetTimer) clearInterval(resetTimer); resetTimer = undefined }
+watch(resetOpen, (isOpen) => {
+  stopResetTimer()
+  if (!isOpen) { resetCountdown.value = 0; return }
+  resetCountdown.value = RESET_COUNTDOWN_SECONDS
+  resetTimer = setInterval(() => {
+    resetCountdown.value -= 1
+    if (resetCountdown.value <= 0) stopResetTimer()
+  }, 1000)
 })
+onBeforeUnmount(stopResetTimer)
+const runFactoryReset = async () => {
+  if (resetBusy.value || resetCountdown.value > 0) return
+  resetBusy.value = true
+  try {
+    await factoryReset()
+    showNotification({ content: 'factoryResetDone', type: 'alert-success' })
+    window.setTimeout(() => window.location.reload(), 1200)
+  } catch (error) {
+    showNotification({ content: 'factoryResetFailed', params: { message: error instanceof Error ? error.message : String(error) }, type: 'alert-error' })
+  } finally {
+    resetBusy.value = false
+  }
+}
+onMounted(async () => { await Promise.all([loadStatus(), loadProfile()]) })
 </script>
 
 <style>
-/* 把相邻的设置卡片拼成一张:去掉各自的外框、底色、毛玻璃,中间只留一条分隔线。
-   主题(背景图模式)会给所有 .card 强加半透明底和模糊,所以这里要用 !important 压住 */
-.kernel-group {
-  display: flex;
-  flex-direction: column;
-}
-.kernel-group > .card {
-  border-width: 0 !important;
-  border-radius: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
-/* 分隔线两端缩进一个卡片间距,不顶到外框(与上游一致) */
-.kernel-group > .card + .card::before {
-  content: '';
-  margin-inline: var(--app-card-space, 12px);
-  border-top: 1px solid var(--app-divider-color, color-mix(in oklab, var(--color-base-300) 60%, transparent));
-}
-/* 其余两组还是旧结构:标题和说明之间再空出 4px(第一组已是上游 v0.1.500 的 gap-1 结构,不再叠加) */
-.kernel-group:not(.overflow-hidden) .card-body > div:first-child > p {
-  margin-top: 0.25rem;
-}
-/* 这一页的按钮、输入框、下拉、黑白名单切换统一用胶囊形,和上游一致。
-   主题自己也在管这些控件的圆角,不加 !important 压不住 */
-.kernel-top .btn,
-.kernel-group .btn,
-.kernel-top .select,
-.kernel-group .select,
-.kernel-top .input,
-.kernel-group .input,
-.kernel-group .tabs-box,
-.kernel-group .tabs-box .tab {
-  border-radius: 9999px !important;
-}
-/* 平台卡片:本机所在的那张白底、深一点的边框;其余几张浅灰底(与 v0.1.337 一致) */
 #app-content .router-platform-tiles > :not(.platform-tile-current) {
   background-color: color-mix(in oklab, var(--color-base-content) 7%, var(--color-base-100)) !important;
 }

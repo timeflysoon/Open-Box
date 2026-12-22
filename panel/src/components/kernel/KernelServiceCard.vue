@@ -1,10 +1,10 @@
 <template>
   <!-- 顶部总卡片:标识 / 平台 / 版本 / 状态 / 启停 / 更新 都在这一张里 -->
-  <div class="kernel-top card bg-base-100 border-base-300/60 border">
+  <div class="card bg-base-100 border-base-300/60 border">
     <div class="card-body gap-3 p-4 text-sm">
       <!-- 标题行:Open-Box 标识 + 版本号;右边是「系统提示」铃铛。「恢复出厂设置」按上游 v0.1.500
            挪到最上面页签栏的最右边(见下面的 Teleport) -->
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <div class="flex flex-wrap items-center app-inline-gap gap-y-3">
         <a
           href="https://github.com/timeflysoon/Open-Box"
           target="_blank"
@@ -25,15 +25,12 @@
           <span class="text-base">GitHub</span>
           <ArrowTopRightOnSquareIcon class="text-base-content/50 h-4 w-4" />
         </a>
-        <div class="ml-auto flex items-center gap-2">
-          <!-- 「系统提示」铃铛(上游 v0.1.499):没有告警时禁用并淡显,有告警时按最高等级着色 + 数字徽标;
-               点开是高对比度汇总弹窗。位置与上游一致:后端设置顶部工具栏靠右。 -->
-          <!-- 悬浮提示挂在外层 div 上:禁用的 button 收不到鼠标事件,没有告警时提示就出不来 -->
-          <div
-            class="inline-flex"
-            :class="alerts.length === 0 ? 'cursor-not-allowed' : ''"
-            v-tip="alertsAriaLabel"
-          >
+        <!-- 悬浮提示挂在外层 span 上:禁用的 button 收不到鼠标事件,没有告警时提示就出不来 -->
+        <span
+          class="ml-auto inline-flex"
+          :class="alerts.length === 0 ? 'cursor-not-allowed' : ''"
+          v-tip="alertsAriaLabel"
+        >
             <button
               type="button"
               class="btn btn-ghost btn-circle btn-sm relative"
@@ -68,17 +65,8 @@
                 :class="hasErrorAlert ? 'system-alert-count-error' : 'system-alert-count-warning'"
               >{{ alerts.length > 99 ? '99+' : alerts.length }}</span>
             </button>
-          </div>
-        </div>
+        </span>
       </div>
-
-      <!-- 恢复出厂设置(上游 v0.1.500):红色警示图标放到最上面页签栏的最右边 -->
-      <Teleport
-        defer
-        to="#settings-header-actions"
-      >
-        <FactoryResetButton />
-      </Teleport>
 
       <SystemAlertsDialog
         v-model="alertsOpen"
@@ -90,7 +78,7 @@
       <!-- 平台:OpenWrt / Linux / Docker 三张卡,本机所在的那张高亮,其余灰底灰图标(与 v0.1.337 一致) -->
       <div
         v-if="serviceStatus"
-        class="router-platform-tiles grid grid-cols-[repeat(auto-fill,minmax(min(19rem,100%),1fr))] app-card-gap"
+        class="router-platform-tiles app-card-gap grid grid-cols-[repeat(auto-fill,minmax(min(19rem,100%),1fr))]"
       >
         <div
           v-for="p in platformCards"
@@ -98,11 +86,11 @@
           class="@container/tile app-card-inset bg-base-100 border-base-300/60 rounded-lg border"
           :class="p.current && 'platform-tile-current'"
         >
-          <span class="flex flex-col items-start gap-1.5 @min-[14rem]/tile:flex-row @min-[14rem]/tile:gap-2">
+          <span class="flex flex-col items-start gap-1.5 @min-[14rem]/tile:flex-row @min-[14rem]/tile:items-center @min-[14rem]/tile:gap-2">
             <CountryFlag
               :code="p.icon"
               :size="32"
-              class="shrink-0 @min-[14rem]/tile:mt-0.5"
+              class="shrink-0"
               :class="!p.current && 'grayscale'"
             />
             <span class="flex max-w-full min-w-0 flex-col">
@@ -110,7 +98,7 @@
                 <span class="max-w-full truncate leading-5 font-medium">{{ p.title }}</span>
                 <span
                   v-if="p.current && thisDevice"
-                  class="text-base-content/60 max-w-full truncate text-xs leading-4 tabular-nums"
+                  class="max-w-full truncate text-xs leading-4 tabular-nums text-base-content/60"
                 >
                   <i18n-t
                     keypath="routerPlatformThisVersion"
@@ -122,7 +110,7 @@
                   </i18n-t>
                 </span>
               </span>
-              <span class="platform-tile-req text-base-content/50 text-xs leading-4 break-keep">{{ nbsp(p.req) }}</span>
+              <span class="platform-tile-req text-xs leading-4 break-keep text-base-content/50">{{ nbsp(p.req) }}</span>
             </span>
           </span>
         </div>
@@ -193,7 +181,7 @@
         </a>
       </div>
 
-      <div class="bg-base-content/10 h-px" />
+      <div class="border-base-300/60 border-t"></div>
 
       <!-- 内核 / 面板 / 开机自启三项状态放同一行,标签用全局统一的 StatusBadge -->
       <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -288,39 +276,12 @@
           {{ $t('kernelActionStop') }}
         </button>
         <KernelRestartButton />
-        <!-- 上游 v0.1.494:把「检查更新」并到「重启」后面,用分隔线隔开,布局更紧凑。
-             上游(v0.1.500 实测)这根线是一个文字「|」(text-base-content/35,aria-hidden),不是 1px 色块 -->
-        <template v-if="profile && patchProfile">
-          <span
-            class="text-base-content/35 shrink-0 select-none"
-            aria-hidden="true"
-          >|</span>
-          <button
-            type="button"
-            class="btn btn-sm"
-            :disabled="updateCard?.checking"
-            @click="updateCard?.check()"
-          >
-            <span
-              v-if="updateCard?.checking"
-              class="loading loading-spinner loading-xs"
-            />
-            {{ $t('obUpdateCheck') }}
-          </button>
-        </template>
-      </div>
-
-      <!-- Open-Box 更新:通道 / 检查更新 / 自动更新(档案还在加载时先不显示) -->
-      <template v-if="profile && patchProfile">
-        <div class="bg-base-content/10 h-px" />
         <OpenboxUpdateCard
-          ref="updateCard"
-          embedded
-          hide-check
+          v-if="profile && patchProfile && serviceStatus?.platform !== 'container'"
           :profile="profile"
           :patch-profile="patchProfile"
         />
-      </template>
+      </div>
     </div>
   </div>
 </template>
@@ -338,7 +299,6 @@ import CountryFlag from '@/components/common/CountryFlag.vue'
 import GithubIcon from '@/components/common/GithubIcon.vue'
 import KernelIcon from '@/components/kernel/KernelIcon.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
-import FactoryResetButton from '@/components/kernel/FactoryResetButton.vue'
 import SystemAlertsDialog from '@/components/kernel/SystemAlertsDialog.vue'
 import { useSystemAlerts } from '@/composables/systemAlerts'
 import KernelRestartButton from '@/components/kernel/KernelRestartButton.vue'
@@ -483,9 +443,6 @@ const emit = defineEmits<{
 
 const { runKernelAction: run } = useKernelActions()
 
-// 「检查更新」按钮挪到重启按钮旁边后,要拿到更新卡里的 checking / check()
-type UpdateCardApi = { checking?: boolean; check: () => void | Promise<void> }
-const updateCard = ref<UpdateCardApi | null>(null)
 const runKernelAction = async (action: Parameters<typeof run>[0]) => {
   await run(action)
   emit('refresh')

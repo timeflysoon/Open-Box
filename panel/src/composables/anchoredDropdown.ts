@@ -35,17 +35,21 @@ export const useAnchoredDropdown = (
     const el = triggerRef.value
     if (!el) return
     const rect = el.getBoundingClientRect()
-    const width = Math.max(rect.width, minWidth)
+    const maxWidth = Math.max(240, window.innerWidth - 16)
+    const width = Math.min(Math.max(rect.width, minWidth), maxWidth)
     const gapBelow = window.innerHeight - rect.bottom - 8
     const gapAbove = rect.top - 8
     // 下面放不下、上面更宽敞时翻上去——总比给一个 100px 高的列表强
     const above = gapBelow < 200 && gapAbove > gapBelow
     const height = Math.max(160, Math.min(maxHeight, above ? gapAbove : gapBelow))
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
     style.value = {
       position: 'fixed',
-      left: `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`,
+      left: `${left}px`,
       width: `${width}px`,
       maxHeight: `${height}px`,
+      transformOrigin: `${Math.round(rect.left + rect.width / 2 - left)}px ${above ? 'bottom' : 'top'}`,
+      animation: 'ob-pop-in 150ms var(--ease-out)',
       ...(above
         ? { bottom: `${window.innerHeight - rect.top + 4}px` }
         : { top: `${rect.bottom + 4}px` }),

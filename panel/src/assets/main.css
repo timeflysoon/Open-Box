@@ -1681,3 +1681,10 @@ body[data-theme] #app-content .btn.btn-ghost.btn-circle.system-alert-trigger:hov
   background-color: var(--system-alert-bg-hover) !important;
   border-color: var(--system-alert-border);
 }
+
+@keyframes ob-pop-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
