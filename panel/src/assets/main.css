@@ -1204,11 +1204,13 @@ dialog .overflow-y-scroll,
      变成「无效的计算值」,浏览器把 border-style 回退成 none、宽度回退成 0,于是所有非 link 按钮都没有
      描边(比上游窄 2px),徽标用的还是 daisyUI 自己的浅灰描边。 */
   --app-card-border: #cbd2dc;
+  --app-interactive-hover: #f1ead6;
 }
 
 [data-theme='emerald'],
 [data-theme='forest'] {
   --app-card-border: color-mix(in srgb, var(--color-base-content) 14%, transparent);
+  --app-interactive-hover: #264b3d;
 }
 
 /* 浅色主题(emerald)的 neutral 换成浅蓝灰,按钮 / 胶囊 / 页签 / 客户端顶栏文字更清楚(对齐上游 v0.1.396) */
@@ -1701,4 +1703,17 @@ body[data-theme] #app-content .btn.btn-ghost.btn-circle.system-alert-trigger:hov
     opacity: 0;
     transform: scale(0.96);
   }
+}
+
+
+/* 511 折叠卡片过渡与淡入(ProxyCollapseCard / CollapseCard):grid-template-rows 动画 + fade 模式关过渡 */
+#app-content .collapse {
+  transition: grid-template-rows 0.3s var(--ease-drawer, cubic-bezier(0.32, 0.72, 0, 1));
+  overflow-anchor: none;
+}
+#app-content .collapse.collapse-fade-content {
+  transition: none;
+}
+@keyframes ob-fade-in {
+  0% { opacity: 0; }
 }

@@ -237,7 +237,7 @@ const onLatencyClick = async (e: MouseEvent) => {
   }
   latencyBusy.value = true
   try {
-    await proxyLatencyTest(props.name ?? '', getTestUrl(props.groupName))
+    await proxyLatencyTest(props.name ?? '', getTestUrl(props.groupName), props.groupName)
     await loadNodeScores(true)
   } catch {
   } finally {

@@ -153,8 +153,15 @@ func TestGetFreshHasDefaults(t *testing.T) {
 	if len(list(m, "availableNodes")) != 0 || list(m, "availableNodes") == nil {
 		t.Fatalf("availableNodes 应为空数组: %v", m["availableNodes"])
 	}
-	if list(m, "availableGroups") == nil || len(list(m, "availableGroups")) != len(gs) {
-		t.Fatalf("availableGroups=%v", m["availableGroups"])
+	// 与 511 一致:availableGroups 只列用户组,内置直连 / 拒绝(带 kind)不算
+	userGroups := 0
+	for _, g := range gs {
+		if k, _ := g.(map[string]any)["kind"].(string); k == "" {
+			userGroups++
+		}
+	}
+	if list(m, "availableGroups") == nil || len(list(m, "availableGroups")) != userGroups {
+		t.Fatalf("availableGroups=%v userGroups=%d", m["availableGroups"], userGroups)
 	}
 }
 

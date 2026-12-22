@@ -56,12 +56,13 @@
         class="grid app-page-content app-card-gap"
         :class="displayColumns === 3 ? 'grid-cols-3' : displayColumns === 2 ? 'grid-cols-2' : 'grid-cols-1'"
       >
-        <p
+        <EmptyState
           v-if="!openboxSubscriptions.length"
-          class="text-base-content/60 py-10 text-center text-sm"
+          :icon="CircleStackIcon"
+          class="col-span-full"
         >
           {{ $t('subscriptionEmptyHint') }}
-        </p>
+        </EmptyState>
         <div
           v-for="idx in displayColumns"
           :key="idx"
@@ -72,6 +73,7 @@
             :key="sub.id"
             :subscription="sub"
             :refreshing="refreshingSubId === sub.id"
+            :max-total="maxTotal"
             @refresh="handleSubscriptionRefresh(sub.id)"
           />
         </div>
@@ -97,9 +99,11 @@ import ProxyGroupForMobile from '@/components/proxies/ProxyGroupForMobile.vue'
 import ProxyProvider from '@/components/proxies/ProxyProvider.vue'
 import ProxiesCtrl from '@/components/sidebar/ProxiesCtrl.tsx'
 import { fetchServiceStatus } from '@/api/openbox'
-import { CpuChipIcon } from '@heroicons/vue/24/outline'
+import { showNotification } from '@/helper/notification'
+import { CircleStackIcon, CpuChipIcon } from '@heroicons/vue/24/outline'
 import { RouterLink } from 'vue-router'
 import { isEmpty } from 'lodash'
+import EmptyState from '@/components/common/EmptyState.vue'
 import SubscriptionCard from '@/components/subscription/SubscriptionCard.vue'
 import { usePaddingForViews } from '@/composables/paddingViews'
 import {
@@ -131,6 +135,7 @@ import { useDocumentVisibility, useIntervalFn, useSessionStorage } from '@vueuse
 import { pollLatencyHistoryVersion } from '@/store/latencyHistory'
 import { loadNodeScores } from '@/store/nodeScore'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useProxySwipe } from '@/composables/swipe'
 
 const { padding } = usePaddingForViews({
   offsetTop: 0,
@@ -181,16 +186,26 @@ const handleSubscriptionRefresh = async (id: string) => {
   try {
     const res = await refreshSubscription(id)
     await loadOpenboxSubscriptions()
-    notifySubscriptionSaved(res.changed, 'refreshed', res.skipped, res.applied)
-  } catch {
-    // 失败原因在订阅设置页会逐条显示;这里是只读入口,不重复铺错误文案
+    await notifySubscriptionSaved(res.changed, 'refreshed', res.skipped, res.applied, res.warning)
+  } catch (e) {
+    showNotification({
+      content: 'subscriptionRefreshFailed',
+      type: 'alert-error',
+      params: { message: e instanceof Error ? e.message : String(e) },
+    })
   } finally {
     refreshingSubId.value = null
   }
 }
 
 const proxiesRef = ref()
+const maxTotal = computed(() =>
+  Math.max(0, ...openboxSubscriptions.value.map((sub) => (sub.usage?.total && sub.usage.total > 0 ? sub.usage.total : 0))),
+)
 const documentVisible = useDocumentVisibility()
+useProxySwipe(proxiesRef, Object.values(PROXY_TAB_TYPE), proxiesTabShow, (type) => {
+  proxiesTabShow.value = type
+})
 
 // 服务端按 interval 定时测速(latency-scheduler),结果什么时候落下来页面不知道:sing-box 每个节点
 // 只留最新一次,按历史间隔推算下次刷新那套在 sing-box 上根本推不出来。所以页面可见时每 15 秒问

@@ -129,11 +129,19 @@ export const fetchProxyProviderLatencyAPI = (
   )
 }
 
-export const fetchProxyGroupLatencyAPI = (proxyName: string, url: string, timeout: number) => {
+export const fetchProxyGroupLatencyAPI = (
+  proxyName: string,
+  url: string,
+  timeout: number,
+  options?: { force?: boolean; priority?: string },
+) => {
   return axios.get<Record<string, number>>(`/group/${encodeURIComponent(proxyName)}/delay`, {
     params: {
       url: kernelTestUrl(url),
       timeout,
+      // 对齐 511 dr():显式 force=false 与后台优先级只在调用方要求时才带上
+      ...(options?.force === false ? { force: false } : {}),
+      ...(options?.priority ? { priority: options.priority } : {}),
     },
   })
 }

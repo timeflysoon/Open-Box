@@ -318,9 +318,10 @@ func (s *Service) Get(ctx context.Context) (*Payload, error) {
 		}
 		out = append(out, g)
 	}
+	// 511 的 availableGroups 只列用户可选的组:内置直连 / 拒绝(kind=direct/block)不在里面
 	avail := []string{}
 	for _, g := range out {
-		if m, ok := g.(map[string]any); ok && enabled(m) {
+		if m, ok := g.(map[string]any); ok && enabled(m) && str(m, "kind") == "" {
 			if n := str(m, "name"); n != "" {
 				avail = append(avail, n)
 			}

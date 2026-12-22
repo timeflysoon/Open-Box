@@ -3,18 +3,17 @@ import {
   disconnectByIdAPI,
   fetchProxiesAPI,
   fetchProxyGroupLatencyAPI,
-  fetchProxyLatencyAPI,
   fetchProxyProviderAPI,
-  fetchProxyProviderLatencyAPI,
   isSingBox,
   selectProxyAPI,
 } from '@/api'
 import {
   failoverDisplayName,
+  failoverLaneOfTag,
+  failoverMembersOf,
   isFailoverGroup,
   isFailoverInternalTag,
   isManualFailoverLaneTag,
-  recheckFailoverGroup,
 } from '@/store/openboxFailover'
 import { iconUrlFor } from '@/helper/iconUrl'
 import { i18n } from '@/i18n'
@@ -58,7 +57,7 @@ import {
   directTestUrl,
 } from './settings'
 import { initSmartWeights } from './smart'
-import { testStoredLatencyStream } from '@/api/openbox'
+import { fetchLatencyQueue, testStoredLatencyStream } from '@/api/openbox'
 import {
   applyServerHistory,
   commitLatencySuccesses,
@@ -195,7 +194,20 @@ const speedtestUrlWithDefault = computed(() => {
   return speedtestUrl.value || TEST_URL
 })
 
+// 511 Me():能挂测速地址 / 期望状态码的托管组(自动择优、故障转移、负载均衡,含故障转移内部页签子组)
+const managedTestGroup = (name?: string) => {
+  if (!name) return undefined
+  const lane = failoverLaneOfTag(name)
+  const group = lane?.group ?? managedOutbounds.value.find((g) => g.name === name)
+  return group && ['urltest', 'failover', 'loadbalance'].includes(group.type) ? group : undefined
+}
+
 export const getTestUrl = (groupName?: string) => {
+  // 511 de():托管组优先用自己的 testUrl,其次才看独立延迟测试的按组地址
+  const managed = managedTestGroup(groupName)
+  if (managed) {
+    return managed.testUrl || speedtestUrlWithDefault.value
+  }
   if (!groupName || !independentLatencyTest.value) {
     return speedtestUrlWithDefault.value
   }
@@ -211,6 +223,10 @@ export const getTestUrl = (groupName?: string) => {
 
   return proxyNode?.testUrl || speedtestUrlWithDefault.value
 }
+
+// 511 Xt():组的期望状态码,空 = 跟随全局设置
+export const getTestExpectedStatus = (groupName?: string) =>
+  managedTestGroup(groupName)?.expectedStatus || speedtestExpectedStatus.value
 
 // 对齐上游 v0.1.500:后端的延迟历史里有这个节点的记录时,以它最新的一笔为准(0 = 超时),
 // 没有记录才看内核的 history。内核对「最近一次测速失败」和「刚重启」的节点都回空 history,
@@ -450,8 +466,8 @@ export const isUrlTestGroupStale = (groupName: string) => {
     return false
   }
 
-  // 判的是内核现在的状态,不用服务端历史
-  return getLatencyFromHistory(getHistoryByName(group.now)) === NOT_CONNECTED
+  // 对齐 511 Xz():与服务端历史口径一致(有服务端记录时以它为准)
+  return getLatencyByName(group.now, groupName) === NOT_CONNECTED
 }
 
 // 看到这种组就替它强制重测一次(/group/<name>/delay):内核测完会立刻重新择优,
@@ -498,6 +514,7 @@ const repairStaleUrlTestGroups = () => {
         groupName,
         getTestUrl(groupName),
         Math.max(5000, speedtestTimeout.value),
+        { force: false, priority: 'background' },
       ))
       .then(() => syncLatencyHistory())
       .then(() => fetchProxies())
@@ -518,7 +535,7 @@ export const isManualSelectable = (groupName?: string) => {
 export const handlerProxySelect = async (proxyGroupName: string, proxyName: string) => {
   const proxyGroup = proxyMap.value[proxyGroupName]
 
-  if (proxyGroup.type.toLowerCase() === PROXY_TYPE.LoadBalance) return
+  if (proxyGroup.type.toLowerCase() === PROXY_TYPE.LoadBalance) return false
   // 内核只允许对 selector 下发选择,对自动择优组会直接回 "Must be a Selector"。
   // 与其把那句英文连着 encode 过的请求路径弹给用户,不如在这里就说清楚:这个组的节点
   // 是按测速自己选的,想换就点它的闪电重测一次(见 ProxyNodeCard 的闪电)。
@@ -529,7 +546,7 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
       params: { name: failoverDisplayName(proxyGroupName) },
       type: 'alert-info',
     })
-    return
+    return false
   }
   // 故障转移组:底层虽然是 selector,但主备由面板服务端按检测结果切,手动点了下一轮也会被纠回去
   if (managedOutbounds.value.some((g) => g.name === proxyGroupName && g.type === 'failover')) {
@@ -538,11 +555,11 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
       params: { name: proxyGroupName },
       type: 'alert-info',
     })
-    return
+    return false
   }
   if (proxyGroup.now === proxyName) {
     await fetchProxies()
-    if (proxyGroup.now === proxyName) return
+    if (proxyGroup.now === proxyName) return false
   }
 
   // 切换通常很快,超过 350ms 还没返回才弹「正在切换」,返回后立即关掉
@@ -572,66 +589,13 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
       .forEach((c) => disconnectByIdAPI(c.id))
   }
   fetchProxies()
+  return true
 }
 
-const getProviderNameByProxy = (proxyName: string) => {
-  const hinted = proxyMap.value[proxyName]?.['provider-name']
 
-  if (hinted) {
-    return proxyProviederList.value.some((provider) => provider.name === hinted) ? hinted : ''
-  }
-
-  return (
-    proxyProviederList.value.find((provider) =>
-      provider.proxies.some((proxy) => proxy.name === proxyName),
-    )?.name ?? ''
-  )
-}
-
-const fetchNodeLatency = (proxyName: string, url: string, timeout: number) => {
-  if (!isSingBox.value) {
-    const providerName = getProviderNameByProxy(proxyName)
-
-    if (providerName) {
-      return fetchProxyProviderLatencyAPI(providerName, proxyName, url, timeout)
-    }
-  }
-
-  // 内置的直连/拒绝不按普通节点测:
-  //   拒绝 —— 永远连不上,测它只会得到一个"失败"的提示,没有信息量,直接给 0
-  //   直连 —— 换用直连专用的测速地址(面板设置里可改)。默认地址是 Google 的域名,从国内
-  //          直连去测量出来的是"直连到 Google 有多远",不是直连线路本身的快慢
-  const managed = managedOutbounds.value.find((g) => g.name === proxyName && g.kind)
-  const type = proxyMap.value[proxyName]?.type?.toLowerCase()
-  if (managed?.kind === 'block' || type === 'block') {
-    return Promise.resolve({ status: 200, data: { delay: 0 } } as Awaited<ReturnType<typeof fetchProxyLatencyAPI>>)
-  }
-  if (managed?.kind === 'direct' || type === 'direct') {
-    return fetchProxyLatencyAPI(proxyName, directTestUrl.value || DIRECT_TEST_URL, timeout)
-  }
-
-  return fetchProxyLatencyAPI(proxyName, url, timeout)
-}
-
-const latencyTestForSingle = async (proxyName: string, url: string, timeout: number) => {
-  const now = getNowProxyNodeName(proxyName)
-
-  if (IPv6test.value) {
-    try {
-      const { data: ipv6LatencyResult } = await fetchNodeLatency(now, IPV6_TEST_URL, 2000)
-
-      IPv6Map.value[now] = ipv6LatencyResult.delay > NOT_CONNECTED
-    } catch {
-      IPv6Map.value[now] = false
-    }
-  }
-
-  return await fetchNodeLatency(independentLatencyTest.value ? proxyName : now, url, timeout)
-}
-
-// 提示里的组名:故障转移的内部页签子组显示成页签名,不露 __fo: 技术 tag
+// 提示里的组名:内置直连/拒绝用显示名、故障转移内部页签子组显示页签名,不露 __fo: 技术 tag
 const getNameForNotification = (name: string, url: string) => {
-  const shown = failoverDisplayName(name)
+  const shown = outboundDisplayName(name)
   if (independentLatencyTest.value) {
     return `${shown}\n@${url}`
   }
@@ -639,120 +603,97 @@ const getNameForNotification = (name: string, url: string) => {
   return shown
 }
 
+const TIP_KEY = 'testLatencyOneByOneWithTip'
+
+type OpenboxLatencyJob = {
+  tag: string
+  url: string
+  expected?: string
+  record?: boolean
+}
+
+// 511 Ne():沿内核 now 一路走到末端节点(用于把成员换算成真正的叶子节点 tag)
+const resolveNowNodeName = (name: string) => {
+  let node = proxyMap.value[name]
+  if (!name || !node) return name
+  const seen = new Set<string>([name])
+  for (;;) {
+    const nextName = node.now
+    if (!nextName || nextName === node.name || seen.has(nextName)) break
+    const nextNode = proxyMap.value[nextName]
+    if (!nextNode) return node.name
+    seen.add(nextName)
+    node = nextNode
+  }
+  return node.name
+}
+
+// 511 wz():把一个成员摊平成要测的叶子节点;负载均衡组按成员展开,其余沿 now 走到底
+const flattenLatencyTags = (name: string) => {
+  const stack = [name]
+  const seen = new Set<string>()
+  const out: string[] = []
+  while (stack.length) {
+    const tag = resolveNowNodeName(stack.pop() as string)
+    if (!tag || seen.has(tag)) continue
+    seen.add(tag)
+    const proxy = proxyMap.value[tag]
+    if (proxy?.type?.toLowerCase() === PROXY_TYPE.LoadBalance) {
+      stack.push(...[...(proxy.all ?? [])].reverse())
+    } else {
+      out.push(tag)
+    }
+  }
+  return out
+}
+
+const outboundLatencyKind = (name: string): 'direct' | 'block' | undefined => {
+  const managed = managedOutbounds.value.find((g) => g.name === name && g.kind)
+  const type = proxyMap.value[name]?.type?.toLowerCase()
+  if (managed?.kind === 'block' || type === 'block' || type === 'reject' || type === 'rejectdrop') return 'block'
+  if (managed?.kind === 'direct' || type === 'direct') return 'direct'
+  return undefined
+}
+
+// 511 tL():按 511 的口径给一个成员生成测速任务(解析到叶子、跳过拒绝、直连换直连测速地址、负载均衡用组自己的地址/期望状态)
+const buildLatencyJobs = (node: string, url: string): OpenboxLatencyJob[] => {
+  const terminal = resolveNowNodeName(node)
+  const lbGroup =
+    proxyMap.value[terminal]?.type?.toLowerCase() === PROXY_TYPE.LoadBalance
+      ? managedTestGroup(terminal)
+      : undefined
+  return flattenLatencyTags(node).flatMap((tag) => {
+    const kind = outboundLatencyKind(tag)
+    if (kind === 'block') return []
+    if (kind === 'direct') {
+      return [{ tag, url: directTestUrl.value || DIRECT_TEST_URL }]
+    }
+    return [
+      {
+        tag,
+        url: lbGroup ? getTestUrl(lbGroup.name) : url,
+        ...(lbGroup ? { expected: getTestExpectedStatus(lbGroup.name) } : {}),
+      },
+    ]
+  })
+}
+
+// 单节点测速(对齐 511 nL():同样走服务端批量测速,scope 传 groupName 时按组设置取地址/期望状态)
 export const proxyLatencyTest = async (
   proxyName: string,
   url = speedtestUrlWithDefault.value,
-  timeout = speedtestTimeout.value,
+  groupName?: string,
 ) => {
-  const target = getNowProxyNodeName(proxyName)
-  const before = latestSampleTimes([target])
-  const res = await latencyTestForSingle(proxyName, url, timeout)
-  await fetchProxies()
-
-  if (res.status !== 200) {
-    // 超时也是一次结果:sing-box 超时会把这个节点的 history 直接删掉(不是记 0),服务端读内核
-    // 什么都记不到——面板自己知道是超时,报上去(灰点、写「超时」)
-    void reportLatencyTimeouts([target])
-  } else {
-    // 「拒绝」出站固定回 0,不算成功结果
-    const successes = res.data.delay > NOT_CONNECTED ? [{ name: target, delay: res.data.delay }] : []
-    void commitLatencySuccesses(successes, before)
-  }
-
-  // 返回原始结果:调用方(节点标签的「刷新评分」)要按 status / delay 判断这次延迟检测过没过
-  return res
-}
-
-const setHistory = (proxyName: string, delay: number) => {
-  const history = getHistoryByName(proxyName)
-  const now = new Date()
-
-  history.push({
-    time: now.toISOString(),
-    delay,
+  await proxyNodesLatencyTest(groupName || proxyName, [proxyName], {
+    url,
+    displayName: proxyName,
+    keyName: proxyName,
   })
-  // 超时要自己报给服务端(内核那边不会有记录);成功的先本地记上,等这一批测完再提交
-  const target = getNowProxyNodeName(proxyName)
-  if (delay === NOT_CONNECTED) void reportLatencyTimeouts([target], now.toISOString())
-  else insertLocalLatency(target, delay, now.toISOString())
 }
 
-const TIP_KEY = 'testLatencyOneByOneWithTip'
-const limiter = pLimit(5)
-const testLatencyOneByOneWithTip = async (
-  proxyGroupName: string,
-  nodes: string[],
-  url = speedtestUrlWithDefault.value,
-  displayName = proxyGroupName,
-  keyName = proxyGroupName,
-) => {
-  const total = nodes.length
-  let testDone = 0
-  let testFailed = 0
-  // 失败原因归类:内核 delay 接口超时回 504 / 「Timeout」,其余都算连接失败
-  const results: { ok: boolean; reason?: string }[] = []
-  const before = latestSampleTimes(nodes.map((name) => getNowProxyNodeName(name)))
-  const successes: { name: string; delay: number }[] = []
-  // 开始时前面已经有测速在跑(名额被占着):这一批要排队,进度提示换成「已排队」的说法
-  const queued = limiter.activeCount + limiter.pendingCount > 0
-
-  await Promise.allSettled(
-    nodes.map((name) =>
-      limiter(async () => {
-        const res = await latencyTestForSingle(name, url, Math.min(1500, speedtestTimeout.value))
-
-        if (res.status !== 200) {
-          testFailed++
-          const message = String((res.data as { message?: string } | undefined)?.message || '')
-          results.push({ ok: false, reason: res.status === 504 || /time\s*out/i.test(message) ? 'timeout' : 'error' })
-          setHistory(name, NOT_CONNECTED)
-        } else {
-          results.push({ ok: true })
-          setHistory(name, res.data.delay)
-          if (res.data.delay > NOT_CONNECTED) successes.push({ name: getNowProxyNodeName(name), delay: res.data.delay })
-        }
-        testDone++
-        showNotification({
-          content: queued ? 'latencyQueuedTip' : 'testFinishedTip',
-          key: TIP_KEY + keyName,
-          params: {
-            name: getNameForNotification(displayName, url),
-            total: total.toString(),
-            number: testDone.toString(),
-          },
-          type: 'alert-info',
-          timeout: 0,
-        })
-      }),
-    ),
-  )
-  // 这一批测完提交成功的结果,让它们进时间线
-  void commitLatencySuccesses(successes, before)
-  const reasons = summarizeLatencyReasons(results)
-  showNotification({
-    content: testFailed ? 'testFinishedReasonsTip' : 'testFinishedResultTip',
-    key: TIP_KEY + keyName,
-    params: {
-      name: getNameForNotification(displayName, url),
-      total: total.toString(),
-      success: `${total - testFailed}`,
-      failed: `${testFailed}`,
-      reasons,
-    },
-    // 与上游 v0.1.389 一致:完成提示一律用 info(蓝),有失败时多停一会儿(6 秒),全成功 3 秒
-    type: 'alert-info',
-    timeout: testFailed ? 6000 : 3000,
-  })
-  await fetchProxies()
-}
-
-// 订阅卡片 / 节点列表的「测这一组节点」:走服务端的批量测速(对齐上游 v0.1.5xx 的 Be/Rx)。
-// 与逐个 /proxies/{name}/delay 的区别:
-//   - 一次请求最多 40 个任务,服务端自己起临时内核并发测,不用前端限流抢名额;
-//   - 每个任务可以带自己的 url 和 expected(期望状态码),与内核 urltest 的口径一致;
-//   - 结果按请求顺序回,服务端顺手记进延迟历史,返回值里带整份 history,页面立刻就能看到新点。
 const BATCH_SIZE = 40
 
+// 已保存节点 / 组的批量测速(对齐 511 Be()):服务端临时内核并发测,最多 40 个一批,带进度、排队提示与 IPv6 附加测速
 export const proxyNodesLatencyTest = async (
   scopeName: string,
   nodes: string[],
@@ -760,53 +701,96 @@ export const proxyNodesLatencyTest = async (
     displayName?: string
     keyName?: string
     url?: string
+    timeout?: number
   },
 ) => {
-  if (!nodes.length) return
-
   const {
     displayName = scopeName,
     keyName = scopeName,
     url = getTestUrl(scopeName),
+    timeout = speedtestTimeout.value,
   } = options ?? {}
 
-  const expected = speedtestExpectedStatus.value.trim()
-  const total = nodes.length
+  const scopeExpectedGroup = managedTestGroup(scopeName)
+  const seen = new Set<string>()
+  const jobs: OpenboxLatencyJob[] = []
+  for (const node of nodes) {
+    for (const job of buildLatencyJobs(node, url)) {
+      // 511 Be():任务没带期望状态时,若测速地址就是 scope 组的地址,用 scope 组(自动择优/故障转移/负载均衡)的期望状态码
+      const expected =
+        job.expected ??
+        (scopeExpectedGroup && job.url === url ? getTestExpectedStatus(scopeExpectedGroup.name) : undefined)
+      const finalJob: OpenboxLatencyJob = { ...job, ...(expected === undefined ? {} : { expected }) }
+      const dedupeKey = `${finalJob.tag}\0${finalJob.url}\0${finalJob.expected ?? ''}`
+      if (seen.has(dedupeKey)) continue
+      seen.add(dedupeKey)
+      jobs.push(finalJob)
+    }
+  }
+  if (!jobs.length) return
+
+  const total = jobs.length
   const key = TIP_KEY + keyName
   const name = getNameForNotification(displayName, url)
-  const notify = (content: string, params: Record<string, string>, timeout = 0) =>
-    showNotification({ content, key, params, type: 'alert-info', timeout })
+  const notify = (content: string, params: Record<string, string>, notifyTimeout = 0) =>
+    showNotification({ content, key, params: { name, ...params }, type: 'alert-info', timeout: notifyTimeout })
+
+  let busy = false
+  try {
+    busy = (await fetchLatencyQueue()).busy
+  } catch {
+    busy = false
+  }
 
   let done = 0
+  const reportProgress = () =>
+    notify(done === 0 && busy ? 'latencyQueuedTip' : 'testFinishedTip', {
+      total: String(total),
+      number: String(done),
+    })
+  reportProgress()
+
   const all: { ok: boolean; reason?: string }[] = []
-  notify('testFinishedTip', { name, total: String(total), number: '0' })
   try {
-    for (let from = 0; from < nodes.length; from += BATCH_SIZE) {
-      const batch = nodes.slice(from, from + BATCH_SIZE)
-      const jobs = batch.map((tag) => ({ tag, url, ...(expected ? { expected } : {}) }))
+    for (let from = 0; from < jobs.length; from += BATCH_SIZE) {
+      const batch = jobs.slice(from, from + BATCH_SIZE)
+      const batchJobs: OpenboxLatencyJob[] = batch.map((job) => ({ ...job }))
+      if (IPv6test.value) {
+        for (const job of batch) batchJobs.push({ tag: job.tag, url: IPV6_TEST_URL, record: false })
+      }
       const res = await testStoredLatencyStream(
-        jobs,
+        batchJobs,
         (indices) => {
-          done = Math.min(total, done + indices.length)
-          notify('testFinishedTip', { name, total: String(total), number: String(done) })
+          for (const index of indices) {
+            if (index >= batch.length) continue
+            done = Math.min(total, done + 1)
+            reportProgress()
+          }
         },
-        Math.max(1000, speedtestTimeout.value),
+        timeout,
       )
       if (res.history) applyServerHistory(res.history)
-      all.push(...res.results.map((r) => ({ ok: r.ok, reason: r.reason })))
-      done = Math.min(total, from + batch.length)
+      if (IPv6test.value) {
+        batch.forEach((job, index) => {
+          IPv6Map.value[job.tag] = Boolean(res.results[batch.length + index]?.ok)
+        })
+      }
+      all.push(...res.results.slice(0, batch.length).map((r) => ({ ok: r.ok, reason: r.reason })))
+      if (done !== all.length) {
+        done = Math.min(total, all.length)
+        reportProgress()
+      }
     }
   } catch (err) {
     notify('testRequestFailedTip', { message: err instanceof Error ? err.message : String(err) }, 6000)
     return
   }
-  // 与上游一致:完成提示一律 info(蓝);有失败时多停一会儿,并把失败原因归类列出来
+
   const failed = all.filter((r) => !r.ok).length
   if (failed) {
     notify(
       'testFinishedReasonsTip',
       {
-        name,
         total: String(total),
         success: String(total - failed),
         failed: String(failed),
@@ -815,83 +799,107 @@ export const proxyNodesLatencyTest = async (
       6000,
     )
   } else {
-    notify('testFinishedResultTip', { name, total: String(total), success: String(total), failed: '0' }, 3000)
+    notify('testFinishedResultTip', { total: String(total), success: String(total), failed: '0' }, 3000)
   }
-  await fetchProxies()
 }
 
-export const proxyGroupLatencyTest = async (proxyGroupName: string) => {
-  const proxyNode = proxyMap.value[proxyGroupName]
-  const all = proxyNode.all ?? []
-  const url = getTestUrl(proxyGroupName)
+// 511 pz():沿选择器的 now 往下找,遇到自动类组就停(测整个组),遇到叶子就返回叶子
+const resolveLatencyTarget = (start: string): { kind: 'group' | 'leaf'; name: string } | null => {
+  let current = start
+  const seen = new Set<string>()
+  while (current) {
+    if (seen.has(current)) return null
+    seen.add(current)
+    const proxy = proxyMap.value[current]
+    if (!proxy) return { kind: 'leaf', name: current }
+    if (isFailoverGroup(current)) return { kind: 'group', name: current }
+    const type = String(proxy.type || '').toLowerCase()
+    if (['urltest', 'loadbalance', 'fallback', 'smart'].includes(type)) {
+      return { kind: 'group', name: current }
+    }
+    if (type === 'selector' && proxy.all?.length) {
+      const next = proxy.now
+      if (!next || next === current) return null
+      current = next
+      continue
+    }
+    return { kind: 'leaf', name: current }
+  }
+  return null
+}
 
-  // 故障转移组的测速 = 重新检测:服务端按页签把节点全部重测一遍,做完后再拉一次代理列表
+// 511 aL():这个选择器组是不是"只测当前选中路径"的策略组(GLOBAL / 路由策略组 / 成员里有组的选择器)
+const isAutoLatencyPolicyGroup = (name: string) => {
+  const proxy = proxyMap.value[name]
+  if (!proxy || String(proxy.type || '').toLowerCase() !== PROXY_TYPE.Selector || isFailoverGroup(name)) return false
+  if (name === GLOBAL) return true
+  if (siteSetNames.value.size > 0) return siteSetNames.value.has(name)
+  if (managedOutbounds.value.some((g) => g.name === name)) return false
+  return Boolean(proxy.all?.some((member) => isProxyGroup(member)))
+}
+
+// 511 Al():让内核对这个组按 force=false 重新走一遍组测速并择优,再强刷一次代理列表
+const recheckUrlTestGroup = (groupName: string, url: string, timeout: number) =>
+  fetchProxyGroupLatencyAPI(groupName, url, timeout, { force: false })
+    .then(() => fetchProxies())
+    .catch(() => {})
+
+// 511 Pl():组的闪电测速
+export const proxyGroupLatencyTest = async (
+  proxyGroupName: string,
+  options?: { displayName?: string; keyName?: string },
+) => {
+  const proxyGroup = proxyMap.value[proxyGroupName]
+  if (!proxyGroup) return
+  const all = proxyGroup.all ?? []
+  const url = getTestUrl(proxyGroupName)
+  const displayName = options?.displayName ?? proxyGroupName
+  const keyName = options?.keyName ?? proxyGroupName
+
+  // 511 rL():故障转移组 —— 成员里的 urltest 子组摊平后一起批量测,再对子组发 force=false 的组测速
   if (isFailoverGroup(proxyGroupName)) {
-    await recheckFailoverGroup(proxyGroupName)
-    fetchProxies().catch(() => {})
+    const tags = new Set<string>()
+    const urlTestGroups: string[] = []
+    for (const member of failoverMembersOf(proxyGroupName, all)) {
+      const node = proxyMap.value[member]
+      if (node?.type?.toLowerCase() === PROXY_TYPE.URLTest) {
+        for (const child of node.all ?? []) tags.add(child)
+        urlTestGroups.push(member)
+        continue
+      }
+      tags.add(member)
+    }
+    await proxyNodesLatencyTest(proxyGroupName, [...tags], { displayName, keyName, url })
+    const timeout = Math.max(1000, speedtestTimeout.value)
+    for (const groupName of urlTestGroups) void recheckUrlTestGroup(groupName, url, timeout)
     return
   }
 
+  // 511 aL():策略页签的策略组 / GLOBAL 只测当前选中的路径(选中组则递归测那个组,选中叶子只测这个叶子)
+  if (isAutoLatencyPolicyGroup(proxyGroupName)) {
+    const target = resolveLatencyTarget(proxyGroupName)
+    if (!target) return
+    if (target.kind === 'group') {
+      await proxyGroupLatencyTest(target.name, { displayName, keyName })
+    } else {
+      await proxyNodesLatencyTest(proxyGroupName, [target.name], { displayName, keyName, url })
+    }
+    return
+  }
+
+  // 511 Pl():选择器 / 负载均衡 / 智能组测所有成员;其余(自动择优 / 兜底)批量测完成员后再让内核重新择优
   if (
     [PROXY_TYPE.Selector, PROXY_TYPE.LoadBalance, PROXY_TYPE.Smart].includes(
-      proxyNode.type.toLowerCase() as PROXY_TYPE,
+      proxyGroup.type.toLowerCase() as PROXY_TYPE,
     )
   ) {
-    if (proxyNode.fixed) {
-      deleteFixedProxyAPI(proxyGroupName)
-    }
-    return testLatencyOneByOneWithTip(proxyGroupName, all, url)
+    if (proxyGroup.fixed) deleteFixedProxyAPI(proxyGroupName)
+    return proxyNodesLatencyTest(proxyGroupName, all, { displayName, keyName, url })
   }
 
-  const timeout = Math.max(5000, speedtestTimeout.value)
-
-  if (IPv6test.value) {
-    try {
-      const { data: ipv6LatencyResult } = await fetchProxyGroupLatencyAPI(
-        proxyGroupName,
-        IPV6_TEST_URL,
-        timeout,
-      )
-
-      all?.forEach((name) => {
-        IPv6Map.value[getNowProxyNodeName(name)] = ipv6LatencyResult[name] > NOT_CONNECTED
-      })
-    } catch {
-      all?.forEach((name) => {
-        IPv6Map.value[getNowProxyNodeName(name)] = false
-      })
-    }
-  }
-  const before = latestSampleTimes(all.map((name) => getNowProxyNodeName(name)))
-  await fetchProxyGroupLatencyAPI(proxyGroupName, url, timeout)
-  await fetchProxies()
-
-  const total = all.length
-  // 这次整组测速的结果只能看内核:服务端历史里这时还是测速前的旧值
-  const kernelResults = all.map((name) => ({
-    name: getNowProxyNodeName(name),
-    delay: getLatencyFromHistory(getHistoryByName(name, proxyGroupName)),
-  }))
-  const failedNames = kernelResults.filter((r) => r.delay === NOT_CONNECTED).map((r) => r.name)
-  // 整组测完内核里没有结果的就是这次超时的成员(内核超时会清掉它的 history),报给服务端;成功的另行提交
-  void reportLatencyTimeouts(failedNames).then(() =>
-    commitLatencySuccesses(kernelResults.filter((r) => r.delay > NOT_CONNECTED), before),
-  )
-  const testFailed = failedNames.length
-
-  showNotification({
-    content: 'testFinishedResultTip',
-    key: TIP_KEY + proxyGroupName,
-    params: {
-      name: getNameForNotification(proxyGroupName, url),
-      total: total.toString(),
-      success: `${total - testFailed}`,
-      failed: `${testFailed}`,
-    },
-    // 与上游 v0.1.389 一致:完成提示一律用 info(蓝),有失败时多停一会儿(6 秒),全成功 3 秒
-    type: 'alert-info',
-    timeout: testFailed ? 6000 : 3000,
-  })
+  const timeout = Math.max(1000, speedtestTimeout.value)
+  await proxyNodesLatencyTest(proxyGroupName, all, { displayName, keyName, url, timeout })
+  void recheckUrlTestGroup(proxyGroupName, url, timeout)
 }
 
 export const allProxiesLatencyTest = async () => {
@@ -909,7 +917,7 @@ export const allProxiesLatencyTest = async () => {
 
   const proxyNode = Object.keys(proxyMap.value).filter((proxy) => !isProxyGroup(proxy))
 
-  return testLatencyOneByOneWithTip('all', proxyNode)
+  return proxyNodesLatencyTest('all', proxyNode)
 }
 
 const getLatencyFromHistory = (history: Proxy['history']) => {

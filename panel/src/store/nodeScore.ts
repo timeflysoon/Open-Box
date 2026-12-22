@@ -11,7 +11,7 @@ import type { OpenboxQualityGrade, OpenboxQualitySubscription } from '@/api/open
 import { NOT_CONNECTED } from '@/constant'
 import { showNotification } from '@/helper/notification'
 import { bandwidthBusy, testNodeBandwidth } from '@/store/bandwidth'
-import { getTestUrl, proxyLatencyTest } from '@/store/proxies'
+import { getLatencyByName, getTestUrl, proxyLatencyTest } from '@/store/proxies'
 import { ref, watch } from 'vue'
 
 type ScoreEntry = { score: number | null; stale: boolean; provisional?: boolean; downloadFailed?: boolean; state?: string }
@@ -129,10 +129,10 @@ export const refreshNodeScore = async (name: string, groupName?: string) => {
   try {
     let passed = false
     try {
-      const res = await proxyLatencyTest(name, getTestUrl(groupName))
-      passed = res?.status === 200 && res.data.delay > NOT_CONNECTED
+      await proxyLatencyTest(name, getTestUrl(groupName), groupName)
     } catch {}
     await loadNodeScores(true)
+    passed = getLatencyByName(name, groupName) > NOT_CONNECTED
     if (passed) {
       try {
         const queued = await testNodeBandwidth(name, { silentQueued: true, notificationKey: key })

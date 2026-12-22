@@ -21,7 +21,6 @@
           class="tabs-box tabs tabs-xs"
           :class="isEditing && 'pointer-events-none opacity-60'"
           :aria-disabled="isEditing || undefined"
-          :title="isEditing ? $t('subscriptionSourceLocked') : undefined"
         >
           <a
             v-for="item in sourceModes"
@@ -136,7 +135,7 @@
               class="app-card-gap flex flex-col"
               @submit.prevent="handleLogin"
             >
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div class="app-card-gap grid grid-cols-1 sm:grid-cols-2">
                 <label class="flex flex-col gap-1 text-xs font-medium">
                   {{ $t('subscriptionLoginUrl') }}
                   <input
@@ -221,8 +220,8 @@
 
             <!-- 定期更新:每隔几天、几点自动重新拉取。控件和后端设置里 Geo / 自身升级的计划一样。
                  右边是「订阅 DNS 解析」的展开开关,输入框在下面,三种来源模式共用 -->
-            <div class="app-inline-gap flex items-start gap-y-2 pt-1">
-              <div class="app-inline-gap flex min-w-0 flex-1 flex-wrap items-center gap-y-2">
+            <div class="flex items-start app-inline-gap gap-y-2 pt-1">
+              <div class="flex min-w-0 flex-1 flex-wrap items-center app-inline-gap gap-y-2">
                 <span class="text-xs font-medium">{{ $t('subscriptionAutoUpdate') }}</span>
                 <input
                   v-model="autoUpdate.enabled"
@@ -323,6 +322,8 @@
               </label>
               <!-- 说明按钮用共用的 HelpTrigger(圆圈 i),和上游 v0.1.500 一致 -->
               <HelpTrigger
+                aria-haspopup="dialog"
+                :aria-label="$t('subscriptionBandwidthHelpTitle')"
                 @click="bandwidthHelpOpen = true"
               />
             </div>
@@ -374,9 +375,12 @@
           <ExpandTransition>
             <div
               v-if="nodeDnsOpen"
-              class="flex flex-col gap-1"
+              class="flex flex-col gap-2"
             >
-              <label class="text-xs font-medium">{{ $t('subscriptionNodeDnsLabel') }}</label>
+              <div class="flex items-center justify-between gap-2">
+                <label class="text-xs font-medium">{{ $t('subscriptionNodeDnsLabel') }}</label>
+                <!-- 例外 G:不提供「添加 DNS」按钮(customDnsAdd),保持单条 DNS -->
+              </div>
               <CustomDnsFields :draft="nodeDnsDraft" />
               <p class="text-base-content/50 text-xs">{{ $t('subscriptionNodeDnsPlainHint') }}</p>
             </div>
@@ -426,33 +430,48 @@
     <!-- 底栏走 DialogWrapper 的 footer 插槽(和 v0.1.317 一样):弹窗高度封顶在视口的 90%,
          内容多了只滚中间的内容区,标题栏和底栏固定不动,不会再顶到上面的页签 -->
     <template #footer>
-      <div class="flex items-center justify-end gap-2">
-        <!-- 保存时后端逐行推进度:写清「正在抓取 2/3」「正在保存配置」,不然只剩一个转圈 -->
-        <span
-          v-if="saving"
-          class="text-base-content/60 mr-auto truncate text-xs"
-        >
-          {{ saveProgressText }}
-        </span>
-        <button
-          type="button"
-          class="btn btn-sm"
-          @click="isOpen = false"
-        >
-          {{ $t('cancel') }}
-        </button>
-        <button
-          type="button"
-          class="btn btn-primary btn-sm"
-          :disabled="!canSave || saving"
-          @click="handleSave"
-        >
-          <span
+      <div class="flex w-full items-center justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <!-- 保存时后端逐行推进度:阶段文案 + 可确定时画进度条(对齐 511 底栏) -->
+          <div
             v-if="saving"
-            class="loading loading-spinner loading-xs"
-          />
-          {{ $t('subscriptionSave') }}
-        </button>
+            role="status"
+            aria-live="polite"
+            class="flex min-w-0 flex-col gap-1"
+          >
+            <div class="text-base-content/70 flex min-w-0 items-center gap-1.5 text-xs">
+              <span class="loading loading-spinner loading-xs text-primary shrink-0"></span>
+              <span class="truncate tabular-nums">{{ saveProgressLabel }}</span>
+            </div>
+            <progress
+              v-if="saveProgressPercent !== null"
+              class="progress progress-primary h-1 w-full max-w-64"
+              :value="saveProgressPercent"
+              max="100"
+            ></progress>
+          </div>
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            class="btn btn-sm"
+            @click="isOpen = false"
+          >
+            {{ $t('cancel') }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="!canSave || saving"
+            @click="handleSave"
+          >
+            <span
+              v-if="saving"
+              class="loading loading-spinner loading-xs"
+            />
+            {{ $t('subscriptionSave') }}
+          </button>
+        </div>
       </div>
     </template>
   </DialogWrapper>
@@ -488,7 +507,7 @@ import PasswordInput from '@/components/common/PasswordInput.vue'
 import BandwidthSettingsHelpDialog from '@/components/kernel/BandwidthSettingsHelpDialog.vue'
 import { ChevronDownIcon, PlusIcon, PowerIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import { debounce } from 'lodash'
-import { subscriptionProgressLabel } from '@/helper/subscriptionProgress'
+import { subscriptionProgressLabel, subscriptionProgressPercent } from '@/helper/subscriptionProgress'
 import { refreshServiceStatus } from '@/composables/kernelService'
 import { createDnsDraft, dnsDraftError, dnsDraftValue } from '@/helper/customDns'
 import { showNotification } from '@/helper/notification'
@@ -793,7 +812,8 @@ const saveProgress = ref<SubscriptionProgress | null>(null)
 const saving = ref(false)
 // 多链接抓取时前端知道条数,后端没带 total 也能按它算「第几条 / 共几条」
 const urlCount = computed(() => urlEntries.value.filter(({ url }) => url.trim()).length)
-const saveProgressText = computed(() => subscriptionProgressLabel(t, 'save', saveProgress.value, urlCount.value))
+const saveProgressLabel = computed(() => subscriptionProgressLabel(t, 'save', saveProgress.value, urlCount.value))
+const saveProgressPercent = computed(() => subscriptionProgressPercent(saveProgress.value, urlCount.value))
 
 // content (when the paste-mode textarea is non-empty) wins over url — mirrors
 // server/api/subscriptions.mjs's resolveNodes priority, so what's shown in the preview panel is

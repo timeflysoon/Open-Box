@@ -1,10 +1,48 @@
 import { renderRoutes } from '@/helper'
 import { swipeInPages } from '@/store/settings'
 import { useSwipe } from '@vueuse/core'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 export const disableSwipe = ref(false)
+
+const isEditableTarget = (target: EventTarget | null) =>
+  target instanceof HTMLElement && (target.isContentEditable || !!target.closest('input, textarea, select'))
+
+const hasHorizontalScrollWithin = (target: EventTarget | null, boundary: Element | null) => {
+  for (let el = target instanceof Element ? target : null; el && el !== boundary; el = el.parentElement) {
+    if (el.scrollWidth > el.clientWidth && /^(auto|scroll)$/.test(getComputedStyle(el).overflowX)) return true
+  }
+  return false
+}
+
+export const useProxySwipe = <T>(
+  container: Ref<Element | null | undefined>,
+  items: T[],
+  current: Ref<T>,
+  onChange: (value: T) => void,
+) => {
+  let active = false
+  useSwipe(container, {
+    threshold: 90,
+    onSwipeStart(event) {
+      active =
+        swipeInPages.value &&
+        !disableSwipe.value &&
+        !isEditableTarget(event.target) &&
+        !hasHorizontalScrollWithin(event.target, container.value ?? null)
+    },
+    onSwipeEnd(event, direction) {
+      if (!active || event.type !== 'touchend' || event.touches.length || disableSwipe.value) return
+      if (document.querySelector('dialog:modal')) return
+      if (isEditableTarget(document.activeElement)) return
+      if (window.getSelection()?.toString()) return
+      const delta = direction === 'left' ? 1 : direction === 'right' ? -1 : 0
+      const index = items.indexOf(current.value)
+      if (delta && index >= 0) onChange(items[(index + delta + items.length) % items.length])
+    },
+  })
+}
 
 export const useSwipeRouter = () => {
   const swiperRef = ref()

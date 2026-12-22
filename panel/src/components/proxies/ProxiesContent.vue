@@ -24,12 +24,10 @@ import Draggable from 'vuedraggable'
 import LatencyTag from './LatencyTag.vue'
 import ProxyCategorySection from './ProxyCategorySection.vue'
 import ProxyNodeCard from './ProxyNodeCard.vue'
-import ProxyNodeGrid from './ProxyNodeGrid.vue'
+import ProxyNodeList from './ProxyNodeList.vue'
 import ProxyPreview from './ProxyPreview.vue'
 
-const emit = defineEmits<{
-  select: [nodeName: string]
-}>()
+const emit = defineEmits<{ select: [nodeName: string] }>()
 
 const props = defineProps<{
   name: string
@@ -47,10 +45,7 @@ const { maxProxies } = useCalculateMaxProxies(
 )
 const { t } = useI18n()
 const proxies = computed(() => {
-  if (props.renderAll) {
-    return props.renderProxies
-  }
-
+  if (props.renderAll) return props.renderProxies
   return props.renderProxies.slice(0, maxProxies.value)
 })
 
@@ -65,30 +60,25 @@ const shouldShowProviderCategories = computed(() => {
   )
 })
 
-const proxyCategories = computed(() => {
-  return buildProxyCategoryGroups(
+const proxyCategories = computed(() =>
+  buildProxyCategoryGroups(
     proxies.value,
     props.providerCategoryWildcard ?? '',
     t('other'),
     props.allProxies ?? props.renderProxies,
-  )
-})
-
-const proxyCategoryOrderKey = computed(() => {
-  return getProxyCategoryOrderKey(props.name, props.providerCategoryWildcard ?? '')
-})
-
+  ),
+)
+const proxyCategoryOrderKey = computed(() =>
+  getProxyCategoryOrderKey(props.name, props.providerCategoryWildcard ?? ''),
+)
 const orderedProxyCategories = computed({
-  get: () => {
-    return sortProxyCategoryGroups(
+  get: () =>
+    sortProxyCategoryGroups(
       proxyCategories.value,
       providerProxyCategoryOrderMap.value[proxyCategoryOrderKey.value] ?? [],
-    )
-  },
+    ),
   set: (newOrder) => {
-    providerProxyCategoryOrderMap.value[proxyCategoryOrderKey.value] = newOrder.map(
-      ({ name }) => name,
-    )
+    providerProxyCategoryOrderMap.value[proxyCategoryOrderKey.value] = newOrder.map(({ name }) => name)
   },
 })
 
@@ -96,21 +86,15 @@ const isCategoryCollapsed = (categoryName: string) => {
   const key = getProxyCategoryCollapseKey(props.name, categoryName)
   return providerProxyCategoryCollapseMap.value[key] ?? false
 }
-
 const toggleCategoryCollapsed = (categoryName: string) => {
   const key = getProxyCategoryCollapseKey(props.name, categoryName)
   providerProxyCategoryCollapseMap.value[key] = !isCategoryCollapsed(categoryName)
 }
 
 const categoryLatencyTestingMap = ref<Record<string, boolean>>({})
-
-const isCategoryLatencyTesting = (categoryName: string) => {
-  return categoryLatencyTestingMap.value[categoryName] ?? false
-}
-
+const isCategoryLatencyTesting = (categoryName: string) => categoryLatencyTestingMap.value[categoryName] ?? false
 const handlerCategoryLatencyTest = async (categoryName: string, categoryProxies: string[]) => {
   if (isCategoryLatencyTesting(categoryName)) return
-
   categoryLatencyTestingMap.value[categoryName] = true
   try {
     await proxyNodesLatencyTest(props.name, categoryProxies, {
@@ -131,7 +115,7 @@ const selectProxy = (nodeName: string) => {
 <template>
   <div
     v-if="shouldShowProviderCategories"
-    class="flex flex-col gap-3"
+    class="flex flex-col"
   >
     <Draggable
       v-model="orderedProxyCategories"
@@ -146,6 +130,7 @@ const selectProxy = (nodeName: string) => {
           :title-meta="`(${element.availableCount}/${element.totalCount})`"
           :show-divider="index > 0"
           :collapsed="isCategoryCollapsed(element.name)"
+          :flush-bottom="index === orderedProxyCategories.length - 1"
           @toggle="toggleCategoryCollapsed(element.name)"
         >
           <template #handle>
@@ -160,7 +145,7 @@ const selectProxy = (nodeName: string) => {
           <template #action>
             <div @click.stop>
               <LatencyTag
-                :class="'bg-base-200/50 hover:bg-base-200 z-10 cursor-pointer'"
+                class="bg-base-200/50 hover:bg-base-200 z-10 cursor-pointer"
                 :loading="isCategoryLatencyTesting(element.name)"
                 @click.stop="handlerCategoryLatencyTest(element.name, element.proxies)"
               />
@@ -172,33 +157,43 @@ const selectProxy = (nodeName: string) => {
               :now="now"
               :group-name="name"
               :force-dots="true"
-              @nodeclick="selectProxy"
             />
           </template>
-          <ProxyNodeGrid>
-            <ProxyNodeCard
-              v-for="node in element.proxies"
-              :key="node"
-              :name="node"
-              :group-name="name"
-              :active="node === now"
-              @click.stop="selectProxy(node)"
-            />
-          </ProxyNodeGrid>
+          <ProxyNodeList
+            :nodes="element.proxies"
+            :member-count="proxies.length"
+            :selected="now"
+          >
+            <template #default="{ node, autoScroll }">
+              <ProxyNodeCard
+                :auto-scroll="autoScroll"
+                :name="node"
+                :group-name="name"
+                :active="node === now"
+                @click.stop="selectProxy(node)"
+              />
+            </template>
+          </ProxyNodeList>
         </ProxyCategorySection>
       </template>
     </Draggable>
   </div>
-  <ProxyNodeGrid v-else>
-    <ProxyNodeCard
-      v-for="node in proxies"
-      :key="node"
-      :name="node"
-      :group-name="name"
-      :active="node === now"
-      @click.stop="selectProxy(node)"
-    />
-  </ProxyNodeGrid>
+  <ProxyNodeList
+    v-else
+    :nodes="proxies"
+    :member-count="proxies.length"
+    :selected="now"
+  >
+    <template #default="{ node, autoScroll }">
+      <ProxyNodeCard
+        :auto-scroll="autoScroll"
+        :name="node"
+        :group-name="name"
+        :active="node === now"
+        @click.stop="selectProxy(node)"
+      />
+    </template>
+  </ProxyNodeList>
 </template>
 
 <style scoped>

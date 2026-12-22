@@ -241,7 +241,7 @@ if (typeof window !== 'undefined') {
 }
 export const automaticDisconnection = useStorage('config/automatic-disconnection', true)
 export const truncateProxyName = useStorage('config/truncate-proxy-name', true)
-export const proxyPreviewType = useStorage('config/proxy-preview-type', PROXY_PREVIEW_TYPE.AUTO)
+export const proxyPreviewType = useStorage('config/proxy-preview-type', PROXY_PREVIEW_TYPE.DOTS)
 export const hideUnavailableProxies = useStorage('config/hide-unavailable-proxies', false)
 export const lowLatency = useStorage('config/low-latency', 500)
 export const mediumLatency = useStorage('config/medium-latency', 1000)
@@ -334,7 +334,7 @@ export const iconReflectList = useStorage<
     uuid: string
   }[]
 >('config/icon-reflect-list', [])
-export const groupProxiesByProvider = useStorage('config/group-proxies-by-provider', false)
+export const groupProxiesByProvider = useStorage('config/group-proxies-by-provider', true)
 export const useSmartGroupSort = useStorage('config/use-smart-group-sort', false)
 export const providerProxyCategoryFeatureEnabled = useStorage(
   'config/provider-proxy-category-feature-enabled',

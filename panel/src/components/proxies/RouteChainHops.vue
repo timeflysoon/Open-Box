@@ -1,17 +1,18 @@
 <template>
   <template
-    v-for="(name, index) in split.hops"
-    :key="`${name}-${index}`"
+    v-for="(item, index) in split.hops"
+    :key="`${item}-${index}`"
   >
     <ArrowRightCircleIcon
       v-if="index > 0"
       :class="arrowClass"
     />
     <ProxyName
-      :name="name"
+      :name="item"
+      :wrap="wrap"
       :class="nameClass"
+      :hide-bandwidth="plain"
       :show-latency="showLatency"
-      :bandwidth-only="bandwidthOnly"
     />
   </template>
   <template v-if="split.target">
@@ -20,34 +21,36 @@
       :class="arrowClass"
     />
     <span
-      v-tip="$t('chainUpstreamLayerTip')"
+      v-tip="plain ? undefined : $t('chainUpstreamLayerTip')"
       class="badge badge-ghost badge-xs shrink-0"
     >{{ $t('chainUpstreamLayer') }}</span>
     <template
-      v-for="(name, index) in split.upstream"
-      :key="`up-${name}-${index}`"
+      v-for="(item, index) in split.upstream"
+      :key="`up-${item}-${index}`"
     >
       <ArrowRightCircleIcon
         v-if="index > 0"
         :class="arrowClass"
       />
       <ProxyName
-        :name="name"
+        :name="item"
+        :wrap="wrap"
         :class="nameClass"
+        :hide-bandwidth="plain"
         :show-latency="showLatency"
-        :bandwidth-only="bandwidthOnly"
       />
     </template>
     <template v-if="!hideTarget">
       <ArrowRightCircleIcon
-        v-tip="$t('chainTargetTip')"
+        v-tip="plain ? undefined : $t('chainTargetTip')"
         :class="arrowClass"
       />
       <ProxyName
         :name="split.target"
+        :wrap="wrap"
         :class="nameClass"
+        :hide-bandwidth="plain"
         :show-latency="showLatency"
-        :bandwidth-only="bandwidthOnly"
       />
     </template>
   </template>
@@ -59,19 +62,17 @@ import { ArrowRightCircleIcon } from '@heroicons/vue/24/outline'
 import { computed } from 'vue'
 import ProxyName from './ProxyName.vue'
 
-// 一条路由链(站点集 → 节点组 → 节点)。链式代理节点在目标节点前面多一层「前置」上游,
-// 这里把它单独标出来:... → [前置] 上游 → 目标。hideTarget:嵌在别的行里时不重复写目标
 const props = withDefaults(
   defineProps<{
     chain: string[]
     nameClass?: string
     arrowClass?: string
-    hideTarget?: boolean
-    // 对齐上游 v0.1.490:链路里每一项名字后面带一枚延迟药丸(路由比对出口阶段会传)
+    plain?: boolean
     showLatency?: boolean
-    bandwidthOnly?: boolean
+    wrap?: boolean
+    hideTarget?: boolean
   }>(),
-  { nameClass: '', arrowClass: 'h-4 w-4 shrink-0', hideTarget: false, showLatency: false, bandwidthOnly: false },
+  { nameClass: '', arrowClass: 'h-4 w-4 shrink-0', hideTarget: false, plain: false, showLatency: false, wrap: false },
 )
 const split = computed(() => splitChainHops(props.chain))
 </script>

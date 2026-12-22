@@ -1,15 +1,20 @@
 <template>
-  <template v-if="currentNode">
-    <LockClosedIcon
-      v-if="isFixed"
-      class="h-4 w-4 shrink-0 outline-none"
-      @mouseenter="tipForFixed"
-    />
-    <div
-      class="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap"
-    >
+  <div
+    v-if="currentNode || isLoadBalance"
+    class="flex min-w-0 items-center gap-1"
+    :class="wrap ? 'flex-wrap' : 'overflow-hidden whitespace-nowrap'"
+  >
+    <template v-if="currentNode">
+      <LockClosedIcon
+        v-if="isFixed"
+        class="h-4 w-4 shrink-0 outline-none"
+        @mouseenter="onFixedEnter"
+      />
       <RouteChainHops
         :chain="routeNames"
+        :hide-target="embedded"
+        :plain="plain"
+        :wrap="wrap"
         name-class="text-base-content/80 text-xs md:text-sm"
       />
       <span
@@ -23,21 +28,20 @@
       <ExclamationTriangleIcon
         v-if="isStale"
         class="text-warning h-4 w-4 shrink-0"
-        @mouseenter="tipForStale"
+        @mouseenter="onStaleEnter"
       />
-    </div>
-  </template>
-  <template v-else-if="proxyGroup.type.toLowerCase() === PROXY_TYPE.LoadBalance">
-    <CheckCircleIcon class="h-4 w-4 shrink-0" />
-    <span class="text-base-content/80 text-xs md:text-sm">
-      {{ $t('loadBalance') }}
-    </span>
-  </template>
+    </template>
+    <template v-else>
+      <CheckCircleIcon class="h-4 w-4 shrink-0" />
+      <span class="text-base-content/80 text-xs md:text-sm">{{ $t('loadBalance') }}</span>
+    </template>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { PROXY_TYPE } from '@/constant'
+import { groupTypeLabelKey } from '@/helper/proxyGroupType'
 import { useTooltip } from '@/helper/tooltip'
+import { isFailoverGroup } from '@/store/openboxFailover'
 import {
   getLoadBalanceUsage,
   getProxyCurrentNode,
@@ -45,66 +49,43 @@ import {
   isUrlTestGroupStale,
   proxyMap,
 } from '@/store/proxies'
-import {
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  LockClosedIcon,
-} from '@heroicons/vue/24/outline'
+import { CheckCircleIcon, ExclamationTriangleIcon, LockClosedIcon } from '@heroicons/vue/24/outline'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import RouteChainHops from './RouteChainHops.vue'
 
 const props = defineProps<{
   name: string
-  mobile?: boolean
+  plain?: boolean
+  wrap?: boolean
   includeSelf?: boolean
+  embedded?: boolean
 }>()
-const proxyGroup = computed(() => proxyMap.value[props.name])
-const { showTip } = useTooltip()
 const { t } = useI18n()
-
-const isFixed = computed(() => {
-  return proxyGroup.value.fixed === proxyGroup.value.now
-})
-
-// 负载均衡组没有固定的 now,当前用哪个成员看实际连接(见 store/proxies.ts 的 loadBalanceUsage)
+const { showTip } = useTooltip()
+const proxyGroup = computed(() => proxyMap.value[props.name])
+const isLoadBalance = computed(() => proxyGroup.value?.type?.toLowerCase() === 'loadbalance')
 const currentNode = computed(() => getProxyCurrentNode(props.name))
 const lbUsage = computed(() => getLoadBalanceUsage(props.name))
-
+const isFixed = computed(() => Boolean(proxyGroup.value?.fixed && proxyGroup.value.fixed === proxyGroup.value.now))
 const routeNames = computed(() => {
-  const now = currentNode.value
-
-  if (!now) {
-    return []
-  }
-
-  // 一律显示完整的路由链(站点集 → 节点组 → 节点):以前有个「显示完整路由节点」开关,
-  // 默认就是开的,关掉只会让人看不出流量最终落在哪条线路上,所以去掉了开关。
-  const routeChain = getProxyRouteChain(props.name)
-  const baseRouteNames = routeChain.length > 0 ? routeChain : [now]
-
-  if (!props.includeSelf || baseRouteNames[0] === props.name) {
-    return baseRouteNames
-  }
-
-  return [props.name, ...baseRouteNames]
+  const current = currentNode.value
+  if (!current) return []
+  const chain = props.embedded ? [current] : getProxyRouteChain(props.name)
+  const base = chain.length > 0 ? chain : [current]
+  if (!props.includeSelf || base[0] === props.name) return base
+  return [props.name, ...base]
 })
-
-// 自动择优组选中的线路已经失效(见 store/proxies.ts):面板已经在后台替它重测重选,
-// 这里只是把"为什么这条线路没有延迟"说清楚,免得看起来像面板没测。
 const isStale = computed(() => isUrlTestGroupStale(props.name))
-
-const tipForStale = (e: Event) => {
-  showTip(e, t('urlTestStaleTip'), { delay: [300, 0] })
+const typeName = computed(() => {
+  const type = proxyGroup.value?.type || ''
+  const key = groupTypeLabelKey(type, isFailoverGroup(props.name))
+  return key ? t(key) : type
+})
+const onStaleEnter = (e: Event) => {
+  if (!props.plain) showTip(e, t('urlTestStaleTip'), { delay: [300, 0] })
 }
-
-const tipForFixed = (e: Event) => {
-  if (!isFixed.value) {
-    return
-  }
-
-  showTip(e, t('tipForFixed', { type: proxyGroup.value.type }), {
-    delay: [500, 0],
-  })
+const onFixedEnter = (e: Event) => {
+  if (!props.plain) showTip(e, t('tipForFixed', { type: typeName.value }), { delay: [500, 0] })
 }
 </script>

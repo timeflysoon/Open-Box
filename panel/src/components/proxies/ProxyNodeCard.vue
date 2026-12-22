@@ -46,8 +46,6 @@
         :name="node?.name ?? name"
         :loading="isLatencyTesting"
         :group-name="groupName"
-        :score="nodeScore(props.name)?.score ?? null"
-        :score-stale="nodeScore(props.name)?.stale === true"
         @click.stop="handlerLatencyTest"
       />
     </div>
@@ -56,7 +54,7 @@
 
 <script setup lang="ts">
 import { isFailoverGroup } from '@/store/openboxFailover'
-import { PROXY_CARD_SIZE, PROXY_SORT_TYPE, PROXY_TYPE } from '@/constant'
+import { PROXY_CARD_SIZE, PROXY_SORT_TYPE } from '@/constant'
 import { checkTruncation } from '@/helper/tooltip'
 import { scrollIntoCenter } from '@/helper/utils'
 import {
@@ -69,37 +67,13 @@ import {
   proxyLatencyTest,
   proxyMap,
 } from '@/store/proxies'
-import { IPv6test, proxyCardSize, proxySortType, theme, truncateProxyName } from '@/store/settings'
+import { IPv6test, proxyCardSize, proxySortType, truncateProxyName } from '@/store/settings'
 import { smartWeightsMap } from '@/store/smart'
 import { twMerge } from 'tailwind-merge'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { nodeScore, useNodeScores } from '@/store/nodeScore'
 import LatencyTag from './LatencyTag.vue'
 import ProxyIcon from './ProxyIcon.vue'
-
-const DARK_HOVER_THEMES = new Set([
-  'dark',
-  'dark-legacy',
-  'synthwave',
-  'halloween',
-  'forest',
-  'aqua',
-  'black',
-  'luxury',
-  'dracula',
-  'business',
-  'night',
-  'coffee',
-  'dim',
-  'sunset',
-  'abyss',
-  'silk',
-])
-
-// 节点标签上的「延迟 | 评分」:卡片在页面上期间订阅共享的评分轮询(对齐上游 v0.1.500,
-// 上游是标签自己订阅,订阅管理页 / 代理页 / 任何放节点卡片的地方都有评分)
-useNodeScores()
 
 const { t } = useI18n()
 const props = withDefaults(defineProps<{
@@ -117,7 +91,7 @@ const props = withDefaults(defineProps<{
   // 显式允许点击(与上游同名 prop):故障转移的上栏页签卡片,groupName 是故障转移父组本身,按组类型判下来
   // 不可点,要由调用方打开。不传 = 沿用老规矩(看所在的组能不能手选),其余调用点行为不变
   clickable?: boolean
-}>(), { autoScroll: true })
+}>(), { autoScroll: false })
 const emit = defineEmits<{ click: [event: MouseEvent] }>()
 
 const cardRef = ref()
@@ -151,9 +125,7 @@ const hoverClass = computed(() => {
     return 'bg-primary sm:hover:bg-primary/95'
   }
 
-  return DARK_HOVER_THEMES.has(theme.value)
-    ? 'sm:hover:!bg-[#264b3d]'
-    : 'sm:hover:!bg-[#f1ead6]'
+  return 'sm:hover:bg-(--app-interactive-hover)!'
 })
 // 组类型(手动选择 / 自动优选 / 负载均衡 / 故障转移)走本地化短名,节点类型仍是缩写(同上游 v0.1.494)
 const GROUP_TYPE_SHORT: Record<string, string> = {
@@ -181,21 +153,40 @@ const typeDescription = computed(() => {
   return [type, isUDP, smartDesc, isV6].filter(Boolean).join(isSmallCard.value ? '/' : ' / ')
 })
 
+const resolveLatencyTestTarget = (name: string): { kind: 'group' | 'leaf'; name: string } | null => {
+  let current = name
+  const visited = new Set<string>()
+  for (;;) {
+    if (visited.has(current)) return null
+    visited.add(current)
+    const proxy = proxyMap.value[current]
+    if (!proxy) return { kind: 'leaf', name: current }
+    if (isFailoverGroup(current)) return { kind: 'group', name: current }
+    const type = String(proxy.type || '').toLowerCase()
+    if (['urltest', 'loadbalance', 'fallback', 'smart'].includes(type)) return { kind: 'group', name: current }
+    if (type === 'selector' && proxy.all?.length) {
+      const next = proxy.now
+      if (!next || next === current) return null
+      current = next
+      continue
+    }
+    return { kind: 'leaf', name: current }
+  }
+}
+
 const latencyTipAnimationClass = ref<string[]>([])
 const handlerLatencyTest = async () => {
   if (isLatencyTesting.value) return
 
   isLatencyTesting.value = true
   try {
-    // 这张卡片本身是个自动择优组(站点集 / 组的成员列表里会出现)时,测的应该是"这个组"
-    // 而不是"经这个组出去有多快":后者只从组当前选中的那个节点上跑一次,既不重测其它成员,
-    // 也不会重新择优——当前选中的节点已经不通时,点它必然超时,而且线路不会自己换。
-    // 走 proxyGroupLatencyTest 就是内核的 /group/<name>/delay:强制重测全部成员并立即重新择优。
-    // 故障转移组同理:测速 = 重新检测整个组(store/openboxFailover.ts 的 recheckFailoverGroup)
-    if (node.value.type?.toLowerCase() === PROXY_TYPE.URLTest || isFailoverGroup(props.name)) {
-      await proxyGroupLatencyTest(props.name)
-    } else {
-      await proxyLatencyTest(props.name, getTestUrl(props.groupName))
+    // 511:先沿 selector 当前选中项找到实际目标;目标是自动择优 / 负载均衡 / 故障转移 /
+    // 智能组时测整个组(/group/<name>/delay 强制重测所有成员),否则测这个节点。
+    const target = resolveLatencyTestTarget(props.name)
+    if (target?.kind === 'group') {
+      await proxyGroupLatencyTest(target.name, { displayName: props.name, keyName: props.name })
+    } else if (target) {
+      await proxyLatencyTest(props.name, getTestUrl(props.groupName), props.groupName)
     }
     isLatencyTesting.value = false
   } catch {

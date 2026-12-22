@@ -147,3 +147,13 @@
 - 节点评分柱状图：`NodeQualityCard` 对每个订阅渲染 `scoreHistory`（最多 60 点）的 `detection-bar` 槽位，条数 `min(60, floor((宽-1+3)/(6+3)))`（无宽度默认 10，宽 <7 为 0），空槽灰底；高度失败/空/≤0 为 2px 且红色，否则 `max(3, 2 + min(100,分)/100*(34-2))` 保留两位小数 px；悬停显示 `MM-DD HH:mm:ss · N分/检测失败`。节点表按 511 的六列 grid/CSS、`LatencyTag`（延迟|评分胶囊/带宽模式）与评分历史浮层对齐。
 - 流量洞察：卡片按 511 的 ValueUnit 拆分数字/单位、通知替代内联错误、月份切换预取+高亮块/高度动画+标签页动画、小时选中即时汇总、明细表按 `ipaddr.isValid` 重命名并通过 `traffic-drill-error` 通知报错；`HourlyTrafficChart` 注册 `MarkPointComponent`，选中小时画圆点+虚线并用 selected probe 读主题色。
 - 后端：`nodequality.Query` 的订阅/节点按评分降序（无分最后、稳定排序）；`traffic.Store` 读取节点维度时把 `DIRECT`/`REJECT` 与当前内核 direct 类型出站（如 `dnsmasq`）归并到主直连展示名，`Drill` 的节点 key 用别名集合匹配历史行。
+
+
+## 13. 代理页链路（v0.1.511 对齐补充，2026-12-22）
+
+- 页面与布局：`ProxiesPage` 保留 511 三页签（策略/节点/订阅）、`EmptyState` 空态（例外 B 无 MarketLink/后缀）、订阅更新长轮询、15 秒延迟历史版本轮询、滚动位置恢复、页面可见时的自动刷新计划、`useProxySwipe` 三页签滑动切换、订阅刷新失败通知；`ProxiesCtrl` 页签用 `vSegmented`，工具条保留例外 E 的节点端口按钮/抽屉，测速全部按钮同时显示 spinner 与闪电，完成后强刷 `loadNodeScores(true)`。
+- 策略/节点/订阅卡片：`CollapseCard` 对齐 511 的 `lazy-content/fade-content/disable-collapse`、IntersectionObserver 懒挂载、320ms 延迟卸载、高度缓存占位、`anchorScroll`；`ProxyPreview` 圆点为静态 span（无交互）；`ProxyNodeCard` 默认 `autoScroll=false`、hover 用 `--app-interactive-hover`、测速沿 selector 追踪目标；`ProxyGroup`/`ProxyGroupForMobile`/`ProxyGroupTitle`/`ProxyName`/`RouteChainHops`/`ProxyChainLayers`/`ProxyGroupMembers`/`ProxyEmbeddedGroup`/`ProxyPenetrationSection`/`FailoverLaneDetail`/`ProxiesContent`/`ProxiesByProvider`/`ProxyCategorySection` 按 511 结构与 class 重写；`ProxyIcon` 支持 currentColor 自定义 SVG。
+- 数据/渲染：`renderProxies` 对齐 511 隐藏不可用过滤、搜索匹配 raw+`outboundDisplayName`、smart 排序、评分/延迟排序与平局回退；`store/settings.ts` 默认 `proxyPreviewType=dots`、`groupProxiesByProvider=true`；`handlerProxySelect` 返回是否切换成功。
+- 测速与内核链路：`proxyNodesLatencyTest` 对应 511 `Be/Rx`（队列探测、`Ne/wz/tL` 任务展开、组期望状态、40/批 NDJSON、IPv6 附加 job、历史应用、原因汇总）；`proxyGroupLatencyTest` 对应 511 `Pl`（故障转移 `rL`、策略组 `aL/pz` 当前路径、selector/loadbalance/smart 全成员、urltest/fallback 后置 `group/<name>/delay?force=false`）；`proxyLatencyTest` 对应 511 `nL`；`repairStaleUrlTestGroups` 使用 `getLatencyByName` 判定并在后台补测带 `force=false&priority=background`。
+- 订阅弹窗：`AddSubscriptionDialog` 来源/内容页签、定期更新、订阅 DNS、带宽检查+帮助弹窗、重命名规则（拖拽模板/地区词典/特征词/排除词/序号步进器）、节点预览与保存进度底栏按 511；`CustomDnsFields` 保持单条（例外 G：无「添加 DNS」/无备用 DNS，`customDnsAdd` 三语不出现），行布局/步进器/删除占位与 511 单条样式一致。
+- 后端：`nodegroups.Service.Get` 的 `availableGroups` 仅包含启用的用户组（过滤内置直连/拒绝的 `kind` 组），与 511 `/api/openbox/groups` 一致。

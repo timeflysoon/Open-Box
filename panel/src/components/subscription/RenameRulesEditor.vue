@@ -8,14 +8,14 @@
       <!-- 两个开关并排(上游 488 的结构):左边「节点名前加订阅名」、紧跟「重命名节点」,恢复默认推到最右。
            前缀存的是开关而不是文本:存文本的话,用户改了订阅名,前缀还留着旧名字。
            它和重命名规则无关(关了重命名也能加前缀),所以放在重命名总开关前面。 -->
-      <div class="app-inline-gap flex flex-wrap items-center gap-y-2">
-        <div class="app-inline-gap flex min-w-0 items-center">
+      <div class="flex flex-wrap items-center app-inline-gap gap-y-2">
+        <div class="flex min-w-0 items-center app-inline-gap">
           <label class="flex cursor-pointer items-center gap-2 text-sm">
             <span>{{ $t('subscriptionRenamePrefixLabel') }}</span>
             <input
               v-model="usePrefix"
               type="checkbox"
-              class="toggle toggle-primary toggle-xs shrink-0"
+              class="toggle toggle-xs toggle-primary shrink-0"
               role="switch"
             >
           </label>
@@ -25,7 +25,7 @@
             <input
               v-model="enabled"
               type="checkbox"
-              class="toggle toggle-primary toggle-xs shrink-0"
+              class="toggle toggle-xs toggle-primary shrink-0"
               role="switch"
             >
           </label>
@@ -69,7 +69,6 @@
             <template #item="{ element: token }">
               <span
                 class="badge badge-outline badge-sm cursor-move select-none"
-                :title="token"
               >
                 <Bars3Icon class="mr-1 h-3 w-3 opacity-50" />
                 {{ $t(TOKEN_LABELS[token]) }}
@@ -86,36 +85,15 @@
               :for="seqPadId"
               class="text-base-content/50"
             >{{ $t('subscriptionRenameSeqPadLabel') }}:</label>
-            <div class="join inline-flex max-w-full items-stretch">
-              <button
-                type="button"
-                class="btn btn-sm join-item w-10 shrink-0 px-0"
-                :aria-label="$t('numberDecrease', { label: $t('subscriptionRenameSeqPadLabel') })"
-                @click="bumpSeqPad(-1)"
-              >
-                −
-              </button>
-              <label class="input input-sm join-item flex w-20 min-w-0 justify-center gap-0">
-                <input
-                  :id="seqPadId"
-                  v-model.number="seqPad"
-                  type="number"
-                  min="1"
-                  max="4"
-                  class="tabular-nums text-center"
-                  :aria-label="$t('subscriptionRenameSeqPadLabel')"
-                  :title="$t('subscriptionRenameSeqPadHint')"
-                >
-              </label>
-              <button
-                type="button"
-                class="btn btn-sm join-item w-10 shrink-0 px-0"
-                :aria-label="$t('numberIncrease', { label: $t('subscriptionRenameSeqPadLabel') })"
-                @click="bumpSeqPad(1)"
-              >
-                +
-              </button>
-            </div>
+            <NumberStepper
+              v-model="seqPad"
+              :id="seqPadId"
+              :label="$t('subscriptionRenameSeqPadLabel')"
+              :description="$t('subscriptionRenameSeqPadHint')"
+              :min="1"
+              :max="4"
+              integer
+            />
           </div>
         </div>
         <!-- 效果示例:重命名关着时显示机场原始名字的样子,前缀开着时带上订阅名 -->
@@ -132,7 +110,7 @@
              上游 488 把它放在下面这块可滚动区的最上面(控制区只留开关、命名模板和效果)。 -->
         <div class="flex flex-col gap-2">
           <div class="flex items-center justify-between">
-            <h3 class="font-medium text-xs">{{ $t('subscriptionRenameRegionDictLabel') }}</h3>
+            <h3 class="text-xs font-medium">{{ $t('subscriptionRenameRegionDictLabel') }}</h3>
             <button
               type="button"
               class="btn btn-ghost btn-xs"
@@ -160,7 +138,7 @@
             class="flex flex-col gap-1.5"
           >
             <template #item="{ element: row }">
-              <div class="app-inline-gap flex items-center">
+              <div class="flex items-center app-inline-gap">
                 <Bars3Icon class="drag-handle text-base-content/40 h-4 w-4 shrink-0 cursor-move" />
                 <!-- 一行 = 一个国家/地区。绑到具体国家(而不是随手写的名字)之后,才谈得上
                      配一面对应的国旗,匹配出来的节点也才有国别可言。还没绑上的(老档案里
@@ -263,10 +241,11 @@ import {
   DEFAULT_UNKNOWN_LABEL,
 } from './rename-defaults'
 import CountrySelect from '@/components/common/CountrySelect.vue'
+import NumberStepper from '@/components/common/NumberStepper.vue'
 import TagInput from '@/components/common/TagInput.vue'
 import { countryName, findCountry, findCountryByName } from '@/constant/countries'
 import { ArrowUturnLeftIcon, Bars3Icon, PlusIcon, TrashIcon } from '@heroicons/vue/24/outline'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Draggable from 'vuedraggable'
 
@@ -347,11 +326,7 @@ const init = props.initial
 const unknownLabel = ref(init?.unknownLabel || DEFAULT_UNKNOWN_LABEL)
 const seqPad = ref(init?.seqPad ?? DEFAULT_SEQ_PAD)
 // 序号位数步进器的 label/for 关联(与上游一样:id 挂在 input 上,label 用 for 指过来)
-const seqPadId = 'subscription-rename-seq-pad'
-const bumpSeqPad = (delta: number) => {
-  const current = Number.isFinite(seqPad.value) ? Number(seqPad.value) : DEFAULT_SEQ_PAD
-  seqPad.value = Math.min(4, Math.max(1, Math.floor(current) + delta))
-}
+const seqPadId = useId()
 // 必须是 ref 而不是 reactive:vuedraggable 的 v-model 在拖放结束时会**整体赋一个新
 // 数组**,reactive 数组没法被重新赋值,拖了不会生效。
 const regionRows = ref<RegionRow[]>(

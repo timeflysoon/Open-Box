@@ -1068,3 +1068,16 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 真机交互与视觉（CDP，`.5` 与 `.6` 各自新建 profile）：自动测速开关（`config/auto-connection-check` 切换/恢复）、图表暂停（暂停刷新↔继续刷新）、流量三页签/搜索过滤/行展开下钻（`/traffic/drill?...&by=host&limit=200`）/重命名弹窗/月份切换（`/traffic/month?month=2026-11` 后恢复）/统计直连（`?direct=0` 后恢复）、节点评分帮助弹窗/搜索「不存在」空态/展开 17 行、点击站点测速（POST 单站 `sites` 体）请求序列与状态一致；控制台 0 error/warning。节点评分卡折叠 HTML 归一化后结构一致（仅动态文本/ID/数值高度不同）；悬停浮层延时/评分历史截图与 511 一致；700px 窄屏两边都只渲染硬件负载+网络状态。三语概览引用键（374 个）在 zh/zh-tw/en 与 511 键值零差异。
 - 双内核：`.6` 切到 mihomo 后概览页 4 张卡、评分柱 20 槽、各接口 200、0 控制台错误；测完切回 sing-box。设备恢复：`.5/.6` profile 与任务前逐字节相同，均 sing-box 运行中、`pendingRestart=false`；`.6` 保留本轮新二进制与 dist，`/tmp` 临时备份已清理。
 - 备注：当前两机 profile 未启用 DNS 过滤（`dns-filter/summary` `enabled:false`），该卡按 511 dist 源码逐项改写并对齐接口响应结构，未为渲染而改 profile 开启过滤；流量卡片按 511 的 462 明文/511 行为对齐。
+
+
+# 2026-12-22 代理页全量对齐 v0.1.511（追加）
+
+- 基准与范围：.5(v0.1.511) / .6(main，本轮部署 `openbox-panel` sha256 `eb445008d128c21e24360b4b3c424310014ae3d9425160bd49082f4bf376b083` 与重建 `panel/dist` 628 gz)；代理页策略/节点/订阅三页签、工具栏与策略设置弹窗、折叠/穿透/故障转移/链式层、节点与组测速、订阅卡片、订阅管理添加/编辑弹窗；A~G 例外未动。
+- 静态产物 diff：按 511 dist 组件重写后，`.5/.6` 策略/策略展开/节点/订阅/移动双列页面的归一化 DOM 与截图一致（仅动态延迟/可用数量、例外 E 节点端口按钮、例外 G 的「添加 DNS」按钮差异）；订阅添加/编辑弹窗（订阅/登录/节点来源、展开 DNS 与定期更新、规则/节点页签）归一化 DOM 一致（例外 G：511 的「添加 DNS」按钮未实现，保留单条、禁用删除占位与端口步进器）；策略设置弹窗一致（自定义策略「未生效」徽标差异为两机 profile 数据不同）。
+- 交互/请求：CDP 实测策略组闪电（Speed 选择器→仅测当前路径 1 个 job）、节点页组测速（所有-自动 urltest→queue+POST /nodes/latency 17 jobs+expected=""+group delay force=false+proxies/latency-history）、节点单测、订阅卡片测速、订阅刷新、节点点击切换并恢复、折叠全部、搜索、策略穿透弹窗、移动卡片展开，两机请求序列与载荷一致、0 控制台错误。
+- 前端关键修复：重写折叠/策略卡片/节点卡片/预览/图标/标题/组内成员/穿透/故障转移/移动卡片/列表/分类/工具栏/页面/滑动；默认 `proxy-preview-type=dots`、`group-proxies-by-provider=true`；订阅弹窗底栏进度、HelpTrigger aria、重命名规则 NumberStepper、CustomDnsFields 行结构与 511 对齐。
+- 测速核心差异修复：`store/proxies.ts` 的 `proxyLatencyTest/proxyNodesLatencyTest/proxyGroupLatencyTest` 按 511 `nL/Be/Pl/aL/pz/rL/Al` 重写（队列探测/潜伏任务展开/组 testUrl+expectedStatus/40 批 NDJSON/IPv6 附加/force=false 组复测/故障转移页签摊平/策略组当前路径）；`fetchProxyGroupLatencyAPI` 支持 `force,priority`；`repairStaleUrlTestGroups` 后台测速带 `force=false&priority=background` 并用 `getLatencyByName` 判定；`api/openbox.ts` 新增 `fetchLatencyQueue`；调用点 `LatencyTag/ProxyNodeCard/NodeLatencyTip/FailoverLaneDetail/ProxyChainLayers/nodeScore` 对齐。
+- 订阅弹窗参数修复：`AddSubscriptionDialog` 底栏与保存进度（role=status、progress 条）、HelpTrigger aria-haspopup/aria-label、编辑时来源页签 title 去掉、登录表单 grid `app-card-gap`；`RenameRulesEditor` 去除 token title、序号位数改 `NumberStepper`（useId/aria-description）、toggle class 顺序；`CustomDnsFields` 对齐 511 单行（data-custom-dns-server、min-w-32 host、端口 NumberStepper、bootstrap sm:w-40、禁用删除按钮）且按例外 G 不渲染「添加 DNS」。
+- 后端修复：`nodegroups.Service.Get` 的 `availableGroups` 排除内置 `kind` 组（.5 仅返回用户组；.6 部署后与 .5 一致）；`groups_test.go` 断言更新。其余接口形状逐项比对（profile/groups/node-quality/scores/latency-history/bandwidth/subscriptions/updates/node-quality/controller proxies+providers/failover status）仅剩数据差异与例外 C（businessPreference 不实现）。
+- 双内核：.5/.6 均切 mihomo 实测代理页静态/策略展开/节点页截图与 DOM 一致、组/单节点测速请求序列对齐、0 控制台错误；测完切回 sing-box，profile 与任务前基线逐字节一致、`pendingRestart=false`。
+- 测试/部署：Go 定向测试与 vet/交叉构建通过；panel type-check/build 通过；.6 部署新二进制与 dist；storage 测试设置恢复；.6 /tmp 备份清理。

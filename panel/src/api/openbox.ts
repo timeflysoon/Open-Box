@@ -2365,6 +2365,14 @@ export interface OpenboxStoredLatencyResponse {
   results: OpenboxStoredLatencyResult[]
   history?: OpenboxLatencyHistory
 }
+// 测速排队情况:手动测速开始前问一下内核前面有没有测速在排队(对齐 511 的 GET /nodes/latency/queue)
+export interface OpenboxLatencyQueue {
+  busy: boolean
+  running?: number
+  waiting?: number
+}
+export const fetchLatencyQueue = () => requestJson<OpenboxLatencyQueue>('/api/openbox/nodes/latency/queue')
+
 export const testStoredLatency = (jobs: OpenboxStoredLatencyJob[], timeoutMs?: number) =>
   requestJson<OpenboxStoredLatencyResponse>('/api/openbox/nodes/latency', {
     method: 'POST',
@@ -2381,7 +2389,7 @@ export const testStoredLatencyStream = async (
   const response = await fetchServerApi('/api/openbox/nodes/latency', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
-    body: JSON.stringify({ jobs, progress: true, ...(timeoutMs ? { timeoutMs } : {}) }),
+    body: JSON.stringify({ jobs, ...(timeoutMs ? { timeoutMs } : {}), progress: true }),
   })
   if (!response.ok || !response.body) {
     const data = await response.json().catch(() => null)

@@ -453,7 +453,7 @@ const refresh = async () => {
   if (tab.value === 'info' || tab.value === 'risk') return infoPanel.value?.refresh()
   latencyBusy.value = true
   try {
-    await proxyLatencyTest(props.name, getTestUrl(props.groupName))
+    await proxyLatencyTest(props.name, getTestUrl(props.groupName), props.groupName)
     if (props.makeHistory && historyHost.value) historyHost.value.replaceChildren(props.makeHistory())
     hasHistory.value = true
     await loadNodeScores(true)

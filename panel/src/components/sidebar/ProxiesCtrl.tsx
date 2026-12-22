@@ -38,7 +38,9 @@ import {
   WrenchScrewdriverIcon,
 } from '@heroicons/vue/24/outline'
 import { isEmpty } from 'lodash'
-import { computed, defineComponent, onMounted, ref, watch } from 'vue'
+import { computed, defineComponent, onMounted, ref, watch, withDirectives } from 'vue'
+import { vSegmented } from '@/directives/segmented'
+import { loadNodeScores } from '@/store/nodeScore'
 import { useI18n } from 'vue-i18n'
 import DialogWrapper from '../common/DialogWrapper.vue'
 import TextInput from '../common/TextInput.vue'
@@ -107,6 +109,7 @@ export default defineComponent({
       isAllLatencyTesting.value = true
       try {
         await allProxiesLatencyTest()
+        void loadNodeScores(true)
         isAllLatencyTesting.value = false
       } catch {
         isAllLatencyTesting.value = false
@@ -178,7 +181,7 @@ export default defineComponent({
       const moveRefreshToSecondRow = !isLargeCtrlsBar.value && isProviderTab
 
       // 顶部三个页签:和设置页同一套横向菜单(icon + 文字,选中是填充圆角块);手机端窄屏只留文字
-      const tabs = (
+      const tabs = withDirectives(
         <ul
           key="proxy-main-tabs"
           role="tablist"
@@ -214,7 +217,7 @@ export default defineComponent({
             )
           })}
         </ul>
-      )
+      , [[vSegmented, { active: '.menu-active', variant: 'menu', content: false }]])
 
       const upgradeAllIcon = proxiesTabShow.value === PROXY_TAB_TYPE.PROVIDER && (
         <button
@@ -248,11 +251,8 @@ export default defineComponent({
           class="btn btn-circle btn-sm"
           onClick={handlerClickLatencyTestAll}
         >
-          {isAllLatencyTesting.value ? (
-            <span class="loading loading-spinner loading-sm"></span>
-          ) : (
-            <BoltIcon class="h-4 w-4" />
-          )}
+          {isAllLatencyTesting.value && <span class="loading loading-spinner loading-sm"></span>}
+          <BoltIcon class="h-4 w-4" />
         </button>
       )
 

@@ -293,7 +293,7 @@
 
 ## `/api/openbox/groups`
 
-实现约定(M1):组存 `groups.json`(经 core `normalizeGroups` 补全,含内置直连 / 拒绝),没存过时 GET 返回默认节点组(不落盘)。PUT 整份覆盖:名字留空由核心补「分组-N」;组与组重名、与节点(含启用的链式代理)重名返回 400;按 id 对比旧档,改名的组在 `renamed` 里返回,其它组(含故障转移页签)对它的引用自动迁移;`dangling` 是既不是节点也不是组的成员;`dropped` 是核心 `emitGroups` 判定要丢弃的组(成环,`reason: "cycle"`)。`availableNodes` = 已启用订阅的节点(带订阅名 / id、改名识别出的地区名)+ 启用的链式代理(`chain: true`、`upstream`);`subscriptions` 含停用的订阅;`availableGroups` = 已启用的组名(含内置直连 / 拒绝)。核心不可用返回 503。 动态组可带 `subscriptionIds`(订阅范围,只对动态组保留):只在这些订阅的节点里按关键词挑,留空 = 所有非链式节点;范围里写 `chain-proxy` 时链式代理节点也是候选(`availableNodes` 里链式节点的 `subscriptionId` 就是 `chain-proxy`),链式节点的上游线路绕回这个组就不收;老记录的单个 `subscriptionId` 读入时折进数组。
+实现约定(M1):组存 `groups.json`(经 core `normalizeGroups` 补全,含内置直连 / 拒绝),没存过时 GET 返回默认节点组(不落盘)。PUT 整份覆盖:名字留空由核心补「分组-N」;组与组重名、与节点(含启用的链式代理)重名返回 400;按 id 对比旧档,改名的组在 `renamed` 里返回,其它组(含故障转移页签)对它的引用自动迁移;`dangling` 是既不是节点也不是组的成员;`dropped` 是核心 `emitGroups` 判定要丢弃的组(成环,`reason: "cycle"`)。`availableNodes` = 已启用订阅的节点(带订阅名 / id、改名识别出的地区名)+ 启用的链式代理(`chain: true`、`upstream`);`subscriptions` 含停用的订阅;`availableGroups` = 已启用的**用户组**名;内置直连 / 拒绝(`kind=direct/block`)不计入(2026-12-22 对齐 511 实测 `.5` 仅返回 `所有-自动`/`所有-手动`)。核心不可用返回 503。 动态组可带 `subscriptionIds`(订阅范围,只对动态组保留):只在这些订阅的节点里按关键词挑,留空 = 所有非链式节点;范围里写 `chain-proxy` 时链式代理节点也是候选(`availableNodes` 里链式节点的 `subscriptionId` 就是 `chain-proxy`),链式节点的上游线路绕回这个组就不收;老记录的单个 `subscriptionId` 读入时折进数组。
 
 | 方法 | 路径 | 前端函数(文件:行) | 响应类型 | 参数 |
 |---|---|---|---|---|
@@ -367,7 +367,7 @@
 实现约定(M3,延迟历史):已保存节点的测速(请求体带 `jobs`,含 `progress` 的 NDJSON)测完后按每个 job 的 `record`(不传按默认记,`false` 只测不记)写进延迟历史,响应(NDJSON 是最后一行)带回**整份** `history`;全都不记时不带 `history`。通了记耗时(至少 1),超时 / 被拒 / 失败记 0,`invalid` / `not-found`(根本没测)不记;预览(带 `url` / `urls` / `content` / `loginId`)和链式代理测速不记。记历史失败不影响测速本身。节点组经临时实例测出的样本不带 `node`。
 
 
-另有 `GET /api/openbox/nodes/latency/queue`(前端没有调用,对齐上游;上游界面在手动测速前用它提示「已排队」):回 `{ busy, running, waiting }`。向内核控制接口的 `GET /openbox/probes`(3 秒时限,带 secret)取 `running` / `interactive` / `background` / `limit`,`waiting` = `interactive` + `background`,`busy` = `waiting > 0` 或(`limit > 0` 且 `running >= limit`)。内核没在跑 / 读不到控制接口 / 超时 / 非 2xx / 回的不是 JSON 对象(老内核没有这个接口)一律回 `{ busy:false, running:0, waiting:0 }`,状态码仍是 200;只有 GET(HEAD 兼容),其它方法 405。
+另有 `GET /api/openbox/nodes/latency/queue`(前端 `fetchLatencyQueue` 在每次手动测速/组测速开始前调用,按 `busy` 决定提示「已排队」`latencyQueuedTip` 还是普通进度;对齐 511 `eL()`):回 `{ busy, running, waiting }`。向内核控制接口的 `GET /openbox/probes`(3 秒时限,带 secret)取 `running` / `interactive` / `background` / `limit`,`waiting` = `interactive` + `background`,`busy` = `waiting > 0` 或(`limit > 0` 且 `running >= limit`)。内核没在跑 / 读不到控制接口 / 超时 / 非 2xx / 回的不是 JSON 对象(老内核没有这个接口)一律回 `{ busy:false, running:0, waiting:0 }`,状态码仍是 200;只有 GET(HEAD 兼容),其它方法 405。
 
 > 实现约定(M1):请求体有 `url` / `urls` / `urlEntries` / `content` / `loginId` 之一 = 预览(拉取、解析、改名后按 `tags` 测,不落盘,测速地址取档案 `testUrl`),否则按 `jobs` 测已保存节点(`url` 缺省取档案 `testUrl`)。`loginId` 与订阅预览同一套登录来源:错误回 400(站点那头出错 / 凭据失效),不再回 501。`results` 与 `tags` / `jobs` 一一对应。`reason`:`not-found`(是组或已不在订阅里)、`invalid`(地址不合法或 sing-box 起不来,`error` 带原因)、`timeout`、`failed`。`timeoutMs` 默认 5000,上限 30000;一次最多 500 个,同时测 16 个。`progress:true`(仅 jobs)回 NDJSON:每测完一个 `{"done":[下标]}`,最后 `{"results":[...]}`,出错 `{"error":"..."}`。找不到 sing-box 返回 503。延迟历史已实现:`record` 默认记,响应带 `history`;另有 `/api/openbox/latency-history*` 四个接口。预览和链式代理测速不记。
 
