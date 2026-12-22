@@ -1,7 +1,10 @@
-import { NOT_CONNECTED, PROXY_TYPE, ROUTE_NAME } from '@/constant'
+import { NOT_CONNECTED, PROXY_CHAIN_DIRECTION, PROXY_TYPE, ROUTE_NAME } from '@/constant'
+import { i18n } from '@/i18n'
+import { displayRewrittenDomain } from '@/helper/domainRewrite'
+import { siteSetNames } from '@/store/openboxSiteSets'
 import { timeSaved } from '@/store/overview'
 import { hiddenGroupMap, proxyMap } from '@/store/proxies'
-import { bandwidthAdequateThreshold, bandwidthPoorThreshold, lowLatency, mediumLatency, nodeScoreThresholds } from '@/store/settings'
+import { bandwidthAdequateThreshold, bandwidthPoorThreshold, lowLatency, mediumLatency, nodeScoreThresholds, proxyChainDirection } from '@/store/settings'
 import type { Connection, Proxy } from '@/types'
 import dayjs from 'dayjs'
 import * as ipaddr from 'ipaddr.js'
@@ -52,16 +55,20 @@ export const getProxyNodeProtocolDescription = (
   return [protocol, transport, ipv6 ? 'IPv6' : ''].filter(Boolean).join(' / ')
 }
 
-export const getHostFromConnection = (connection: Connection) => {
-  const port = connection.metadata.destinationPort
-  const host =
-    connection.metadata.host || connection.metadata.sniffHost || connection.metadata.destinationIP
+// 511 Ka():有端口时把 IPv6 套上方括号
+const withPort = (host: string, port?: string | number) =>
+  port ? `${host.includes(':') ? `[${host}]` : host}:${port}` : host
 
-  if (host.includes(':')) {
-    return `[${host}]:${port}`
-  }
-  return `${host}:${port}`
-}
+// 511 rn():连接展示用的原始主机名(目标 / sniff / IP)
+export const getConnectionRawHost = (connection: Connection) =>
+  connection.metadata.host || connection.metadata.sniffHost || connection.metadata.destinationIP || ''
+
+// 511 hL():域名重写链 + 端口
+export const getHostFromConnection = (connection: Connection) =>
+  withPort(
+    displayRewrittenDomain(getConnectionRawHost(connection)),
+    connection.metadata.destinationPort,
+  )
 
 export const getProcessFromConnection = (connection: Connection) => {
   return (
@@ -71,18 +78,24 @@ export const getProcessFromConnection = (connection: Connection) => {
   )
 }
 
-export const getDestinationFromConnection = (connection: Connection) => {
+// 511 Il():直连出站且内核给了 remoteDestination 时显示 remoteDestination,否则目的 IP / 域名
+const getRawDestinationFromConnection = (connection: Connection) => {
   const finalProxyType = proxyMap.value[head(connection.chains) || '']?.type.toLowerCase()
 
   if (finalProxyType === PROXY_TYPE.Direct && connection.metadata.remoteDestination) {
     return connection.metadata.remoteDestination
   }
 
-  return connection.metadata.destinationIP || connection.metadata.host
+  return connection.metadata.destinationIP || connection.metadata.host || ''
 }
 
+// 511 Dx():域名重写链
+export const getDestinationFromConnection = (connection: Connection) =>
+  displayRewrittenDomain(getRawDestinationFromConnection(connection))
+
+// 511 Tx():类型判 IPv4/IPv6/FQDN 用未重写的原始目标
 export const getDestinationTypeFromConnection = (connection: Connection) => {
-  const destination = getDestinationFromConnection(connection)
+  const destination = String(getRawDestinationFromConnection(connection) || '')
 
   if (ipaddr.IPv4.isIPv4(destination)) {
     return 'IPv4'
@@ -93,9 +106,50 @@ export const getDestinationTypeFromConnection = (connection: Connection) => {
   }
 }
 
+// 511 fL():共享网络入站前缀 + 原始 type | network
 export const getNetworkTypeFromConnection = (connection: Connection) => {
-  return `${connection.metadata.type} | ${connection.metadata.network}`
+  const type = `${connection.metadata.type} | ${connection.metadata.network}`
+  return connection.metadata.inboundName?.startsWith('share-')
+    ? `${i18n.global.t('shareNetworkTab')} | ${type}`
+    : type
 }
+
+// 511 cn():带出 metadata.proxyHops 的完整代理链
+export const getConnectionChains = (connection: Connection) => {
+  const chains = connection?.chains ?? []
+  const proxyHops = connection?.metadata?.proxyHops
+  return chains.length && proxyHops?.length
+    ? [chains[0], ...proxyHops, ...chains.slice(1)]
+    : chains
+}
+
+// 511 ln():链尾是站点集(路由策略)时才算命中的分流策略
+export const getConnectionRoutingPolicy = (connection: Connection) => {
+  const chains = connection?.chains ?? []
+  const last = chains[chains.length - 1]
+  return last && siteSetNames.value.has(last) ? last : undefined
+}
+
+// 511 mL():去掉末尾分流策略后的节点链(仍带 proxyHops)
+export const getConnectionNodeChains = (connection: Connection) => {
+  const chains = getConnectionChains(connection)
+  return getConnectionRoutingPolicy(connection) ? chains.slice(0, -1) : chains
+}
+
+// 511 _L():按「代理链方向」设置排序(正向时倒过来)
+export const orderConnectionChain = (names: string[]) =>
+  proxyChainDirection.value === PROXY_CHAIN_DIRECTION.REVERSE ? names : [...names].reverse()
+
+// 511 El()/vL():连接链与出站列的排序/展示字符串
+export const getConnectionChainsString = (connection: Connection) =>
+  orderConnectionChain(getConnectionChains(connection)).join(' → ')
+export const getConnectionOutboundString = (connection: Connection) =>
+  [
+    getConnectionRoutingPolicy(connection),
+    orderConnectionChain(getConnectionNodeChains(connection)).join(' → '),
+  ]
+    .filter(Boolean)
+    .join(' · ')
 
 export const getInboundUserFromConnection = (connection: Connection) => {
   return (

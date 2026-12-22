@@ -3,11 +3,9 @@
        右边是当前页签自己的搜索和按钮;下面是当前页签的内容。和上游 v0.1.376 一致。 -->
   <div
     class="connection-workspace relative flex h-full min-h-0 flex-col overflow-hidden"
-    :style="{
-      '--connection-controls-min-width': CONTROLS_MIN_WIDTH[activeTab],
-      '--connection-mobile-tools-width':
-        activeTab === CONNECTION_WORKSPACE_TAB.routing ? '0px' : '11rem',
-    }"
+    :class="{ 'connection-workspace-logs': activeTab === CONNECTION_WORKSPACE_TAB.logs }"
+    :lang="locale"
+    :style="{ '--connection-controls-min-width': CONTROLS_MIN_WIDTH[activeTab] }"
   >
     <SettingsMenu
       :menu-items="tabItems"
@@ -18,18 +16,20 @@
       <!-- 窄屏:页签行右侧放当前页签的小工具(连接页是「活跃 / 已关闭」,日志页是分组页签),
            其余的搜索 / 按钮在下面单独一行;宽屏这个插槽被样式隐藏。和上游 v0.1.413 一致 -->
       <template #mobile-actions>
-        <div id="connection-workspace-mobile-actions">
-          <ConnectionTabs
-            v-if="isMiddleScreen && activeTab === CONNECTION_WORKSPACE_TAB.connections"
-          />
-          <LogTabs v-if="isMiddleScreen && activeTab === CONNECTION_WORKSPACE_TAB.logs" />
-        </div>
+        <ConnectionTabs
+          v-if="isMiddleScreen && activeTab === CONNECTION_WORKSPACE_TAB.connections"
+        />
+        <LogTabs v-if="isMiddleScreen && activeTab === CONNECTION_WORKSPACE_TAB.logs" />
       </template>
       <div class="connection-workspace-controls">
         <component :is="CONTROLS[activeTab]" />
       </div>
     </SettingsMenu>
-    <div class="min-h-0 flex-1 overflow-hidden">
+    <div
+      ref="tabContentRef"
+      v-tab-content="activeTab"
+      class="min-h-0 flex-1 overflow-hidden"
+    >
       <component :is="CONTENTS[activeTab]" />
     </div>
   </div>
@@ -46,15 +46,24 @@ import ConnectionTabs from '@/components/sidebar/ConnectionTabs.vue'
 import LogsCtrl from '@/components/sidebar/LogsCtrl.tsx'
 import RulesCtrl from '@/components/sidebar/RulesCtrl.tsx'
 import { CONNECTION_WORKSPACE_TAB, ROUTE_NAME } from '@/constant'
+import { useProxySwipe } from '@/composables/swipe'
+import { useTooltip } from '@/helper/tooltip'
 import { isMiddleScreen } from '@/helper/utils'
+import { useBandwidth } from '@/store/bandwidth'
+import { pollLatencyHistoryVersion } from '@/store/latencyHistory'
+import { loadNodeScores, useNodeScores } from '@/store/nodeScore'
+import { fetchProxies } from '@/store/proxies'
 import { ArrowsRightLeftIcon, DocumentTextIcon, MapIcon } from '@heroicons/vue/24/outline'
-import { useStorage } from '@vueuse/core'
+import { useDocumentVisibility, useIntervalFn, useStorage } from '@vueuse/core'
 import type { Component } from 'vue'
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 
 const route = useRoute()
 const router = useRouter()
+const { locale } = useI18n()
+const { hideTip } = useTooltip()
 
 const tabItems: { key: CONNECTION_WORKSPACE_TAB; label: string; icon: Component }[] = [
   { key: CONNECTION_WORKSPACE_TAB.routing, label: 'connectionRoutingTab', icon: MapIcon },
@@ -76,7 +85,7 @@ const CONTENTS: Record<CONNECTION_WORKSPACE_TAB, Component> = {
 const CONTROLS_MIN_WIDTH: Record<CONNECTION_WORKSPACE_TAB, string> = {
   [CONNECTION_WORKSPACE_TAB.routing]: '30rem',
   [CONNECTION_WORKSPACE_TAB.connections]: '56rem',
-  [CONNECTION_WORKSPACE_TAB.logs]: '46rem',
+  [CONNECTION_WORKSPACE_TAB.logs]: '0px',
 }
 
 const isTab = (v: unknown): v is CONNECTION_WORKSPACE_TAB => tabItems.some((item) => item.key === v)
@@ -107,6 +116,37 @@ const handleTabClick = (key: string) => {
 
   router.push({ name: ROUTE_NAME.connections, query: { ...route.query, tab: key } })
 }
+
+// 511:页签内容支持左右滑动切换(设置里关掉滑动时不生效)
+const tabContentRef = ref<HTMLElement | null>(null)
+useProxySwipe(
+  tabContentRef,
+  tabItems.map((item) => item.key),
+  activeTab,
+  (key) => handleTabClick(key),
+)
+
+const documentVisible = useDocumentVisibility()
+// 切页签时收起旧提示;非路由页(连接/日志)要拿到最新代理信息(策略组/图标/延迟)
+watch(
+  activeTab,
+  (tab, oldTab) => {
+    if (oldTab !== undefined && tab !== oldTab) hideTip()
+    if (tab !== CONNECTION_WORKSPACE_TAB.routing) void fetchProxies().catch(() => {})
+  },
+  { immediate: true },
+)
+// 511:页面可见时每 15 秒问一次延迟历史版本,变了才重拉代理数据与节点评分
+useIntervalFn(async () => {
+  if (documentVisible.value !== 'visible') return
+  if (await pollLatencyHistoryVersion()) {
+    void fetchProxies().catch(() => {})
+    void loadNodeScores(true)
+  }
+}, 15_000)
+// 511:工作区挂载时启动带宽与节点评分轮询(与概览 / 订阅卡共用 store 里的轮询)
+useBandwidth()
+useNodeScores()
 </script>
 
 <style scoped>
@@ -131,48 +171,47 @@ const handleTabClick = (key: string) => {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-#app-content
-  .connection-workspace
-  :deep(.connection-workspace-controls > .ctrls-bar > .app-card-padding) {
+#app-content .connection-workspace :deep(.connection-workspace-controls > .ctrls-bar > .app-card-padding) {
   padding: 0 !important;
 }
 
-/* 窄屏插槽在宽屏下不显示 */
-.connection-workspace :deep(.settings-menu-mobile-actions) {
-  display: none;
-}
-
-/* 窄屏:页签只留文字,右边留一块放小工具;控制栏换到页签下面单独一行 */
 @media screen and (max-width: 768px) {
   .connection-workspace :deep(.settings-menu > div) {
     flex-wrap: wrap;
     gap: 0.5rem !important;
   }
   .connection-workspace :deep(.settings-menu-list) {
-    flex: 0 1 auto;
-    max-width: calc(100% - var(--connection-mobile-tools-width) - var(--app-card-space, 12px));
+    flex: 0 0 auto;
+    max-width: 100%;
+    gap: 0.25rem !important;
   }
   .connection-workspace :deep(.settings-menu-list .settings-menu-btn) {
-    padding-inline: 0.5rem;
+    width: max-content;
+    padding-inline: 0.625rem;
   }
   .connection-workspace :deep(.settings-menu-list .settings-menu-btn > svg) {
     display: none;
   }
   .connection-workspace :deep(.settings-menu-list .settings-menu-btn > span) {
     display: block;
+    overflow: visible;
     white-space: nowrap;
+    text-overflow: clip;
   }
   .connection-workspace :deep(.settings-menu-mobile-actions) {
     display: flex;
-    flex: 1 0 var(--connection-mobile-tools-width);
+    flex: 0 0 auto;
     min-width: 0;
-    justify-content: flex-end;
+    max-width: 100%;
+    margin-inline-start: auto;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
-  #connection-workspace-mobile-actions {
-    display: flex;
-    min-width: 0;
-    flex: 1;
-    justify-content: flex-end;
+  .connection-workspace :deep(.settings-menu-mobile-actions:empty) {
+    display: none;
+  }
+  .connection-workspace :deep(.settings-menu-mobile-actions .connection-tabs) {
+    flex: none;
   }
   .connection-workspace :deep(#settings-header-actions) {
     flex: 0 0 100%;
@@ -181,6 +220,11 @@ const handleTabClick = (key: string) => {
   }
   .connection-workspace-controls {
     min-width: 0;
+  }
+}
+@media screen and (max-width: 420px) {
+  .connection-workspace-logs :deep(.log-toolbar-search input) {
+    padding-inline: 0.5rem 1.25rem;
   }
 }
 </style>

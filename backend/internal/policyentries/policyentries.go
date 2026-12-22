@@ -553,5 +553,28 @@ func (s *Service) ExpandPolicy(ctx context.Context, p Policy) ([]Entry, []string
 	return s.fromPolicy(ctx, p)
 }
 
+// CustomEntries 只返回站点集自己手写的条目(domain / domainSuffix / domainKeyword / ipCidr / ports),
+// 不去展开规则集链接 / 规则库分类。连接页「改分流」只拿手写条目做匹配,规则集统一记 incomplete,
+// 展开 geosite 这类大库纯属浪费(511 查询是毫秒级)。
+func (s *Service) CustomEntries(p Policy) []Entry {
+	c := newCollector()
+	for _, v := range p.Domain {
+		c.add(rulelist.TypeDomain, v, sourceCustom)
+	}
+	for _, v := range p.DomainSuffix {
+		c.add(rulelist.TypeDomainSuffix, v, sourceCustom)
+	}
+	for _, v := range p.DomainKeyword {
+		c.add(rulelist.TypeDomainKeyword, v, sourceCustom)
+	}
+	for _, v := range p.IPCidr {
+		c.add(rulelist.TypeIPCIDR, v, sourceCustom)
+	}
+	for _, v := range p.Ports {
+		c.add(typePort, v, sourceCustom)
+	}
+	return c.out
+}
+
 // SourceCustom 是手写条目的来源标记(Entry.Source)。
 const SourceCustom = sourceCustom

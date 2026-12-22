@@ -3,6 +3,7 @@ import { useCtrlsBar } from '@/composables/useCtrlsBar'
 import { CONNECTION_COLUMN_LABEL_MAP, SORT_TYPE, SORT_TYPE_COLUMN } from '@/constant'
 import { useTooltip } from '@/helper/tooltip'
 import { isMiddleScreen } from '@/helper/utils'
+import { vSegmented } from '@/directives/segmented'
 import {
   activeSortDesc,
   activeSortType,
@@ -28,7 +29,7 @@ import {
   WrenchScrewdriverIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
-import { defineComponent, ref } from 'vue'
+import { defineComponent, ref, vModelSelect, withDirectives } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DialogWrapper from '../common/DialogWrapper.vue'
 import TextInput from '../common/TextInput.vue'
@@ -86,34 +87,40 @@ export default defineComponent({
         >
           <span class="shrink-0">{sortLabel}</span>
           <div class="join min-w-0 flex-1">
-            <select
-              class="join-item select select-sm min-w-0 flex-1 truncate max-[360px]:ps-1 max-[360px]:pe-5 max-[360px]:text-xs! max-[360px]:[--app-select-chevron-inset:0.55rem]"
-              aria-label={sortLabel}
-              value={activeSortType.value}
-              onChange={(e) =>
-                (activeSortType.value = (e.target as HTMLSelectElement).value as SORT_TYPE)
-              }
-            >
-              {sortTypeOptions.value.map((opt) => (
-                <option
-                  key={opt}
-                  value={opt}
-                >
-                  {t(sortOptionLabel(opt))}
-                </option>
-              ))}
-            </select>
+            {withDirectives(
+              <select
+                class="join-item select select-sm min-w-0 flex-1 truncate max-[360px]:[--app-select-chevron-inset:0.55rem] max-[360px]:ps-1 max-[360px]:pe-5 max-[360px]:text-xs!"
+                aria-label={sortLabel}
+                {...({ 'onUpdate:modelValue': (value: SORT_TYPE) => (activeSortType.value = value) } as Record<string, unknown>)}
+              >
+                {sortTypeOptions.value.map((opt) => (
+                  <option
+                    key={opt}
+                    value={opt}
+                  >
+                    {t(sortOptionLabel(opt))}
+                  </option>
+                ))}
+              </select>,
+              [[vModelSelect, activeSortType.value]],
+            )}
             <button
               type="button"
-              class="btn join-item btn-square btn-sm shrink-0"
+              class="btn join-item btn-sm btn-square shrink-0"
               aria-label={sortDirectionLabel}
               onMouseenter={(e) => showTip(e, sortDirectionLabel)}
               onClick={toggleSortDirection}
             >
               {activeSortDesc.value ? (
-                <ArrowDownCircleIcon class="size-4" />
+                <ArrowDownCircleIcon
+                  class="size-4"
+                  aria-hidden="true"
+                />
               ) : (
-                <ArrowUpCircleIcon class="size-4" />
+                <ArrowUpCircleIcon
+                  class="size-4"
+                  aria-hidden="true"
+                />
               )}
             </button>
           </div>
@@ -124,6 +131,7 @@ export default defineComponent({
         <>
           <button
             class="btn btn-circle btn-sm"
+            aria-label={t('connectionSettings')}
             onClick={() => {
               settingsTab.value = useConnectionCard.value ? 'card' : 'table'
               settingsModel.value = true
@@ -180,23 +188,26 @@ export default defineComponent({
                 </span>
               </label>
               <div class="app-card-gap flex flex-col">
-                <div
-                  class="tabs tabs-box tabs-xs self-start"
-                  role="tablist"
-                >
-                  {(['card', 'table'] as const).map((tab) => (
-                    <button
-                      key={tab}
-                      type="button"
-                      role="tab"
-                      class={['tab', settingsTab.value === tab && 'tab-active']}
-                      aria-selected={settingsTab.value === tab}
-                      onClick={() => (settingsTab.value = tab)}
-                    >
-                      {t(tab === 'card' ? 'connectionCardCustomize' : 'connectionTableCustomize')}
-                    </button>
-                  ))}
-                </div>
+                {withDirectives(
+                  <div
+                    class="tabs tabs-box tabs-xs self-start"
+                    role="tablist"
+                  >
+                    {(['card', 'table'] as const).map((tab) => (
+                      <button
+                        key={tab}
+                        type="button"
+                        role="tab"
+                        class={['tab', settingsTab.value === tab && 'tab-active']}
+                        aria-selected={settingsTab.value === tab}
+                        onClick={() => (settingsTab.value = tab)}
+                      >
+                        {t(tab === 'card' ? 'connectionCardCustomize' : 'connectionTableCustomize')}
+                      </button>
+                    ))}
+                  </div>,
+                  [[vSegmented, { content: false }]],
+                )}
                 <div role="tabpanel">
                   {settingsTab.value === 'card' ? (
                     <ConnectionCardSettings key={isMiddleScreen.value ? 'mobile' : 'pc'} />
@@ -219,7 +230,7 @@ export default defineComponent({
             v-model={connectionFilter.value}
             placeholder={`${t('search')} | ${t('searchMultiple')}`}
             clearable={true}
-            class={isLargeCtrlsBar.value ? 'w-32 max-w-80 flex-1' : 'w-full'}
+            class={isLargeCtrlsBar.value ? 'w-32 max-w-80 flex-1' : 'min-w-0 flex-1'}
           />
           <button
             class="btn btn-circle btn-sm shrink-0"
@@ -279,25 +290,15 @@ export default defineComponent({
       const content = !isLargeCtrlsBar.value ? (
         <div class="app-card-padding flex flex-wrap items-center gap-x-2 gap-y-[var(--app-card-space)]">
           {!isMiddleScreen.value && <ConnectionTabs />}
-          <div
-            class={[
-              'flex w-full min-w-0 items-center gap-x-2 gap-y-[var(--app-card-space)]',
-              isMiddleScreen.value && 'max-[360px]:gap-x-1',
-            ]}
-          >
+          <div class="app-inline-gap flex w-full min-w-0 items-center justify-between">
             {sortControls}
-            <div
-              class={[
-                'flex shrink-0 items-center gap-2',
-                isMiddleScreen.value && 'max-[360px]:gap-1',
-              ]}
-            >
+            <div class="app-inline-gap flex shrink-0 items-center">
               {settingsModal}
               {buttons}
             </div>
           </div>
-          <div class="join w-full">
-            <SourceIPFilter class="w-40" />
+          <div class="app-inline-gap flex w-full min-w-0 items-center">
+            <SourceIPFilter class="w-2/5 min-w-0 max-w-40 shrink-0" />
             {searchInput}
           </div>
         </div>

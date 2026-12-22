@@ -560,8 +560,15 @@ func (h *handlers) record(ctx context.Context, jobs []storedJob, res []probe.Res
 		default:
 			continue
 		}
-		// 手动测速记的样本一律带 src=probe(上游 v0.1.511 的口径:内核定时测的同步进来时不带 src)。
-		entries = append(entries, latencyhistory.Item{Name: j.Tag, Sample: latencyhistory.Sample{Time: now, Delay: delay, Src: "probe"}})
+		// 手动测速记的样本一律带 src=probe(上游 v0.1.511 的口径:内核定时测的同步进来时不带 src),
+		// 并带上实际测的地址 / 期望状态(511 节点样本的形状:没有 url 的旧样本前端按地址过滤时会被忽略)。
+		smp := latencyhistory.Sample{Time: now, Delay: delay, Src: "probe"}
+		if u := strings.TrimSpace(j.URL); u != "" {
+			smp.URL = u
+			exp := strings.TrimSpace(j.Expected)
+			smp.Expected = &exp
+		}
+		entries = append(entries, latencyhistory.Item{Name: j.Tag, Sample: smp})
 	}
 	if len(entries) == 0 {
 		// 511:有可记录任务(如全是 not-found)时仍回带整份 history;全部显式 record=false 时不带 history。

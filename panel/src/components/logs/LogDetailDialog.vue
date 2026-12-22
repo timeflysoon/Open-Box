@@ -22,9 +22,8 @@
         <span>#{{ row.log.seq }}</span>
       </div>
       <LogOutboundChain
-        v-if="row.outboundChain?.length || row.routingPolicy"
-        :chains="row.outboundChain ?? []"
-        :policy="row.routingPolicy"
+        v-if="row.outboundChain"
+        :chains="row.outboundChain"
         class="mb-[var(--app-card-space)] text-sm"
       />
       <p
@@ -59,6 +58,7 @@ import LogLevelBadge from '@/components/logs/LogLevelBadge.vue'
 import LogOutboundChain from '@/components/logs/LogOutboundChain.vue'
 import type { LogRow } from '@/composables/logRows'
 import { copyText } from '@/helper/clipboard'
+import { useTooltip } from '@/helper/tooltip'
 import { showNotification } from '@/helper/notification'
 import { computed, nextTick, ref, watch } from 'vue'
 
@@ -71,10 +71,14 @@ const isOpen = computed({
   },
 })
 const rawRef = ref<HTMLElement | null>(null)
+const { hideTip } = useTooltip()
 
 // 打开后把焦点放到日志原文上,方向键能直接滚动、Ctrl+A 只选原文
 watch(isOpen, async (open) => {
-  if (!open) return
+  if (!open) {
+    hideTip()
+    return
+  }
   await nextTick()
   rawRef.value?.focus()
 })

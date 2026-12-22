@@ -324,6 +324,8 @@
 
 实现约定(M4,定时采集):后端每 30 秒自己读一次内核,把自动择优组测出的新结果合进历史(与 `POST /sync` 是同一段逻辑),浏览器没开着也不丢样本;内核没起来时不记、不报错;没有新结果时不写盘、`updatedAt` 不变。
 
+> **2026-12-22 511 对齐补充**:样本形状新增可选 `url` / `expected` / `src` / `reason` / `node`（节点与自动测速组样本带 url/expected；普通 selector 组样本带 node 不带 url/expected；手动测速样本 `src:"probe"` 且带实际 url/expected）。`sync` 只在读内核成功时同步维护当前名字集合：当前不存在的名字移入 `archive`（API 不返回，同名回来取回），跳过 GLOBAL/内置直连/拒绝/带内置 node 的组样本，回填旧样本字段；`samples` 仍接受 500 条/请求、非法整批 400。
+
 ## `/api/openbox/node-info`
 
 | 方法 | 路径 | 前端函数(文件:行) | 响应类型 | 参数 |
@@ -379,6 +381,8 @@
 
 > 实现约定(M3,第一部分):请求 `{"target":"域名或 IP"}`,目标不合法 400,读不到已部署配置 500。按已部署 `config.json` 的 `route.rules` 推算(`internal/routedecide`)。已给:`matched`(`index` / `rule` / `outbound` / `action`)、`owner`(只认得出的)、`assumed`(`needs` / `leaf` / `sameOutcome`)、`preResolve`、`dns`、`chain`(永远是数组,reject 时为空)、`finalOutbound`(拿不到为 null)、`chainError`、`matchError`(规则集没能检查:`matched` 为 null、不给线路)、`routingStale`。`matched.entries`(最多 20 条,来源是规则集名或 `custom`)/ `entriesTotal` 已做。`resolved` 和 `matched.viaIp` 已做:域名目标先经内核的 DNS 入站解析(档案开了 IPv6 才再问 AAAA),响应里 `resolved` 是 `{fakeIp?, addresses, error?}`(`addresses` 永远是数组;解析失败不算接口错误,原因写在 `error`;IP 目标不解析、没有这个字段)。推算时把「第一个真实 IPv4(没有就第一个 IPv6)」当终端会连的目的 IP:终端自己解析后按真实地址连进内核、内核再嗅探出域名,连接同时带域名和目的 IP,所以 `ip_is_private`、`ip_cidr`、`ip_version` 和规则集里的 IP 条目按这个地址判;core 给「看 IP 的规则」带了「连接没有域名」的前提(`domain_regex` 取反),有域名的连接不会被它们命中,这一点推算里照样成立。靠地址命中的规则,`matched.viaIp` 是那个地址,`entries` 也把规则集里命中它的 IP 条目列出来。解析到的是占位地址(`fakeIp: true`,连接进内核后按域名找回目标)或解析失败时没有目的 IP,IP 条件仍记成 `assumed` 的前提(与原来一致)。前置自定义分流的归属已做:命中的规则落在自定义分流那一段(core 生成顺序固定:bypass → sniff → DNS 劫持 → tun 防回环 → 前置自定义分流 → `ip_is_private` 私网直连,开头那串基础规则之后、第一条私网直连之前就是它)时,`owner` 是 `{kind:"custom", name}`,`matched.ownerName` 同名;名字取档案路由经 core `normalizeRouting` 规范化后的 `custom.name`,只在命中这一段时才取;位置优先于形状(自定义分流的 IP 段拒绝版带 `ip_cidr`,不会被认成内核占位段 `kernel`);取不到名字(核心不可用 / 名字为空)就不给 `owner`,不猜。没有启用前置自定义分流时这一段是空的,其它规则的认法不变。**不做**:`preMatch`、`firstLayer`(DESIGN 第 8 节已定)。
 
+> **2026-12-22 511 对齐补充**:`matched.rule` / `assumed[].rule` 会把 core 生成的 noDomain 守卫逻辑规则（`logical and` 的 domain_regex invert 守卫）摊平为 511 的普通规则形状；selector/urltest/loadbalance 出站且命中 `ip_cidr` 规则时 `owner` 也返回 `{kind:"policy",name}`。
+
 ## `/api/openbox/policies`
 
 | 方法 | 路径 | 前端函数(文件:行) | 响应类型 | 参数 |
@@ -413,6 +417,8 @@
 > - `POST {target,type,policyIds}`:把规整后的那条加进每个选中站点集(`domain` / `domainSuffix` / `ipCidr` 键);已有的跳过(IP 段按规整后比较)。站点集不存在、已停用、没选、超过 64 个都 `400` 且一份都不写。
 > - `DELETE`(请求体是前端发来的整条 match,只认 `source` / `policyId` / `type` / `value`):`source` 必须是 `policy`;`type` 下划线和驼峰写法都认;条目已不在时不算错(幂等);删除时一并清掉档案 `notes` 里 `类型:值` 那条备注。
 > - 响应 `{applied:{ok, skipped?, pendingRestart:{pending, reasons}}}`:只改档案,**不自动重启内核**(重启会断开连接),内核在跑且配置待重启时 `ok:false`、`pending:true`(面板提示「内核尚未应用」);档案没变 `skipped:"unchanged"`。**不用 404**:前端把 404 当成「后端不支持此操作」,所以站点集不存在等都回 `400`;核心不可用 `503`。
+
+> **2026-12-22 511 对齐补充**:目标分流 GET 走 `policyentries.Service.CustomEntries` 快路径，只匹配站点集手写条件；站点集带 rulesets/ruleUrls 时不再展开 geosite/规则集，直接标 `incomplete:true`（响应时间与 .5 同量级，匹配项仅手写规则）。
 
 ## `/api/openbox/rollback`
 

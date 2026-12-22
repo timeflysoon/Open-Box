@@ -24,6 +24,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import dayjs from 'dayjs'
 import { debounce } from 'lodash'
+import { useMediaQuery } from '@vueuse/core'
 import { computed, defineComponent, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import TextInput from '../common/TextInput.vue'
@@ -69,12 +70,8 @@ export const LogLevelSelect = defineComponent({
 
     return () => (
       <select
-        class={[
-          'select select-sm',
-          isMiddleScreen.value ? 'max-w-24 min-w-0 flex-1' : 'join-item w-24 shrink-0',
-        ]}
+        class="select select-sm w-24"
         aria-label={t('logReceiveLevel')}
-        title={logSeverityLabel(logLevel.value, t)}
         v-model={logLevel.value}
         onChange={initLogs}
       >
@@ -146,6 +143,7 @@ export default defineComponent({
   setup() {
     const { t } = useI18n()
     const { showTip } = useTooltip()
+    const isNarrowSearch = useMediaQuery('(max-width: 420px)')
     const insertLogSearchHistory = debounce((log: string) => {
       if (!log) {
         return
@@ -180,17 +178,26 @@ export default defineComponent({
 
     return () => {
       const searchInput = (
-        <div class="flex min-w-0 flex-1 items-center gap-2">
+        <div
+          class={[
+            'app-inline-gap flex flex-1 items-center',
+            isMiddleScreen.value ? 'min-w-0' : 'min-w-min',
+          ]}
+        >
           <TextInput
             v-model={logFilter.value}
-            class={isMiddleScreen.value ? 'min-w-0 flex-1' : 'min-w-12 flex-1'}
-            placeholder={isMiddleScreen.value ? t('search') : `${t('search')} | Regex`}
+            class={[
+              'log-toolbar-search flex-1',
+              isMiddleScreen.value ? 'min-w-0' : 'min-w-12',
+            ]}
+            placeholder={isNarrowSearch.value ? t('search') : `${t('search')} | Regex`}
             clearable={true}
             menus={logSearchHistory.value}
             menusDeleteable={true}
             onUpdate:menus={(val) => (logSearchHistory.value = val)}
           />
           <button
+            type="button"
             class="btn btn-circle btn-sm shrink-0 max-[360px]:hidden"
             aria-label={t('ruleFormatQuery')}
             // 和连接页一样:整条 URL 整理成主机名(不带端口)再搜

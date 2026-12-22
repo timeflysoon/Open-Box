@@ -104,6 +104,47 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
+type fastSrc struct {
+	routing policyentries.Routing
+	custom  map[string][]policyentries.Entry
+	expand  int
+}
+
+func (f *fastSrc) Routing(context.Context) (policyentries.Routing, error) { return f.routing, nil }
+func (f *fastSrc) ExpandPolicy(context.Context, policyentries.Policy) ([]policyentries.Entry, []string, error) {
+	f.expand++
+	return nil, nil, nil
+}
+func (f *fastSrc) CustomEntries(p policyentries.Policy) []policyentries.Entry { return f.custom[p.ID] }
+
+func TestFindFastPathSkipsRulesetExpansion(t *testing.T) {
+	f := &fastSrc{
+		routing: policyentries.Routing{Policies: []policyentries.Policy{
+			{ID: "a", Name: "Speed", Enabled: true, Rulesets: []string{"geosite-speed"}},
+		}},
+		custom: map[string][]policyentries.Entry{
+			"a": {custom("domain", "speed.cloudflare.com")},
+		},
+	}
+	res, err := New(f, nil).Find(context.Background(), "speed.cloudflare.com", "domain", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.expand != 0 {
+		t.Fatalf("快路径不该展开规则集: expand=%d", f.expand)
+	}
+	if !res.Incomplete {
+		t.Fatalf("有规则集的站点集应标 incomplete: %+v", res)
+	}
+	if len(res.Matches) != 1 || res.Matches[0].Name != "Speed" || res.Matches[0].Value != "speed.cloudflare.com" {
+		t.Fatalf("快路径命中不符: %+v", res.Matches)
+	}
+	first, err := New(f, nil).Find(context.Background(), "speed.cloudflare.com", "", true)
+	if err != nil || first.First == nil || first.First.Name != "Speed" {
+		t.Fatalf("快路径 first=1 不符: %+v %v", first, err)
+	}
+}
+
 func TestFindDomainOrderAndSources(t *testing.T) {
 	src := newFake()
 	s := New(src, nil)

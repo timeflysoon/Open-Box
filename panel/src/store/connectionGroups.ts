@@ -7,9 +7,11 @@ import {
   type CONNECTION_VIEW_MODE,
 } from '@/constant'
 import { getDeviceLabel } from '@/helper/sourceip'
+import { fetchTargetRoutingFirst } from '@/api/openbox'
 import type { Connection } from '@/types'
-import { last } from 'lodash'
-import { computed, reactive, shallowRef, watch } from 'vue'
+import pLimit from 'p-limit'
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
+import { siteSetNames } from './openboxSiteSets'
 import {
   activeSortDesc,
   activeSortType,
@@ -33,6 +35,8 @@ export interface ConnectionGroup {
   deviceIP?: string
   // 目标分组:这个组的目标(域名或 IP)
   target?: string
+  // 目标分组:组里连接对应的 FakeIP(组内一致时才有;不一致或没有为 undefined/null)
+  fakeIP?: string | null
   connections: Connection[]
   downloadSpeed: number
   uploadSpeed: number
@@ -66,12 +70,27 @@ const normalizeTarget = ({ metadata }: Connection) =>
     .toLowerCase()
     .replace(/\.+$/, '')
 
-// 分流子分组的键:连接经过的策略组(链上最后一个,链只有一段时没有策略组)
-const getRoutingPolicy = (conn: Connection) =>
-  conn.chains.length > 1 ? (last(conn.chains) ?? '') : ''
+// 511 的目标分流查询结果:host → 命中的目标分流策略名。按分流子组展开时异步补全
+const routingNames = ref(new Map<string, string>())
+const routingLookupTick = ref(0)
+if (typeof window !== 'undefined') {
+  window.addEventListener('openbox:settings-saved', () => {
+    routingLookupTick.value += 1
+  })
+}
+
+// 511 ln():链尾是站点集(路由策略)时才算命中的分流策略
+const getRoutingPolicy = (conn: Connection) => {
+  const lastChain = conn.chains[conn.chains.length - 1]
+  return lastChain && siteSetNames.value.has(lastChain) ? lastChain : ''
+}
+
+// 511 lc():按分流时优先用目标分流查询结果,查不到退回链尾策略
+const getRoutingGroupKey = (conn: Connection) =>
+  routingNames.value.get(normalizeTarget(conn)) ?? getRoutingPolicy(conn)
 
 const getGroupKey = (conn: Connection, mode: CONNECTION_SUBGROUP_MODE) => {
-  if (mode === 'routing') return getRoutingPolicy(conn)
+  if (mode === 'routing') return getRoutingGroupKey(conn)
   if (mode === CONNECTION_GROUP_MODE.DEVICE) return conn.metadata.sourceIP || ''
 
   return normalizeTarget(conn)
@@ -110,6 +129,10 @@ const buildGroups = (conns: Connection[], mode: CONNECTION_SUBGROUP_MODE): Conne
         upload: 0,
       }
       groups.set(key, group)
+    }
+    if (mode === CONNECTION_GROUP_MODE.TARGET && conn.metadata.fakeIP) {
+      if (group.fakeIP === undefined) group.fakeIP = conn.metadata.fakeIP
+      else if (group.fakeIP !== conn.metadata.fakeIP) group.fakeIP = null
     }
     group.connections.push(conn)
     group.downloadSpeed += conn.downloadSpeed
@@ -192,6 +215,50 @@ const liveExpanded = computed(() => {
   return expanded ? (allGroups.value.find((g) => g.key === expanded.key) ?? expanded) : null
 })
 
+// 展开的组分流子组:对组里每个目标 host 查 /api/openbox/profile/target-routing?target=&first=1
+// (511 的 B0 + pLimit(2) + AbortController;筛选/事件变化时重新查)
+const routingLookupLimit = pLimit(2)
+let routingLookupAbort: AbortController | null = null
+const routingLookupDone = new Set<string>()
+const expandedRoutingKey = computed(() => {
+  const expanded = liveExpanded.value
+  if (!expanded) return null
+  const id = groupId(expanded)
+  return subgroupModes.get(id) === 'routing' ? id : null
+})
+const routingHosts = computed(() => {
+  if (expandedRoutingKey.value === null || !liveExpanded.value) return []
+  return [...new Set(liveExpanded.value.connections.map(normalizeTarget).filter(Boolean))].sort()
+})
+const routingHostsKey = computed(() => routingHosts.value.join('\n'))
+watch(
+  [expandedRoutingKey, routingLookupTick, routingHostsKey],
+  ([nextKey], [prevKey, prevTick]) => {
+    if (nextKey !== prevKey || routingLookupTick.value !== prevTick) {
+      routingLookupAbort?.abort()
+      routingLookupAbort = null
+      routingLookupDone.clear()
+      if (routingNames.value.size) routingNames.value = new Map()
+    }
+    if (nextKey === null) return
+    if (!routingLookupAbort) routingLookupAbort = new AbortController()
+    const signal = routingLookupAbort.signal
+    for (const host of routingHosts.value) {
+      if (routingLookupDone.has(host)) continue
+      routingLookupDone.add(host)
+      void routingLookupLimit(async () => {
+        if (signal.aborted) return
+        const result = await fetchTargetRoutingFirst(host, signal).catch(() => null)
+        if (signal.aborted || !result?.name) return
+        const next = new Map(routingNames.value)
+        next.set(host, result.name)
+        routingNames.value = next
+      })
+    }
+  },
+  { flush: 'sync' },
+)
+
 // 展开着的时候组的顺序固定成「看到它们的先后」:速度在变,按速度排的列表会一直跳,点开的组就跟着跑了
 const seenKeys = new Set<string>()
 let lastFrozenMode: CONNECTION_VIEW_MODE | null = null
@@ -236,14 +303,16 @@ const subgroups = computed(() =>
 
 export const connectionGroupItems = computed<ConnectionGroupItem[]>(() => {
   const items: ConnectionGroupItem[] = []
-  const pushConnections = (conns: Connection[], sectionKey: string) => {
+  const pushConnections = (conns: Connection[], sectionKey?: string) => {
     for (const connection of conns) {
-      items.push({ kind: 'connection', key: `connection:${connection.id}`, sectionKey, connection })
+      const key = `connection:${connection.id}`
+      // 511:不分组时 sectionKey 就是连接自己的 key;展开的组里才是组 id(决定表格 framed 边框)
+      items.push({ kind: 'connection', key, sectionKey: sectionKey ?? key, connection })
     }
   }
 
   if (connectionGroupMode.value === 'none') {
-    pushConnections(renderConnections.value, 'none')
+    pushConnections(renderConnections.value)
 
     return items
   }

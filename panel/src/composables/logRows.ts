@@ -13,7 +13,7 @@ import {
 import { logSeverityLabel } from '@/helper/logSeverity'
 import { getDeviceName } from '@/helper/sourceip'
 import { logFilter, logLevelFilter, logs } from '@/store/logs'
-import { proxyGroupList } from '@/store/proxies'
+import { siteSetNames } from '@/store/openboxSiteSets'
 import type { LogWithSeq } from '@/types'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -47,7 +47,8 @@ const getRoutingPolicy = (chains: string[], groups: Set<string>) => {
 
 export const useLogRows = () => {
   const { t, locale } = useI18n()
-  const groupNames = computed(() => new Set(proxyGroupList.value))
+  // 511 用站点集集合判定链尾的分流策略(不是所有代理组)
+  const groupNames = computed(() => siteSetNames.value)
   const routerAddress = ref('')
   const routerName = ref('')
 
@@ -198,10 +199,7 @@ export const useLogRows = () => {
           log,
           level,
           module: parsed.module,
-          outboundChain:
-            routingPolicy && outboundChain?.[outboundChain.length - 1] === routingPolicy
-              ? outboundChain.slice(0, -1)
-              : outboundChain,
+          outboundChain,
           routingPolicy,
           sourceAddress,
           sourceLabel,

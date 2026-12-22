@@ -19,6 +19,11 @@ export type Config = {
 export type History = {
   time: string
   delay: number
+  node?: string
+  reason?: string
+  url?: string
+  expected?: string
+  src?: string
 }[]
 
 export type Proxy = {
@@ -128,6 +133,10 @@ export type ConnectionRawMessage = {
     type: string
     uid: number
     smartBlock: string
+    // mihomo / 511 连接元数据的可选字段:链式上游跳数、FakeIP、内核自身发起的连接
+    fakeIP?: string
+    proxyHops?: string[]
+    origin?: string
   }
 }
 

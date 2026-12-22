@@ -1,7 +1,7 @@
 <template>
   <div
     class="flex size-full min-h-0 flex-col overflow-hidden"
-    :style="logLayout === 'table' ? { paddingBottom: `${paddingBottom}px` } : undefined"
+    :style="{ paddingBottom: `${paddingBottom}px` }"
   >
     <LogTable
       v-if="logLayout === 'table'"
@@ -12,13 +12,15 @@
       @rename="renameDevice"
     />
     <VirtualScroller
-      v-else-if="items.length"
+      v-else
+      ref="scrollerRef"
       class="min-h-0 flex-1"
       :style="virtualScrollerStyle"
       :data="items"
       :size="62"
       :get-item-key="getItemKey"
       :item-spacing="itemSpacing"
+      :avoid-dock="false"
     >
       <template v-slot="{ item, index }: { item: LogItem; index: number }">
         <div
@@ -31,7 +33,7 @@
             'card-group-expanded': item.expanded,
             'hover:bg-base-200': !item.expanded,
           }"
-          @click="toggle(item)"
+          @click="toggleWithAnchor(item, $event)"
         >
           <LogGroupHeading
             :row="item"
@@ -51,14 +53,6 @@
         />
       </template>
     </VirtualScroller>
-    <!-- 没有任何日志时的空状态:这里原本什么都不渲染,页面只剩底部的开关,
-         看起来像功能坏了(维护者反馈过)。与表格视图用同一句 noContent,两处观感一致。 -->
-    <div
-      v-else
-      class="text-base-content/50 flex min-h-0 flex-1 items-center justify-center px-4 text-sm"
-    >
-      {{ $t('noContent') }}
-    </div>
     <ConnectionDeviceRenameDialog v-model="renameTarget" />
     <ConnectionTargetRoutingDialog v-model="routingTarget" />
     <LogSettingsDialog />
@@ -86,8 +80,8 @@ import { computed, provide, ref } from 'vue'
 // 列表里每一条外面已经包了一层 8px(VirtualScroller 的 app-card-padding),这里把公共
 // 逻辑给的 8px 安全边距抵掉,第一条卡片离工具栏正好 8px,和其它页面一致
 const { paddingTop, paddingBottom } = usePaddingForViews({
-  offsetTop: -8,
-  offsetBottom: -8,
+  offsetTop: -12,
+  offsetBottom: -12,
 })
 const virtualScrollerStyle = computed(() => ({
   paddingTop: `${paddingTop.value}px`,
@@ -95,6 +89,13 @@ const virtualScrollerStyle = computed(() => ({
 
 const { rows } = useLogRows()
 const { items, toggle, setSubgroupMode } = useLogGroups(rows)
+const scrollerRef = ref<InstanceType<typeof VirtualScroller> | null>(null)
+const toggleWithAnchor = (item: LogItem, event?: MouseEvent) => {
+  const row = (event?.currentTarget as HTMLElement | null)?.closest('[data-index]') ?? null
+  const restore = scrollerRef.value?.preserveRowPosition(item.key, row)
+  toggle(item)
+  restore?.()
+}
 // 新日志从最前面插入,用稳定的键让已经量好的行高跟着日志走
 const getItemKey = (index: number) => items.value[index]?.key ?? index
 

@@ -3,9 +3,9 @@
     class="flex min-h-0 min-w-0 flex-1"
     :style="{ paddingTop: `${paddingTop}px` }"
   >
-    <div class="app-card-inset flex min-h-0 flex-1">
+    <div class="app-card-inset flex min-h-0 min-w-0 flex-1">
       <div
-        class="connection-table-shell log-table-shell need-blur border-base-300/60 bg-base-100 flex min-h-0 flex-1 overflow-hidden rounded-lg border"
+        class="connection-table-shell need-blur border-base-300/60 bg-base-100 flex min-h-0 flex-1 overflow-hidden rounded-lg border"
       >
         <div
           ref="scrollRef"
@@ -20,7 +20,10 @@
               <col class="w-[clamp(12rem,21cqw,24rem)]" />
               <col />
             </colgroup>
-            <thead class="bg-base-100 sticky top-0 z-10">
+            <thead
+            ref="headerRef"
+            class="bg-base-100 sticky top-0 z-10"
+          >
               <tr class="h-10">
                 <th
                   scope="col"
@@ -53,7 +56,7 @@
                 :data-index="virtualRow.index"
                 class="bg-base-100 h-[52px] cursor-pointer"
                 :class="classes"
-                @click="row.kind === 'log' ? open(row) : emit('toggle', row)"
+                @click="row.kind === 'log' ? open(row) : toggleWithAnchor(row, $event)"
               >
                 <td
                   v-if="row.kind !== 'log'"
@@ -67,7 +70,7 @@
                   />
                 </td>
                 <template v-else>
-                  <td class="text-base-content/65 whitespace-nowrap tabular-nums">
+                  <td class="text-base-content/65 tabular-nums">
                     <button
                       type="button"
                       class="cursor-pointer"
@@ -92,9 +95,8 @@
                   </td>
                   <td class="whitespace-nowrap select-text">
                     <LogOutboundChain
-                      v-if="row.outboundChain?.length || row.routingPolicy"
-                      :chains="row.outboundChain ?? []"
-                      :policy="row.routingPolicy"
+                      v-if="row.outboundChain"
+                      :chains="row.outboundChain"
                       single-line
                     />
                     <span
@@ -106,7 +108,7 @@
                   </td>
                   <td class="select-text">
                     <LogLabel
-                      :label="row.targetAddress"
+                      :label="row.targetAddress ? displayRewrittenDomain(row.targetAddress) : undefined"
                       :address="row.targetFakeIp"
                       class="w-0 min-w-full"
                     >
@@ -160,6 +162,8 @@ import LogLabel from '@/components/logs/LogLabel.vue'
 import LogLevelBadge from '@/components/logs/LogLevelBadge.vue'
 import LogOutboundChain from '@/components/logs/LogOutboundChain.vue'
 import type { LogItem } from '@/composables/logGroups'
+import { preserveRowPosition } from '@/helper/cardScrollAnchor'
+import { displayRewrittenDomain } from '@/helper/domainRewrite'
 import type { LogRow } from '@/composables/logRows'
 import { usePaddingForViews } from '@/composables/paddingViews'
 import type { LogSubgroupMode } from '@/store/logs'
@@ -177,8 +181,9 @@ const emit = defineEmits<{
 }>()
 
 // 表格外面已经包了一层 8px(app-card-inset),把公共逻辑给的 8px 安全边距抵掉
-const { paddingTop } = usePaddingForViews({ offsetTop: -8, offsetBottom: 0 })
+const { paddingTop } = usePaddingForViews({ offsetTop: -12, offsetBottom: 0 })
 const scrollRef = ref<HTMLElement | null>(null)
+const headerRef = ref<HTMLElement | null>(null)
 const virtualizer = useVirtualizer(
   computed(() => {
     const list = props.rows
@@ -234,12 +239,40 @@ const bottomSpacer = computed(() => {
 const open = (row: LogRow) => {
   if (!window.getSelection()?.toString().trim()) emit('open', row)
 }
+
+// 511:展开 / 收起组后按所在行的位置保持滚动锚点
+const toggleWithAnchor = (row: LogItem, event: MouseEvent) => {
+  const header = headerRef.value?.getBoundingClientRect().height ?? 40
+  const index = props.rows.findIndex((item) => item.key === row.key)
+  const tr =
+    (event.currentTarget as HTMLElement | null)?.closest('tr') ??
+    (index >= 0
+      ? scrollRef.value?.querySelector<HTMLElement>(`tbody tr[data-index="${index}"]`) ?? null
+      : null)
+  const restore = preserveRowPosition(
+    {
+      getScrollElement: () => scrollRef.value,
+      findIndexByKey: (key) => props.rows.findIndex((item) => item.key === key),
+      getItemOffset: (rowIndex) => {
+        const offset = virtualizer.value.getOffsetForIndex(rowIndex, 'start')?.[0]
+        return typeof offset === 'number' ? header + offset : undefined
+      },
+      getRowElement: (rowIndex) =>
+        scrollRef.value?.querySelector(`tbody tr[data-index="${rowIndex}"]`) ?? null,
+      minTopOffset: header,
+    },
+    row.key,
+    tr,
+  )
+  emit('toggle', row as HeadingRow)
+  restore()
+}
 </script>
 
 <style>
 /* 单元格字号 / 对齐与上游 connection-table-shell 一致:一律 text-sm(14px)。不写这条的话行里的字
    会跟着 table-xs 缩成 11px,整行比上游小一圈 */
-.log-table-shell :is(th, td) {
+.connection-table-shell :is(th, td) {
   font-size: var(--text-sm, 0.875rem);
   line-height: var(--text-sm--line-height, calc(1.25 / 0.875));
   padding-inline: var(--app-card-space, 12px);
@@ -250,18 +283,18 @@ const open = (row: LogRow) => {
   white-space: nowrap;
 }
 /* 连接表那套样式把第 2 列左内边距清零(给「关闭」按钮列用),日志表没有这一列,补回来(上游同样) */
-.log-table-shell .log-table :is(th, td):nth-child(2) {
+.connection-table-shell .log-table :is(th, td):nth-child(2) {
   padding-inline-start: var(--app-card-space, 12px);
 }
-.log-table-shell thead th {
+.connection-table-shell thead th {
   border-bottom: 1px solid color-mix(in srgb, var(--color-base-300) 60%, transparent) !important;
 }
-.log-table-shell .connection-table-spacer td {
+.connection-table-shell .connection-table-spacer td {
   padding: 0 !important;
   border: 0 !important;
 }
 /* 展开的组和它的日志用一圈边框框起来 */
-.log-table-shell tbody tr:not(.connection-table-spacer) > td {
+.connection-table-shell tbody tr:not(.connection-table-spacer) > td {
   box-shadow:
     inset 0 var(--table-frame-top, 0px) var(--color-neutral),
     inset var(--table-frame-left, 0px) 0 var(--color-neutral),
@@ -269,24 +302,24 @@ const open = (row: LogRow) => {
     inset 0 var(--table-frame-bottom, -1px) var(--table-bottom-color, var(--color-base-300));
   border-bottom: 0;
 }
-.log-table-shell .table-group-frame > td:first-child {
+.connection-table-shell .table-group-frame > td:first-child {
   --table-frame-left: 3px;
 }
-.log-table-shell .table-group-frame > td:last-child {
+.connection-table-shell .table-group-frame > td:last-child {
   --table-frame-right: -3px;
 }
-.log-table-shell .table-group-start > td {
+.connection-table-shell .table-group-start > td {
   --table-frame-top: 1px;
 }
-.log-table-shell .table-group-end > td {
+.connection-table-shell .table-group-end > td {
   --table-frame-bottom: -1px;
   --table-bottom-color: var(--color-neutral);
 }
-#app-content .log-table-shell .table-group-expanded {
+#app-content .connection-table-shell .table-group-expanded {
   background-color: var(--color-base-200);
 }
 @media (hover: hover) {
-  #app-content .log-table-shell tbody tr.cursor-pointer:not(.table-group-expanded):hover {
+  #app-content .connection-table-shell tbody tr.cursor-pointer:not(.table-group-expanded):hover {
     background-color: var(--color-base-200) !important;
   }
 }

@@ -120,6 +120,86 @@ func TestSyncFromKernel(t *testing.T) {
 	}
 }
 
+func TestSync511SampleMetaArchiveAndStaleCleanup(t *testing.T) {
+	s, _ := newSvc(t)
+	ctx := context.Background()
+	// 旧格式样本:当前节点 / 自动组 / 普通 selector 都没有 url/expected;另外有一条已消失节点的历史
+	if _, err := s.Add(ctx, []Input{
+		{Name: "HK", Time: ts(1), Delay: 11},
+		{Name: "自动选择", Time: ts(1), Delay: 12, Node: "HK"},
+		{Name: "手动选择", Time: ts(1), Delay: 13, Node: "HK"},
+		{Name: "旧节点", Time: ts(1), Delay: 14},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.Kernel = func(context.Context) ([]singbox.KernelProxy, error) {
+		return []singbox.KernelProxy{
+			{Name: "HK", Type: "Trojan", History: []singbox.KernelPoint{{Time: ts(2), Delay: 70}}},
+			{Name: "自动选择", Type: "URLTest", Now: "HK", History: []singbox.KernelPoint{{Time: ts(2), Delay: 71}}},
+			{Name: "手动选择", Type: "Selector", Now: "HK", History: []singbox.KernelPoint{{Time: ts(2), Delay: 72}}},
+			{Name: "直连", Type: "Direct", History: []singbox.KernelPoint{{Time: ts(2), Delay: 30}}},
+			{Name: "GLOBAL", Type: "Selector", Now: "手动选择"},
+		}, nil
+	}
+	s.NodeTest = func(string) (string, string) { return "http://www.gstatic.com/generate_204", "204" }
+	s.GroupTest = func(name string) (string, string) {
+		if name == "自动选择" {
+			return "http://www.gstatic.com/generate_204", "204"
+		}
+		return "", ""
+	}
+	h, err := s.Sync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h) != 3 {
+		t.Fatalf("只应保留当前 3 个名字: %v", h)
+	}
+	for _, gone := range []string{"旧节点", "直连", "GLOBAL"} {
+		if _, ok := h[gone]; ok {
+			t.Fatalf("%s 不该出现在 API 历史里", gone)
+		}
+	}
+	hk := h["HK"]
+	if len(hk) != 2 || hk[0].URL != "http://www.gstatic.com/generate_204" || hk[0].Expected == nil || *hk[0].Expected != "204" {
+		t.Fatalf("HK 旧样本没补上 511 字段或新样本不对: %+v", hk)
+	}
+	if hk[1].URL != "http://www.gstatic.com/generate_204" || hk[1].Expected == nil || *hk[1].Expected != "204" || hk[1].Delay != 70 {
+		t.Fatalf("HK 内核样本字段不对: %+v", hk[1])
+	}
+	auto := h["自动选择"]
+	if len(auto) != 2 || auto[0].URL != "http://www.gstatic.com/generate_204" || auto[0].Expected == nil || *auto[0].Expected != "204" {
+		t.Fatalf("自动组样本应带 url/expected: %+v", auto)
+	}
+	manual := h["手动选择"]
+	if len(manual) != 2 || manual[0].URL != "" || manual[0].Expected != nil || manual[1].URL != "" || manual[1].Expected != nil {
+		t.Fatalf("普通 selector 样本不该带 url/expected: %+v", manual)
+	}
+	f, err := s.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Archive["旧节点"]) != 1 || f.Archive["旧节点"][0].Delay != 14 {
+		t.Fatalf("消失的节点应归档: %+v", f.Archive)
+	}
+	// 同名节点回来时从归档取回
+	s.Kernel = func(context.Context) ([]singbox.KernelProxy, error) {
+		return []singbox.KernelProxy{
+			{Name: "HK", Type: "Trojan"},
+			{Name: "自动选择", Type: "URLTest", Now: "HK"},
+			{Name: "手动选择", Type: "Selector", Now: "HK"},
+			{Name: "旧节点", Type: "Trojan"},
+		}, nil
+	}
+	h, err = s.Sync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h["旧节点"]) != 1 || h["旧节点"][0].Delay != 14 || h["旧节点"][0].URL != "http://www.gstatic.com/generate_204" {
+		t.Fatalf("归档节点回来后应恢复并补字段: %+v", h["旧节点"])
+	}
+}
+
 func TestSyncWithoutKernelReturnsExisting(t *testing.T) {
 	s, dir := newSvc(t)
 	ctx := context.Background()

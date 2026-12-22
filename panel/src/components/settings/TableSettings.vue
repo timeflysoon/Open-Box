@@ -1,6 +1,6 @@
 <template>
   <div>
-    <div class="flex gap-4 rounded-sm">
+    <div class="app-card-gap flex rounded-sm">
       <Draggable
         class="bg-base-200 flex flex-1 flex-col gap-2 p-2"
         v-model="connectionTableColumns"
@@ -13,7 +13,6 @@
       >
         <template #item="{ element }">
           <button
-            type="button"
             class="btn btn-sm bg-base-100 cursor-move"
           >
             {{
@@ -33,7 +32,6 @@
       >
         <template #item="{ element }">
           <button
-            type="button"
             class="btn btn-sm cursor-move"
           >
             {{

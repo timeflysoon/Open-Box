@@ -1717,3 +1717,51 @@ body[data-theme] #app-content .btn.btn-ghost.btn-circle.system-alert-trigger:hov
 @keyframes ob-fade-in {
   0% { opacity: 0; }
 }
+
+/* 连接 / 日志表格:展开的组与连接行连成一块(511 的 table-group-* 边框与悬停色) */
+#app-content .connection-table-shell tbody td {
+  border-radius: 0 !important;
+}
+#app-content .connection-table-shell tbody tr:not(:last-child, .connection-table-spacer) > :is(th, td) {
+  border-bottom: 1px solid
+    var(--app-table-divider, var(--app-divider-color, color-mix(in srgb, var(--color-base-content) 14%, transparent)));
+}
+#app-content :is(.connection-table-shell .table-group-expanded, .card.card-group-expanded) {
+  background-color: var(--color-base-200);
+}
+.connection-table-shell tbody tr:not(.connection-table-spacer) > td {
+  box-shadow:
+    inset 0 var(--table-frame-top, 0px) var(--color-neutral),
+    inset var(--table-frame-left, 0px) 0 var(--color-neutral),
+    inset var(--table-frame-right, 0px) 0 var(--color-neutral),
+    inset 0 var(--table-frame-bottom, -1px) var(--table-bottom-color, var(--app-table-divider));
+  border-bottom: 0;
+}
+.connection-table-shell .table-group-frame > td:first-child {
+  --table-frame-left: 3px;
+}
+.connection-table-shell .table-group-frame > td:last-child {
+  --table-frame-right: -3px;
+}
+.connection-table-shell .table-group-start > td {
+  --table-frame-top: 1px;
+}
+.connection-table-shell .table-group-end > td {
+  --table-frame-bottom: -1px;
+  --table-bottom-color: var(--color-neutral);
+}
+@media (hover: hover) {
+  #app-content .connection-table-shell tbody tr.cursor-pointer:not(.table-group-expanded):hover {
+    background-color: var(--app-interactive-hover) !important;
+  }
+}
+/* 连接卡片列表 / 日志卡片列表:边框与圆角拼接(511) */
+#app-content :is(.connection-list-card, .log-list-card) {
+  border: 1px solid var(--app-card-border);
+}
+#app-content :is(.connection-list-card, .log-list-card)[class~="rounded-t-none!"]:not(.card-title-divider) {
+  border-top-width: 0;
+}
+#app-content :is(.connection-list-card, .log-list-card)[class~="rounded-b-none!"] {
+  border-bottom-width: 0;
+}

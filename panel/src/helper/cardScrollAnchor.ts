@@ -124,3 +124,104 @@ export const anchorScroll = (el: HTMLElement | null, options: { minTopOffset?: n
 
   return cancel
 }
+// ---- 511 p():列表里某一项展开 / 收起后保持它在滚动容器里的位置(卡片/日志/表格共用) ----
+export interface PreservedRowPosition {
+  getScrollElement: () => HTMLElement | null
+  getListElement?: () => HTMLElement | null
+  findIndexByKey: (key: string | number) => number
+  getItemOffset: (index: number) => number | undefined
+  getRowElement: (index: number) => HTMLElement | null
+  minTopOffset?: number
+}
+
+const maxScrollTopOf = (el: HTMLElement) => Math.max(0, el.scrollHeight - el.clientHeight)
+const clampScrollTop = (value: number, max: number) => Math.min(Math.max(0, max), value)
+
+const scrollTopForOffset = (opts: {
+  currentScrollTop: number
+  beforeOffset: number
+  afterOffset: number
+  minTopOffset: number
+  maxScrollTop: number
+}) => {
+  const anchor = opts.beforeOffset < opts.minTopOffset ? opts.minTopOffset : opts.beforeOffset
+  const delta = opts.afterOffset - anchor
+  if (Math.abs(delta) < 0.5) return opts.currentScrollTop
+  return clampScrollTop(Math.max(0, opts.currentScrollTop + delta), opts.maxScrollTop)
+}
+
+const scrollTopForItemStart = (opts: {
+  beforeOffset: number
+  itemStart: number
+  minTopOffset: number
+  maxScrollTop: number
+}) => {
+  const anchor = opts.beforeOffset < opts.minTopOffset ? opts.minTopOffset : opts.beforeOffset
+  return clampScrollTop(Math.max(0, opts.itemStart - anchor), opts.maxScrollTop)
+}
+
+const minTopOffsetFor = (el: HTMLElement, configured?: number) => {
+  if (typeof configured === 'number' && Number.isFinite(configured)) return configured
+  const padding = Number.parseFloat(getComputedStyle(el).paddingTop) || 0
+  return Math.max(MIN_TOP_OFFSET, padding)
+}
+
+export const preserveRowPosition = (
+  target: PreservedRowPosition,
+  key: string | number,
+  fallbackRow?: Element | null,
+) => {
+  const noop = () => {}
+  if (typeof window === 'undefined') return noop
+  const scrollEl = target.getScrollElement()
+  if (!scrollEl) return noop
+  const startIndex = target.findIndexByKey(key)
+  if (startIndex < 0) return noop
+
+  const scrollRect = scrollEl.getBoundingClientRect()
+  const minTop = minTopOffsetFor(scrollEl, target.minTopOffset)
+  const beforeOffset = fallbackRow
+    ? fallbackRow.getBoundingClientRect().top - scrollRect.top
+    : minTop
+
+  return () => {
+    requestAnimationFrame(() => {
+      if (!scrollEl.isConnected) return
+      const index = target.findIndexByKey(key)
+      if (index < 0) return
+      const maxScroll = maxScrollTopOf(scrollEl)
+      const list = target.getListElement?.()
+      const listOffset = list
+        ? list.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop
+        : 0
+      const itemStart = target.getItemOffset(index)
+      if (
+        typeof itemStart === 'number' &&
+        Number.isFinite(itemStart) &&
+        (index !== startIndex || beforeOffset < minTop)
+      ) {
+        const next = scrollTopForItemStart({
+          beforeOffset,
+          itemStart: listOffset + itemStart,
+          minTopOffset: minTop,
+          maxScrollTop: maxScroll,
+        })
+        if (Math.abs(next - scrollEl.scrollTop) >= 0.5) scrollEl.scrollTop = next
+      }
+      requestAnimationFrame(() => {
+        if (!scrollEl.isConnected) return
+        const row = target.getRowElement(index)
+        if (!row || !row.isConnected) return
+        const afterOffset = row.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top
+        const next = scrollTopForOffset({
+          currentScrollTop: scrollEl.scrollTop,
+          beforeOffset,
+          afterOffset,
+          minTopOffset: minTop,
+          maxScrollTop: maxScrollTopOf(scrollEl),
+        })
+        if (Math.abs(next - scrollEl.scrollTop) >= 0.5) scrollEl.scrollTop = next
+      })
+    })
+  }
+}

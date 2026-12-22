@@ -5,7 +5,7 @@ import { latencyReasonText } from '@/helper/latencyReason'
 import { useTooltip } from '@/helper/tooltip'
 import NodeLatencyTip from '@/components/proxies/NodeLatencyTip.vue'
 import { MAX_LATENCY_HISTORY, getRecentLatencyHistory, type LatencySample } from '@/store/latencyHistory'
-import { getHistoryByName, getNowProxyNodeName, proxyMap } from '@/store/proxies'
+import { getHistoryByName, getManagedHistoryByName, getNowProxyNodeName, hasManagedTestGroup, proxyMap } from '@/store/proxies'
 import { independentLatencyTest, speedtestTimeout } from '@/store/settings'
 import dayjs from 'dayjs'
 import type { Props } from 'tippy.js'
@@ -37,12 +37,27 @@ export const infoNodeOf = (name: string, timelineName?: string) => {
   if (!node || node.all?.length || NON_NODE_TYPES.has(String(node.type || '').toLowerCase())) return null
   return node
 }
+// 511 It():托管组(自动择优/故障转移/负载均衡)看按组测速地址过滤后的时间线,故障转移并上当前页签的实时结果;
+// 独立延迟测试(非 sing-box)按节点自己的测速地址历史;普通节点先看本地攒的服务端时间线,没有再看兜底历史
+const historySamples = (list: { time: string; delay: number; node?: string; reason?: string; url?: string; expected?: string }[]) =>
+  [...list].reverse().slice(0, MAX_LATENCY_HISTORY).map((h) => ({
+    time: h.time,
+    delay: h.delay,
+    node: h.node,
+    reason: h.reason,
+    url: h.url,
+    expected: h.expected,
+  }))
 const recentHistory = (t: NodeTipTarget): LatencySample[] => {
   const name = t.name
-  const fromKernel = (): LatencySample[] =>
-    [...getHistoryByName(name, t.groupName)].reverse().slice(0, MAX_LATENCY_HISTORY).map((h) => ({ time: h.time, delay: h.delay }))
+  const target = timelineTarget(name, t.timelineName)
+  const fromKernel = (): LatencySample[] => historySamples(getHistoryByName(name, t.groupName) ?? [])
+  if (hasManagedTestGroup(name, t.groupName)) {
+    const managed = getManagedHistoryByName(target, t.groupName)
+    return managed.length ? historySamples(managed) : fromKernel()
+  }
   if (independentLatencyTest.value && !isSingBox.value) return fromKernel()
-  const own = getRecentLatencyHistory(timelineTarget(name, t.timelineName))
+  const own = getRecentLatencyHistory(target)
   if (own.length) return own
   return fromKernel()
 }

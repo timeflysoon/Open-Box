@@ -50,9 +50,8 @@
         </LogLabel>
         <div class="min-w-0 text-center max-sm:order-last max-sm:col-span-2">
           <LogOutboundChain
-            v-if="row.outboundChain?.length || row.routingPolicy"
-            :chains="row.outboundChain ?? []"
-            :policy="row.routingPolicy"
+            v-if="row.outboundChain"
+            :chains="row.outboundChain"
             class="justify-center"
           />
           <span
@@ -63,7 +62,7 @@
           </span>
         </div>
         <LogLabel
-          :label="row.targetAddress"
+          :label="row.targetAddress ? displayRewrittenDomain(row.targetAddress) : undefined"
           :address="row.targetFakeIp"
           class="justify-end text-end"
         >
@@ -83,6 +82,7 @@ import LogLabel from '@/components/logs/LogLabel.vue'
 import LogLevelBadge from '@/components/logs/LogLevelBadge.vue'
 import LogOutboundChain from '@/components/logs/LogOutboundChain.vue'
 import { useBounceOnVisible } from '@/composables/bouncein'
+import { displayRewrittenDomain } from '@/helper/domainRewrite'
 import type { LogRow } from '@/composables/logRows'
 import { computed } from 'vue'
 
@@ -103,8 +103,7 @@ const hasMeta = computed(
     !!(
       props.row.sourceLabel ||
       props.row.sourceAddress ||
-      props.row.outboundChain?.length ||
-      props.row.routingPolicy ||
+      props.row.outboundChain ||
       props.row.module ||
       props.row.targetAddress
     ),

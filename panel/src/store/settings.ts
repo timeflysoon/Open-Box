@@ -377,8 +377,8 @@ export const groupTestUrls = useStorage<
 >('config/group-test-urls', [])
 
 // connections
-// PC 端默认表格、手机端默认卡片,各存各的;连接页和排序只读下面按屏幕宽度取值的 useConnectionCard
-export const useConnectionCardPC = useStorage('config/use-connection-card', false)
+// 511:PC 与手机默认都用卡片视图,各存各的;连接页和排序只读下面按屏幕宽度取值的 useConnectionCard
+export const useConnectionCardPC = useStorage('config/use-connection-card', true)
 export const useConnectionCardMobile = useStorage('config/use-connection-card-mobile', true)
 export const useConnectionCard = computed(() =>
   isMiddleScreen.value ? useConnectionCardMobile.value : useConnectionCardPC.value,

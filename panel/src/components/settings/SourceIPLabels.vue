@@ -4,7 +4,10 @@
     <template v-if="sourceIPLabelList.length"> ({{ sourceIPLabelList.length }}) </template>
     <button
       v-if="sourceIPLabelList.length"
-      class="btn btn-sm btn-circle"
+      type="button"
+      class="app-compact-action btn btn-ghost btn-circle btn-xs"
+      :aria-label="$t('sourceIPLabels')"
+      :aria-expanded="dialogVisible"
       @click="dialogVisible = !dialogVisible"
     >
       <ChevronUpIcon
@@ -75,6 +78,7 @@
 </template>
 
 <script setup lang="ts">
+import { confirm } from '@/composables/confirm'
 import { disableSwipe } from '@/composables/swipe'
 import { sourceIPLabelList } from '@/store/settings'
 import type { SourceIPLabel } from '@/types'
@@ -117,12 +121,18 @@ const handlerLabelAdd = () => {
   }
 }
 
-const handlerLabelRemove = (id: string) => {
-  if (!window.confirm(t('removeItemConfirm'))) return
-  sourceIPLabelList.value.splice(
-    sourceIPLabelList.value.findIndex((item) => item.id === id),
-    1,
-  )
+const hasContent = (value?: string) => Boolean(value && value.trim())
+
+const handlerLabelRemove = async (id: string) => {
+  const item = sourceIPLabelList.value.find((item) => item.id === id)
+  if (!item) return
+  const ok = await confirm({
+    message: t('removeItemConfirm'),
+    required: hasContent(item.key) || hasContent(item.label),
+  })
+  if (!ok) return
+  const index = sourceIPLabelList.value.findIndex((item) => item.id === id)
+  if (index >= 0) sourceIPLabelList.value.splice(index, 1)
 }
 
 const handlerLabelUpdate = (sourceIP: Partial<SourceIPLabel>) => {

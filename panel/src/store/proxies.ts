@@ -9,6 +9,7 @@ import {
 } from '@/api'
 import {
   failoverDisplayName,
+  failoverGroupByTag,
   failoverLaneOfTag,
   failoverMembersOf,
   isFailoverGroup,
@@ -60,12 +61,8 @@ import { initSmartWeights } from './smart'
 import { fetchLatencyQueue, testStoredLatencyStream } from '@/api/openbox'
 import {
   applyServerHistory,
-  commitLatencySuccesses,
-  insertLocalLatency,
   latencyHistory,
-  latestSampleTimes,
   loadLatencyHistory,
-  reportLatencyTimeouts,
   syncLatencyHistory,
 } from '@/store/latencyHistory'
 
@@ -228,17 +225,91 @@ export const getTestUrl = (groupName?: string) => {
 export const getTestExpectedStatus = (groupName?: string) =>
   managedTestGroup(groupName)?.expectedStatus || speedtestExpectedStatus.value
 
-// 对齐上游 v0.1.500:后端的延迟历史里有这个节点的记录时,以它最新的一笔为准(0 = 超时),
-// 没有记录才看内核的 history。内核对「最近一次测速失败」和「刚重启」的节点都回空 history,
-// 只看内核的话,节点过一段时间就整片变灰。节点组按当前选中的节点取。
-// 例外:「独立延迟测试」(非 sing-box)按测速地址分开记,后端历史不分地址,只看内核。
+// 对齐 511 延迟历史口径(qz/Tl):
+//   - 节点/组先按测速地址 url + 期望状态 expected 过滤服务端攒的历史(内核 history 不带这两个字段,只作兜底);
+//   - 独立延迟测试(非 sing-box)按测速地址分开记,优先看内核 extra[url].history,再回退到过滤后的服务端历史;
+//   - 自动择优 / 故障转移 / 负载均衡组用组自己的 testUrl + expectedStatus,故障转移组再并上当前页签的实时检测结果;
+//   - 服务端没有记录时退回内核 /proxies 的 history。
+type LatencyLaneSample = {
+  ok?: boolean | null
+  delay?: number | null
+  at?: number
+  reason?: string | null
+  kind?: string | null
+}
+const filterLatencyHistory = (
+  history: readonly { time: string; delay: number; url?: string; expected?: string; [key: string]: unknown }[] | undefined,
+  url: string,
+  expected: string,
+  lane?: LatencyLaneSample | null,
+) => {
+  const list = (history ?? []).filter((item) => item.url === url && (item.expected || '') === expected)
+  if (lane === undefined) return list
+  if (!lane || typeof lane.ok !== 'boolean' || !Number.isFinite(lane.at) || (lane.at as number) <= 0) return []
+  const at = lane.at as number
+  const derived = {
+    time: new Date(at).toISOString(),
+    delay: (lane.ok && lane.delay) || 0,
+    url,
+    expected,
+    reason: lane.kind || lane.reason || undefined,
+  }
+  return [...list.filter((item) => Date.parse(item.time) < at), derived].slice(-10)
+}
+
+const managedGroupFor = (proxyName: string, groupName?: string) =>
+  managedTestGroup(groupName) ||
+  managedTestGroup(proxyName) ||
+  managedTestGroup(resolveProxyName(proxyName))
+
+// 511 fx():name/groupName/当前节点里有没有自动测速的托管组
+export const hasManagedTestGroup = (proxyName: string, groupName?: string) =>
+  Boolean(managedGroupFor(proxyName, groupName))
+
+// 511 wx():托管组按组自己的测速地址 / 期望状态过滤时间线;负载均衡组按当前成员取并标上 node
+export const getManagedHistoryByName = (proxyName: string, groupName?: string) => {
+  const managed = managedGroupFor(proxyName, groupName)
+  if (!managed) return []
+  const isLoadBalance = proxyMap.value[resolveProxyName(proxyName)]?.type?.toLowerCase() === PROXY_TYPE.LoadBalance
+  const target = isLoadBalance ? getNowProxyNodeName(proxyName) : proxyName
+  const list = filterLatencyHistory(
+    latencyHistory.value[target],
+    getTestUrl(managed.name),
+    getTestExpectedStatus(managed.name),
+  )
+  return isLoadBalance ? list.map((item) => ({ ...item, node: target })) : list
+}
+
+// 511 qz():延迟历史(过滤后的服务端历史优先,没有再看内核 history;独立延迟测试走节点自己的 extra[url])
+export const getHistoryByName = (proxyName: string, groupName?: string) => {
+  const resolved = getNowProxyNodeName(proxyName)
+  if (independentLatencyTest.value && !isSingBox.value) {
+    const proxyNode = proxyMap.value[proxyName]
+    if (!proxyNode) return []
+    const url = getTestUrl(groupName)
+    const extra = proxyNode.extra?.[url]?.history
+    if (extra?.length) return extra
+    return filterLatencyHistory(latencyHistory.value[resolved], url, getTestExpectedStatus(groupName))
+  }
+  const managed = managedGroupFor(proxyName, groupName)
+  if (managed) {
+    const url = getTestUrl(managed.name)
+    const expected = getTestExpectedStatus(managed.name)
+    const status = failoverGroupByTag.value.get(managed.name)
+    const lane =
+      managed.type === 'failover' &&
+      status?.settings.testUrl === url &&
+      ((status.settings as { expectedStatus?: string }).expectedStatus || '') === expected
+        ? status.lanes.find((item) => Object.prototype.hasOwnProperty.call(item.nodes, resolved))?.nodes[resolved]
+        : undefined
+    return filterLatencyHistory(latencyHistory.value[resolved], url, expected, lane)
+  }
+  const recorded = latencyHistory.value[resolved]
+  return recorded?.length ? recorded : proxyMap.value[resolved]?.history
+}
+
 export const getLatencyByName = (proxyName: string, groupName?: string) => {
-  const perUrl = independentLatencyTest.value && !isSingBox.value
-  const recorded = perUrl ? undefined : last(latencyHistory.value[getNowProxyNodeName(proxyName)])
-
-  if (recorded) return recorded.delay
-
-  return getLatencyFromHistory(getHistoryByName(proxyName, groupName))
+  return last(getHistoryByName(proxyName, groupName))?.delay ?? NOT_CONNECTED
 }
 
 export const getProxyProviderName = (proxyName: string) => {
@@ -250,34 +321,6 @@ export const getProxyProviderName = (proxyName: string) => {
       ?.name ||
     ''
   )
-}
-
-export const getHistoryByName = (proxyName: string, groupName?: string) => {
-  if (independentLatencyTest.value && !isSingBox.value) {
-    const proxyNode = proxyMap.value[proxyName]
-    const url = getTestUrl(groupName)
-
-    if (!proxyNode) {
-      return []
-    }
-
-    if (!proxyNode?.extra) {
-      proxyNode.extra = {}
-    }
-
-    if (!proxyNode.extra?.[url]) {
-      proxyNode.extra[url] = {
-        history: [],
-        alive: true,
-      }
-    }
-
-    return proxyNode?.extra?.[url]?.history
-  }
-
-  const nowNode = proxyMap.value[getNowProxyNodeName(proxyName)]
-
-  return nowNode?.history
 }
 
 export const getIPv6ByName = (proxyName: string) => {
@@ -920,10 +963,6 @@ export const allProxiesLatencyTest = async () => {
   return proxyNodesLatencyTest('all', proxyNode)
 }
 
-const getLatencyFromHistory = (history: Proxy['history']) => {
-  return last(history)?.delay ?? NOT_CONNECTED
-}
-
 const getIPv6FromExtra = (proxy: Proxy) => {
   const ipv6History = proxy.extra?.[IPV6_TEST_URL]?.history
 
@@ -1057,31 +1096,34 @@ export const outboundDisplayName = (name: string): string => {
   )
 }
 
-export const getNowProxyNodeName = (name: string) => {
-  let node = proxyMap.value[name]
-
-  if (!name || !node) {
-    return name
-  }
-
+// 511 Ne():沿着 now 往下走到真实节点;循环成环返回空串;有负载均衡映射时用映射里的当前成员
+const resolveProxyName = (name: string, loadBalanceNodes?: Map<string, string>) => {
+  const first = proxyMap.value[name]
+  if (!name || !first) return name
+  let node = first
   const seen = new Set<string>([name])
-
   for (;;) {
-    const nextName = getProxyCurrentNode(node.name)
-
-    if (!nextName || nextName === node.name || seen.has(nextName)) break
-
-    const nextNode = proxyMap.value[nextName]
-
-    if (!nextNode) {
-      return node.name
-    }
-
+    const nextName = loadBalanceNodes?.get(node.name) ?? node.now
+    if (!nextName || nextName === node.name) break
+    if (seen.has(nextName)) return ''
     seen.add(nextName)
+    const nextNode = proxyMap.value[nextName]
+    if (!nextNode) return node.name
     node = nextNode
   }
-
   return node.name
+}
+
+// 511 an():先按内核 now 走;停在负载均衡组时再用当前活跃成员走一遍
+export const getNowProxyNodeName = (name: string) => {
+  const resolved = resolveProxyName(name)
+  if (proxyMap.value[resolved]?.type?.toLowerCase() === PROXY_TYPE.LoadBalance) {
+    return resolveProxyName(
+      name,
+      new Map([...loadBalanceUsage.value].map(([group, usage]) => [group, usage.node])),
+    )
+  }
+  return resolved
 }
 
 export const getProxyRouteChain = (name: string) => {

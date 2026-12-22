@@ -1,17 +1,20 @@
 import { disconnectByIdAPI, fetchConnectionsAPI } from '@/api'
 import {
   CONNECTION_GROUP_MODE,
-  PROXY_CHAIN_DIRECTION,
   SORT_DIRECTION,
   SORT_TYPE,
   SORT_TYPE_COLUMN,
   type CONNECTION_VIEW_MODE,
 } from '@/constant'
 import {
+  getConnectionChainsString,
+  getConnectionOutboundString,
+  getConnectionRawHost,
   getHostFromConnection,
   getInboundUserFromConnection,
   getNetworkTypeFromConnection,
 } from '@/helper'
+import { displayRewrittenDomain } from '@/helper/domainRewrite'
 import { showNotification } from '@/helper/notification'
 import { getDeviceLabel } from '@/helper/sourceip'
 import type { Connection, ConnectionRawMessage } from '@/types'
@@ -19,13 +22,11 @@ import { useStorage, watchOnce } from '@vueuse/core'
 import dayjs from 'dayjs'
 import { computed, ref, watch } from 'vue'
 import { initAggregatedDataMap, saveConnectionHistory } from './connHistory'
-import { siteSetNames } from './openboxSiteSets'
 import {
   autoDisconnectIdleUDP,
   autoDisconnectIdleUDPTime,
   connectionCardLines,
   connectionTableColumns,
-  proxyChainDirection,
   useConnectionCard,
 } from './settings'
 
@@ -58,6 +59,8 @@ export const sourceIPFilter = ref<string[] | null>(null)
 
 export const activeConnections = ref<Connection[]>([])
 export const closedConnections = ref<Connection[]>([])
+// 511 的展示副本:暂停时 live 列表继续更新,页面冻结在暂停那一刻的内容
+const displayConnections = ref<Connection[]>([])
 export const isPaused = ref(false)
 
 export const downloadTotal = ref(0)
@@ -69,6 +72,7 @@ let previousConnectionsMap = new Map<string, Connection>()
 export const initConnections = () => {
   cancel?.()
   activeConnections.value = []
+  displayConnections.value = []
   closedConnections.value = []
   downloadTotal.value = 0
   uploadTotal.value = 0
@@ -86,14 +90,10 @@ export const initConnections = () => {
     downloadTotal.value = data.downloadTotal
     uploadTotal.value = data.uploadTotal
 
-    if (isPaused.value) {
-      return
-    }
-
     const currentConnectionsMap = new Map<string, Connection>()
 
     activeConnections.value =
-      data.connections?.map((conn) => {
+      data.connections?.filter((raw) => !raw.metadata.origin).map((conn) => {
         const connection = conn as Connection
         const preConnection = previousConnectionsMap.get(connection.id)
 
@@ -125,6 +125,10 @@ export const initConnections = () => {
     }
 
     previousConnectionsMap = currentConnectionsMap
+
+    if (!isPaused.value) {
+      displayConnections.value = activeConnections.value
+    }
   })
 
   if (autoDisconnectIdleUDP.value) {
@@ -147,6 +151,10 @@ export const initConnections = () => {
     ws.close()
   }
 }
+
+watch(isPaused, (paused) => {
+  if (!paused) displayConnections.value = activeConnections.value
+})
 
 // 排序菜单的选项:当前视图里显示着的列(卡片视图按卡片布局从上到下、从左到右,表格视图按列顺序),
 // 没有对应排序项的列跳过(与上游 v0.1.488 一致)
@@ -202,25 +210,13 @@ export const toggleSortDirection = () => {
 // 每个排序项拿什么来比:文字列按表格里显示的内容比,数值和时间按数值比
 export const sortValueMap: Record<SORT_TYPE, (conn: Connection) => string | number> = {
   [SORT_TYPE.HOST]: (conn) => getHostFromConnection(conn),
-  [SORT_TYPE.CHAINS]: ({ chains }) =>
-    (proxyChainDirection.value === PROXY_CHAIN_DIRECTION.REVERSE
-      ? chains
-      : [...chains].reverse()
-    ).join(' → '),
-  // 出站节点:先比命中的分流策略,再比节点链
-  [SORT_TYPE.OUTBOUND]: ({ chains }) => {
-    const last = chains[chains.length - 1]
-    const policy = last && siteSetNames.value.has(last) ? last : undefined
-    const nodes = policy ? chains.slice(0, -1) : [...chains]
-
-    if (proxyChainDirection.value !== PROXY_CHAIN_DIRECTION.REVERSE) nodes.reverse()
-
-    return [policy, nodes.join(' → ')].filter(Boolean).join(' · ')
-  },
+  [SORT_TYPE.CHAINS]: (conn) => getConnectionChainsString(conn),
+  // 出站节点:先比命中的分流策略,再比节点链(含 proxyHops,按代理链方向排序)
+  [SORT_TYPE.OUTBOUND]: (conn) => getConnectionOutboundString(conn),
   [SORT_TYPE.RULE]: ({ rule, rulePayload }) =>
     rulePayload ? `${rule}: ${rulePayload}` : rule || '',
   [SORT_TYPE.TYPE]: (conn) => getNetworkTypeFromConnection(conn),
-  [SORT_TYPE.CONNECT_TIME]: (conn) => dayjs(conn.start).valueOf() || 0,
+  [SORT_TYPE.CONNECT_TIME]: (conn) => Date.parse(conn.start) || 0,
   [SORT_TYPE.DOWNLOAD]: (conn) => conn.download,
   [SORT_TYPE.DOWNLOAD_SPEED]: (conn) => conn.downloadSpeed,
   [SORT_TYPE.UPLOAD]: (conn) => conn.upload,
@@ -233,7 +229,7 @@ export const compareSortValues = (a: string | number, b: string | number) =>
   typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b))
 
 // 上游 v0.1.423 起连接页只看活跃连接(已关闭的列表不再单独展示,closedConnections 仍留着给负载均衡用量统计)
-export const connections = computed(() => activeConnections.value)
+export const connections = computed(() => displayConnections.value)
 
 let lastQuickFilterError = ''
 
@@ -262,6 +258,7 @@ export const renderConnections = computed(() => {
   return connections.value
     .filter((conn) => {
       const metadatas = [
+        displayRewrittenDomain(getConnectionRawHost(conn)),
         conn.metadata.host,
         conn.metadata.destinationIP,
         conn.metadata.destinationPort,
@@ -296,7 +293,11 @@ export const renderConnections = computed(() => {
       }
 
       if (connectionFilter.value) {
-        return lowerCaseFilter.every((i) => metadatas.some((j) => j?.toLowerCase().includes(i)))
+        const searchable = [...metadatas, conn.metadata.fakeIP, getDeviceLabel(conn.metadata.sourceIP)]
+
+        return lowerCaseFilter.every((i) =>
+          searchable.some((j) => j?.toLowerCase().includes(i)),
+        )
       }
 
       return true

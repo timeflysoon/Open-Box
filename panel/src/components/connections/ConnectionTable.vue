@@ -1,7 +1,7 @@
 <template>
   <div class="app-card-inset flex min-h-0 flex-1">
     <div
-      class="connection-table-shell border-base-300/60 bg-base-100 flex min-h-0 flex-1 overflow-hidden rounded-lg border"
+      class="connection-table-shell need-blur border-base-300/60 bg-base-100 flex min-h-0 flex-1 overflow-hidden rounded-lg border"
       :class="{ 'connection-table-extra-action': hasExtraAction }"
     >
       <div
@@ -33,60 +33,63 @@
                   :key="header.id"
                   :colSpan="header.colSpan"
                   :aria-sort="getAriaSort(header.column.id)"
-                  class="relative"
-                  :class="[
-                    header.column.getIsPinned && header.column.getIsPinned() === 'left'
-                      ? 'pinned-td bg-base-100 sticky left-0 z-20'
-                      : '',
-                  ]"
+                  :class="
+                    header.column.getIsPinned?.() === 'left'
+                      ? 'pinned-td bg-base-100 sticky z-20'
+                      : 'relative'
+                  "
                   :style="getColumnStyle(header.column.id, header.getSize())"
                 >
                   <div class="flex items-center gap-1">
-                    <FlexRender
+                    <span
                       v-if="!header.isPlaceholder"
-                      :render="header.column.columnDef.header"
-                      :props="header.getContext()"
+                      class="min-w-0 truncate"
                     >
-                    </FlexRender>
+                      <FlexRender
+                        :render="header.column.columnDef.header"
+                        :props="header.getContext()"
+                      />
+                    </span>
                     <template v-if="header.column.id === sortColumnId">
                       <ArrowDownCircleIcon
                         v-if="activeSortDesc"
-                        class="h-4 w-4"
+                        class="size-4 shrink-0"
+                        aria-hidden="true"
                       />
                       <ArrowUpCircleIcon
                         v-else
-                        class="h-4 w-4"
+                        class="size-4 shrink-0"
+                        aria-hidden="true"
                       />
                     </template>
-                    <div>
-                      <button
-                        v-if="
-                          header.column.id === CONNECTIONS_TABLE_ACCESSOR_KEY.Host ||
-                          header.column.id === CONNECTIONS_TABLE_ACCESSOR_KEY.SniffHost
-                        "
-                        class="btn btn-xs btn-circle btn-ghost"
-                        @click.stop="() => handlePinColumn(header.column)"
-                      >
-                        <MapPinIcon
-                          v-if="header.column.getIsPinned() !== 'left'"
-                          class="h-4 w-4"
-                        />
-                        <XMarkIcon
-                          v-else
-                          class="h-4 w-4"
-                        />
-                      </button>
-                    </div>
+                    <button
+                      v-if="
+                        !isMiddleScreen &&
+                        (header.column.id === CONNECTIONS_TABLE_ACCESSOR_KEY.Host ||
+                          header.column.id === CONNECTIONS_TABLE_ACCESSOR_KEY.SniffHost)
+                      "
+                      class="btn btn-xs btn-circle btn-ghost"
+                      @click.stop="() => handlePinColumn(header.column)"
+                    >
+                      <MapPinIcon
+                        v-if="header.column.getIsPinned() !== 'left'"
+                        class="size-4"
+                      />
+                      <XMarkIcon
+                        v-else
+                        class="size-4"
+                      />
+                    </button>
                   </div>
                   <div
                     v-if="
                       isManualTable && header.column.id !== CONNECTIONS_TABLE_ACCESSOR_KEY.Close
                     "
+                    class="resizer bg-neutral absolute top-0 right-0 h-full w-1 cursor-ew-resize"
                     @dblclick="() => header.column.resetSize()"
                     @click.stop
                     @mousedown.stop="(e) => header.getResizeHandler()(e)"
                     @touchstart.stop="(e) => header.getResizeHandler()(e)"
-                    class="resizer bg-neutral absolute top-0 right-0 h-full w-1 cursor-ew-resize"
                   />
                 </th>
               </tr>
@@ -103,112 +106,120 @@
                 ></td>
               </tr>
               <tr
-                v-for="{ virtualRow, item } in virtualItems"
+                v-for="{ virtualRow, item, classes } in virtualItems"
                 :key="item.key"
+                :data-index="virtualRow.index"
                 :style="{ height: `${virtualRow.size}px` }"
-                :class="getRowClass(item)"
-                @click="handlerClickRow(item)"
+                :class="['bg-base-100 cursor-pointer', classes]"
+                @click="handlerClickRow(item, $event)"
               >
-                <!-- 展开的组下面单独一行的子分组页签(列太窄放不进组头那一行时) -->
-                <td
-                  v-if="item.kind === 'tabs'"
-                  :colspan="visibleColumns.length"
-                  class="connection-table-group-tabs"
-                >
-                  <div class="sticky left-0 w-max max-w-full">
+                <template v-if="item.kind === 'tabs'">
+                  <td class="pinned-td sticky left-0 z-20 bg-inherit"></td>
+                  <td
+                    :colspan="Math.max(1, visibleColumns.length - 1)"
+                    class="connection-table-group-tabs"
+                  >
                     <ConnectionSubgroupTabs
                       :group-id="item.groupId"
                       :mode="item.mode"
                     />
-                  </div>
-                </td>
-                <!-- 组头 / 子组头:第一列放展开箭头,第一个数据列放名字和连接数,流量列放组内合计 -->
+                  </td>
+                </template>
                 <template v-else-if="item.kind !== 'connection'">
+                  <td class="pinned-td sticky left-0 z-20 bg-inherit">
+                    <component
+                      :is="item.expanded ? ChevronDownIcon : ChevronRightIcon"
+                      class="size-4"
+                      aria-hidden="true"
+                    />
+                  </td>
+                  <td
+                    v-if="labelColumn"
+                    :class="
+                      labelColumn.getIsPinned?.() === 'left'
+                        ? 'pinned-td sticky z-20 bg-inherit'
+                        : ''
+                    "
+                    :style="getColumnStyle(labelColumn.id, labelColumn.getSize())"
+                  >
+                    <div class="connection-table-group-label flex items-center gap-2">
+                      <div class="min-w-0">
+                        <div class="flex min-w-0 items-center gap-2">
+                          <ConnectionRoutingIcon
+                            v-if="item.kind === 'subgroup' && item.mode === 'routing'"
+                            :policy="item.group.key"
+                          />
+                          <button
+                            type="button"
+                            class="min-w-0 cursor-pointer truncate text-start"
+                            :class="
+                              item.kind === 'subgroup' && item.mode === 'routing'
+                                ? 'font-normal'
+                                : 'font-semibold'
+                            "
+                            :aria-expanded="item.expanded"
+                            :aria-label="item.group.label || $t('connectionRoutingUnmatched')"
+                            @click.stop="handlerClickRow(item, $event)"
+                          >
+                            {{ item.group.label || $t('connectionRoutingUnmatched') }}
+                          </button>
+                          <ConnectionDeviceRenameButton
+                            v-if="item.group.deviceIP"
+                            @rename="emit('renameDevice', item.group.deviceIP)"
+                          />
+                          <ConnectionTargetRoutingButton :target="item.group.target" />
+                        </div>
+                        <span class="text-base-content/65 block truncate text-xs">
+                          <template v-if="item.group.sourceIP || item.group.fakeIP">
+                            {{ (item.group.sourceIP || item.group.fakeIP) + ' · ' }}
+                          </template>
+                          {{ ' ' + $t('connectionGroupCount', { count: item.group.connections.length }) }}
+                        </span>
+                      </div>
+                      <span
+                        v-if="METRIC_KEY[labelColumn.id]"
+                        class="shrink-0 tabular-nums"
+                        :class="getMetricClass(labelColumn.id)"
+                      >
+                        {{ getMetricText(item.group, labelColumn.id) }}
+                      </span>
+                    </div>
+                  </td>
                   <template
-                    v-for="column in visibleColumns"
+                    v-for="(column, colIndex) in visibleColumns.slice(2)"
                     :key="column.id"
                   >
                     <td
-                      v-if="column.id === CONNECTIONS_TABLE_ACCESSOR_KEY.Close"
-                      :class="getPinnedClass(column)"
-                      :style="getColumnStyle(column.id, column.getSize())"
-                    >
-                      <component
-                        :is="item.expanded ? ChevronDownIcon : ChevronRightIcon"
-                        class="mx-auto size-4"
-                        aria-hidden="true"
-                      />
-                    </td>
-                    <td
-                      v-else-if="column.id === labelColumn?.id"
-                      :class="getPinnedClass(column)"
-                      :style="getColumnStyle(column.id, column.getSize())"
-                    >
-                      <div
-                        class="flex min-w-0 items-center justify-between gap-2"
-                        :class="{ 'pl-4': item.kind === 'subgroup' }"
-                      >
-                        <div class="min-w-0">
-                          <div class="flex min-w-0 items-center gap-2">
-                            <ProxyName
-                              v-if="
-                                item.kind === 'subgroup' &&
-                                item.mode === 'routing' &&
-                                item.group.key
-                              "
-                              :name="item.group.key"
-                            />
-                            <button
-                              v-else
-                              type="button"
-                              class="min-w-0 cursor-pointer truncate text-start"
-                              :class="item.kind === 'subgroup' ? 'font-normal' : 'font-semibold'"
-                              :aria-expanded="item.expanded"
-                              :title="getGroupLabel(item)"
-                              @click.stop="toggleConnectionGroupItem(item)"
-                            >
-                              {{ getGroupLabel(item) }}
-                            </button>
-                            <ConnectionDeviceRenameButton
-                              v-if="item.group.deviceIP"
-                              @rename="emit('renameDevice', item.group)"
-                            />
-                            <ConnectionTargetRoutingButton :target="item.group.target" />
-                          </div>
-                          <span class="text-base-content/65 block truncate text-xs">
-                            <template v-if="item.group.sourceIP"
-                              >{{ item.group.sourceIP }} ·
-                            </template>
-                            {{
-                              $t('connectionGroupCount', { count: item.group.connections.length })
-                            }}
-                          </span>
-                        </div>
-                        <span
-                          v-if="METRIC_KEY[column.id]"
-                          class="shrink-0 tabular-nums"
-                          :class="getMetricClass(column.id)"
-                        >
-                          {{ getMetricText(item.group, column.id) }}
-                        </span>
-                      </div>
-                    </td>
-                    <td
-                      v-else-if="isInlineTabsStart(item, column.id)"
-                      :colspan="inlineTabs?.span"
+                      v-if="
+                        item.kind === 'group' &&
+                        item.expanded &&
+                        inlineTabsSpan > 0 &&
+                        colIndex === 0
+                      "
+                      :colspan="inlineTabsSpan"
                       class="connection-table-group-tabs"
                     >
                       <div class="text-xs">
                         <ConnectionSubgroupTabs
                           :group-id="item.key"
-                          :mode="item.kind === 'group' ? item.subgroupMode : 'none'"
+                          :mode="item.subgroupMode"
                         />
                       </div>
                     </td>
                     <td
-                      v-else-if="!isInlineTabsCovered(item, column.id)"
+                      v-else-if="
+                        item.kind === 'group' && item.expanded && colIndex < inlineTabsSpan
+                      "
+                    />
+                    <td
+                      v-else
                       class="tabular-nums"
-                      :class="[getMetricClass(column.id), getPinnedClass(column)]"
+                      :class="[
+                        getMetricClass(column.id),
+                        column.getIsPinned?.() === 'left'
+                          ? 'pinned-td sticky z-20 bg-inherit'
+                          : '',
+                      ]"
                       :style="getColumnStyle(column.id, column.getSize())"
                     >
                       {{ getMetricText(item.group, column.id) }}
@@ -219,21 +230,22 @@
                   <td
                     v-for="cell in rowsById[item.connection.id]?.getVisibleCells() ?? []"
                     :key="cell.id"
+                    :data-column="cell.column.id"
                     :class="[
-                      isManualTable
-                        ? 'cursor-pointer truncate text-sm select-text'
-                        : 'cursor-pointer text-sm whitespace-nowrap select-text',
-                      cell.column.getIsPinned && cell.column.getIsPinned() === 'left'
-                        ? 'pinned-td sticky left-0 z-20 bg-inherit'
+                      'cursor-pointer truncate select-text',
+                      cell.column.getIsPinned?.() === 'left'
+                        ? 'pinned-td sticky z-20 bg-inherit'
                         : '',
                     ]"
                     :style="getColumnStyle(cell.column.id, cell.column.getSize())"
                     @contextmenu="handleCellRightClick($event, cell)"
                   >
-                    <FlexRender
-                      :render="cell.column.columnDef.cell"
-                      :props="cell.getContext()"
-                    />
+                    <div class="connection-table-cell-content truncate">
+                      <FlexRender
+                        :render="cell.column.columnDef.cell"
+                        :props="cell.getContext()"
+                      />
+                    </div>
                   </td>
                 </template>
               </tr>
@@ -256,18 +268,21 @@
 </template>
 
 <script setup lang="ts">
-import { blockConnectionByIdAPI, disconnectByIdAPI } from '@/api'
 import { useConnections } from '@/composables/connections'
 import {
-  CONNECTION_COLUMN_LABEL_MAP,
   CONNECTIONS_TABLE_ACCESSOR_KEY,
-  PROXY_CHAIN_DIRECTION,
   SORT_TYPE_COLUMN,
   TABLE_SIZE,
   TABLE_WIDTH_MODE,
   type CONNECTION_SUBGROUP_MODE,
 } from '@/constant'
 import {
+  getConnectionChains,
+  getConnectionChainsString,
+  getConnectionNodeChains,
+  getConnectionOutboundString,
+  getConnectionRawHost,
+  getConnectionRoutingPolicy,
   getDestinationFromConnection,
   getDestinationTypeFromConnection,
   getHostFromConnection,
@@ -275,10 +290,12 @@ import {
   getNetworkTypeFromConnection,
   getProcessFromConnection,
 } from '@/helper'
+import { preserveRowPosition } from '@/helper/cardScrollAnchor'
 import { copyText } from '@/helper/clipboard'
+import { displayRewrittenDomain } from '@/helper/domainRewrite'
 import { showNotification } from '@/helper/notification'
 import { getDeviceLabel } from '@/helper/sourceip'
-import { fromNow, prettyBytesHelper } from '@/helper/utils'
+import { fromNow, isMiddleScreen, prettyBytesHelper } from '@/helper/utils'
 import {
   connectionGroupItems,
   toggleConnectionGroupItem,
@@ -288,19 +305,16 @@ import {
 import { activeSortDesc, activeSortType, renderConnections } from '@/store/connections'
 import {
   connectionTableColumns,
-  proxyChainDirection,
   tableSize,
   tableWidthMode,
 } from '@/store/settings'
 import type { Connection } from '@/types'
 import {
   ArrowDownCircleIcon,
-  ArrowRightCircleIcon,
   ArrowUpCircleIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   MapPinIcon,
-  NoSymbolIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
 import {
@@ -314,17 +328,26 @@ import {
 } from '@tanstack/vue-table'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { useResizeObserver, useStorage } from '@vueuse/core'
-import { computed, h, ref, type VNode } from 'vue'
+import { computed, h, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import ProxyName from '../proxies/ProxyName.vue'
+import LogLabel from '@/components/logs/LogLabel.vue'
+import ConnectionActions from './ConnectionActions.vue'
+import ConnectionChain from './ConnectionChain.vue'
 import ConnectionDeviceRenameButton from './ConnectionDeviceRenameButton.vue'
+import ConnectionRoutingIcon from './ConnectionRoutingIcon.vue'
 import ConnectionSubgroupTabs from './ConnectionSubgroupTabs.vue'
 import ConnectionTargetRoutingButton from './ConnectionTargetRoutingButton.vue'
 
 // 表格里的行:组头 / 子组头 / 连接(和卡片视图同一份分组数据),外加展开的组下面单独一行的子分组页签
 type TableItem =
   | ConnectionGroupItem
-  | { kind: 'tabs'; key: string; groupId: string; mode: CONNECTION_SUBGROUP_MODE }
+  | {
+      kind: 'tabs'
+      key: string
+      groupId: string
+      mode: CONNECTION_SUBGROUP_MODE
+      sectionKey: string
+    }
 type GroupHeadItem = Exclude<ConnectionGroupItem, { kind: 'connection' }>
 
 const { handlerInfo } = useConnections()
@@ -334,10 +357,10 @@ const columnWidthMap = useStorage('config/table-column-width', {
   [CONNECTIONS_TABLE_ACCESSOR_KEY.Chains]: 320,
   [CONNECTIONS_TABLE_ACCESSOR_KEY.Rule]: 200,
   [CONNECTIONS_TABLE_ACCESSOR_KEY.Download]: 80,
-  [CONNECTIONS_TABLE_ACCESSOR_KEY.DlSpeed]: 80,
+  [CONNECTIONS_TABLE_ACCESSOR_KEY.DlSpeed]: 96,
   [CONNECTIONS_TABLE_ACCESSOR_KEY.Upload]: 80,
   [CONNECTIONS_TABLE_ACCESSOR_KEY.UlSpeed]: 80,
-  [CONNECTIONS_TABLE_ACCESSOR_KEY.Outbound]: 80,
+  [CONNECTIONS_TABLE_ACCESSOR_KEY.Outbound]: 320,
   [CONNECTIONS_TABLE_ACCESSOR_KEY.Type]: 150,
   [CONNECTIONS_TABLE_ACCESSOR_KEY.Process]: 150,
   [CONNECTIONS_TABLE_ACCESSOR_KEY.SourceIP]: 150,
@@ -347,62 +370,16 @@ const columnWidthMap = useStorage('config/table-column-width', {
   [CONNECTIONS_TABLE_ACCESSOR_KEY.ConnectTime]: 100,
 } as Record<CONNECTIONS_TABLE_ACCESSOR_KEY, number>)
 const isManualTable = computed(() => tableWidthMode.value === TABLE_WIDTH_MODE.MANUAL)
-const emit = defineEmits<{ renameDevice: [group: ConnectionGroup] }>()
+const emit = defineEmits<{ renameDevice: [ip: string] }>()
 
 const { t } = useI18n()
 const columns: ColumnDef<Connection>[] = [
   {
-    // 「关闭」列表头不写字(与上游 v0.1.488 一致),列里只有按钮
+    // 「关闭」列:表头不写字,列里是 ConnectionActions(关闭 → 智能阻断)
     header: '',
     enableSorting: false,
     id: CONNECTIONS_TABLE_ACCESSOR_KEY.Close,
-    cell: ({ row }) => {
-      const closeButton = h(
-        'button',
-        {
-          class: 'btn btn-xs btn-circle',
-          onClick: (e) => {
-            const connection = row.original
-
-            e.stopPropagation()
-            disconnectByIdAPI(connection.id)
-          },
-        },
-        [
-          h(XMarkIcon, {
-            class: 'h-4 w-4',
-          }),
-        ],
-      )
-
-      if (row.original.metadata.smartBlock === 'normal') {
-        const degradeButton = h(
-          'button',
-          {
-            class: 'btn btn-xs btn-circle',
-            'aria-label': t('smartBlockConnection'),
-            onClick: (e) => {
-              const connection = row.original
-
-              e.stopPropagation()
-              blockConnectionByIdAPI(connection.id)
-            },
-          },
-          [
-            h(NoSymbolIcon, {
-              class: 'h-4 w-4',
-            }),
-          ],
-        )
-
-        return h('div', { class: 'flex items-center justify-center gap-0.5' }, [
-          closeButton,
-          degradeButton,
-        ])
-      }
-
-      return closeButton
-    },
+    cell: ({ row }) => h(ConnectionActions, { conn: row.original }),
   },
   {
     header: () => t(CONNECTIONS_TABLE_ACCESSOR_KEY.Type),
@@ -415,14 +392,20 @@ const columns: ColumnDef<Connection>[] = [
     accessorFn: getProcessFromConnection,
   },
   {
-    header: () => t(CONNECTION_COLUMN_LABEL_MAP[CONNECTIONS_TABLE_ACCESSOR_KEY.Host]!),
+    header: () => t('connectionTarget'),
     id: CONNECTIONS_TABLE_ACCESSOR_KEY.Host,
     accessorFn: getHostFromConnection,
+    cell: ({ row, getValue }) =>
+      h(
+        LogLabel,
+        { label: String(getValue()), address: row.original.metadata.fakeIP },
+        { default: () => h(ConnectionTargetRoutingButton, { target: getConnectionRawHost(row.original) }) },
+      ),
   },
   {
     header: () => t(CONNECTIONS_TABLE_ACCESSOR_KEY.SniffHost),
     id: CONNECTIONS_TABLE_ACCESSOR_KEY.SniffHost,
-    accessorFn: (original) => original.metadata.sniffHost || '-',
+    accessorFn: (original) => displayRewrittenDomain(original.metadata.sniffHost || '-'),
   },
   {
     header: () => t(CONNECTIONS_TABLE_ACCESSOR_KEY.Rule),
@@ -433,49 +416,18 @@ const columns: ColumnDef<Connection>[] = [
   {
     header: () => t(CONNECTIONS_TABLE_ACCESSOR_KEY.Chains),
     id: CONNECTIONS_TABLE_ACCESSOR_KEY.Chains,
-    accessorFn: (original) => {
-      const chains = [...original.chains]
-
-      return proxyChainDirection.value === PROXY_CHAIN_DIRECTION.REVERSE
-        ? chains.join(' → ')
-        : chains.reverse().join(' → ')
-    },
-    cell: ({ row }) => {
-      const chains: VNode[] = []
-      const isReverse = proxyChainDirection.value === PROXY_CHAIN_DIRECTION.REVERSE
-      const originChains = row.original.chains
-
-      // 完整显示所有代理链。v0.1.496 起链路里的每个出站都带延迟与评分标签
-      // (上游给 ProxyName 传 show-latency,同时用 hide-bandwidth 控制只显示延迟段)。
-      originChains.forEach((chain, index) => {
-        chains.unshift(h(ProxyName, { name: chain, key: chain, showLatency: true, hideBandwidth: false }))
-
-        if (index < originChains.length - 1) {
-          chains.unshift(
-            h(ArrowRightCircleIcon, {
-              class: 'h-4 w-4 shrink-0',
-              key: `arrow-${index}`,
-            }),
-          )
-        }
-      })
-
-      return h(
-        'div',
-        {
-          class: `flex items-center ${isReverse && 'flex-row-reverse justify-end'} gap-1`,
-        },
-        chains,
-      )
-    },
+    accessorFn: getConnectionChainsString,
+    cell: ({ row }) => h(ConnectionChain, { names: getConnectionChains(row.original) }),
   },
   {
     header: () => t(CONNECTIONS_TABLE_ACCESSOR_KEY.Outbound),
     id: CONNECTIONS_TABLE_ACCESSOR_KEY.Outbound,
-    accessorFn: (original) => original.chains[0],
-    cell: ({ row }) => {
-      return h(ProxyName, { name: row.original.chains[0] })
-    },
+    accessorFn: getConnectionOutboundString,
+    cell: ({ row }) =>
+      h(ConnectionChain, {
+        names: getConnectionNodeChains(row.original),
+        routingPolicy: getConnectionRoutingPolicy(row.original),
+      }),
   },
   {
     header: () => t(CONNECTIONS_TABLE_ACCESSOR_KEY.ConnectTime),
@@ -503,10 +455,18 @@ const columns: ColumnDef<Connection>[] = [
     accessorFn: (original) => prettyBytesHelper(original.upload),
   },
   {
-    header: () => t(CONNECTION_COLUMN_LABEL_MAP[CONNECTIONS_TABLE_ACCESSOR_KEY.SourceIP]!),
+    header: () => t('connectionDevice'),
     id: CONNECTIONS_TABLE_ACCESSOR_KEY.SourceIP,
-    accessorFn: (original) => {
-      return getDeviceLabel(original.metadata.sourceIP)
+    accessorFn: (original) => getDeviceLabel(original.metadata.sourceIP),
+    cell: ({ row }) => {
+      const sourceIP = row.original.metadata.sourceIP
+      return h(
+        LogLabel,
+        { label: getDeviceLabel(sourceIP), address: sourceIP || undefined },
+        sourceIP
+          ? { default: () => h(ConnectionDeviceRenameButton, { onRename: () => emit('renameDevice', sourceIP) }) }
+          : undefined,
+      )
     },
   },
   {
@@ -527,7 +487,7 @@ const columns: ColumnDef<Connection>[] = [
   {
     header: () => t(CONNECTIONS_TABLE_ACCESSOR_KEY.RemoteAddress),
     id: CONNECTIONS_TABLE_ACCESSOR_KEY.RemoteAddress,
-    accessorFn: (original) => original.metadata.remoteDestination || '-',
+    accessorFn: (original) => displayRewrittenDomain(original.metadata.remoteDestination || '-'),
   },
   {
     header: () => t(CONNECTIONS_TABLE_ACCESSOR_KEY.InboundUser),
@@ -573,7 +533,9 @@ const tanstackTable = useVueTable({
       return columnWidthMap.value
     },
     get columnPinning() {
-      return columnPinning.value
+      // 511:桌面端「关闭」列始终固定在左边;设置里存的 left 不含它
+      const left = isMiddleScreen.value ? [] : (columnPinning.value.left ?? [])
+      return { left: [CONNECTIONS_TABLE_ACCESSOR_KEY.Close, ...left.filter((id) => id !== CONNECTIONS_TABLE_ACCESSOR_KEY.Close)] }
     },
   },
   onColumnSizingChange: (updater) => {
@@ -587,10 +549,10 @@ const tanstackTable = useVueTable({
     }
   },
   onColumnPinningChange: (updater) => {
-    if (isFunction(updater)) {
-      columnPinning.value = updater(columnPinning.value)
-    } else {
-      columnPinning.value = updater
+    const next = isFunction(updater) ? updater(columnPinning.value) : updater
+    columnPinning.value = {
+      ...next,
+      left: next.left?.filter((id) => id !== CONNECTIONS_TABLE_ACCESSOR_KEY.Close),
     }
   },
   getCoreRowModel: getCoreRowModel(),
@@ -628,41 +590,20 @@ const getMetricClass = (columnId: string) => ({
   'text-info': columnId === CONNECTIONS_TABLE_ACCESSOR_KEY.UlSpeed,
 })
 
-// 展开的组的子分组页签:「关闭」在最左、名字列后面有一段不是固定列也不是流量列的空位时,
-// 页签放进组头那一行里(合并这几个单元格);放不下(手动列宽 / 固定了列 / 空位太少)就单独占一行
-const inlineTabs = computed(() => {
-  if (isManualTable.value) return null
-
-  const [first, , ...rest] = visibleColumns.value
-
-  if (first?.id !== CONNECTIONS_TABLE_ACCESSOR_KEY.Close) return null
-
+const inlineTabsSpan = computed(() => {
+  if (isManualTable.value) return 0
+  const rest = visibleColumns.value.slice(2)
   const index = rest.findIndex((column) => column.getIsPinned() || METRIC_KEY[column.id])
-  const span = index < 0 ? rest.length : index
-
-  if (span < 1) return null
-
-  return {
-    start: rest[0].id,
-    span,
-    covered: new Set(rest.slice(1, span).map((column) => column.id)),
-  }
+  return index < 0 ? rest.length : index
 })
-const hasInlineTabs = (item: TableItem) =>
-  item.kind === 'group' && item.expanded && inlineTabs.value !== null
-const isInlineTabsStart = (item: TableItem, columnId: string) =>
-  hasInlineTabs(item) && inlineTabs.value?.start === columnId
-const isInlineTabsCovered = (item: TableItem, columnId: string) =>
-  hasInlineTabs(item) && Boolean(inlineTabs.value?.covered.has(columnId))
-
 const rowItems = computed<TableItem[]>(() => {
-  if (inlineTabs.value) return connectionGroupItems.value
+  if (inlineTabsSpan.value > 0) return connectionGroupItems.value
 
   return connectionGroupItems.value.flatMap<TableItem>((item) =>
     item.kind === 'group' && item.expanded
       ? [
-          item,
-          { kind: 'tabs', key: `tabs:${item.key}`, groupId: item.key, mode: item.subgroupMode },
+          { ...item, sectionKey: item.key },
+          { kind: 'tabs', key: `tabs:${item.key}`, groupId: item.key, mode: item.subgroupMode, sectionKey: item.key },
         ]
       : [item],
   )
@@ -676,15 +617,7 @@ useResizeObserver(headerRef, () => {
   headerHeight.value = headerRef.value?.offsetHeight ?? 0
 })
 
-// 组头比连接行高(两行字),页签行介于两者之间;表格行的 height 只是最小高度,量不准也不会截断
 const GROUP_ROW_SIZE = 52
-const TABS_ROW_SIZE = 44
-const CONNECTION_ROW_SIZE = 36
-const getItemSize = (item: TableItem | undefined) => {
-  if (!item || item.kind === 'connection') return CONNECTION_ROW_SIZE
-
-  return item.kind === 'tabs' ? TABS_ROW_SIZE : GROUP_ROW_SIZE
-}
 const rowVirtualizerOptions = computed(() => {
   const list = rowItems.value
 
@@ -692,17 +625,37 @@ const rowVirtualizerOptions = computed(() => {
     count: list.length,
     getItemKey: (index: number) => list[index]?.key ?? index,
     getScrollElement: () => parentRef.value,
-    estimateSize: (index: number) => getItemSize(list[index]),
+    estimateSize: () => GROUP_ROW_SIZE,
     overscan: 24,
   }
 })
 
 const rowVirtualizer = useVirtualizer(rowVirtualizerOptions)
+const sectionKeyOf = (item: TableItem | undefined) => {
+  if (!item) return undefined
+  if (item.kind === 'connection') return item.sectionKey
+  return item.sectionKey
+}
 const virtualItems = computed(() =>
   rowVirtualizer.value.getVirtualItems().flatMap((virtualRow) => {
     const item = rowItems.value[virtualRow.index]
-
-    return item ? [{ virtualRow, item }] : []
+    if (!item) return []
+    const expanded = (item.kind === 'group' || item.kind === 'subgroup') && item.expanded
+    const start = item.kind === 'group' && expanded
+    const framed = start || ('sectionKey' in item && item.key !== item.sectionKey)
+    const section = sectionKeyOf(item)
+    return [
+      {
+        virtualRow,
+        item,
+        classes: {
+          'table-group-expanded': expanded,
+          'table-group-frame': framed,
+          'table-group-start': start,
+          'table-group-end': framed && section !== sectionKeyOf(rowItems.value[virtualRow.index + 1]),
+        },
+      },
+    ]
   }),
 )
 // 虚拟列表只渲染可见的行,上下用两行空白撑出完整的滚动高度
@@ -725,10 +678,7 @@ const sharedTableClass = computed(() => {
 const CLOSE_COLUMN_WIDTH = 'var(--connection-table-action-column)'
 const tableStyle = computed(() => {
   if (!isManualTable.value) {
-    return {
-      width: 'max-content',
-      minWidth: '100%',
-    }
+    return { width: '100%' }
   }
   const dataWidth = visibleColumns.value
     .filter((column) => column.id !== CONNECTIONS_TABLE_ACCESSOR_KEY.Close)
@@ -739,17 +689,22 @@ const tableStyle = computed(() => {
   }
 })
 const getColumnStyle = (columnId: string, width: number) => {
-  if (columnId === CONNECTIONS_TABLE_ACCESSOR_KEY.Close) {
-    return { width: CLOSE_COLUMN_WIDTH, minWidth: CLOSE_COLUMN_WIDTH, maxWidth: CLOSE_COLUMN_WIDTH }
-  }
-  if (!isManualTable.value) {
-    return undefined
-  }
-
+  const column = tanstackTable.getColumn(columnId)
+  const pinnedLeft = column?.getIsPinned?.() === 'left'
+  const left = pinnedLeft
+    ? columnId === CONNECTIONS_TABLE_ACCESSOR_KEY.Close
+      ? '0'
+      : CLOSE_COLUMN_WIDTH
+    : undefined
+  const size =
+    columnId === CONNECTIONS_TABLE_ACCESSOR_KEY.Close
+      ? CLOSE_COLUMN_WIDTH
+      : isManualTable.value
+        ? `${width}px`
+        : undefined
   return {
-    width: `${width}px`,
-    minWidth: `${width}px`,
-    maxWidth: `${width}px`,
+    ...(left !== undefined ? { left } : {}),
+    ...(size !== undefined ? { width: size, minWidth: size, maxWidth: size } : {}),
   }
 }
 // 自动列宽时:这几列吃掉剩余宽度,其它列收缩到刚好放下内容(速度 / 流量 / 时间等靠右挤在一起,与上游 v0.1.488 一致)
@@ -763,7 +718,12 @@ const FLEXIBLE_COLUMNS = new Set<string>([
 ])
 const getColgroupStyle = (columnId: string, width: number) => {
   if (isManualTable.value || columnId === CONNECTIONS_TABLE_ACCESSOR_KEY.Close) {
-    return getColumnStyle(columnId, width)
+    return {
+      width:
+        columnId === CONNECTIONS_TABLE_ACCESSOR_KEY.Close
+          ? CLOSE_COLUMN_WIDTH
+          : `${width}px`,
+    }
   }
 
   return FLEXIBLE_COLUMNS.has(columnId) ? undefined : { width: '1px' }
@@ -790,24 +750,32 @@ const getAriaSort = (columnId: string) => {
   return activeSortDesc.value ? 'descending' : 'ascending'
 }
 
-const getRowClass = (item: TableItem) => {
-  if (item.kind === 'connection') {
-    return 'bg-base-100 cursor-pointer hover:bg-primary! hover:text-primary-content'
-  }
-  if (item.kind === 'tabs') return 'bg-base-200'
-
-  return 'bg-base-200 cursor-pointer hover:bg-base-300!'
-}
-// 固定在左边的列在组头那一行里也要固定
-const getPinnedClass = (column: Column<Connection, unknown>) =>
-  column.getIsPinned() === 'left' ? 'pinned-td sticky left-0 z-20 bg-inherit' : ''
-const getGroupLabel = (item: GroupHeadItem) => item.group.label || t('connectionRoutingUnmatched')
-
 const hasSelectedText = () => {
   return Boolean(window.getSelection?.()?.toString().trim())
 }
 
-const handlerClickRow = (item: TableItem) => {
+const toggleItemWithAnchor = (item: GroupHeadItem, event?: MouseEvent) => {
+  const header = headerRef.value?.offsetHeight ?? 40
+  const restore = preserveRowPosition(
+    {
+      getScrollElement: () => parentRef.value,
+      findIndexByKey: (key) => rowItems.value.findIndex((row) => row.key === key),
+      getItemOffset: (index) => {
+        const offset = rowVirtualizer.value.getOffsetForIndex(index, 'start')?.[0]
+        return typeof offset === 'number' ? header + offset : undefined
+      },
+      getRowElement: (index) =>
+        parentRef.value?.querySelector(`tbody tr[data-index="${index}"]`) ?? null,
+      minTopOffset: header,
+    },
+    item.key,
+    (event?.currentTarget as HTMLElement | null)?.closest('tr') ?? null,
+  )
+  toggleConnectionGroupItem(item)
+  restore()
+}
+
+const handlerClickRow = (item: TableItem, event?: MouseEvent) => {
   if (item.kind === 'tabs') return
   if (item.kind === 'connection') {
     if (hasSelectedText()) return
@@ -815,7 +783,7 @@ const handlerClickRow = (item: TableItem) => {
 
     return
   }
-  toggleConnectionGroupItem(item)
+  toggleItemWithAnchor(item, event)
 }
 
 const handlePinColumn = (column: Column<Connection, unknown>) => {
@@ -852,7 +820,10 @@ const handleCellRightClick = (
 ) => {
   event.preventDefault()
 
-  const cellValue = cell.getValue()
+  const cellValue =
+    cell.column.id === CONNECTIONS_TABLE_ACCESSOR_KEY.SourceIP
+      ? getDeviceLabel((cell as unknown as { row: { original: Connection } }).row?.original?.metadata?.sourceIP)
+      : cell.getValue()
 
   if (cellValue && cellValue !== '-') {
     copyToClipboard(String(cellValue))
@@ -881,7 +852,24 @@ th:hover .resizer {
 
 .connection-table-shell th,
 .connection-table-shell td {
+  font-size: var(--text-sm, 0.875rem);
+  line-height: var(--text-sm--line-height, calc(1.25 / 0.875));
   padding-inline: var(--app-card-space, 12px);
+  text-align: start;
+  vertical-align: middle;
+}
+
+.connection-table-auto :is(.connection-table-cell-content, .connection-table-group-label) {
+  width: max-content;
+  max-width: min(15rem, 55cqw);
+}
+.connection-table-auto [data-column='host'] > .connection-table-cell-content {
+  max-width: clamp(10rem, 30cqw, 32rem);
+}
+.connection-table-auto
+  :is([data-column='outbound'], [data-column='chains'])
+  > .connection-table-cell-content {
+  max-width: clamp(14rem, 55cqw, 80rem);
 }
 
 /* 组头第一格的展开箭头与「关闭」按钮居中对齐 */

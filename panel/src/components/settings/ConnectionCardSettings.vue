@@ -34,7 +34,7 @@
             <button
               type="button"
               class="btn btn-sm bg-base-100 hover:bg-base-200 min-w-0 cursor-move px-1 sm:px-2"
-              :title="$t(labelOf(element))"
+              :aria-label="$t(labelOf(element))"
             >
               <span class="truncate">{{ $t(labelOf(element)) }}</span>
             </button>
@@ -84,6 +84,7 @@ import {
   type ConnectionCardColumn,
   type ConnectionCardRow,
 } from '@/constant'
+import { confirm } from '@/composables/confirm'
 import { connectionCardLines } from '@/store/settings'
 import { PlusIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import { ref } from 'vue'
@@ -124,15 +125,14 @@ const addRow = () => {
   save()
 }
 
-const removeRow = (index: number) => {
+const removeRow = async (index: number) => {
   const row = rows.value[index]
   if (!row || rows.value.length <= 1) return
-  if (
-    row.some((column) => column.length > 0) &&
-    !window.confirm(t('connectionCardLineDeleteConfirm'))
-  ) {
-    return
-  }
+  const ok = await confirm({
+    message: t('connectionCardLineDeleteConfirm'),
+    required: row.some((column) => column.length > 0),
+  })
+  if (!ok) return
   rows.value.splice(index, 1)
   refreshRest()
   save()

@@ -726,8 +726,7 @@ const requestNdjson = async <T>(input: string, init: RequestInit, opts?: StreamO
 let profileInflight: Promise<OpenboxProfile> | null = null
 export const fetchProfile = (): Promise<OpenboxProfile> => {
   if (profileInflight) return profileInflight
-  let pending: Promise<OpenboxProfile>
-  pending = requestJson<{ profile: OpenboxProfile }>('/api/openbox/profile')
+  const pending: Promise<OpenboxProfile> = requestJson<{ profile: OpenboxProfile }>('/api/openbox/profile')
     .then((data) => {
       setDnsRewriteRules(data.profile.dns?.rewrite)
       return data.profile
@@ -1971,13 +1970,13 @@ export const testTerminal = (target: string, port?: number, method: OpenboxProbe
 
 // ---- 延迟历史(server/api/latency-history.mjs):每个节点最近 10 次测速结果,服务端记、所有浏览器共享
 // node:组的样本带当时选中的节点;节点自己的样本没有
-export type OpenboxLatencySample = { time: string; delay: number; node?: string; reason?: string }
+export type OpenboxLatencySample = { time: string; delay: number; node?: string; reason?: string; url?: string; expected?: string; src?: string }
 export type OpenboxLatencyHistory = Record<string, OpenboxLatencySample[]>
 export const fetchLatencyHistory = () => requestJson<{ history: OpenboxLatencyHistory; updatedAt: number }>('/api/openbox/latency-history')
 // 只回最近一次写入的时刻:代理页每 15 秒轮询它,变了才拉整份
 export const fetchLatencyHistoryVersion = () => requestJson<{ updatedAt: number }>('/api/openbox/latency-history/version')
 // 面板手动测出来的超时:内核那边只是删记录,得自己报上去
-export const postLatencySamples = (samples: Array<{ name: string; time: string; delay: number }>) =>
+export const postLatencySamples = (samples: Array<{ name: string; time: string; delay: number; reason?: string; url?: string; expected?: string }>) =>
   requestJson<{ ok: boolean; history: OpenboxLatencyHistory }>('/api/openbox/latency-history/samples', { method: 'POST', body: JSON.stringify({ samples }) })
 // 让服务端立刻读一次内核把新结果记下来(手动测完后调,不用等它下一个 tick)
 export const syncLatencyHistory = () => requestJson<{ history: OpenboxLatencyHistory }>('/api/openbox/latency-history/sync', { method: 'POST', body: '{}' })

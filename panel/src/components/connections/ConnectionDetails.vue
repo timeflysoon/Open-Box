@@ -2,13 +2,13 @@
   <DialogWrapper
     v-model="connectionDetailModalShow"
     :title="$t('connectionDetails')"
-    :box-class="proxyChainStart ? `max-w-256` : `max-w-128`"
+    :box-class="proxyChainStart ? 'max-w-256' : 'max-w-128'"
   >
     <div class="flex flex-col md:flex-row">
-      <div class="md:w-128">
+      <div class="min-w-0 md:w-128">
         <div
-          v-segmented
-          class="tabs-box tabs tabs-xs mb-2 w-fit"
+          v-segmented="{ content: false }"
+          class="tabs tabs-box tabs-xs mb-[var(--app-card-space)] w-max flex-nowrap"
           role="tablist"
         >
           <button
@@ -32,90 +32,69 @@
             {{ $t('connectionJSON') }}
           </button>
         </div>
-        <VueJsonPretty
+        <div
           v-if="showJSON"
-          :data="infoConn"
-          class="overflow-y-auto"
+          role="tabpanel"
+          class="overflow-auto"
         >
-          <template #renderNodeValue="{ node, defaultValue }">
-            <template v-if="node.path.startsWith('root.chains') && proxyMap[node.content]?.icon">
-              <span
-                >"<ProxyIcon
-                  :icon="proxyMap[node.content].icon"
-                  :size="16"
-                  :scale="proxyMap[node.content].iconScale"
-                  class="inline-block"
-                  :margin="0"
-                />
-                {{ node.content }}"
-              </span>
-            </template>
-            <template v-else>
-              {{ defaultValue }}
-            </template>
-          </template>
-        </VueJsonPretty>
+          <VueJsonPretty :data="infoConn" />
+        </div>
         <dl
           v-else
-          class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm"
+          role="tabpanel"
+          class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm"
         >
           <template
-            v-for="[key, value] in formattedRows"
-            :key="key"
+            v-for="row in formattedRows"
+            :key="row.key"
           >
-            <dt class="text-base-content/65">{{ $t(key) }}</dt>
-            <dd class="break-all">{{ value }}</dd>
+            <dt class="text-base-content/60">{{ $t(row.key) }}</dt>
+            <dd class="min-w-0 wrap-anywhere">
+              <LogLabel
+                v-if="row.address"
+                :label="row.value"
+                :address="row.address"
+                wrap
+              />
+              <template v-else>{{ row.value }}</template>
+            </dd>
           </template>
           <template v-if="infoConn">
-            <dt class="text-base-content/65">{{ $t('outbound') }}</dt>
-            <dd class="flex min-w-0 flex-wrap items-center gap-1">
-              <template v-if="routingPolicy">
-                <ProxyName :name="routingPolicy" hide-bandwidth />
-                <span v-if="nodeChain.length">·</span>
-              </template>
-              <template
-                v-for="(name, index) in nodeChain"
-                :key="index"
-              >
-                <ArrowRightIcon
-                  v-if="index > 0"
-                  class="size-4 shrink-0"
-                />
-                <ProxyName :name="name" hide-bandwidth />
-              </template>
-              <span v-if="!routingPolicy && !nodeChain.length">—</span>
+            <dt class="text-base-content/60">{{ $t('outbound') }}</dt>
+            <dd class="min-w-0">
+              <ConnectionChain
+                :names="getConnectionNodeChains(infoConn)"
+                :routing-policy="getConnectionRoutingPolicy(infoConn)"
+                wrap
+              />
             </dd>
           </template>
         </dl>
         <div
-          class="min-h-12 shrink-0 pt-2 text-sm"
           v-if="!showJSON && destinationIP && !isPrivateIP"
+          class="min-h-12 shrink-0 pt-[var(--app-card-space)] text-sm"
         >
           <template v-if="details">
             <div class="flex flex-wrap items-center gap-1">
               <ArrowRightCircleIcon class="h-4 w-4 shrink-0" />
-              <div>
-                {{ details?.ip }}
-              </div>
-              <div>( AS{{ details?.asn }} )</div>
+              <div>{{ details.ip }}</div>
+              <div>( AS{{ details.asn }} )</div>
             </div>
-            <div class="flex flex-wrap">
+            <div class="flex flex-wrap gap-x-3">
               <div
-                class="mr-3 flex items-center gap-1"
-                v-if="details?.country"
+                v-if="details.country"
+                class="flex min-w-0 max-w-full items-start gap-1 leading-5"
               >
-                <MapPinIcon class="h-4 w-4 shrink-0" />
-                <template v-if="details?.city && details?.city !== details?.country">
-                  {{ details?.city }},
-                </template>
-                <template v-else-if="details?.region && details?.region !== details?.country">
-                  {{ details?.region }},
-                </template>
-                {{ details?.country }}
+                <span class="flex h-5 shrink-0 items-center">
+                  <MapPinIcon class="h-4 w-4" />
+                </span>
+                <span class="wrap-anywhere">{{ locationText }}</span>
               </div>
-              <div class="flex items-center gap-1">
-                <ServerIcon class="h-4 w-4 shrink-0" />
-                {{ details?.organization }}
+              <div class="flex min-w-0 max-w-full items-start gap-1 leading-5">
+                <span class="flex h-5 shrink-0 items-center">
+                  <ServerIcon class="h-4 w-4" />
+                </span>
+                <span class="wrap-anywhere">{{ details.organization }}</span>
               </div>
             </div>
           </template>
@@ -123,10 +102,10 @@
       </div>
       <template v-if="proxyChainStart">
         <div class="divider md:divider-horizontal m-0"></div>
-        <div class="md:w-128">
+        <div class="min-w-0 md:w-128">
           <ProxyGroup
             :name="proxyChainStart"
-            compact-icon
+            wrap-header
             class="transparent-collapse"
           />
         </div>
@@ -137,19 +116,22 @@
 
 <script setup lang="ts">
 import { getIPInfo, type IPInfo } from '@/api/geoip'
+import ConnectionChain from '@/components/connections/ConnectionChain.vue'
 import DialogWrapper from '@/components/common/DialogWrapper.vue'
+import LogLabel from '@/components/logs/LogLabel.vue'
 import { useConnections } from '@/composables/connections'
 import {
+  getConnectionNodeChains,
+  getConnectionRoutingPolicy,
   getHostFromConnection,
   getNetworkTypeFromConnection,
   getProcessFromConnection,
 } from '@/helper'
 import { getDeviceLabel } from '@/helper/sourceip'
+import { useTooltip } from '@/helper/tooltip'
 import { prettyBytesHelper } from '@/helper/utils'
-import { proxyMap } from '@/store/proxies'
 import {
   ArrowRightCircleIcon,
-  ArrowRightIcon,
   MapPinIcon,
   ServerIcon,
 } from '@heroicons/vue/24/outline'
@@ -160,49 +142,47 @@ import { computed, ref, watch } from 'vue'
 import VueJsonPretty from 'vue-json-pretty'
 import 'vue-json-pretty/lib/styles.css'
 import ProxyGroup from '../proxies/ProxyGroup.vue'
-import ProxyIcon from '../proxies/ProxyIcon.vue'
-import ProxyName from '../proxies/ProxyName.vue'
 
 const { infoConn, connectionDetailModalShow } = useConnections()
+const { hideTip } = useTooltip()
 const details = ref<IPInfo | null>(null)
 // 默认看格式化视图,每次打开弹窗都回到它;JSON 视图给要看原始字段的人
 const showJSON = ref(false)
 watch(connectionDetailModalShow, (show) => {
   if (show) showJSON.value = false
+  else hideTip()
 })
 
-const formattedRows = computed<[string, string][]>(() => {
+const locationText = computed(() => {
+  const { city, region, country } = details.value ?? {}
+  return [[city, region].find((part) => part && part !== country), country]
+    .filter(Boolean)
+    .join(', ')
+})
+
+type FormattedRow = { key: string; value: string; address?: string }
+const formattedRows = computed<FormattedRow[]>(() => {
   const conn = infoConn.value
   if (!conn) return []
   const { metadata } = conn
   const started = dayjs(conn.start)
-  const rows: [string, string][] = [
-    ['host', getHostFromConnection(conn)],
-    ['sourceIP', getDeviceLabel(metadata.sourceIP)],
-    ['sourcePort', metadata.sourcePort],
-    ['type', getNetworkTypeFromConnection(conn)],
-    ['rule', [conn.rule, conn.rulePayload].filter(Boolean).join(' · ')],
-    ['process', getProcessFromConnection(conn)],
-    [
-      'connectionStarted',
-      conn.start && started.isValid() ? started.format('YYYY-MM-DD HH:mm:ss') : '',
-    ],
-    ['download', prettyBytesHelper(conn.download)],
-    ['upload', prettyBytesHelper(conn.upload)],
-    ['downloadSpeed', `${prettyBytesHelper(conn.downloadSpeed ?? 0)}/s`],
-    ['uploadSpeed', `${prettyBytesHelper(conn.uploadSpeed ?? 0)}/s`],
+  const rows: FormattedRow[] = [
+    { key: 'host', value: getHostFromConnection(conn), address: metadata.fakeIP },
+    { key: 'sourceIP', value: getDeviceLabel(metadata.sourceIP), address: metadata.sourceIP || undefined },
+    { key: 'sourcePort', value: metadata.sourcePort },
+    { key: 'type', value: getNetworkTypeFromConnection(conn) },
+    { key: 'rule', value: [conn.rule, conn.rulePayload].filter(Boolean).join(' · ') },
+    { key: 'process', value: getProcessFromConnection(conn) },
+    {
+      key: 'connectionStarted',
+      value: conn.start && started.isValid() ? started.format('YYYY-MM-DD HH:mm:ss') : '',
+    },
+    { key: 'download', value: prettyBytesHelper(conn.download) },
+    { key: 'upload', value: prettyBytesHelper(conn.upload) },
+    { key: 'downloadSpeed', value: `${prettyBytesHelper(conn.downloadSpeed ?? 0)}/s` },
+    { key: 'uploadSpeed', value: `${prettyBytesHelper(conn.uploadSpeed ?? 0)}/s` },
   ]
-  return rows.filter(([, value]) => value)
-})
-
-// 出口:链上最后一个是路由策略组,前面倒过来是实际经过的节点(与连接卡片一致)
-const routingPolicy = computed(() => {
-  const chains = infoConn.value?.chains ?? []
-  return chains.length > 1 ? last(chains) : undefined
-})
-const nodeChain = computed(() => {
-  const chains = infoConn.value?.chains ?? []
-  return [...(routingPolicy.value ? chains.slice(0, -1) : chains)].reverse()
+  return rows.filter((row) => row.value)
 })
 
 const destinationIP = computed(() => infoConn.value?.metadata.destinationIP)
@@ -222,7 +202,7 @@ const proxyChainStart = computed(() => {
     return null
   }
 
-  return last(infoConn.value.chains)
+  return last(infoConn.value.chains) ?? null
 })
 
 watch(
@@ -242,7 +222,7 @@ watch(
     }
 
     details.value = null
-    getIPInfo(infoConn.value?.metadata.destinationIP).then((res) => {
+    getIPInfo(newIP).then((res) => {
       details.value = res
     })
   },

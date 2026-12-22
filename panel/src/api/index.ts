@@ -51,6 +51,12 @@ axios.interceptors.response.use(
       return Promise.reject(error)
     }
 
+    // 511 的 ignoreNotFoundNotification:关连接 / 后台清理时目标已经不在了是正常竞态,不弹错误
+    const requestConfig = error.config as (typeof error.config & { ignoreNotFoundNotification?: boolean }) | undefined
+    if (requestConfig?.ignoreNotFoundNotification && responseStatus === 404) {
+      return Promise.reject(error)
+    }
+
     if (!ignoreNotificationUrls.some((url) => error.config?.url?.endsWith(url))) {
       const errorMessage = error.response?.data?.message || error.message
       // 请求路径里的组名 / 节点名是 encodeURIComponent 过的,原样弹出来就是一串
@@ -207,7 +213,7 @@ export const blockConnectionByIdAPI = (id: string) => {
 }
 
 export const disconnectByIdAPI = (id: string) => {
-  return axios.delete(`/connections/${id}`)
+  return axios.delete(`/connections/${id}`, { ignoreNotFoundNotification: true } as object)
 }
 
 export const disconnectAllAPI = () => {

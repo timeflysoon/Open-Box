@@ -69,10 +69,9 @@ import { computed, ref, watch } from 'vue'
 
 void Promise.allSettled([fetchRules(), fetchProxies()])
 
-const { padding, paddingTop } = usePaddingForViews({
-  offsetTop: 0,
-  offsetBottom: 8,
-})
+// 511:普通列表 offsetTop/Bottom 0;虚拟列表按公共安全边距 -12px
+const { padding } = usePaddingForViews({ offsetTop: 0, offsetBottom: 0 })
+const { paddingTop } = usePaddingForViews({ offsetTop: -12, offsetBottom: 0 })
 const virtualScrollerStyle = computed(() => ({
   paddingTop: `${paddingTop.value}px`,
 }))

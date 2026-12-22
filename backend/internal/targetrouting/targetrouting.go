@@ -60,9 +60,14 @@ type ConflictError struct{ Msg string }
 func (e *ConflictError) Error() string { return e.Msg }
 
 // Source 提供规范化后的分流和站点集条目展开(*policyentries.Service 满足它)。
+// CustomEntries 是可选快路径(只取手写条目,不展开规则集);未实现时退回 ExpandPolicy。
 type Source interface {
 	Routing(ctx context.Context) (policyentries.Routing, error)
 	ExpandPolicy(ctx context.Context, p policyentries.Policy) ([]policyentries.Entry, []string, error)
+}
+
+type customSource interface {
+	CustomEntries(p policyentries.Policy) []policyentries.Entry
 }
 
 // Store 在存储锁里读改写站点集列表(*profile.Service 满足它)。
@@ -341,12 +346,22 @@ func (s *Service) Find(ctx context.Context, text, typ string, first bool) (*Firs
 		if first && len(out.Matches) > 0 {
 			continue
 		}
-		entries, missing, err := s.src.ExpandPolicy(ctx, p)
-		if err != nil {
-			return nil, err
-		}
-		if len(missing) > 0 {
-			out.Incomplete = true
+		var entries []policyentries.Entry
+		if fast, ok := s.src.(customSource); ok {
+			entries = fast.CustomEntries(p)
+			// 规则集 / 规则集链接不在这里展开核对(511 同样无法核对):有就整体标 incomplete。
+			if len(p.Rulesets) > 0 || len(p.RuleUrls) > 0 {
+				out.Incomplete = true
+			}
+		} else {
+			var missing []string
+			entries, missing, err = s.src.ExpandPolicy(ctx, p)
+			if err != nil {
+				return nil, err
+			}
+			if len(missing) > 0 {
+				out.Incomplete = true
+			}
 		}
 		for _, e := range entries {
 			if len(out.Matches) >= maxMatches {

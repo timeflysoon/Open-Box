@@ -438,7 +438,7 @@ func ownerOf(d *routedecide.Decision, v *routedecide.View, customName func() str
 	}
 	switch v.Types[d.Outbound] {
 	case "selector", "urltest", "loadbalance":
-		if hasKey(r, "rule_set") || hasKey(r, "domain_suffix") || hasKey(r, "domain") {
+		if hasKey(r, "rule_set") || hasKey(r, "domain_suffix") || hasKey(r, "domain") || hasKey(r, "ip_cidr") {
 			return &Owner{Kind: "policy", Name: d.Outbound}
 		}
 	}

@@ -442,3 +442,23 @@ func TestEntriesOnlyFromHittingSet(t *testing.T) {
 		t.Fatalf("%+v", r.Matched)
 	}
 }
+
+func TestQueryPolicyOwnerForGuardIPRule(t *testing.T) {
+	s := svc(t, proxies, nil)
+	s.Config = func() (map[string]any, error) {
+		var m map[string]any
+		return m, json.Unmarshal([]byte(`{"route":{"final":"其他","rules":[
+			{"type":"logical","mode":"and","rules":[{"ip_cidr":["142.251.215.0/24"]},{"domain_regex":["^[^:]*[a-z][^:]*$"],"invert":true}],"outbound":"AI"}
+		]},"outbounds":[{"tag":"AI","type":"selector"},{"tag":"其他","type":"selector"},{"tag":"hk-01","type":"shadowsocks"}]}`), &m)
+	}
+	r, err := s.Query(context.Background(), "142.251.215.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Matched == nil || r.Matched.Outbound != "AI" || r.Owner == nil || r.Owner.Kind != "policy" || r.Owner.Name != "AI" {
+		t.Fatalf("IP 命中站点集规则 owner 应是站点集: %+v %+v", r.Matched, r.Owner)
+	}
+	if r.Matched.Rule["ip_cidr"] == nil || r.Matched.Rule["type"] != nil || r.Matched.Rule["rules"] != nil {
+		t.Fatalf("matched.rule 应按 511 摊平: %#v", r.Matched.Rule)
+	}
+}

@@ -513,7 +513,80 @@ func assumptionRule(rule map[string]any) map[string]any {
 	return out
 }
 
+// flattenGuardLogical 把 core 生成的「正向条件 + !(domain_regex 守卫)」logical AND 规则摊平成
+// 511 penetration 响应里 matched.rule / assumption.rule 的普通规则形状:
+//
+//	logical{ rules:[{ip_cidr 或 rule_set …}, {domain_regex:[…], invert:true}], outbound } → {ip_cidr / rule_set …, outbound}
+//
+// 守卫只是让规则只对 IP 目标生效,不丢任何实际条件(和 evalRule 里 noDomain 守卫的判法一致)。
+func flattenGuardLogical(rule map[string]any) (map[string]any, bool) {
+	if t, _ := rule["type"].(string); t != "logical" {
+		return nil, false
+	}
+	if mode, _ := rule["mode"].(string); mode != "and" {
+		return nil, false
+	}
+	subs, _ := rule["rules"].([]any)
+	if len(subs) == 0 {
+		return nil, false
+	}
+	out := make(map[string]any, len(rule))
+	for k, v := range rule {
+		if k == NoResolveKey || k == "type" || k == "mode" || k == "rules" || k == "invert" {
+			continue
+		}
+		out[k] = v
+	}
+	positive := 0
+	for _, s := range subs {
+		m, ok := s.(map[string]any)
+		if !ok || m == nil {
+			return nil, false
+		}
+		if inv, _ := m["invert"].(bool); inv {
+			// core 的 noDomain 守卫只可能是 domain_regex + invert 两项;别的 invert 子规则保持原样
+			if len(m) != 2 || m["domain_regex"] == nil {
+				return nil, false
+			}
+			continue
+		}
+		if t2, _ := m["type"].(string); t2 == "logical" {
+			return nil, false
+		}
+		for k, v := range m {
+			if k == NoResolveKey {
+				continue
+			}
+			if k == "invert" {
+				if inv, _ := v.(bool); inv {
+					return nil, false
+				}
+				continue
+			}
+			if cur, has := out[k]; has {
+				a, aok := cur.([]any)
+				b, bok := v.([]any)
+				if aok && bok {
+					out[k] = append(append([]any{}, a...), b...)
+				} else {
+					out[k] = v
+				}
+			} else {
+				out[k] = v
+			}
+		}
+		positive++
+	}
+	if positive == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
 func publicRule(rule map[string]any) map[string]any {
+	if flat, ok := flattenGuardLogical(rule); ok {
+		return flat
+	}
 	out := make(map[string]any, len(rule))
 	for k, v := range rule {
 		if k == NoResolveKey {

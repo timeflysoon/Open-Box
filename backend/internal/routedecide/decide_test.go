@@ -570,3 +570,25 @@ func TestFlattenedNoDomainGuardKeepsIPv4Out(t *testing.T) {
 		t.Fatalf("IPv4 目标不该命中 v6 reject: %+v", d)
 	}
 }
+
+func TestPublicRuleFlattensNoDomainGuard(t *testing.T) {
+	rule := map[string]any{
+		"type": "logical", "mode": "and", "outbound": "Speed",
+		"rules": []any{
+			map[string]any{"ip_cidr": []any{"142.251.215.0/24"}},
+			map[string]any{"domain_regex": []any{"^[^:]*[a-z][^:]*$"}, "invert": true},
+		},
+	}
+	got := publicRule(rule)
+	if got["outbound"] != "Speed" || got["ip_cidr"] == nil || got["type"] != nil || got["rules"] != nil || got["mode"] != nil {
+		t.Fatalf("guard logical 应摊平成普通规则: %#v", got)
+	}
+	// 真 invert 子规则(非 noDomain 守卫)不摊平
+	other := map[string]any{"type": "logical", "mode": "and", "outbound": "X", "rules": []any{
+		map[string]any{"port": []any{80}},
+		map[string]any{"domain_suffix": []any{"a.com"}, "invert": true},
+	}}
+	if flat := publicRule(other); flat["type"] != "logical" {
+		t.Fatalf("普通 invert 逻辑规则不该摊平: %#v", flat)
+	}
+}

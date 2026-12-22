@@ -19,32 +19,33 @@
           aria-hidden="true"
         />
       </button>
-      <ProxyName
-        v-if="row.kind === 'subgroup' && row.routingPolicy"
-        :name="row.routingPolicy"
-        class="shrink-0"
+      <ConnectionRoutingIcon
+        v-if="row.routingPolicy"
+        :policy="row.routingPolicy"
+        class="size-4 shrink-0"
       />
       <LogLabel
-        v-else
         :label="row.label"
         :address="row.address"
         :class="row.kind === 'subgroup' ? 'font-normal' : 'font-semibold'"
       >
-        <ConnectionDeviceRenameButton
-          v-if="row.sourceAddress"
-          class="font-normal"
-          @rename="emit('rename', { sourceAddress: row.sourceAddress, sourceLabel: row.label })"
-        />
-        <ConnectionTargetRoutingButton
-          v-else
-          :target="row.routingTarget"
-          class="font-normal"
-        />
+        <template v-if="row.sourceAddress || row.routingTarget">
+          <ConnectionDeviceRenameButton
+            v-if="row.sourceAddress"
+            class="font-normal"
+            @rename="emit('rename', { sourceAddress: row.sourceAddress, sourceLabel: row.label })"
+          />
+          <ConnectionTargetRoutingButton
+            v-else
+            :target="row.routingTarget"
+            class="font-normal"
+          />
+        </template>
       </LogLabel>
     </div>
     <div
       v-if="row.subgroupMode"
-      class="order-last col-span-2 min-w-0 overflow-x-auto text-xs sm:order-none sm:col-span-1"
+      class="order-last col-span-2 min-w-0 overflow-x-auto sm:order-none sm:col-span-1"
     >
       <LogSubgroupTabs
         :outer-mode="logGroupMode"
@@ -52,7 +53,7 @@
         @change="(mode) => emit('subgroup', row.key, mode)"
       />
     </div>
-    <span class="text-base-content/65 text-xs whitespace-nowrap tabular-nums">
+    <span class="text-base-content/65 justify-self-end text-xs whitespace-nowrap">
       {{ $t('logCount', { count: row.count }) }}
     </span>
   </div>
@@ -60,10 +61,10 @@
 
 <script setup lang="ts">
 import ConnectionDeviceRenameButton from '@/components/connections/ConnectionDeviceRenameButton.vue'
+import ConnectionRoutingIcon from '@/components/connections/ConnectionRoutingIcon.vue'
 import ConnectionTargetRoutingButton from '@/components/connections/ConnectionTargetRoutingButton.vue'
 import LogLabel from '@/components/logs/LogLabel.vue'
 import LogSubgroupTabs from '@/components/logs/LogSubgroupTabs.vue'
-import ProxyName from '@/components/proxies/ProxyName.vue'
 import type { LogItem } from '@/composables/logGroups'
 import { logGroupMode, type LogSubgroupMode } from '@/store/logs'
 import { ChevronDownIcon, ChevronRightIcon } from '@heroicons/vue/24/outline'

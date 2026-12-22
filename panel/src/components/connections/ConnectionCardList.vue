@@ -1,6 +1,10 @@
 <template>
-  <div class="@container flex min-h-0 flex-1 flex-col overflow-hidden">
+  <div
+    v-tab-content="connectionGroupMode"
+    class="@container flex min-h-0 flex-1 flex-col overflow-hidden"
+  >
     <VirtualScroller
+      ref="scrollerRef"
       class="min-h-0 flex-1"
       :style="virtualScrollerStyle"
       :data="connectionGroupItems"
@@ -11,13 +15,16 @@
       <template v-slot="{ item, index }: { item: ConnectionGroupItem; index: number }">
         <div
           v-if="item.kind !== 'connection'"
-          class="card app-card-inset hover:bg-base-200 grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-2"
+          class="card connection-list-card app-card-inset grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-2 text-start"
           :class="{
             'rounded-b-none!': connectionGroupItems[index + 1]?.sectionKey === item.sectionKey,
             'rounded-t-none!': item.kind === 'subgroup',
             'connection-group-heading': item.kind === 'group',
+            'card-title-divider': item.kind === 'subgroup',
+            'card-group-expanded': item.expanded,
+            'hover:bg-base-200': !item.expanded,
           }"
-          @click="toggleConnectionGroupItem(item)"
+          @click="toggleWithAnchor(item, $event)"
         >
           <div class="flex min-w-0 items-center gap-2">
             <component
@@ -27,29 +34,35 @@
             />
             <div class="flex min-w-0 flex-col items-start gap-1">
               <div class="flex max-w-full min-w-0 items-center gap-2">
-                <ProxyName
-                  v-if="item.kind === 'subgroup' && item.mode === 'routing' && item.group.key"
-                  :name="item.group.key"
+                <ConnectionRoutingIcon
+                  v-if="item.kind === 'subgroup' && item.mode === 'routing'"
+                  :policy="item.group.key"
                 />
                 <button
-                  v-else
                   type="button"
-                  class="min-w-0 cursor-pointer truncate text-start text-sm font-semibold"
+                  class="min-w-0 cursor-pointer truncate text-start text-sm"
+                  :class="
+                    item.kind === 'subgroup' && item.mode === 'routing'
+                      ? 'font-normal'
+                      : 'font-semibold'
+                  "
                   :aria-expanded="item.expanded"
-                  :title="groupLabel(item)"
-                  @click.stop="toggleConnectionGroupItem(item)"
+                  :aria-label="item.group.label || $t('connectionRoutingUnmatched')"
+                  @click.stop="toggleWithAnchor(item, $event)"
                 >
-                  {{ groupLabel(item) }}
+                  {{ item.group.label || $t('connectionRoutingUnmatched') }}
                 </button>
                 <ConnectionDeviceRenameButton
                   v-if="item.group.deviceIP"
-                  @rename="emit('renameDevice', item.group)"
+                  @rename="emit('renameDevice', item.group.deviceIP)"
                 />
                 <ConnectionTargetRoutingButton :target="item.group.target" />
               </div>
               <span class="text-base-content/65 block max-w-full truncate text-xs">
-                <template v-if="item.group.sourceIP">{{ item.group.sourceIP }} · </template>
-                {{ $t('connectionGroupCount', { count: item.group.connections.length }) }}
+                <template v-if="item.group.sourceIP || item.group.fakeIP">
+                  {{ item.group.sourceIP || item.group.fakeIP }} ·
+                </template>
+                {{ ' ' + $t('connectionGroupCount', { count: item.group.connections.length }) }}
               </span>
             </div>
           </div>
@@ -68,11 +81,11 @@
             <span class="flex gap-2 text-xs">
               <span class="text-success flex items-center gap-1">
                 <ArrowDownCircleIcon class="size-4" />
-                {{ prettyBytesHelper(item.group.downloadSpeed) }}/s
+                {{ ' ' + prettyBytesHelper(item.group.downloadSpeed) + '/s ' }}
               </span>
               <span class="text-info flex items-center gap-1">
                 <ArrowUpCircleIcon class="size-4" />
-                {{ prettyBytesHelper(item.group.uploadSpeed) }}/s
+                {{ ' ' + prettyBytesHelper(item.group.uploadSpeed) + '/s ' }}
               </span>
             </span>
             <span class="text-base-content/65 flex gap-2 text-xs">
@@ -83,16 +96,27 @@
         </div>
         <div
           v-else
-          class="card overflow-hidden rounded-t-none!"
+          class="card connection-list-card overflow-hidden"
           :class="{
+            'rounded-t-none!': connectionGroupItems[index - 1]?.sectionKey === item.sectionKey,
             'rounded-b-none!': connectionGroupItems[index + 1]?.sectionKey === item.sectionKey,
+            'card-title-divider':
+              connectionGroupItems[index - 1]?.sectionKey === item.sectionKey &&
+              connectionGroupItems[index - 1]?.kind !== 'connection',
           }"
         >
           <div
+            v-if="
+              connectionGroupItems[index - 1]?.sectionKey === item.sectionKey &&
+              connectionGroupItems[index - 1]?.kind === 'connection'
+            "
             aria-hidden="true"
             class="connection-card-divider border-base-content/10 mx-[var(--app-card-space)] border-t"
           />
-          <ConnectionCard :conn="item.connection" />
+          <ConnectionCard
+            :conn="item.connection"
+            @rename-device="(ip: string) => emit('renameDevice', ip)"
+          />
         </div>
       </template>
     </VirtualScroller>
@@ -101,13 +125,12 @@
 
 <script setup lang="ts">
 import { usePaddingForViews } from '@/composables/paddingViews'
-import { isMiddleScreen, prettyBytesHelper } from '@/helper/utils'
 import {
   connectionGroupItems,
   toggleConnectionGroupItem,
-  type ConnectionGroup,
   type ConnectionGroupItem,
 } from '@/store/connectionGroups'
+import { connectionGroupMode } from '@/store/connections'
 import { connectionCardLines } from '@/store/settings'
 import {
   ArrowDownCircleIcon,
@@ -115,38 +138,46 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
 } from '@heroicons/vue/24/outline'
-import { computed } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { computed, ref } from 'vue'
+import { prettyBytesHelper } from '@/helper/utils'
 import VirtualScroller from '../common/VirtualScroller.vue'
-import ProxyName from '../proxies/ProxyName.vue'
 import ConnectionCard from './ConnectionCard'
 import ConnectionDeviceRenameButton from './ConnectionDeviceRenameButton.vue'
-import ConnectionTargetRoutingButton from './ConnectionTargetRoutingButton.vue'
+import ConnectionRoutingIcon from './ConnectionRoutingIcon.vue'
 import ConnectionSubgroupTabs from './ConnectionSubgroupTabs.vue'
+import ConnectionTargetRoutingButton from './ConnectionTargetRoutingButton.vue'
 
-const emit = defineEmits<{ renameDevice: [group: ConnectionGroup] }>()
+const emit = defineEmits<{ renameDevice: [ip: string] }>()
+const scrollerRef = ref<InstanceType<typeof VirtualScroller> | null>(null)
 
-const { t } = useI18n()
+// 511:顶部按公共安全边距 -12px(卡片外已经有一层 8px app-card-padding)
 const { paddingTop } = usePaddingForViews({
-  offsetTop: -8,
+  offsetTop: -12,
   offsetBottom: 0,
 })
 const virtualScrollerStyle = computed(() => ({
   paddingTop: `${paddingTop.value}px`,
 }))
 
-// 一张连接卡片的高度;组头比它矮一点,量出真实高度之后以量出来的为准
-const size = computed(() => {
-  return connectionCardLines.value.length * 24 - 4 + (isMiddleScreen.value ? 24 : 32)
-})
+// 511:一张连接卡片高度 = 行数 * 24 - 4 + 12 * 2
+const size = computed(() => connectionCardLines.value.length * 24 - 4 + 12 * 2)
 
 const getItemKey = (index: number) => connectionGroupItems.value[index]?.key ?? index
-// 同一个组里的组头和卡片贴在一起,组与组之间才留卡片间距
 const itemSpacing = (index: number) => {
   const items = connectionGroupItems.value
-
-  return items[index]?.sectionKey === items[index + 1]?.sectionKey ? '0px' : 'var(--app-card-space)'
+  return items[index]?.sectionKey === items[index + 1]?.sectionKey
+    ? '0px'
+    : 'var(--app-card-space)'
 }
-const groupLabel = (item: Exclude<ConnectionGroupItem, { kind: 'connection' }>) =>
-  item.group.label || t('connectionRoutingUnmatched')
+
+const toggleWithAnchor = (
+  item: Exclude<ConnectionGroupItem, { kind: 'connection' }>,
+  event?: MouseEvent,
+) => {
+  const row = (event?.currentTarget as HTMLElement | null)?.closest('[data-index]') ?? null
+  const restore = scrollerRef.value?.preserveRowPosition(item.key, row)
+  toggleConnectionGroupItem(item)
+  restore?.()
+}
+// 保留 isMiddleScreen 的响应式引用,卡片内部会自己按断点切换布局
 </script>

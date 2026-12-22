@@ -74,8 +74,6 @@
               <ProxyName
                 :name="routeName"
                 class="text-base-content/80 text-xs md:text-sm"
-                :show-latency="routeIndex === routeNames.length - 1"
-                :bandwidth-only="routeIndex === routeNames.length - 1"
               />
             </template>
           </div>
@@ -83,18 +81,22 @@
             v-else
             :name="rule.proxy"
             class="text-base-content/80 text-xs md:text-sm"
-            show-latency
-            bandwidth-only
+            :hide-bandwidth="latency !== NOT_CONNECTED"
           />
         </div>
+        <LatencyTag
+          v-if="latency !== NOT_CONNECTED"
+          class="bg-base-200/50 hover:bg-base-200 z-10 shrink-0"
+          :name="rule.proxy"
+          :group-name="rule.proxy"
+        />
       </div>
     </div>
 
     <template v-if="isSelectable && !isCollapsed">
-      <div class="border-base-content/15 border-b"></div>
+      <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
       <ProxyGroup
         :name="selected"
-        compact-icon
         class="transparent-collapse"
       />
     </template>
@@ -111,15 +113,15 @@ import {
 import HelpTrigger from '@/components/common/HelpTrigger.vue'
 import { useBounceOnVisible } from '@/composables/bouncein'
 import { useTooltip } from '@/helper/tooltip'
+import { NOT_CONNECTED } from '@/constant'
 import { activeConnections } from '@/store/connections'
 import {
+  getLatencyByName,
   getProxyRouteChain,
   proxyGroupList,
   proxyMap,
 } from '@/store/proxies'
 import { fetchRules, ruleProviderList } from '@/store/rules'
-import {
-} from '@/store/settings'
 import type { Rule } from '@/types'
 import {
   ArrowPathIcon,
@@ -131,6 +133,7 @@ import { twMerge } from 'tailwind-merge'
 import { computed, createApp, defineComponent, h, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ProxyGroup from '../proxies/ProxyGroup.vue'
+import LatencyTag from '../proxies/LatencyTag.vue'
 import ProxyName from '../proxies/ProxyName.vue'
 
 const props = defineProps<{
@@ -164,6 +167,8 @@ const isFixedRoute = computed(() => {
 
   return Boolean(proxyNode?.fixed && proxyNode.fixed === proxyNode.now)
 })
+// 511:规则代理的延迟只用于决定兜底 ProxyName 显不显示带宽段
+const latency = computed(() => getLatencyByName(props.rule.proxy, props.rule.proxy))
 
 const size = computed(() => {
   if (props.rule.type === 'RuleSet') {
