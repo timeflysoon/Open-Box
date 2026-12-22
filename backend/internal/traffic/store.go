@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -417,7 +418,12 @@ func (s *Store) loadTable(day, kind string) (map[string]Counter, error) {
 			if err := rows.Scan(&k, &c.Up, &c.Down, &c.Conns); err != nil {
 				return err
 			}
-			out[k] = c
+			if kind == kindNode {
+				k = s.canonicalNodeKey(k)
+			}
+			e := out[k]
+			e.add(c)
+			out[k] = e
 		}
 		return rows.Err()
 	})
@@ -540,8 +546,13 @@ func (s *Store) crossRows(day string, hour *int, client, node, host, by string, 
 		args = append(args, client)
 	}
 	if node != "" {
-		q += " AND node = ?"
-		args = append(args, node)
+		aliases := s.nodeAliases(node)
+		marks := make([]string, len(aliases))
+		for i, a := range aliases {
+			marks[i] = "?"
+			args = append(args, a)
+		}
+		q += " AND node IN (" + strings.Join(marks, ",") + ")"
 	}
 	if host != "" {
 		q += " AND host = ?"
@@ -561,6 +572,9 @@ func (s *Store) crossRows(day string, hour *int, client, node, host, by string, 
 			var c Counter
 			if err := rows.Scan(&k, &c.Up, &c.Down, &c.Conns); err != nil {
 				return err
+			}
+			if by == dimNode {
+				k = s.canonicalNodeKey(k)
 			}
 			e := out[k]
 			e.add(c)
@@ -587,19 +601,90 @@ func (s *Store) directSet() map[string]bool {
 	return m
 }
 
+// directDisplayName 把内核内置直连 / 拒绝 tag 换成 511 展示的本地化名字。
+func directDisplayName(tag string) string {
+	switch tag {
+	case "DIRECT":
+		return "直连"
+	case "REJECT":
+		return "拒绝"
+	}
+	return tag
+}
+
 // directTag 是接口要显示的那个直连出站名。
 // 内核层 mihomo 的直连 tag 是 DIRECT,511 在流量视图里展示为本地化的「直连」。
 func (s *Store) directTag() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.directTags) > 0 {
-		switch s.directTags[0] {
-		case "DIRECT":
-			return "直连"
-		case "REJECT":
-			return "拒绝"
-		}
-		return s.directTags[0]
+		return directDisplayName(s.directTags[0])
 	}
 	return "direct"
+}
+
+// canonicalNodeKey 把节点维度的键规整成展示名:内核内置的 DIRECT / REJECT 以及
+// 当前内核里所有 direct 类型出站(如 dnsmasq)都归到主直连出站名下,避免切内核后
+// 同一份直连流量在流量视图里出现「直连 / DIRECT / dnsmasq」多行(与 511 一致)。
+func (s *Store) canonicalNodeKey(key string) string {
+	if key == "" {
+		return key
+	}
+	s.mu.Lock()
+	first := ""
+	direct := false
+	if len(s.directTags) > 0 {
+		first = s.directTags[0]
+		for _, t := range s.directTags {
+			if t == key {
+				direct = true
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+	target := "直连"
+	if first != "" && first != "DIRECT" && first != "REJECT" {
+		target = directDisplayName(first)
+	}
+	if key == "DIRECT" {
+		return target
+	}
+	if key == "REJECT" {
+		return "拒绝"
+	}
+	if direct {
+		if first != "" {
+			return directDisplayName(first)
+		}
+		return target
+	}
+	return key
+}
+
+// nodeAliases 返回某节点键在库里可能出现的所有原始写法(直连类归并后下钻仍能查到历史行)。
+func (s *Store) nodeAliases(key string) []string {
+	canon := s.canonicalNodeKey(key)
+	direct := s.directTag()
+	if canon != direct {
+		return []string{key}
+	}
+	s.mu.Lock()
+	tags := append([]string(nil), s.directTags...)
+	s.mu.Unlock()
+	seen := map[string]bool{}
+	out := make([]string, 0, len(tags)+4)
+	add := func(v string) {
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	for _, v := range []string{key, canon, direct, "DIRECT", "直连", "direct"} {
+		add(v)
+	}
+	for _, t := range tags {
+		add(t)
+	}
+	return out
 }

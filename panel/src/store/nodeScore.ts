@@ -8,9 +8,13 @@
 // 各自按「有没有人挂着标签」计数,标签页不可见时停。
 import { fetchNodeQuality, fetchNodeQualityScores } from '@/api/openbox'
 import type { OpenboxQualityGrade, OpenboxQualitySubscription } from '@/api/openbox'
+import { NOT_CONNECTED } from '@/constant'
+import { showNotification } from '@/helper/notification'
+import { bandwidthBusy, testNodeBandwidth } from '@/store/bandwidth'
+import { getTestUrl, proxyLatencyTest } from '@/store/proxies'
 import { ref, watch } from 'vue'
 
-type ScoreEntry = { score: number | null; stale: boolean }
+type ScoreEntry = { score: number | null; stale: boolean; provisional?: boolean; downloadFailed?: boolean; state?: string }
 
 // 订阅整体评分(node-quality 的 subscriptions[].score):订阅卡片上「58 分」那一段用它,
 // 按订阅 id 存。字段与上游一样:覆盖率不足 80% 且不是沿用的旧分就不显示,所以 coverage 要带上。
@@ -83,6 +87,14 @@ export const loadSubscriptionScores = async (force = false) => {
   }
 }
 
+// 511:节点质量卡拿到完整订阅数据后同步订阅整体评分缓存(搜索时只挑命中的订阅,不整体替换)
+export const applySubscriptionScores = (subs: OpenboxQualitySubscription[], options: { replace?: boolean } = {}) => {
+  const next: Record<string, SubscriptionScoreEntry> = options.replace ? {} : { ...subscriptionScores.value }
+  collectSubscriptionScores(next, subs)
+  subscriptionScores.value = next
+  subsLoadedAt.value = Date.now()
+}
+
 // 拉一次全部节点的评分(1 次请求)。force=true 时忽略 TTL
 export const loadNodeScores = async (force = false) => {
   if (nodesLoading.value) return
@@ -93,7 +105,7 @@ export const loadNodeScores = async (force = false) => {
     const res = await fetchNodeQualityScores()
     const next: Record<string, ScoreEntry> = {}
     for (const [tag, item] of Object.entries(res.scores ?? {})) {
-      next[tag] = { score: typeof item.score === 'number' ? item.score : null, stale: item.scoreStale === true }
+      next[tag] = { score: typeof item.score === 'number' ? item.score : null, stale: item.scoreStale === true, provisional: item.provisional === true, downloadFailed: item.downloadFailed === true, state: item.state }
     }
     scores.value = next
     nodesLoadedAt.value = Date.now()
@@ -101,6 +113,50 @@ export const loadNodeScores = async (force = false) => {
     // 同上:拿不到就保持原样,卡片上不显示评分那一段
   } finally {
     nodesLoading.value = false
+  }
+}
+
+// 511:节点标签「刷新评分」的忙碌表(按节点名),标签按钮的 loading 与禁用跟着它走。
+// 流程与上游一致:重测延迟 -> 强刷节点评分 -> 通过则把带宽实测排进队列(静默)并沿用同一条通知,
+// 不通过(超时/拒绝)提示未通过;带宽完成时由 bandwidth store 用同一个 key 更新为完成/失败。
+export const scoreRefreshing = ref<Record<string, boolean>>({})
+
+export const refreshNodeScore = async (name: string, groupName?: string) => {
+  if (!name || scoreRefreshing.value[name] || bandwidthBusy(name)) return
+  const key = `node-score-refresh-${name}`
+  scoreRefreshing.value = { ...scoreRefreshing.value, [name]: true }
+  showNotification({ content: 'nodeScoreRefreshStarted', key, type: 'alert-info', params: { name } })
+  try {
+    let passed = false
+    try {
+      const res = await proxyLatencyTest(name, getTestUrl(groupName))
+      passed = res?.status === 200 && res.data.delay > NOT_CONNECTED
+    } catch {}
+    await loadNodeScores(true)
+    if (passed) {
+      try {
+        const queued = await testNodeBandwidth(name, { silentQueued: true, notificationKey: key })
+        showNotification({
+          content: queued ? 'nodeScoreRefreshQueued' : 'nodeScoreRefreshDone',
+          key,
+          type: queued ? 'alert-info' : 'alert-success',
+          params: { name },
+        })
+      } catch (err) {
+        showNotification({
+          content: 'nodeScoreRefreshFailed',
+          key,
+          type: 'alert-error',
+          params: { message: err instanceof Error ? err.message : String(err) },
+        })
+      }
+    } else {
+      showNotification({ content: 'nodeScoreRefreshUnavailable', key, type: 'alert-warning', params: { name } })
+    }
+  } finally {
+    const next = { ...scoreRefreshing.value }
+    delete next[name]
+    scoreRefreshing.value = next
   }
 }
 

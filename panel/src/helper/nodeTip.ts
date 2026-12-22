@@ -134,28 +134,37 @@ const buildHistoryList = (history: LatencySample[]) => {
 // 悬停 / 点击一个节点(或组)时的浮层:有真节点就是「测速延时 / 带宽 / 节点信息」几个页签,不是真节点就是一条时间线。
 // 返回有没有弹出来(没有历史也没有节点信息可看就不弹,调用方可以退回简单提示)。
 // extra 盖掉默认的 tippy 配置(圆点用点击触发);showName 在浮层标题下面多写一行节点名。
+export type NodeTipTab = 'latency' | 'bandwidth' | 'score' | 'unlock' | 'info' | 'risk'
+
 export const showNodeTip = (
   e: Event,
   target: NodeTipTarget,
   appContext: AppContext | null,
-  extra: Partial<Props> & { showName?: boolean } = {},
+  extra: Partial<Props> & {
+    showName?: boolean
+    rich?: boolean
+    initialTab?: NodeTipTab
+    testable?: boolean
+  } = {},
 ): boolean => {
-  const { showName, ...tippyConfig } = extra
+  const { showName, rich: richExtra, initialTab, testable, ...tippyConfig } = extra
   const history = recentHistory(target)
   const node = infoNodeOf(target.name, target.timelineName)
+  const rich = richExtra ?? !!node
 
-  // 没有历史也没有节点信息可看,就没有浮层
-  if (!history.length && !node) return false
+  // 非富浮层(组时间线):没有历史就不弹
+  if (!rich && !history.length) return false
+  // 富浮层:没有历史也没有节点信息可查时不弹(与上游 rich 判定一致)
+  if (rich && !history.length && !node && !richExtra) return false
 
   const historyList = buildHistoryList(history)
 
-  // 不是真节点:浮层就是时间线本身
-  if (!node) {
-    // interactive:鼠标从标签移进浮层里不关,离开浮层才关
+  // 不是真节点 / 非富模式:浮层就是时间线本身
+  if (!rich) {
     showTip(e, historyList, {
       delay: [1000, 150],
       trigger: 'mouseenter',
-      touch: false,
+      touch: e.type === 'click',
       interactive: true,
       interactiveBorder: 8,
       theme: 'base node-latency',
@@ -164,25 +173,28 @@ export const showNodeTip = (
     return true
   }
 
-  // 真节点:浮层是两个页签(测速延时 / 节点信息),打开时才挂上去,关了就卸掉
+  // 真节点:浮层是「测速延时 / 带宽 / 评分 / 解锁 / 节点 / 风险」页签,打开时才挂上去,关了就卸掉
   const host = document.createElement('div')
   let mounted = false
   showTip(e, host, {
     delay: [1000, 150],
     trigger: 'mouseenter',
-    touch: false,
+    touch: e.type === 'click',
     interactive: true,
     interactiveBorder: 8,
     theme: 'base node-latency',
+    maxWidth: 'none',
     ...tippyConfig,
     onShow: () => {
       if (mounted) return
       const vnode = createVNode(NodeLatencyTip, {
         name: target.name,
-        udp: !!node.udp,
-        history: history.length ? historyList : null,
+        udp: !!node?.udp,
+        history: historyList,
         groupName: target.groupName,
         showName,
+        initialTab,
+        testable: !!testable,
         makeHistory: () => buildHistoryList(recentHistory(target)),
         onClose: hideTip,
       })

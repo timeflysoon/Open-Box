@@ -11,7 +11,12 @@
       >
         {{ $t(labelKey(stat)) }}
       </div>
-      <div :class="className.value">{{ statisticsMap[stat] }}</div>
+      <div :class="className.value">
+        <ValueUnit
+          :text="statisticsMap[stat]"
+          :unit-class="type === 'overview' ? 'text-xs' : undefined"
+        />
+      </div>
     </div>
   </div>
 </template>
@@ -20,6 +25,7 @@
 import { STATISTICS_TYPE, statisticsMap } from '@/composables/statistics'
 import { useSystemResources } from '@/composables/systemResources'
 import { computed } from 'vue'
+import ValueUnit from './ValueUnit.vue'
 
 const props = defineProps<{
   type: 'overview' | 'ctrl' | 'settings'

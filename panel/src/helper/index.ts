@@ -170,6 +170,15 @@ export const getNodeScoreGrade = (score?: number | null): NodeScoreGrade | null 
   return score < poor ? 'poor' : score < fair ? 'fair' : 'excellent'
 }
 // 类名要写全,Tailwind 只编它在源码里见过的类;stale(沿用上一次评分)一律灰色
+export const getBgColorForNodeScore = (score?: number | null, stale = false) => {
+  switch (getColorForNodeScore(score, stale)) {
+    case 'text-low-latency': return 'bg-low-latency'
+    case 'text-medium-latency': return 'bg-medium-latency'
+    case 'text-high-latency': return 'bg-high-latency'
+    default: return 'bg-base-content/20'
+  }
+}
+
 export const getColorForNodeScore = (score?: number | null, stale = false) => {
   if (stale) return 'text-base-content/70'
   const grade = getNodeScoreGrade(score)

@@ -3,9 +3,12 @@
     <!-- 概览页顶栏:左边是面板版本号(加粗),右边是内核版本号(淡色、靠右)。
          左边由后端给出(activation 接口的 defaults),不依赖是否「激活」。
          右边是当前选中内核的版本,取法和写法同后端设置的内核卡片,内核切换后重新取;该接口取不到才用 defaults。 -->
-    <div class="app-card-padding flex min-h-[calc(var(--app-toolbar-control-height)+var(--app-card-space)*2)] flex-row items-center gap-2 overflow-hidden text-sm">
+    <div
+      class="app-card-padding grid min-h-[calc(var(--app-toolbar-control-height)+var(--app-card-space)*2)] grid-cols-2 items-center gap-x-4 text-xs min-[769px]:text-sm"
+      data-overview-links
+    >
       <span class="truncate font-semibold">{{ left }}</span>
-      <span class="text-base-content/70 ml-auto truncate">{{ right }}</span>
+      <span class="text-base-content/70 truncate text-right">{{ right }}</span>
     </div>
   </div>
 </template>

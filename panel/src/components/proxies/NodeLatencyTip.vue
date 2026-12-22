@@ -1,18 +1,20 @@
 <template>
-  <!-- 延迟标签悬停浮层:「测速延时」页签是原来的时间线,「节点信息」页签查入口和出口。
-       节点信息第一次点开才查(浮层里默认不发请求),之后来回切换不重查。 -->
-  <div :class="['app-card-gap flex max-w-[calc(100vw-var(--app-card-space,12px)*4)] flex-col', widthClass]">
-    <!-- 标题栏:当前页签的名字(nodeTip* 是标题,nodeTipTab* 才是页签上的字)+ 刷新(测速延时:重测延迟;
-         带宽:重测带宽;评分:重拉评分;解锁:重测解锁;节点信息 / 风险评估:重查)+ 关闭 -->
+  <!-- 延迟标签悬停浮层(对齐上游 v0.1.511):六个页签(延时 / 带宽 / 评分 / 解锁 / 节点 / 风险),
+       评分页签读节点评分历史(最多 10 条),第一次点开才拉,之后随节点评分更新而刷新。 -->
+  <div :class="['app-card-gap flex max-w-[calc(100dvw-var(--app-card-space)*4)] flex-col', widthClass]">
     <div class="flex min-w-0 items-center justify-between gap-2">
       <div class="flex min-w-0 items-center gap-2">
-        <span class="min-w-0 truncate text-sm font-semibold">{{ $t(currentTitle) }}</span>
+        <span
+          class="min-w-0 truncate text-sm font-semibold"
+          data-node-tip-title
+        >{{ $t(currentTitle) }}</span>
         <button
           type="button"
           class="btn btn-ghost btn-circle btn-xs shrink-0"
-          :disabled="refreshing"
+          :disabled="refreshing || (!testable && (tab === 'bandwidth' || tab === 'latency' || tab === 'score'))"
           :aria-label="`${$t(currentTitle)} · ${$t('refresh')}`"
           :aria-busy="refreshing || undefined"
+          :data-node-tip-action="tab"
           @click.stop="refresh"
         >
           <span
@@ -20,39 +22,52 @@
             class="loading loading-spinner loading-xs"
           ></span>
           <component
-            :is="tab === 'latency' ? BoltIcon : tab === 'bandwidth' ? ChartBarIcon : ArrowPathIcon"
+            :is="tab === 'latency' ? BoltIcon : tab === 'bandwidth' ? ChartBarIcon : tab === 'score' ? ScoreRefreshIcon : ArrowPathIcon"
             v-else
             class="h-4 w-4"
           />
         </button>
       </div>
-      <button
-        type="button"
-        class="btn btn-ghost btn-circle btn-xs"
-        :aria-label="$t('close')"
-        @click.stop="emit('close')"
-      >
-        <XMarkIcon class="h-4 w-4" />
-      </button>
+      <div class="flex shrink-0 items-center gap-2">
+        <span
+          class="flex items-center text-xs whitespace-nowrap tabular-nums"
+          data-node-tip-score
+        >
+          <span class="text-base-content/60">{{ $t('nodeScoreTipLabel') }}</span>
+          <span :class="['font-semibold', headerScoreClass]">{{ headerScoreText }}</span>
+        </span>
+        <button
+          type="button"
+          class="btn btn-ghost btn-circle btn-xs"
+          :aria-label="$t('close')"
+          @click.stop="emit('close')"
+        >
+          <XMarkIcon class="h-4 w-4" />
+        </button>
+      </div>
     </div>
-    <!-- 点圆点弹出来时没有别的地方写着是哪个节点,标题下面多一行节点名(上游 showNodeName) -->
+    <!-- 点圆点弹出来时没有别的地方写着是哪个节点,标题下面多一行节点名与带宽实测 -->
     <div
       v-if="showName"
-      class="min-w-0 text-xs wrap-anywhere opacity-70"
+      class="flex min-w-0 items-center justify-between gap-2 text-xs"
     >
-      {{ outboundDisplayName(name) }}
+      <span class="truncate">{{ name }}</span>
+      <span class="text-base-content/60 flex shrink-0 items-center gap-1">
+        <ChartBarIcon
+          class="size-3"
+          :aria-label="$t('nodeTipBandwidth')"
+        />
+        <template v-if="measurement?.mbps != null && !measurement.failed && !measurement.error">{{ Math.round(measurement.mbps) }} Mbps</template>
+      </span>
     </div>
-    <!-- 上游 v0.1.494:浮层里多一行节点评分(分数 + 按阈值着色) -->
     <div
-      v-if="scoreText"
-      class="flex items-center gap-1 text-xs"
+      v-tab-content="tab"
+      class="h-[16.5rem] max-h-[60dvh] w-full overflow-hidden"
     >
-      <span class="opacity-60">{{ $t('nodeScoreTipLabel') }}</span>
-      <span :class="['font-semibold', scoreClass]">{{ scoreText }}</span>
-    </div>
-    <div class="h-64 w-full max-w-[calc(100vw-var(--app-card-space,12px)*4)] overflow-hidden">
+      <!-- 测速延时:时间线由 LatencyTag 拼好 DOM 传进来,刷新时重拼 -->
       <div
         v-show="tab === 'latency'"
+        ref="historyHost"
         class="flex h-full items-start justify-center"
       >
         <span
@@ -61,135 +76,226 @@
         >
           {{ $t('noData') }}
         </span>
-        <div
-          ref="historyHost"
-          class="contents"
-        ></div>
       </div>
-      <!-- 带宽实测时间线:样式和延时时间线一致,新的在上,最多 10 条 -->
+      <!-- 节点信息 / 风险评估 -->
       <div
-        v-if="measurement?.enabled"
-        v-show="tab === 'bandwidth'"
-        class="mx-auto grid h-full w-fit max-w-full grid-cols-[auto_1rem_auto] grid-rows-[repeat(10,minmax(0,1fr))] items-stretch gap-x-2 pt-3 pb-1"
+        v-show="tab === 'info' || tab === 'risk'"
+        class="h-full"
       >
-        <template
-          v-for="(item, i) in rows"
-          :key="item?.at ?? `empty-${i}`"
+        <NodeInfoPanel
+          v-if="infoOpened"
+          ref="infoPanel"
+          class="h-full"
+          :name="name"
+          :udp="udp"
+          :risk-only="tab === 'risk'"
+        />
+      </div>
+      <!-- 带宽实测时间线(最多 10 条,新的在下) -->
+      <div
+        v-show="tab === 'bandwidth'"
+        class="flex h-full items-start justify-center"
+      >
+        <div
+          v-if="bandwidthRawRows.length"
+          data-node-detection-history="bandwidth"
+          class="mx-auto grid h-full w-fit max-w-full grid-cols-[auto_1rem_auto] grid-rows-[repeat(10,minmax(0,1fr))] items-stretch gap-x-2 pt-3 pb-1"
         >
-          <div class="flex flex-col items-end justify-center">
+          <template
+            v-for="(item, i) in bandwidthRows"
+            :key="item?.at ?? `empty-${i}`"
+          >
+            <div class="flex flex-col items-end justify-center">
+              <span
+                class="text-xs leading-tight tabular-nums"
+                :class="!item && 'text-base-content/30'"
+              >{{ item ? dayjs(item.at).format('YYYY-MM-DD HH:mm:ss') : '—' }}</span>
+            </div>
+            <div class="relative flex min-h-6 items-center justify-center">
+              <span
+                class="absolute bottom-0 left-1/2 w-px -translate-x-1/2"
+                :style="{ background: 'color-mix(in srgb, currentColor 45%, transparent)', top: i === 0 ? '-0.3rem' : '0' }"
+              ></span>
+              <span
+                v-if="i === 0"
+                class="absolute left-1/2 -translate-x-1/2 border-x-[4px] border-b-[7px] border-x-transparent"
+                style="top: -0.45rem; border-bottom-color: color-mix(in srgb, currentColor 55%, transparent)"
+              ></span>
+              <span
+                class="relative z-10 h-2.5 w-2.5 rounded-full"
+                style="background-color: var(--color-base-100)"
+              >
+                <span
+                  class="block h-full w-full rounded-full"
+                  :class="bandwidthDotClass(item)"
+                ></span>
+              </span>
+            </div>
             <span
-              class="text-xs leading-tight tabular-nums"
-              :class="!item && 'text-base-content/30'"
-            >{{ item ? dayjs(item.at).format('YYYY-MM-DD HH:mm:ss') : '—' }}</span>
-          </div>
-          <div class="relative flex min-h-6 items-center justify-center">
-            <span
-              class="absolute bottom-0 left-1/2 w-px -translate-x-1/2"
-              :style="{ background: 'color-mix(in srgb, currentColor 45%, transparent)', top: i === 0 ? '-0.3rem' : '0' }"
-            ></span>
-            <span
-              v-if="i === 0"
-              class="border-x-transparent absolute left-1/2 -translate-x-1/2 border-x-[4px] border-b-[7px]"
-              style="top: -0.45rem; border-bottom-color: color-mix(in srgb, currentColor 55%, transparent)"
-            ></span>
-            <span
-              class="relative z-10 h-2.5 w-2.5 rounded-full"
-              style="background-color: var(--color-base-100)"
+              class="flex min-w-0 items-center gap-2 text-xs tabular-nums"
+              :class="item ? (bandwidthFailed(item) ? 'text-high-latency' : getColorForBandwidth(item.mbps)) : 'text-base-content/30'"
             >
               <span
-                class="block h-full w-full rounded-full"
-                :class="dotClass(item)"
-              ></span>
+                class="flex h-[6px] w-12 shrink-0 items-center"
+                data-detection-value-bar="bandwidth"
+                :data-detection-slot="item ? 'filled' : 'empty'"
+                aria-hidden="true"
+              >
+                <span
+                  class="detection-bar h-full"
+                  :class="item ? (bandwidthFailed(item) ? 'bg-high-latency' : getBgColorForBandwidth(item.mbps)) : 'bg-base-content/10'"
+                  :style="{ width: bandwidthBarWidth(item) }"
+                ></span>
+              </span>
+              <span class="min-w-0 wrap-break-word">{{ item ? (item.failed ? $t('qualityState_down') : `${Math.round(item.mbps)} Mbps`) : '— Mbps' }}</span>
             </span>
-          </div>
-          <span
-            class="flex min-w-0 items-center gap-2 text-xs tabular-nums"
-            :class="item ? (item.failed ? 'text-high-latency' : getColorForBandwidth(item.mbps)) : 'text-base-content/30'"
-          >
-            <span class="flex h-[6px] w-12 shrink-0 items-center">
-              <span
-                class="detection-bar h-full"
-                :class="dotClass(item)"
-                :style="{ width: `${item ? barPercent(item) : 100}%` }"
-              ></span>
-            </span>
-            <span class="min-w-0 wrap-break-word">{{ item ? (item.failed ? $t('qualityState_down') : Math.round(item.mbps) + ' Mbps') : '— Mbps' }}</span>
-          </span>
-        </template>
+          </template>
+        </div>
+        <div
+          v-else
+          class="text-base-content/60 flex items-center gap-2 self-center"
+        >
+          <ChartBarIcon
+            class="size-4"
+            aria-hidden="true"
+          />
+          {{ $t('noData') }}
+        </div>
       </div>
-      <!-- 评分页签:分数 + 单位(上游 v0.1.511 的评分页签是 10 条历史,main 只有当前分,所以只显示当前分) -->
+      <!-- 节点评分历史(最多 10 条) -->
       <div
         v-show="tab === 'score'"
-        class="flex h-full flex-col items-center justify-center gap-1"
+        class="flex h-full items-start justify-center"
       >
-        <div class="flex items-baseline gap-1">
-          <span :class="['text-3xl font-semibold tabular-nums', scoreText ? scoreClass : 'text-base-content/30']">
-            {{ scoreText || '—' }}
-          </span>
-          <span class="text-base-content/60 text-xs">{{ $t('nodeTipScoreUnit') }}</span>
-        </div>
-        <p
-          v-if="!scoreText"
-          class="text-base-content/50 text-xs"
+        <span
+          v-if="scoreLoading && !scoreLoaded"
+          class="loading loading-spinner loading-sm self-center"
+        ></span>
+        <div
+          v-else-if="scoreRawRows.length"
+          data-node-detection-history="score"
+          class="mx-auto grid h-full w-fit max-w-full grid-cols-[auto_1rem_auto] grid-rows-[repeat(10,minmax(0,1fr))] items-stretch gap-x-2 pt-3 pb-1"
         >
+          <template
+            v-for="(item, i) in scoreRows"
+            :key="item?.at ?? `empty-score-${i}`"
+          >
+            <div class="flex flex-col items-end justify-center">
+              <span
+                class="text-xs leading-tight tabular-nums"
+                :class="!item && 'text-base-content/30'"
+              >{{ item ? dayjs(item.at).format('YYYY-MM-DD HH:mm:ss') : '—' }}</span>
+            </div>
+            <div class="relative flex min-h-6 items-center justify-center">
+              <span
+                class="absolute bottom-0 left-1/2 w-px -translate-x-1/2"
+                :style="{ background: 'color-mix(in srgb, currentColor 45%, transparent)', top: i === 0 ? '-0.3rem' : '0' }"
+              ></span>
+              <span
+                v-if="i === 0"
+                class="absolute left-1/2 -translate-x-1/2 border-x-[4px] border-b-[7px] border-x-transparent"
+                style="top: -0.45rem; border-bottom-color: color-mix(in srgb, currentColor 55%, transparent)"
+              ></span>
+              <span
+                class="relative z-10 h-2.5 w-2.5 rounded-full"
+                style="background-color: var(--color-base-100)"
+              >
+                <span
+                  class="block h-full w-full rounded-full"
+                  :class="scoreDotClass(item)"
+                ></span>
+              </span>
+            </div>
+            <span
+              class="flex min-w-0 items-center gap-2 text-xs tabular-nums"
+              :class="item ? (scorePointFailed(item) ? 'text-high-latency' : getColorForNodeScore(item.score)) : 'text-base-content/30'"
+            >
+              <span
+                class="flex h-[6px] w-12 shrink-0 items-center"
+                data-detection-value-bar="score"
+                :data-detection-slot="item ? 'filled' : 'empty'"
+                aria-hidden="true"
+              >
+                <span
+                  class="detection-bar h-full"
+                  :class="item ? (scorePointFailed(item) ? 'bg-high-latency' : getBgColorForNodeScore(item.score)) : 'bg-base-content/10'"
+                  :style="{ width: scoreBarWidth(item) }"
+                ></span>
+              </span>
+              <span class="min-w-0 wrap-break-word">{{ item ? (item.failed ? $t('qualityState_down') : `${Math.round(item.score ?? 0)}${$t('nodeTipScoreUnit')}`) : `—${$t('nodeTipScoreUnit')}` }}</span>
+            </span>
+          </template>
+        </div>
+        <div
+          v-else
+          class="text-base-content/60 flex items-center gap-2 self-center"
+        >
+          <ScoreRefreshIcon
+            class="size-4"
+            aria-hidden="true"
+          />
           {{ $t('noData') }}
-        </p>
+        </div>
       </div>
-      <!-- 解锁页签:第一次点开才探(浮层里默认不发请求),之后来回切换不重探 -->
-      <NodeUnlockPanel
-        v-if="unlockOpened"
+      <!-- 解锁检测 -->
+      <div
         v-show="tab === 'unlock'"
-        ref="unlockPanel"
         class="h-full"
-        :name="name"
-      />
-      <NodeInfoPanel
-        v-if="infoOpened"
-        v-show="tab === 'info' || tab === 'risk'"
-        ref="infoPanel"
-        class="h-full"
-        :name="name"
-        :udp="udp"
-        :risk-only="tab === 'risk'"
-      />
+      >
+        <NodeUnlockPanel
+          v-if="unlockOpened"
+          ref="unlockPanel"
+          class="h-full"
+          :name="name"
+        />
+      </div>
     </div>
     <div
       role="tablist"
       v-segmented
       class="node-tip-tabs tabs-box tabs tabs-xs flex-nowrap"
     >
-      <a
-        v-for="item in tabs"
+      <button
+        v-for="item in allTabs"
         :key="item.key"
+        type="button"
         role="tab"
-        class="tab flex-1"
+        :aria-selected="tab === item.key"
+        :data-node-tip-tab="item.key"
+        class="tab min-w-0! flex-auto cursor-pointer px-1! whitespace-nowrap"
         :class="tab === item.key && 'tab-active'"
         @click="select(item.key)"
       >
         {{ $t(item.label) }}
-      </a>
+      </button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import {
+  fetchNodeQualityScoreHistory,
+  type OpenboxBandwidthSample,
+  type OpenboxNodeScorePoint,
+} from '@/api/openbox'
 import NodeInfoPanel from '@/components/proxies/NodeInfoPanel.vue'
 import NodeUnlockPanel from '@/components/proxies/NodeUnlockPanel.vue'
-import { getBgColorForBandwidth, getColorForBandwidth } from '@/helper'
+import ScoreRefreshIcon from '@/components/proxies/ScoreRefreshIcon.vue'
+import { getBgColorForBandwidth, getBgColorForNodeScore, getColorForBandwidth, getColorForNodeScore } from '@/helper'
 import { showNotification } from '@/helper/notification'
 import { testNodeBandwidth, useBandwidth } from '@/store/bandwidth'
-import { getTestUrl, outboundDisplayName, proxyLatencyTest } from '@/store/proxies'
-import { fetchNodeQuality } from '@/api/openbox'
-import type { OpenboxBandwidthSample } from '@/api/openbox'
-import { getColorForNodeScore } from '@/helper'
+import { loadNodeScores, nodeScore as sharedNodeScore, refreshNodeScore, scoreRefreshing, useNodeScores } from '@/store/nodeScore'
+import { getTestUrl, proxyLatencyTest } from '@/store/proxies'
 import { ArrowPathIcon, BoltIcon, ChartBarIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import dayjs from 'dayjs'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
   name: string
   udp?: boolean
+  initialTab?: 'latency' | 'bandwidth' | 'score' | 'unlock' | 'info' | 'risk'
+  testable?: boolean
   // 原来的时间线(LatencyTag 里用 DOM 拼好的),没有历史就是 null
   history?: HTMLElement | null
   groupName?: string
@@ -198,49 +304,29 @@ const props = defineProps<{
   showName?: boolean
 }>()
 const emit = defineEmits<{ close: [] }>()
-const { locale } = useI18n()
+const { t, locale } = useI18n()
+
+// 与上游一致:浮层打开期间订阅共享评分轮询
+useNodeScores()
 
 // 各页签等大:中文窄一点,英文标签长要宽一点
-const widthClass = computed(() => (locale.value.startsWith('zh') ? 'w-76' : 'w-80'))
+const widthClass = computed(() => (locale.value.startsWith('zh') ? 'w-80' : 'w-84'))
 const { bandwidthMeasurements, bandwidthPendingNodes } = useBandwidth()
 const measurement = computed(() => bandwidthMeasurements.value[props.name])
 
-// 上游 v0.1.494:浮层里显示这个节点的评分(分数 + 按阈值着色)。
-// 评分来自 /api/openbox/node-quality?node=<name>,第一次打开浮层才拉,失败就不显示那一行。
-const nodeScore = ref<number | null>(null)
-const scoreStale = ref(false)
-const scoreText = computed(() => (nodeScore.value == null ? '' : String(Math.round(nodeScore.value))))
-const scoreClass = computed(() => getColorForNodeScore(nodeScore.value, scoreStale.value))
+const sharedScore = computed(() => sharedNodeScore(props.name))
+const roundedScore = computed(() =>
+  sharedScore.value?.score != null && Number.isFinite(sharedScore.value.score)
+    ? Math.round(sharedScore.value.score)
+    : null,
+)
+const headerScoreText = computed(() => (roundedScore.value !== null ? String(roundedScore.value) : '—'))
+const headerScoreClass = computed(() =>
+  sharedScore.value?.state === 'down' && !sharedScore.value?.stale && roundedScore.value === null
+    ? 'text-high-latency'
+    : getColorForNodeScore(roundedScore.value, sharedScore.value?.stale === true),
+)
 
-const scoreBusy = ref(false)
-const loadScore = async () => {
-  if (scoreBusy.value) return
-  scoreBusy.value = true
-  try {
-    const res = await fetchNodeQuality({ node: props.name, allSubscriptions: true, details: 'nodes' })
-    for (const sub of res.subscriptions) {
-      const hit = sub.nodes?.find((n) => n.tag === props.name)
-      if (hit) {
-        nodeScore.value = hit.score
-        scoreStale.value = hit.scoreStale === true
-        return
-      }
-    }
-  } catch {
-    // 拿不到评分就不显示那一行,不打扰
-  } finally {
-    scoreBusy.value = false
-  }
-}
-// 最近 10 条,新的在上;不足 10 条时空行占位放在上面(和延时时间线一致),让线对齐
-const rows = computed<(OpenboxBandwidthSample | null)[]>(() => {
-  const list = (measurement.value?.history || []).slice(-10).reverse()
-  return [...Array(Math.max(0, 10 - list.length)).fill(null), ...list]
-})
-const maxMbps = computed(() => Math.max(1, ...rows.value.filter((r) => r && !r.failed && r.mbps > 0).map((r) => r!.mbps)))
-// 失败的满格(红),其余按这批里最大的折算
-const barPercent = (r: OpenboxBandwidthSample) => (r.failed ? 100 : Math.min(100, Math.max(0, (r.mbps / maxMbps.value) * 100)))
-const dotClass = (r: OpenboxBandwidthSample | null) => (!r ? 'bg-base-content/10' : r.failed ? 'bg-high-latency' : getBgColorForBandwidth(r.mbps))
 // 上游 v0.1.511 的顺序与写法:title 是标题栏上的字,label 是页签上的字(短)
 const allTabs = [
   { key: 'latency', title: 'nodeTipLatency', label: 'nodeTipTabLatency' },
@@ -250,18 +336,99 @@ const allTabs = [
   { key: 'info', title: 'nodeInfo', label: 'nodeTipTabInfo' },
   { key: 'risk', title: 'nodeRiskAssessment', label: 'nodeTipTabRisk' },
 ] as const
-const tabs = computed(() => allTabs.filter((t) => t.key !== 'bandwidth' || measurement.value?.enabled))
 type TabKey = (typeof allTabs)[number]['key']
-const tab = ref<TabKey>('latency')
-const infoOpened = ref(false)
-const unlockOpened = ref(false)
+const initialTab: TabKey = (['latency', 'bandwidth', 'score', 'unlock', 'info', 'risk'] as TabKey[]).includes(props.initialTab as TabKey)
+  ? (props.initialTab as TabKey)
+  : 'latency'
+const tab = ref<TabKey>(initialTab)
+const infoOpened = ref(initialTab === 'info' || initialTab === 'risk')
+const unlockOpened = ref(initialTab === 'unlock')
 const historyHost = ref<HTMLElement>()
 const infoPanel = ref<InstanceType<typeof NodeInfoPanel>>()
 const unlockPanel = ref<InstanceType<typeof NodeUnlockPanel>>()
 const hasHistory = ref(!!props.history)
 const latencyBusy = ref(false)
-const currentTitle = computed(() => allTabs.find((t) => t.key === tab.value)?.title ?? 'nodeTipLatency')
-// 当前页签正在刷新就把按钮换成转圈
+const currentTitle = computed(() => allTabs.find((item) => item.key === tab.value)?.title ?? 'nodeTipLatency')
+
+// ===== 带宽历史(最多 10 条,新的在后;不足的槽留在最上面) =====
+const bandwidthFailed = (item: OpenboxBandwidthSample) =>
+  !!item.failed || item.mbps == null || !Number.isFinite(item.mbps) || item.mbps <= 0
+const bandwidthRawRows = computed(() => (measurement.value?.history || []).slice(-10).reverse())
+const bandwidthRows = computed<(OpenboxBandwidthSample | null)[]>(() => [
+  ...Array(Math.max(0, 10 - bandwidthRawRows.value.length)).fill(null),
+  ...bandwidthRawRows.value,
+])
+const maxMbps = computed(() =>
+  Math.max(1, ...bandwidthRawRows.value.filter((row) => !bandwidthFailed(row)).map((row) => row.mbps)),
+)
+const bandwidthDotClass = (item: OpenboxBandwidthSample | null) =>
+  !item ? 'bg-base-content/10' : bandwidthFailed(item) ? 'bg-high-latency' : getBgColorForBandwidth(item.mbps)
+// 511 的进度条宽度直接算 px:最长 48px(整条 w-12),最短 3px(失败 2px)
+const bandwidthBarWidth = (item: OpenboxBandwidthSample | null) => {
+  if (!item) return '100%'
+  if (bandwidthFailed(item)) return '2px'
+  const max = maxMbps.value
+  if (!Number.isFinite(max) || max <= 0) return '2px'
+  const ratio = Math.min(1, Math.max(0, item.mbps / max))
+  return `${Number(Math.max(3, 2 + ratio * (48 - 2)).toFixed(2))}px`
+}
+
+// ===== 节点评分历史(511 的 /node-quality/scores/history) =====
+const scoreRawRows = ref<OpenboxNodeScorePoint[]>([])
+const scoreRowsRaw = computed(() => scoreRawRows.value.slice(-10).reverse())
+const scoreRows = computed<(OpenboxNodeScorePoint | null)[]>(() => [
+  ...Array(Math.max(0, 10 - scoreRowsRaw.value.length)).fill(null),
+  ...scoreRowsRaw.value,
+])
+const scoreLoading = ref(false)
+const scoreLoaded = ref(false)
+let scoreSeq = 0
+let scoreAbort: AbortController | undefined
+let disposed = false
+const loadScoreHistory = async () => {
+  const seq = ++scoreSeq
+  scoreAbort?.abort()
+  scoreAbort = new AbortController()
+  scoreLoading.value = true
+  try {
+    const res = await fetchNodeQualityScoreHistory(props.name, 10, scoreAbort.signal)
+    if (disposed || seq !== scoreSeq) return
+    scoreRawRows.value = Array.isArray(res?.history) ? res.history : []
+    scoreLoaded.value = true
+  } catch {
+    if (disposed || seq !== scoreSeq || scoreAbort.signal.aborted) return
+    scoreLoaded.value = true
+  } finally {
+    if (!disposed && seq === scoreSeq) scoreLoading.value = false
+  }
+}
+const scorePointFailed = (item: OpenboxNodeScorePoint | null) =>
+  !!item && (!!item.failed || item.score == null || !Number.isFinite(item.score) || item.score <= 0)
+const scoreDotClass = (item: OpenboxNodeScorePoint | null) =>
+  !item ? 'bg-base-content/10' : scorePointFailed(item) ? 'bg-high-latency' : getBgColorForNodeScore(item.score)
+const scoreBarWidth = (item: OpenboxNodeScorePoint | null) => {
+  if (!item) return '100%'
+  if (scorePointFailed(item)) return '2px'
+  const score = Math.min(100, item.score as number)
+  return `${Number(Math.max(3, 2 + (score / 100) * (48 - 2)).toFixed(2))}px`
+}
+// 共享评分表 / 带宽状态变化时,评分页签已打开且已加载过就重拉历史
+watch(
+  () => [sharedScore.value?.score, sharedScore.value?.state, measurement.value?.at],
+  () => {
+    if (tab.value === 'score' && scoreLoaded.value && !scoreLoading.value) void loadScoreHistory()
+  },
+)
+
+const scoreBusy = computed(
+  () =>
+    !!(
+      scoreRefreshing.value[props.name] ||
+      measurement.value?.pending ||
+      bandwidthPendingNodes.value[props.name] ||
+      scoreLoading.value
+    ),
+)
 const refreshing = computed(() => {
   if (tab.value === 'latency') return latencyBusy.value
   if (tab.value === 'bandwidth') return !!(measurement.value?.pending || bandwidthPendingNodes.value[props.name])
@@ -271,17 +438,26 @@ const refreshing = computed(() => {
 })
 const refresh = async () => {
   if (refreshing.value) return
-  if (tab.value === 'bandwidth') return testNodeBandwidth(props.name)
-  if (tab.value === 'score') return loadScore()
+  if (tab.value === 'bandwidth') {
+    await testNodeBandwidth(props.name)
+    if (scoreLoaded.value) void loadScoreHistory()
+    return
+  }
+  if (tab.value === 'score') {
+    await refreshNodeScore(props.name, props.groupName)
+    if (props.makeHistory && historyHost.value) historyHost.value.replaceChildren(props.makeHistory())
+    await loadScoreHistory()
+    return
+  }
   if (tab.value === 'unlock') return unlockPanel.value?.refresh()
   if (tab.value === 'info' || tab.value === 'risk') return infoPanel.value?.refresh()
   latencyBusy.value = true
   try {
     await proxyLatencyTest(props.name, getTestUrl(props.groupName))
-    if (props.makeHistory && historyHost.value) {
-      historyHost.value.replaceChildren(props.makeHistory())
-      hasHistory.value = true
-    }
+    if (props.makeHistory && historyHost.value) historyHost.value.replaceChildren(props.makeHistory())
+    hasHistory.value = true
+    await loadNodeScores(true)
+    if (scoreLoaded.value) void loadScoreHistory()
   } catch (err) {
     showNotification({
       content: 'testRequestFailedTip',
@@ -297,10 +473,29 @@ const select = (key: TabKey) => {
   tab.value = key
   if (key === 'info' || key === 'risk') infoOpened.value = true
   if (key === 'unlock') unlockOpened.value = true
+  if (key === 'score' && !scoreLoaded.value) void loadScoreHistory()
 }
 
 onMounted(() => {
-  void loadScore()
   if (props.history) historyHost.value?.append(props.history)
+  if (tab.value === 'score') void loadScoreHistory()
+})
+onBeforeUnmount(() => {
+  disposed = true
+  scoreSeq++
+  scoreAbort?.abort()
 })
 </script>
+
+<style scoped>
+.node-tip-tabs {
+  background: color-mix(in srgb, currentColor 12%, transparent) !important;
+  box-shadow: none;
+}
+.node-tip-tabs .tab:not(.tab-active) {
+  color: color-mix(in srgb, currentColor 65%, transparent);
+}
+.node-tip-tabs .tab:not(.tab-active):hover {
+  color: inherit;
+}
+</style>

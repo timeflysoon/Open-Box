@@ -386,7 +386,7 @@ func TestPaginationSortAndSearch(t *testing.T) {
 	subs := oneSub(tags...)
 	subs = append(subs, Subscription{ID: "s2", Name: "Other", Mode: "node", Enabled: true, Nodes: []NodeInfo{{Tag: "us-1", Region: "US", Protocol: "trojan"}}})
 	s, _ := newSvc(t, subs)
-	// us-1 全成功、na 一半失败:可用率高的排前面
+	// us-1 / nb 有成功样本(有分),其余没数据(没分);按节点评分从高到低排
 	s.ObserveLatency("us-1", t0.Add(-time.Minute), 80)
 	s.ObserveLatency("na", t0.Add(-3*time.Minute), 80)
 	s.ObserveLatency("na", t0.Add(-2*time.Minute), 0)
@@ -396,15 +396,20 @@ func TestPaginationSortAndSearch(t *testing.T) {
 	if r.Total != 2 || r.Page != 1 || r.PageSize != 20 || r.WindowHours != 24 || r.PeriodHours != 12 {
 		t.Fatalf("%+v", r)
 	}
-	if r.Subscriptions[0].ID != "s2" { // 可用率 100 > s1 的平均(75)
-		t.Fatalf("订阅应按可用率从高到低:%s", r.Subscriptions[0].ID)
+	if r.Subscriptions[0].ID != "s2" { // s2 有分,s1 覆盖率不足没有分
+		t.Fatalf("订阅应按评分从高到低:%s", r.Subscriptions[0].ID)
 	}
 	sq := r.Subscriptions[1]
 	if len(sq.Nodes) != 20 || sq.NodePage != 1 || sq.NodePageSize != 20 || sq.Total != 25 {
 		t.Fatalf("默认 20 个一页:%d %d %d", len(sq.Nodes), sq.NodePage, sq.NodePageSize)
 	}
-	if sq.Nodes[0].Tag != "nb" || sq.Nodes[len(sq.Nodes)-1].Availability != nil && sq.Nodes[19].Tag == "na" {
-		t.Fatalf("节点应按可用率排:第一个 %s", sq.Nodes[0].Tag)
+	if sq.Nodes[0].Tag != "nb" { // nb 有分,其余节点在 s1 里没有分数
+		t.Fatalf("节点应按评分排:第一个 %s", sq.Nodes[0].Tag)
+	}
+	for i := 1; i < len(sq.Nodes); i++ {
+		if scoreOrderKey(sq.Nodes[i-1].Score) < scoreOrderKey(sq.Nodes[i].Score) {
+			t.Fatalf("节点应按评分从高到低排:%s(%v) 在 %s(%v) 前", sq.Nodes[i-1].Tag, sq.Nodes[i-1].Score, sq.Nodes[i].Tag, sq.Nodes[i].Score)
+		}
 	}
 	r = query(t, s, Query{Details: "s1", NodePageSize: 10, NodePage: 3})
 	sq = r.Subscriptions[1]

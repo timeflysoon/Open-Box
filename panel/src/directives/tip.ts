@@ -8,7 +8,7 @@ import type { Props } from 'tippy.js'
 // 箭头仍对着触发按钮(靠近提示框右端),不会错位。
 const { showTip, hideTip } = useTooltip()
 const KEY = '__tipText'
-type TipEl = HTMLElement & { [KEY]?: string; __tipBound?: boolean; __tipContain?: boolean }
+type TipEl = HTMLElement & { [KEY]?: string | HTMLElement; __tipBound?: boolean; __tipContain?: boolean }
 
 const containConfig = (el: HTMLElement): Partial<Props> => {
   const boundary = el.closest<HTMLElement>('.card')
@@ -23,7 +23,7 @@ const containConfig = (el: HTMLElement): Partial<Props> => {
   }
 }
 
-const tip: Directive<TipEl, string | undefined> = {
+const tip: Directive<TipEl, string | HTMLElement | undefined> = {
   mounted(el, binding) {
     el[KEY] = binding.value
     el.__tipContain = !!binding.modifiers.contain

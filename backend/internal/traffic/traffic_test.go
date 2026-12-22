@@ -509,3 +509,63 @@ func TestCollectorRun(t *testing.T) {
 		t.Errorf("退出时没落盘: %+v", r.Total)
 	}
 }
+
+// 511 的流量视图不区分内核内置直连 / 拒绝与配置里的直连出站名:
+// mihomo 的 DIRECT、sing-box 的 dnsmasq 都并到主直连出站「直连」这一行,下钻也按归并后的键查得到。
+func TestDirectAliasesNormalized(t *testing.T) {
+	s, _, _ := newStore(t, at("2026-10-28", 12, 0))
+	must := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// mihomo 时期留下的 DIRECT 行与 sing-box 时期的 直连 行合并
+	must(s.Record(at("2026-10-28", 10, 5), Delta{Up: 30, Down: 60, Conns: 3, DirectTags: []string{"DIRECT"}, Items: []Item{
+		item("192.168.1.5", "DIRECT", "a.com", 10, 20, 1, true),
+		item("192.168.1.5", "直连", "b.com", 5, 10, 1, true),
+		item("192.168.1.6", "x", "c.com", 15, 30, 1, false),
+	}}))
+	r, err := s.DayView("2026-10-28", 0, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Nodes) != 2 {
+		t.Fatalf("DIRECT 应与直连合并: %+v", r.Nodes)
+	}
+	var directRow *Row
+	for i := range r.Nodes {
+		if r.Nodes[i].Key == "直连" {
+			directRow = &r.Nodes[i]
+		}
+	}
+	if directRow == nil || directRow.Up != 15 || directRow.Down != 30 || directRow.Conns != 2 {
+		t.Fatalf("DIRECT 应与直连合并: %+v", r.Nodes)
+	}
+	if r.Direct.Tag != "直连" {
+		t.Fatalf("direct tag: %+v", r.Direct)
+	}
+	d, err := s.Drill("2026-10-28", nil, dimNode, "直连", dimClient, 200, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Count != 1 || len(d.Rows) != 1 || d.Rows[0].Key != "192.168.1.5" || d.Rows[0].Up != 15 || d.Rows[0].Down != 30 {
+		t.Fatalf("按直连下钻应命中 DIRECT/直连 两行: %+v", d)
+	}
+	// sing-box:直连与 dnsmasq 两个 direct 出站也归到主直连名下
+	must(s.Record(at("2026-10-28", 11, 0), Delta{Up: 7, Down: 9, Conns: 2, DirectTags: []string{"直连", "dnsmasq"}, Items: []Item{
+		item("192.168.1.7", "dnsmasq", "d.com", 3, 4, 1, true),
+		item("192.168.1.7", "直连", "e.com", 4, 5, 1, true),
+	}}))
+	h := 11
+	r, err = s.DayView("2026-10-28", 0, &h, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Nodes) != 0 || r.Total.Up != 0 || r.Total.Down != 0 {
+		t.Fatalf("不统计直连时应扣掉 dnsmasq/直连: %+v", r)
+	}
+	r, _ = s.DayView("2026-10-28", 0, &h, true)
+	if len(r.Nodes) != 1 || r.Nodes[0].Key != "直连" || r.Nodes[0].Up != 7 || r.Nodes[0].Down != 9 {
+		t.Fatalf("dnsmasq 应并入直连: %+v", r.Nodes)
+	}
+}

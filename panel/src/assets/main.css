@@ -1100,6 +1100,17 @@ textarea::-webkit-scrollbar-thumb:hover {
 [data-theme] {
   --app-traffic-in: var(--color-primary);
   --app-traffic-out: var(--color-secondary);
+  --app-traffic-in-selected: var(--app-traffic-in);
+  --app-traffic-out-selected: var(--app-traffic-out);
+  --app-traffic-in-ring: var(--color-base-100);
+  --app-traffic-out-ring: var(--color-base-100);
+}
+@supports (color: color-mix(in lab, red, red)) {
+  :root,
+  [data-theme] {
+    --app-traffic-in-selected: color-mix(in oklab, var(--app-traffic-in) 64%, #000);
+    --app-traffic-out-selected: color-mix(in oklab, var(--app-traffic-out) 62%, #000);
+  }
 }
 
 [data-theme='forest'] {

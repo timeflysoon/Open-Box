@@ -1,7 +1,7 @@
 <template>
   <svg
     viewBox="0 0 240 44"
-    class="h-12 w-full"
+    class="block w-full"
     preserveAspectRatio="none"
     aria-hidden="true"
   >

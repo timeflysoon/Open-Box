@@ -164,12 +164,12 @@ func pageOf(total, page, size int, all bool) (p, sz, from, to int) {
 	return
 }
 
-// 按可用率从高到低排(没有可用率排最后),同分保持原来的顺序。
-func availKey(a *float64) float64 {
-	if a == nil || math.IsNaN(*a) || math.IsInf(*a, 0) {
+// 按节点评分从高到低排(没有分排最后),同分保持原来的顺序(对齐 511:评分高的节点/订阅在前)。
+func scoreOrderKey(score *int) int {
+	if score == nil {
 		return -1
 	}
-	return *a
+	return *score
 }
 
 // downloadOf 取一个节点下载测速的汇总。
@@ -590,7 +590,7 @@ func (s *Service) queryUncached(ctx context.Context, q Query) (Result, error) {
 			BandwidthCount: ag.BandwidthCount, Up: ag.Up, Down: ag.Down, ActiveMs: active,
 		}
 		if q.Details == sub.ID || (q.AllNodes && q.Details == "") {
-			sort.SliceStable(nodes, func(i, j int) bool { return availKey(nodes[i].Availability) > availKey(nodes[j].Availability) })
+			sort.SliceStable(nodes, func(i, j int) bool { return scoreOrderKey(nodes[i].Score) > scoreOrderKey(nodes[j].Score) })
 			np, nsz, from, to := pageOf(len(nodes), q.NodePage, q.NodePageSize, q.AllNodes)
 			if q.Details == "" {
 				// 只要分数表(GET /node-quality/scores):不分页,一条订阅的全部节点都要
@@ -601,7 +601,7 @@ func (s *Service) queryUncached(ctx context.Context, q Query) (Result, error) {
 		}
 		all = append(all, built{sq: sq})
 	}
-	sort.SliceStable(all, func(i, j int) bool { return availKey(all[i].sq.Availability) > availKey(all[j].sq.Availability) })
+	sort.SliceStable(all, func(i, j int) bool { return scoreOrderKey(all[i].sq.Score) > scoreOrderKey(all[j].sq.Score) })
 	page, size, from, to := pageOf(len(all), q.Page, q.PageSize, q.AllSubscriptions)
 	out := Result{
 		At: nowMs, WindowHours: windowHours, PeriodHours: float64(periodMs) / float64(hourMs),

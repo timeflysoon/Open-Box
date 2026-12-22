@@ -2,7 +2,7 @@ import type { Directive } from 'vue'
 
 declare module 'vue' {
   interface GlobalDirectives {
-    vTip: Directive<HTMLElement, string | undefined>
+    vTip: Directive<HTMLElement, string | HTMLElement | undefined>
   }
 }
 

@@ -137,3 +137,13 @@
 - `core/internal/mihomo/proxies.go`：hysteria2 对齐 511：`udp:true`、默认 `openbox-chrome-parrot:true`（disable_chrome_parrot 时省略）、`openbox-hop-interval` 用 Go duration 字符串、不再写标准 `hop-interval`。
 - `backend/internal/mihomo/yaml.go`：`MarshalYAML` 输出 511 的单行紧凑 JSON（递归键字典序、无结尾换行），仍可被 `ParseYAML` 读回；`provider.go` 文件名哈希用纯文本 items 载荷；`kernelgen.go` 在 `.srs` 存在时重新转换 provider 并允许新增 tag。
 - 已对齐：`mihomo.inputs` 按 511 `kernel.MihomoInputsFingerprint` 写 64 位小写 hex 输入指纹（x 18 键 + 规整嗅探端口 + `nodeDirectResolved`、节点+订阅直连主机保序、节点 DNS 有序条目、Go 规范 JSON 后 SHA-256；部署/切换/热更新成功时写，降级 warning 走部署响应、`nodeDirectResolution` 等元数据走 `config.meta.json`）。未改限制：例外 C `business_preference` 不补（main 档案服务会丢弃该键，指纹按 511 缺键写 null）；geo-cache 数据版本差异导致的 provider 路径不同属设备数据差异。
+
+
+## 12. 概览页链路（v0.1.511 对齐补充，2026-12-22）
+
+- 页面结构：`OverviewPage` 顺序为硬件负载 → 网络状态（站点延迟 + 六项汇总 + 四张实时图）→ DNS 过滤概览 → 流量洞察（`!isMiddleScreen`）→ 节点评分（`!isMiddleScreen`）；业务优选/激活弹窗按例外 A~C 不补，顶栏按例外 B 显示 `Open-Box <版本>` + 当前内核版本（`kernelVersionText`），不请求 `overview-links`。
+- 参数与状态：站点自动测速开关写 `config/auto-connection-check`；流量「统计直连流量」写 `config/traffic-count-direct` 并触发当月/当天重拉；站点表写 `config/test-sites`（默认四项与 511 一致）；概览进入时并发请求的 `/api/openbox/profile` 共用一次在途请求并把 `dns.rewrite` 喂给 `helper/domainRewrite.ts`。
+- 事件与刷新：`api/openbox.ts` 的 `requestJson` 对 `/profile|groups|subscriptions|dns-filter|backup|rulesets` 的非 GET 成功请求广播 `openbox:settings-saved`；节点评分卡监听该事件重取 `nodeScoreWeights.download`。节点评分轮询 60 秒（隐藏/加载中跳过），评分条宽度用 `ResizeObserver` 监听 `.quality-score-bars`。
+- 节点评分柱状图：`NodeQualityCard` 对每个订阅渲染 `scoreHistory`（最多 60 点）的 `detection-bar` 槽位，条数 `min(60, floor((宽-1+3)/(6+3)))`（无宽度默认 10，宽 <7 为 0），空槽灰底；高度失败/空/≤0 为 2px 且红色，否则 `max(3, 2 + min(100,分)/100*(34-2))` 保留两位小数 px；悬停显示 `MM-DD HH:mm:ss · N分/检测失败`。节点表按 511 的六列 grid/CSS、`LatencyTag`（延迟|评分胶囊/带宽模式）与评分历史浮层对齐。
+- 流量洞察：卡片按 511 的 ValueUnit 拆分数字/单位、通知替代内联错误、月份切换预取+高亮块/高度动画+标签页动画、小时选中即时汇总、明细表按 `ipaddr.isValid` 重命名并通过 `traffic-drill-error` 通知报错；`HourlyTrafficChart` 注册 `MarkPointComponent`，选中小时画圆点+虚线并用 selected probe 读主题色。
+- 后端：`nodequality.Query` 的订阅/节点按评分降序（无分最后、稳定排序）；`traffic.Store` 读取节点维度时把 `DIRECT`/`REJECT` 与当前内核 direct 类型出站（如 `dnsmasq`）归并到主直连展示名，`Drill` 的节点 key 用别名集合匹配历史行。

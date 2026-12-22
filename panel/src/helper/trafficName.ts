@@ -4,6 +4,8 @@ import type { OpenboxTrafficDim, OpenboxTrafficRow } from '@/api/openbox'
 import { i18n } from '@/i18n'
 import { failoverLaneOfTag, isFailoverInternalTag } from '@/store/openboxFailover'
 import { getNowProxyNodeName, outboundDisplayName, proxyMap } from '@/store/proxies'
+import { getDeviceAlias, getDeviceName } from '@/helper/sourceip'
+import { displayRewrittenDomain } from '@/helper/domainRewrite'
 
 export const trafficRowNote = (row: OpenboxTrafficRow, t: (key: string, params?: Record<string, unknown>) => string): string => {
   if (row.self) {
@@ -33,7 +35,7 @@ const resolveNodeKey = (key: string): string => {
 export const trafficKeyLabel = (key: string, kind?: OpenboxTrafficDim): string => {
   if (key === TRAFFIC_OTHER_KEY) return i18n.global.t('trafficOtherMerged')
   if (kind === 'client') return key || i18n.global.t('trafficUnknownClient')
-  if (kind === 'host') return key
+  if (kind === 'host') return displayRewrittenDomain(key)
   return outboundDisplayName(resolveNodeKey(key))
 }
 
@@ -54,4 +56,11 @@ export const mergeTrafficNodeRows = (rows: OpenboxTrafficRow[]): OpenboxTrafficR
     merged.set(key, { ...prev, up: prev.up + row.up, down: prev.down + row.down, conns: prev.conns + row.conns })
   }
   return [...merged.values()].sort((a, b) => b.up + b.down - (a.up + a.down) || a.key.localeCompare(b.key))
+}
+
+// 511:客户端名称后的灰字——自定义设备名优先,其次路由器自身地址标注,最后邻居/主机名
+export const trafficClientNote = (key: string, row: OpenboxTrafficRow, t: (key: string, params?: Record<string, unknown>) => string): string => {
+  const alias = getDeviceAlias(key)
+  if (alias) return alias
+  return row.self ? trafficRowNote(row, t) : getDeviceName(key, row.name || '')
 }

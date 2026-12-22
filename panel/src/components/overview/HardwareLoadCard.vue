@@ -2,9 +2,9 @@
   <!-- 硬件负载:一张大卡,四张实时图(CPU 总负载 / 空余内存 / 已用内存 / Open-Box 常驻内存)。
        多核时 CPU 卡片整行可点,展开后下面多一排每核负载。 -->
   <section class="card w-full">
-    <div class="card-body app-card-gap">
+    <div class="card-body app-card-gap @container">
       <h2 class="text-base font-semibold">{{ $t('hardwareLoad') }}</h2>
-      <div class="app-card-gap grid grid-cols-2 xl:grid-cols-4">
+      <div class="app-card-gap grid grid-cols-2 @[800px]:grid-cols-4">
         <div
           v-for="(item, index) in cards"
           :key="item.label"
@@ -30,8 +30,12 @@
             <span
               class="shrink-0 text-right text-lg font-bold whitespace-nowrap tabular-nums lg:text-xl"
               :class="item.currentColor"
-              >{{ item.current }}</span
             >
+              <ValueUnit
+                :text="item.current"
+                unit-class="text-xs"
+              />
+            </span>
           </button>
           <div
             v-else
@@ -42,7 +46,10 @@
               class="shrink-0 text-right text-lg font-bold whitespace-nowrap tabular-nums lg:text-xl"
               :class="item.currentColor"
             >
-              {{ item.current }}
+              <ValueUnit
+                :text="item.current"
+                unit-class="text-xs"
+              />
             </div>
           </div>
           <div class="app-overview-chart-plot mt-[var(--app-card-space)]">
@@ -62,7 +69,7 @@
         <div
           v-if="coresOpen && hasMultipleCores"
           :id="coresId"
-          class="app-card-gap border-base-300/60 grid grid-cols-2 border-t pt-[var(--app-card-space)] xl:grid-cols-4"
+          class="app-card-gap border-base-300/60 grid grid-cols-2 border-t pt-[var(--app-card-space)] @[800px]:grid-cols-4"
           data-cpu-cores
         >
           <div
@@ -76,7 +83,10 @@
                 class="shrink-0 text-right text-lg font-bold whitespace-nowrap tabular-nums lg:text-xl"
                 :class="core.currentColor"
               >
-                {{ core.current }}
+                <ValueUnit
+                  :text="core.current"
+                  unit-class="text-xs"
+                />
               </div>
             </div>
             <div class="app-overview-chart-plot mt-[var(--app-card-space)]">
@@ -100,6 +110,7 @@
 <script setup lang="ts">
 import type { SystemResources } from '@/api/openbox'
 import BasicCharts from '@/components/overview/BasicCharts.vue'
+import ValueUnit from './ValueUnit.vue'
 import ExpandTransition from '@/components/common/ExpandTransition.vue'
 import {
   cpuCores,

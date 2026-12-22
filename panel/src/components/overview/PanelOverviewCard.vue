@@ -1,13 +1,13 @@
 <template>
   <!-- 网络状态:一张大卡,从上到下是站点延迟小卡、六项汇总、四张实时图(连接数 / 活跃终端 / 进站速率 / 出站速率) -->
   <div class="card w-full">
-    <div class="card-body gap-3">
+    <div class="card-body app-card-gap @container">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
           <h2 class="text-base font-semibold">{{ $t('overviewCardTitle') }}</h2>
           <label
             class="text-base-content/70 flex cursor-pointer items-center gap-1.5 text-xs font-normal"
-            :title="$t('siteLatencyAutoTestHint')"
+            v-tip="$t('siteLatencyAutoTestHint')"
           >
             <span>{{ $t('siteLatencyAutoTest') }}</span>
             <input
@@ -36,7 +36,7 @@
       <StatisticsStats type="overview" />
       <!-- 四张实时图:每张是一张小卡,标题在左上、暂停键在右上;图本身不画图例、不带自己的暂停键
            (和上游 v0.1.500 一样,绘图区高度由卡片最小高度撑出来) -->
-      <div class="app-card-gap grid grid-cols-2 xl:grid-cols-4">
+      <div class="app-card-gap grid grid-cols-2 @[800px]:grid-cols-4">
         <div
           v-for="card in chartCards"
           :key="card.key"
@@ -100,7 +100,7 @@ useSystemResources()
 
 const dlData = computed(() => [{ name: t('dlSpeed'), data: downloadSpeedHistory.value }])
 const ulData = computed(() => [{ name: t('ulSpeed'), data: uploadSpeedHistory.value }])
-const connectionsData = computed(() => [{ name: t('connections'), data: connectionsHistory.value }])
+const connectionsData = computed(() => [{ name: t('statConnections'), data: connectionsHistory.value }])
 // 活跃终端的曲线取自系统资源快照的历史,没带这个字段的采样点跳过
 const devicesData = computed(() => [
   {

@@ -1,6 +1,5 @@
 <template>
-  <!-- 节点质量:按订阅汇总可用率 / 延时 / 带宽 / 覆盖率,展开看每个节点,再展开看历史柱状图和出口信息。
-       对齐上游 v0.1.391。数据来自 /api/openbox/node-quality,每分钟刷新一次。 -->
+  <!-- 节点质量:按订阅汇总可用率 / 延时 / 带宽 / 覆盖率,展开看每个节点(对齐上游 v0.1.511)。 -->
   <section
     class="card w-full"
     data-node-quality
@@ -10,6 +9,8 @@
         <div class="flex flex-wrap items-center gap-2">
           <h2 class="text-base font-semibold">{{ $t('qualityTitle') }}</h2>
           <HelpTrigger
+            aria-haspopup="dialog"
+            :aria-label="$t('qualityHelp')"
             @click="helpOpen = true"
           />
           <span class="text-base-content/60 text-xs">{{ $t('qualityScope') }}</span>
@@ -60,66 +61,95 @@
             :aria-controls="`quality-nodes-${sub.id}`"
             @click="toggleSub(sub.id, $event)"
           >
-            <div class="flex min-w-0 items-center gap-2">
-              <ChevronUpIcon
-                v-if="openSub === sub.id"
-                class="size-4 shrink-0"
-              />
-              <ChevronDownIcon
-                v-else
-                class="size-4 shrink-0"
-              />
-              <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="text-sm font-normal break-all">{{ sub.name }}</span>
-                  <span class="badge badge-ghost badge-sm">{{ $t(`qualityMode_${sub.mode}`) }}</span>
+            <div class="quality-lead-group flex min-w-0 flex-wrap items-center justify-between app-card-gap">
+              <div class="quality-lead-info flex min-w-0 shrink items-center gap-2">
+                <ChevronUpIcon
+                  v-if="openSub === sub.id"
+                  class="size-4 shrink-0"
+                />
+                <ChevronDownIcon
+                  v-else
+                  class="size-4 shrink-0"
+                />
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="min-w-0 truncate text-sm font-normal">{{ sub.name }}</span>
+                    <span class="badge badge-ghost badge-sm shrink-0">{{ $t(`qualityMode_${sub.mode}`) }}</span>
+                  </div>
+                  <p class="text-base-content/60 mt-1 truncate text-xs">
+                    {{ $t('qualityUsable', { usable: sub.usable, total: sub.total }) }}
+                    <template v-if="sub.failed > 0">
+                      ·
+                      <span class="text-high-latency">{{ $t('qualityFailedCount', { count: sub.failed }) }}</span>
+                    </template>
+                  </p>
                 </div>
-                <p class="text-base-content/60 mt-1 text-xs">
-                  {{ $t('qualityUsable', { usable: sub.usable, total: sub.total }) }}
-                  <template v-if="sub.failed > 0">
-                    ·
-                    <span class="text-high-latency">{{ $t('qualityFailedCount', { count: sub.failed }) }}</span>
+              </div>
+              <div class="quality-score flex min-w-0 flex-1 items-center justify-end app-card-gap">
+                <span
+                  :ref="(el) => observeScoreBars(el, sub.id)"
+                  class="quality-score-bars flex h-[34px] min-w-0 flex-1 items-end justify-end gap-[3px] overflow-hidden"
+                  data-quality-score-bars
+                  :data-score-bar-count="scoreBarCounts"
+                >
+                  <span
+                    v-for="(slot, i) in scoreSlots(sub)"
+                    :key="i"
+                    class="detection-bar relative h-full w-[6px] shrink-0"
+                    :class="!slot && 'bg-base-content/10'"
+                    :data-chart-slot="slot ? 'filled' : 'empty'"
+                    v-tip="slot ? scoreBarTip(slot) : undefined"
+                  >
+                    <span
+                      v-if="slot"
+                      class="detection-bar absolute inset-x-0 bottom-0"
+                      :class="scoreBarClass(slot)"
+                      :style="{ height: scoreBarHeight(slot) }"
+                    />
+                  </span>
+                </span>
+                <div
+                  class="quality-score-value shrink-0 text-right"
+                  data-quality-score-value
+                >
+                  <span class="quality-label text-base-content/60 mb-1 block text-xs">{{ $t('qualityOverall') }}</span>
+                  <template v-if="sub.score !== null && (sub.scoreStale || sub.coverage >= 0.8)">
+                    <div
+                      class="text-lg font-bold whitespace-nowrap tabular-nums"
+                      :class="gradeClass(sub)"
+                    >
+                      {{ sub.score }}<span class="ml-1 text-xs font-normal">{{ $t('qualityPoints') }}</span>
+                    </div>
+                    <div
+                      class="mt-1 text-xs whitespace-nowrap"
+                      :class="gradeClass(sub)"
+                    >
+                      <span
+                        v-if="sub.scoreStale"
+                        v-tip="timeAt(sub.scoreAt || 0)"
+                      >{{ $t('qualityPreviousScore') }}</span>
+                      <template v-else>
+                        {{ gradeLabel(sub) }}
+                        <span
+                          v-if="sub.provisional"
+                          v-tip="$t('qualityProvisionalTip')"
+                        > · {{ $t('qualityProvisional') }}</span>
+                      </template>
+                    </div>
                   </template>
-                </p>
+                  <template v-else>
+                    <div class="text-sm font-medium whitespace-nowrap max-sm:text-xs">{{ $t('qualityGrade_pending') }}</div>
+                    <div
+                      v-if="sub.score !== null"
+                      class="text-base-content/60 mt-1 text-xs whitespace-nowrap tabular-nums"
+                    >
+                      {{ $t('qualityMeasuredScore', { score: sub.score }) }}
+                    </div>
+                  </template>
+                </div>
               </div>
             </div>
             <div class="quality-metrics grid w-full min-w-0 grid-cols-2 app-card-gap sm:grid-cols-3">
-              <div class="quality-score">
-                <span class="quality-label text-base-content/60 mb-1 block text-xs">{{ $t('qualityOverall') }}</span>
-                <template v-if="sub.score !== null && (sub.scoreStale || sub.coverage >= 0.8)">
-                  <div
-                    class="text-lg font-bold"
-                    :class="gradeClass(sub)"
-                  >
-                    {{ sub.score }}<span class="ml-1 text-xs font-normal">{{ $t('qualityPoints') }}</span>
-                  </div>
-                  <div
-                    class="mt-1 text-xs"
-                    :class="gradeClass(sub)"
-                  >
-                    <span
-                      v-if="sub.scoreStale"
-                      v-tip="timeAt(sub.scoreAt || 0)"
-                    >{{ $t('qualityPreviousScore') }}</span>
-                    <template v-else>
-                      {{ gradeLabel(sub) }}
-                      <span
-                        v-if="sub.provisional"
-                        v-tip="$t('qualityProvisionalTip')"
-                      > · {{ $t('qualityProvisional') }}</span>
-                    </template>
-                  </div>
-                </template>
-                <template v-else>
-                  <div class="text-sm font-medium max-sm:text-xs">{{ $t('qualityGrade_pending') }}</div>
-                  <div
-                    v-if="sub.score !== null"
-                    class="text-base-content/60 mt-1 text-xs"
-                  >
-                    {{ $t('qualityMeasuredScore', { score: sub.score }) }}
-                  </div>
-                </template>
-              </div>
               <div>
                 <span class="quality-label text-base-content/60 mb-1 block text-xs">{{ $t('qualityAvailability') }}</span>
                 <div>
@@ -167,7 +197,7 @@
             <div
               v-if="openSub === sub.id"
               :id="`quality-nodes-${sub.id}`"
-              class="app-card-content-margin grid grid-cols-1 app-card-gap"
+              class="border-base-300/60 overflow-hidden rounded-b-[inherit] border-t"
               data-quality-nodes
             >
               <div
@@ -176,125 +206,146 @@
               >
                 <span class="loading loading-spinner loading-sm"></span>
               </div>
-              <article
-                v-for="node in (sub.nodes ?? [])"
-                :key="node.tag"
-                class="bg-base-100 border-base-300/60 rounded-box min-w-0 border app-card-inset"
-                data-quality-node
+              <div
+                v-else
+                role="table"
+                class="min-w-0"
+                data-quality-node-table
               >
                 <div
-                  class="quality-node-row flex min-w-0 cursor-pointer flex-col gap-2 text-left text-sm"
-                  @click="toggleNode(node.tag, $event)"
+                  v-if="sub.nodes?.length"
+                  role="rowgroup"
+                  class="divide-base-300/60 divide-y"
                 >
-                  <div class="quality-node-lead flex min-w-0 items-center gap-2">
-                    <button
-                      type="button"
-                      class="quality-node-toggle flex min-w-0 cursor-pointer items-center gap-2 text-left text-sm"
-                      :aria-expanded="openNode === node.tag"
-                      :aria-label="$t(openNode === node.tag ? 'qualityCollapse' : 'qualityExpand', { name: node.tag })"
-                      :aria-controls="`quality-chart-${sub.id}-${(sub.nodes || []).indexOf(node)}`"
-                      @click.stop="toggleNode(node.tag, $event)"
-                    >
-                      <ChevronUpIcon
-                        v-if="openNode === node.tag"
-                        class="h-4 w-4 shrink-0"
-                      />
-                      <ChevronDownIcon
-                        v-else
-                        class="h-4 w-4 shrink-0"
-                      />
-                      <CountryFlag
-                        :code="node.region"
-                        :size="20"
-                      />
-                      <span class="min-w-0 truncate">{{ node.tag }}</span>
-                    </button>
+                  <div
+                    v-for="node in sub.nodes"
+                    :key="node.tag"
+                    role="row"
+                    class="quality-node-row hover:bg-base-200/40 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-[var(--app-card-space,12px)] py-2.5 text-sm transition-colors"
+                    data-quality-node
+                  >
+                    <div class="quality-node-head flex w-full min-w-0 items-center justify-between gap-2">
+                      <div
+                        role="cell"
+                        class="flex min-w-0 items-center gap-2"
+                        data-quality-node-col="node"
+                      >
+                        <span
+                          class="quality-node-indent hidden size-4 shrink-0"
+                          aria-hidden="true"
+                        ></span>
+                        <CountryFlag
+                          :code="node.region"
+                          :size="20"
+                        />
+                        <span
+                          class="min-w-0 truncate"
+                          @mouseenter="checkTruncation"
+                        >{{ node.tag }}</span>
+                        <LatencyTag
+                          :name="node.tag"
+                          :disabled="node.inactive || !isKnownNode(node.tag)"
+                          :bandwidth-estimate="node.download"
+                          :score-estimate="{
+                            score: node.score,
+                            scoreStale: node.scoreStale,
+                            provisional: node.provisional,
+                            state: node.state,
+                            downloadFailed: node.downloadFailed,
+                          }"
+                          known-node
+                          class="bg-base-200! shrink-0"
+                        />
+                      </div>
+                      <div
+                        role="cell"
+                        class="shrink-0 text-right tabular-nums"
+                        data-quality-node-col="score"
+                      >
+                        <div
+                          v-tip="nodeScoreTip(node)"
+                          class="inline-flex items-baseline justify-end gap-1.5"
+                        >
+                          <span
+                            v-if="nodeScoreHint(node)"
+                            :data-quality-score-hint="nodeScoreHint(node)"
+                            class="text-base-content/60 text-xs whitespace-nowrap"
+                          >{{ nodeScoreHintLabel(node) }}</span>
+                          <span
+                            class="font-bold whitespace-nowrap"
+                            :class="nodeScoreClass(node)"
+                          >{{ node.score === null ? '—' : node.score }}<span
+                            v-if="node.score !== null"
+                            class="ml-0.5 text-xs font-normal"
+                          >{{ $t('qualityPoints') }}</span></span>
+                        </div>
+                      </div>
+                    </div>
                     <div
-                      class="quality-node-latency flex shrink-0 items-center"
-                      @click.stop
+                      role="cell"
+                      class="text-base-content/70 min-w-0 text-right whitespace-nowrap tabular-nums"
+                      data-quality-node-col="availability"
                     >
-                      <LatencyTag
-                        :name="node.tag"
-                        :score="node.score"
-                        :score-stale="node.scoreStale"
-                        class="bg-base-200!"
-                      />
+                      <template v-if="node.availability === null">—</template>
+                      <template v-else>{{ num(node.availability, 1) }}<span class="text-xs font-normal">%</span></template>
                     </div>
-                  </div>
-                  <div class="quality-node-metrics flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
                     <div
-                      v-tip="nodeScoreTip(node)"
-                      class="quality-node-score flex min-w-0 items-center gap-1.5"
+                      role="cell"
+                      class="text-base-content/70 min-w-0 text-right whitespace-nowrap tabular-nums"
+                      data-quality-node-col="jitter"
+                    >
+                      <template v-if="node.jitter === null">—</template>
+                      <template v-else>{{ num(node.jitter) }}<span class="ml-0.5 text-xs font-normal">ms</span></template>
+                    </div>
+                    <div
+                      v-tip="nodeDownloadTip(node)"
+                      role="cell"
+                      class="min-w-0 text-right whitespace-nowrap tabular-nums"
+                      data-quality-node-col="bandwidth"
                     >
                       <span
-                        class="min-w-0 font-bold whitespace-nowrap tabular-nums"
-                        :class="nodeScoreClass(node)"
-                      >{{ node.score === null ? '—' : `${node.score} ${$t('qualityPoints')}` }}</span>
-                      <span
-                        v-if="bandwidthState(node)"
-                        :data-quality-score-hint="bandwidthState(node)"
-                        class="max-w-full min-w-0 truncate text-xs leading-tight whitespace-nowrap"
-                        :class="bandwidthStateClass(node)"
-                      >{{ bandwidthStateLabel(node) }}</span>
-                    </div>
-                    <div class="flex min-w-0 items-center">
-                      <StatusBadge
-                        v-if="node.state === 'healthy' || node.state === 'down'"
-                        :on="node.state === 'healthy'"
-                        :on-text="$t('qualityState_healthy')"
-                        :off-text="$t('qualityState_down')"
-                      />
+                        v-if="node.downloadFailed"
+                        class="text-high-latency"
+                      >{{ $t('qualityBandwidthFailed') }}</span>
                       <span
                         v-else
-                        class="badge badge-ghost badge-sm shrink-0 whitespace-nowrap"
-                      >{{ $t(`qualityState_${node.state}`) }}</span>
+                        :class="node.download === null ? 'text-base-content/70' : getColorForBandwidth(node.download)"
+                      ><template v-if="node.download === null">—</template><template v-else>{{ num(node.download) }}<span class="ml-0.5 text-xs font-normal">Mbps</span></template></span>
                     </div>
-                    <span class="text-base-content/60 min-w-0 truncate text-xs whitespace-nowrap tabular-nums">{{ $t('qualityAvailability') }} {{ percent(node.availability) }}</span>
-                    <span class="text-base-content/60 min-w-0 truncate text-xs whitespace-nowrap tabular-nums">{{ $t('nodeScoreWeightJitter') }} {{ ms(node.jitter) }}</span>
-                    <span class="quality-node-time text-base-content/60 ml-auto min-w-0 text-xs whitespace-nowrap tabular-nums">{{ timeAt(node.lastAt) }}</span>
+                    <div
+                      role="cell"
+                      class="min-w-0 text-right"
+                      data-quality-node-col="state"
+                    >
+                      <div class="inline-flex items-center justify-end">
+                        <StatusBadge
+                          v-if="node.state === 'healthy' || node.state === 'down'"
+                          :on="node.state === 'healthy'"
+                          :on-text="$t('qualityState_healthy')"
+                          :off-text="$t('qualityState_down')"
+                        />
+                        <span
+                          v-else
+                          class="badge badge-ghost badge-sm shrink-0 whitespace-nowrap"
+                        >{{ $t(`qualityState_${node.state}`) }}</span>
+                      </div>
+                    </div>
+                    <div
+                      role="cell"
+                      class="text-base-content/60 ml-auto flex min-w-0 items-center justify-end text-right text-xs whitespace-nowrap tabular-nums"
+                      data-quality-node-col="time"
+                    >
+                      {{ timeAt(node.lastAt) }}
+                    </div>
                   </div>
                 </div>
-
-                <ExpandTransition>
-                  <div
-                    v-if="openNode === node.tag"
-                    :id="`quality-chart-${sub.id}-${(sub.nodes || []).indexOf(node)}`"
-                    class="pt-[var(--app-card-space)]"
-                  >
-                    <div
-                      v-if="loading && !node.charts"
-                      class="flex justify-center py-3"
-                    >
-                      <span class="loading loading-spinner loading-sm"></span>
-                    </div>
-                    <div
-                      v-else
-                      class="grid grid-cols-1 app-card-gap md:grid-cols-2 xl:grid-cols-4"
-                      data-quality-detail-cards
-                    >
-                      <section
-                        v-for="item in detailItems"
-                        :key="item.key"
-                        class="bg-base-100 border-base-300/60 flex min-w-0 items-center app-card-gap app-card-inset rounded-xl border"
-                        :data-quality-detail="item.key"
-                      >
-                        <QualityHistoryChart
-                          v-if="item.key === 'latency' || item.key === 'bandwidth'"
-                          :kind="item.key"
-                          :samples="node.charts?.[item.key] || []"
-                        />
-                        <NodeInfoPanel
-                          v-else
-                          compact
-                          :name="node.tag"
-                          :risk-only="item.key === 'risk'"
-                          :exit-state="exitState"
-                        />
-                      </section>
-                    </div>
-                  </div>
-                </ExpandTransition>
-              </article>
+                <div
+                  v-else
+                  class="text-base-content/50 px-[var(--app-card-space,12px)] py-4 text-center text-xs"
+                >
+                  {{ $t('noData') }}
+                </div>
+              </div>
             </div>
           </ExpandTransition>
         </article>
@@ -341,7 +392,6 @@ import {
   fetchProfile,
   type OpenboxNodeQuality,
   type OpenboxQualityNode,
-  type OpenboxQualityStats,
   type OpenboxQualitySubscription,
 } from '@/api/openbox'
 import CountryFlag from '@/components/common/CountryFlag.vue'
@@ -351,48 +401,33 @@ import HelpTrigger from '@/components/common/HelpTrigger.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import TextInput from '@/components/common/TextInput.vue'
 import LatencyTag from '@/components/proxies/LatencyTag.vue'
-import NodeInfoPanel from '@/components/proxies/NodeInfoPanel.vue'
-import { useNodeExit } from '@/composables/nodeExit'
-import { getColorForBandwidth, getColorForLatency, getColorForNodeScore, getNodeScoreGrade } from '@/helper'
+import { getBgColorForNodeScore, getColorForBandwidth, getColorForLatency, getColorForNodeScore, getNodeScoreGrade } from '@/helper'
 import { anchorScroll } from '@/helper/cardScrollAnchor'
+import { infoNodeOf } from '@/helper/nodeTip'
 import { showNotification } from '@/helper/notification'
+import { checkTruncation } from '@/helper/tooltip'
 import { prettyBytesHelper } from '@/helper/utils'
+import { applySubscriptionScores, loadNodeScores } from '@/store/nodeScore'
 import { ChevronDownIcon, ChevronUpIcon, MagnifyingGlassIcon } from '@heroicons/vue/24/outline'
 import dayjs from 'dayjs'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import QualityHistoryChart from './QualityHistoryChart.vue'
 
 const { t } = useI18n()
 
 const data = ref<OpenboxNodeQuality | null>(null)
 const search = ref('')
 const openSub = ref('')
-const openNode = ref('')
 const loading = ref(false)
 const helpOpen = ref(false)
-const exitState = computed(() => useNodeExit(openNode.value))
-
-// 展开订阅后一次拿全部节点,展开的组把节点全画出来(上游 v0.1.511:511 已去掉「只画前 10 个」那套分页,
-// 只保留分组 / 单节点的展开收起)
-const openSubscription = computed(() => data.value?.subscriptions.find((s) => s.id === openSub.value))
-
-const detailItems = [
-  { key: 'latency', label: 'nodeTipLatency' },
-  { key: 'bandwidth', label: 'nodeTipBandwidth' },
-  { key: 'info', label: 'nodeInfo' },
-  { key: 'risk', label: 'nodeRiskAssessment' },
-] as const
 const helpKeys = ['qualityHealthHelp', 'qualityModelHelp', 'qualityExampleHelp', 'qualityMeasurementHelp', 'qualityBandwidthHelp']
 
 const num = (v: number | null | undefined, digits = 0) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '—')
-const percent = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${num(v, 1)}%`)
-const ms = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${num(v)} ms`)
 const bytes = (v: number) => prettyBytesHelper(v, { maximumFractionDigits: 1 })
 const timeText = (ms: number) => t('qualityTime', { hours: Math.floor(ms / 3_600_000), minutes: Math.floor((ms % 3_600_000) / 60_000) })
 const timeAt = (v: number | string | null) => (v ? dayjs(v).format('YYYY-MM-DD HH:mm') : t('qualityNever'))
-// 评分颜色和等级文案按「设置 → 前端面板 → 检测阈值」里的节点评分阈值分档(与上游 v0.1.486 一致);
-// 没有分数时文案退回后端给的 grade
+const isKnownNode = (name: string) => !!infoNodeOf(name)
+
 const gradeClass = (s: OpenboxQualitySubscription) => getColorForNodeScore(s.score, s.scoreStale)
 const gradeLabel = (s: OpenboxQualitySubscription) => {
   const grade = getNodeScoreGrade(s.score)
@@ -405,53 +440,103 @@ const nodeScoreClass = (n: OpenboxQualityNode) =>
       : 'text-high-latency'
     : getColorForNodeScore(n.score, n.scoreStale)
 
-// 带宽状态(上游 v0.1.500):测速失败 / 从未测过 / 只有暂估样本。
-// 过期分数不再提示;带宽权重为 0% 时「未测」不算暂估缺口,按普通暂估显示。
-// 权重来自档案的 nodeScoreWeights.download(默认 30)。
-type QualityRow = OpenboxQualityStats & {
-  state?: OpenboxQualityNode['state']
-  score?: number | null
-  scoreStale?: boolean
-  scoreAt?: number | string | null
-  provisional?: boolean
-  downloadFailed?: boolean
-}
 const downloadWeight = ref<number | null>(null)
 const downloadWeighted = computed(() => (downloadWeight.value ?? 30) > 0)
-const bandwidthState = (s: QualityRow): 'bandwidthFailed' | 'bandwidthUnmeasured' | 'provisional' | null => {
-  if (s.state !== 'healthy' || s.score === null || s.scoreStale) return null
-  if (s.downloadFailed) return 'bandwidthFailed'
-  if (s.provisional) return s.download === null && downloadWeighted.value ? 'bandwidthUnmeasured' : 'provisional'
-  return null
+const nodeScoreHint = (n: OpenboxQualityNode): 'previous' | 'provisional' | null => {
+  if (n.score === null) return null
+  if (n.scoreStale) return 'previous'
+  if (n.state !== 'healthy' || n.downloadFailed || !n.provisional) return null
+  return 'provisional'
 }
-const bandwidthStateLabel = (s: QualityRow) => {
-  switch (bandwidthState(s)) {
-    case 'bandwidthFailed':
-      return t('qualityBandwidthFailed')
-    // 上游 511:行内短标签只分「带宽失败 / 暂估」两种,没测过带宽也写「暂估」,
-    // 具体为什么(未测 / 暂估)放在 tip 里(qualityBandwidthUnmeasuredTip)
-    case 'bandwidthUnmeasured':
+const nodeScoreHintLabel = (n: OpenboxQualityNode) => {
+  switch (nodeScoreHint(n)) {
+    case 'previous':
+      return t('qualityPreviousScore')
     case 'provisional':
       return t('qualityProvisional')
     default:
       return ''
   }
 }
-const nodeScoreTip = (s: QualityRow) => {
-  if (s.scoreStale) return `${t('qualityPreviousScore')} · ${timeAt(s.scoreAt || 0)}`
-  switch (bandwidthState(s)) {
-    case 'bandwidthFailed':
-      return downloadWeighted.value ? t('qualityBandwidthFailedTip') : t('qualityBandwidthFailedUnweightedTip')
-    case 'bandwidthUnmeasured':
-      return t('qualityBandwidthUnmeasuredTip')
-    case 'provisional':
-      return t('qualityProvisionalTip')
-    default:
-      return undefined
+const nodeScoreTip = (n: OpenboxQualityNode) => {
+  if (n.score !== null) {
+    if (n.scoreStale) return `${t('qualityPreviousScore')} · ${timeAt(n.scoreAt || 0)}`
+    if (n.state === 'healthy') {
+      if (n.downloadFailed) return t(downloadWeighted.value ? 'qualityBandwidthFailedTip' : 'qualityBandwidthFailedUnweightedTip')
+      if (n.provisional) return n.download === null && downloadWeighted.value ? t('qualityBandwidthUnmeasuredTip') : t('qualityProvisionalTip')
+    }
   }
+  return undefined
 }
-const bandwidthStateClass = (s: QualityRow) =>
-  bandwidthState(s) === 'bandwidthFailed' ? 'text-high-latency' : 'text-base-content/60'
+const nodeDownloadTip = (n: OpenboxQualityNode) => {
+  if (n.downloadFailed) return t(downloadWeighted.value ? 'qualityBandwidthFailedTip' : 'qualityBandwidthFailedUnweightedTip')
+  if (n.download !== null && n.downloadAt) return timeAt(n.downloadAt)
+  return undefined
+}
+
+// 订阅分数柱:按容器宽度算条数(每根 6px + 间隙 3px,最多 60 根),点开看历史
+const scoreBarWidths = ref<Record<string, number>>({})
+const scoreObservers = new Map<string, { node: HTMLElement; ob: ResizeObserver }>()
+const observeScoreBars = (el: unknown, id: string) => {
+  const node = (el as HTMLElement | null) ?? null
+  const cur = scoreObservers.get(id)
+  if (cur && cur.node === node) return
+  cur?.ob.disconnect()
+  scoreObservers.delete(id)
+  if (!node) {
+    if (id in scoreBarWidths.value) {
+      const next = { ...scoreBarWidths.value }
+      delete next[id]
+      scoreBarWidths.value = next
+    }
+    return
+  }
+  if (typeof ResizeObserver === 'undefined') return
+  const ob = new ResizeObserver(([entry]) => {
+    if ((entry?.contentRect.height ?? 0) <= 0) return
+    const width = Math.floor(entry?.contentRect.width ?? 0)
+    if (scoreBarWidths.value[id] !== width) scoreBarWidths.value = { ...scoreBarWidths.value, [id]: width }
+  })
+  ob.observe(node)
+  scoreObservers.set(id, { node, ob })
+}
+const scoreBarCounts = computed(() => {
+  const ids = (data.value?.subscriptions || []).map((s) => s.id)
+  if (!ids.length) return 0
+  const widths = ids
+    .map((id) => scoreBarWidths.value[id])
+    .filter((w): w is number => typeof w === 'number' && Number.isFinite(w))
+  if (!widths.length) return 10
+  const width = Math.min(...widths)
+  if (!Number.isFinite(width) || width < 7) return 0
+  return Math.min(60, Math.floor((width - 1 + 3) / (6 + 3)))
+})
+watch(
+  () => (data.value?.subscriptions || []).map((s) => s.id),
+  (ids) => {
+    const set = new Set(ids)
+    const next: Record<string, number> = {}
+    for (const key of Object.keys(scoreBarWidths.value)) if (set.has(key)) next[key] = scoreBarWidths.value[key]
+    scoreBarWidths.value = next
+  },
+)
+const scoreSlots = (sub: OpenboxQualitySubscription) => {
+  const count = scoreBarCounts.value
+  if (count <= 0) return []
+  const list = (sub.scoreHistory || []).slice(-count)
+  return list.length >= count ? list : [...Array(count - list.length).fill(null), ...list]
+}
+const scoreFailed = (s: { score?: number | null; failed?: boolean }) =>
+  !!s.failed || s.score == null || !Number.isFinite(s.score) || s.score <= 0
+const scoreBarClass = (s: { score?: number | null; failed?: boolean }) =>
+  scoreFailed(s) ? 'bg-high-latency' : getBgColorForNodeScore(s.score)
+const scoreBarHeight = (s: { score?: number | null; failed?: boolean }) => {
+  if (scoreFailed(s)) return '2px'
+  const score = Math.min(100, s.score as number)
+  return `${Number(Math.max(3, 2 + (score / 100) * (34 - 2)).toFixed(2))}px`
+}
+const scoreBarTip = (s: { at: number | string; score?: number | null; failed?: boolean }) =>
+  `${dayjs(s.at).format('MM-DD HH:mm:ss')} · ${s.failed ? t('qualityState_down') : `${Math.round(s.score ?? 0)}${t('nodeTipScoreUnit')}`}`
 
 const summary = computed(() => {
   const subs = data.value?.subscriptions || []
@@ -467,6 +552,7 @@ let controller: AbortController | undefined
 let timer: ReturnType<typeof setInterval> | undefined
 let debounce: ReturnType<typeof setTimeout> | undefined
 let seq = 0
+let disposed = false
 
 const load = async () => {
   const mine = ++seq
@@ -475,13 +561,14 @@ const load = async () => {
   loading.value = true
   try {
     const res = await fetchNodeQuality(
-      { allSubscriptions: true, search: search.value, details: openSub.value, allNodes: !!openSub.value, node: openNode.value },
+      { allSubscriptions: true, search: search.value, details: openSub.value, allNodes: !!openSub.value },
       controller.signal,
     )
     if (mine !== seq) return
     data.value = res
+    applySubscriptionScores(res.subscriptions, { replace: !search.value.trim() })
+    void loadNodeScores(true)
     if (!res.subscriptions.some((s) => s.id === openSub.value)) openSub.value = ''
-    if (!(openSubscription.value?.nodes ?? []).some((n) => n.tag === openNode.value)) openNode.value = ''
   } catch (err) {
     if (mine === seq && !controller.signal.aborted) {
       showNotification({
@@ -496,18 +583,10 @@ const load = async () => {
   }
 }
 
-// 展开 / 收起时把这张卡片锚在原位,免得内容变高后滚动条跳走(上游 cardScrollAnchor)
-const anchorCard = (e?: Event) => anchorScroll((e?.currentTarget as HTMLElement | null)?.closest('article') ?? null, { durationMs: 260 })
 const toggleSub = (id: string, e?: Event) => {
-  const release = anchorCard(e)
-  openNode.value = ''
+  const article = (e?.currentTarget as HTMLElement | null)?.closest('article') ?? null
+  const release = anchorScroll(article, { durationMs: 260 })
   openSub.value = openSub.value === id ? '' : id
-  release?.()
-  void load()
-}
-const toggleNode = (tag: string, e?: Event) => {
-  const release = anchorCard(e)
-  openNode.value = openNode.value === tag ? '' : tag
   release?.()
   void load()
 }
@@ -516,34 +595,36 @@ watch(search, () => {
   clearTimeout(debounce)
   debounce = setTimeout(() => {
     openSub.value = ''
-    openNode.value = ''
     void load()
   }, 250)
 })
 
-// 读一次档案里的带宽权重(只在「带宽失败」提示的措辞上用得到,失败就不改措辞)
 const loadWeights = async () => {
   try {
     const p = await fetchProfile()
-    const w = p.nodeScoreWeights
-    if (w && typeof w.download === 'number') downloadWeight.value = w.download
-  } catch {
-    // 读不到就按「参与计分」的默认措辞
-  }
+    if (disposed) return
+    const w = p.nodeScoreWeights?.download
+    downloadWeight.value = typeof w === 'number' && Number.isFinite(w) ? w : 30
+  } catch {}
 }
 
 onMounted(() => {
-  void loadWeights()
   void load()
+  void loadWeights()
+  window.addEventListener('openbox:settings-saved', loadWeights)
   timer = setInterval(() => {
     if (!document.hidden && !loading.value) void load()
   }, 60_000)
 })
 onBeforeUnmount(() => {
+  disposed = true
   seq++
   controller?.abort()
+  window.removeEventListener('openbox:settings-saved', loadWeights)
   clearInterval(timer)
   clearTimeout(debounce)
+  for (const { ob } of scoreObservers.values()) ob.disconnect()
+  scoreObservers.clear()
 })
 </script>
 
@@ -551,19 +632,24 @@ onBeforeUnmount(() => {
 [data-node-quality].card {
   backdrop-filter: none;
 }
-/* 宽度按卡片自己的容器宽度分栏(上游 v0.1.500):汇总行 = 名称 + 6 个指标列,节点行 = 名称 + 4 个指标列 + 时间列 */
 @container (min-width: 800px) {
   .quality-summary,
   .quality-node-row {
     --quality-space: var(--app-card-space, 12px);
-    --quality-node-inset: calc(var(--quality-space) + 1px);
-    --quality-metric-col: calc((100cqi - 8 * var(--quality-space)) / 8.4);
     display: grid;
     gap: var(--quality-space);
     align-items: center;
+    grid-template-columns: minmax(0, 2.4fr) minmax(4.5rem, 1fr) minmax(4.5rem, 1fr) minmax(4.5rem, 1fr) minmax(5rem, 1fr) minmax(4.75rem, 1fr) minmax(6.25rem, 1fr);
   }
-  .quality-summary {
-    grid-template-columns: minmax(0, 1fr) repeat(6, var(--quality-metric-col));
+  .quality-lead-group {
+    grid-column: 1 / 3;
+    flex-wrap: nowrap;
+  }
+  .quality-lead-info {
+    max-width: 48%;
+  }
+  .quality-score-value {
+    min-width: 4.5rem;
   }
   .quality-metrics {
     display: contents;
@@ -575,30 +661,14 @@ onBeforeUnmount(() => {
   .quality-label {
     display: none;
   }
-  .quality-node-row {
-    grid-template-columns:
-      minmax(0, 1fr) repeat(4, var(--quality-metric-col))
-      calc(2 * var(--quality-metric-col) + var(--quality-space) - var(--quality-node-inset));
+  .quality-node-head {
+    grid-column: 1 / 3;
+    width: auto;
   }
-  .quality-node-metrics {
-    display: contents;
+  .quality-node-indent {
+    display: block;
   }
-  .quality-node-metrics > * {
-    min-width: 0;
-    max-width: 100%;
-    justify-self: end;
-    text-align: right;
-  }
-  .quality-node-metrics > div {
-    justify-content: flex-end;
-  }
-  .quality-node-metrics > .quality-node-score {
-    flex-direction: column;
-    align-items: flex-end;
-    justify-content: center;
-    gap: 0.125rem;
-  }
-  .quality-node-time {
+  .quality-node-row > [data-quality-node-col='time'] {
     margin-left: 0;
   }
 }

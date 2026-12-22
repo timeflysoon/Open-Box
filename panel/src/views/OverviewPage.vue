@@ -6,7 +6,7 @@
       :style="padding"
     >
       <!-- 概览几张卡片:硬件负载、网络状态(站点延迟 + 汇总 + 四张实时图)、流量洞察和节点质量。网络信息、连接拓扑、连接统计已去掉。 -->
-      <div class="flex flex-col app-page-content app-card-gap">
+      <div class="app-page-content app-card-gap flex flex-col">
         <HardwareLoadCard />
         <PanelOverviewCard />
         <DnsFilterOverview />
@@ -21,6 +21,7 @@
 </template>
 
 <script setup lang="ts">
+import { fetchProfile } from '@/api/openbox'
 import HardwareLoadCard from '@/components/overview/HardwareLoadCard.vue'
 import DnsFilterOverview from '@/components/overview/DnsFilterOverview.vue'
 import DailyTrafficCard from '@/components/overview/DailyTrafficCard.vue'
@@ -29,9 +30,15 @@ import PanelOverviewCard from '@/components/overview/PanelOverviewCard.vue'
 import OverviewCtrl from '@/components/sidebar/OverviewCtrl.vue'
 import { usePaddingForViews } from '@/composables/paddingViews'
 import { isMiddleScreen } from '@/helper/utils'
+import { onMounted } from 'vue'
 
 const { padding } = usePaddingForViews({
   offsetTop: 0,
   offsetBottom: 0,
+})
+
+// 511:概览进入时先取一次档案,前端 DNS 重写显示(域名 → 目标)才有规则可用
+onMounted(() => {
+  void fetchProfile().catch(() => {})
 })
 </script>

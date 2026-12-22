@@ -1,3 +1,4 @@
+import { setDnsRewriteRules } from '@/helper/domainRewrite'
 // Thin fetch wrappers around the Open-Box backend (panel/server/api/{profile,subscriptions,deploy}.mjs).
 // Every call goes through fetchServerApi so a 401/403 auth hiccup mid-request is handled the
 // same way the rest of the app already handles it (redirect to login/setup).
@@ -622,6 +623,16 @@ const requestJson = async <T>(input: string, init?: RequestInit): Promise<T> => 
     })
   }
 
+  // 511:档案 / 分组 / 订阅 / DNS 过滤 / 备份 / 规则集写入成功后广播设置已保存事件(节点评分卡等监听刷新)
+  if (
+    init?.method &&
+    init.method !== 'GET' &&
+    typeof window !== 'undefined' &&
+    /^\/api\/openbox\/(profile|groups|subscriptions|dns-filter|backup|rulesets)(\/|\?|$)/.test(input)
+  ) {
+    window.dispatchEvent(new Event('openbox:settings-saved'))
+  }
+
   return data as T
 }
 
@@ -710,9 +721,22 @@ const requestNdjson = async <T>(input: string, init: RequestInit, opts?: StreamO
   return result
 }
 
-export const fetchProfile = async (): Promise<OpenboxProfile> => {
-  const data = await requestJson<{ profile: OpenboxProfile }>('/api/openbox/profile')
-  return data.profile
+// 同一时刻多个组件(概览 / 节点评分卡 / 代理元数据)都要档案时共用一次在途请求;
+// 与 511 的档案缓存同效,请求结束后不保留缓存,后续保存或翻页仍取最新档案。
+let profileInflight: Promise<OpenboxProfile> | null = null
+export const fetchProfile = (): Promise<OpenboxProfile> => {
+  if (profileInflight) return profileInflight
+  let pending: Promise<OpenboxProfile>
+  pending = requestJson<{ profile: OpenboxProfile }>('/api/openbox/profile')
+    .then((data) => {
+      setDnsRewriteRules(data.profile.dns?.rewrite)
+      return data.profile
+    })
+    .finally(() => {
+      if (profileInflight === pending) profileInflight = null
+    })
+  profileInflight = pending
+  return pending
 }
 
 // 「DNS 重写」的两条默认项(恢复默认用)
@@ -742,10 +766,12 @@ export interface OpenboxProfileSaveResult {
 }
 // 保存档案并带回 applied(511 的指定域名 DNS 等卡片按 applied.pendingRestart 决定提示)
 export const saveProfileWithResult = async (patch: Record<string, unknown>): Promise<OpenboxProfileSaveResult> => {
-  return requestJson<OpenboxProfileSaveResult>('/api/openbox/profile', {
+  const result = await requestJson<OpenboxProfileSaveResult>('/api/openbox/profile', {
     method: 'PUT',
     body: JSON.stringify(patch),
   })
+  setDnsRewriteRules(result.profile?.dns?.rewrite)
+  return result
 }
 export const saveProfile = async (patch: Record<string, unknown>): Promise<OpenboxProfile> => {
   return (await saveProfileWithResult(patch)).profile
@@ -2513,6 +2539,8 @@ export type OpenboxQualityStats = {
   // 上游 v0.1.490:最近一次带宽测速失败(与「从未测过」分开)。
   // 两者带宽项都按 0 分计入,但前者显示「带宽失败」、后者显示「未测带宽」。
   downloadFailed?: boolean
+  // 511:评分带暂估标记(参与评分的指标缺测或样本不足 10 个)
+  provisional?: boolean
 }
 export type OpenboxQualityNode = OpenboxQualityStats & {
   tag: string
@@ -2523,6 +2551,8 @@ export type OpenboxQualityNode = OpenboxQualityStats & {
   // 这次没测出新分数时沿用上一次的分,scoreAt 是那一次的时间
   scoreStale?: boolean
   scoreAt?: number | string | null
+  downloadAt?: number | string | null
+  inactive?: boolean
   charts?: { latency?: OpenboxQualitySample[]; bandwidth?: OpenboxQualitySample[] }
 }
 export type OpenboxQualitySubscription = OpenboxQualityStats & {
@@ -2542,7 +2572,7 @@ export type OpenboxQualitySubscription = OpenboxQualityStats & {
   grade: OpenboxQualityGrade
   provisional?: boolean
   // 最近 60 个订阅整体评分点(对齐上游 v0.1.510)
-  scoreHistory?: { at: number; score: number; provisional?: boolean }[]
+  scoreHistory?: { at: number; score: number; provisional?: boolean; failed?: boolean }[]
   bandwidthCount: number
   nodes?: OpenboxQualityNode[]
 }
@@ -2580,6 +2610,24 @@ export interface OpenboxNodeScores {
 }
 export const fetchNodeQualityScores = (signal?: AbortSignal) =>
   requestJson<OpenboxNodeScores>('/api/openbox/node-quality/scores', { signal })
+
+// 511:单个节点的评分历史(节点标签浮层的「评分」页签,最多 10 条,新的在后)
+export interface OpenboxNodeScorePoint {
+  at: number
+  score: number | null
+  failed?: boolean
+  provisional?: boolean
+}
+export interface OpenboxNodeScoreHistory {
+  at: number
+  history: OpenboxNodeScorePoint[]
+  tag: string
+}
+export const fetchNodeQualityScoreHistory = (tag: string, limit = 10, signal?: AbortSignal) =>
+  requestJson<OpenboxNodeScoreHistory>(
+    `/api/openbox/node-quality/scores/history?${new URLSearchParams({ tag, limit: String(limit) })}`,
+    { signal },
+  )
 
 // 概览页「硬件负载」和侧边栏用的系统资源快照:CPU(总 + 每核)、内存(总 / 可用 / 已用 / Open-Box 常驻)、活跃终端数
 export interface SystemResources {
