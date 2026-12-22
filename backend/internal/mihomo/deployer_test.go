@@ -339,7 +339,7 @@ func TestMihomoDeployAutoRedirectRetriesButDoesNotDegrade(t *testing.T) {
 	}
 	// 落盘的仍是这份带 auto-redirect 的配置(没被重新生成过)
 	text, err := os.ReadFile(d.Paths.Config)
-	if err != nil || !strings.Contains(string(text), "auto-redirect: true") {
+	if err != nil || !strings.Contains(string(text), `"auto-redirect":true`) {
 		t.Fatalf("配置不该被改写:%v %s", err, text)
 	}
 	if res.Watch != nil {

@@ -50,14 +50,6 @@ func (d *DeployedReader) GeoIP(tag string, p Provider) ([]string, bool) {
 	if !strings.HasPrefix(content, "payload:\n") {
 		return nil, false
 	}
-	name := ProviderFile("", "ipcidr", content, "yaml") // "-<摘要>.yaml"
-	if !strings.HasSuffix(p.Path, name) {
-		return nil, false
-	}
-	hash := name[1 : len(name)-len(".yaml")]
-	if hit, ok := d.cache.get(hash); ok {
-		return append([]string(nil), hit...), true
-	}
 	body := strings.TrimRightFunc(content, jsSpace)
 	if len(body) > 9 {
 		body = body[9:]
@@ -71,6 +63,15 @@ func (d *DeployedReader) GeoIP(tag string, p Provider) ([]string, bool) {
 			return nil, false
 		}
 		out[i] = row[4:]
+	}
+	// 511 的文件名摘要按纯文本条目算（不是 yaml payload）；与 ProviderFile 的口径一致。
+	name := ProviderFile("", "ipcidr", strings.Join(out, "\n")+"\n", "yaml")
+	if !strings.HasSuffix(p.Path, name) {
+		return nil, false
+	}
+	hash := name[1 : len(name)-len(".yaml")]
+	if hit, ok := d.cache.get(hash); ok {
+		return append([]string(nil), hit...), true
 	}
 	d.cache.set(hash, out)
 	return append([]string(nil), out...), true

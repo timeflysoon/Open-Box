@@ -8,10 +8,9 @@ package mihomo
 
 import (
 	"fmt"
-	"math"
 	"regexp"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/timeflysoon/Open-Box/core/internal/emit"
 	"github.com/timeflysoon/Open-Box/core/internal/jsx"
@@ -251,6 +250,10 @@ var hopDurRe = regexp.MustCompile(`^(\d+)(ms|s|m|h)$`)
 func hysteria2(p, o map[string]any) {
 	p["type"] = "hysteria2"
 	p["password"] = o["password"]
+	p["udp"] = true
+	if o["disable_chrome_parrot"] != true {
+		p["openbox-chrome-parrot"] = true
+	}
 	tlsOpts(p, o, "sni")
 	if ob, ok := o["obfs"].(map[string]any); ok {
 		if v, ok := ob["type"]; ok {
@@ -267,29 +270,13 @@ func hysteria2(p, o map[string]any) {
 		}
 		p["ports"] = strings.Join(parts, ",")
 		if iv, ok := o["hop_interval"].(string); ok {
-			if sec, ok := hopSeconds(iv); ok {
-				p["hop-interval"] = sec
+			// 511:补丁版 Mihomo 走 openbox-hop-interval（Go duration 字符串，如 30s / 1m0s），
+			// 不再写标准 hop-interval 整数秒。
+			if d, err := time.ParseDuration(iv); err == nil && d > 0 {
+				p["openbox-hop-interval"] = d.String()
 			}
 		}
 	}
-}
-
-// hopSeconds:sing-box 的时长("30s" / "2m" / "500ms")→ Mihomo 的整数秒(不足 1 秒按 1 秒)。
-func hopSeconds(s string) (float64, bool) {
-	m := hopDurRe.FindStringSubmatch(s)
-	if m == nil {
-		return 0, false
-	}
-	n, _ := strconv.ParseFloat(m[1], 64)
-	switch m[2] {
-	case "ms":
-		n /= 1000
-	case "m":
-		n *= 60
-	case "h":
-		n *= 3600
-	}
-	return math.Max(1, math.Round(n)), true
 }
 
 // ssPlugin:SIP003 插件。sing-box 的 plugin_opts 是 "k=v;k=v;flag" 文本,Mihomo 要结构化的 plugin-opts。

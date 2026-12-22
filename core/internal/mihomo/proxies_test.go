@@ -32,9 +32,11 @@ var vectors = []struct{ name, node, want string }{
 	{"anytls", `{"type":"anytls","tag":"x","server":"s","server_port":443,"fields":{"password":"pw","tls":{"enabled":true,"server_name":"s.com"}}}`,
 		`{"name":"x","type":"anytls","server":"s","port":443,"password":"pw","udp":true,"sni":"s.com","skip-cert-verify":true}`},
 	{"hy2-hop", `{"type":"hysteria2","tag":"h","server":"s","server_port":443,"fields":{"password":"pw","tls":{"enabled":true,"server_name":"s.com"},"obfs":{"type":"salamander","password":"op"},"server_ports":"20000-30000","hop_interval":"30"}}`,
-		`{"name":"h","type":"hysteria2","server":"s","port":443,"password":"pw","sni":"s.com","skip-cert-verify":true,"obfs":"salamander","obfs-password":"op","ports":"20000-30000","hop-interval":30}`},
+		`{"name":"h","openbox-chrome-parrot":true,"openbox-hop-interval":"30s","type":"hysteria2","server":"s","port":443,"password":"pw","sni":"s.com","skip-cert-verify":true,"obfs":"salamander","obfs-password":"op","ports":"20000-30000","udp":true}`},
 	{"hy2-multi-ports", `{"type":"hysteria2","tag":"h","server":"s","server_port":443,"fields":{"password":"pw","server_ports":"20000-30000,40000-50000","hop_interval":"1m"}}`,
-		`{"name":"h","type":"hysteria2","server":"s","port":443,"password":"pw","ports":"20000-30000,40000-50000","hop-interval":60}`},
+		`{"name":"h","openbox-chrome-parrot":true,"openbox-hop-interval":"1m0s","type":"hysteria2","server":"s","port":443,"password":"pw","ports":"20000-30000,40000-50000","udp":true}`},
+	{"hy2-no-chrome-parrot", `{"type":"hysteria2","tag":"h","server":"s","server_port":443,"fields":{"password":"pw","disable_chrome_parrot":true}}`,
+		`{"name":"h","type":"hysteria2","server":"s","port":443,"password":"pw","udp":true}`},
 	{"tuic", `{"type":"tuic","tag":"t","server":"s","server_port":443,"fields":{"uuid":"u","password":"pw","congestion_control":"bbr","tls":{"enabled":true,"server_name":"s.com","alpn":["h3"]}}}`,
 		`{"name":"t","type":"tuic","server":"s","port":443,"uuid":"u","password":"pw","udp-relay-mode":"native","congestion-controller":"bbr","sni":"s.com","alpn":["h3"],"skip-cert-verify":true}`},
 	{"socks", `{"type":"socks","tag":"k","server":"s","server_port":1080,"fields":{"username":"u","password":"p"}}`,
@@ -98,17 +100,6 @@ func TestErrors(t *testing.T) {
 	}
 	if got, err := Proxies([]any{}); err != nil || len(got) != 0 {
 		t.Errorf("empty: %v %v", got, err)
-	}
-}
-
-func TestHopSeconds(t *testing.T) {
-	for in, want := range map[string]float64{"30s": 30, "2m": 120, "1h": 3600, "500ms": 1, "100ms": 1, "1500ms": 2} {
-		if got, ok := hopSeconds(in); !ok || got != want {
-			t.Errorf("%s: %v %v", in, got, ok)
-		}
-	}
-	if _, ok := hopSeconds("x"); ok {
-		t.Error("bad duration accepted")
 	}
 }
 

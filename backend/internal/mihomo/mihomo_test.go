@@ -3,6 +3,7 @@ package mihomo
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -256,6 +257,18 @@ func TestHostsOf(t *testing.T) {
 	}
 	if h := HostsOf(nil, nil); h.Domains != nil || h.CIDRs != nil {
 		t.Errorf("空输入: %+v", h)
+	}
+}
+
+func TestDNSProxyHostsIncludesSubscriptionDirectHosts(t *testing.T) {
+	proxies := []any{map[string]any{"server": "node.example.com"}, map[string]any{"server": "11.22.33.44"}}
+	got := dnsProxyHosts(proxies, []string{"api6.example.net", "node.example.com"}, true)
+	want := []string{"node.example.com", "api6.example.net"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("dnsProxyHosts = %v, want %v", got, want)
+	}
+	if got := dnsProxyHosts(proxies, []string{"api6.example.net"}, false); strings.Join(got, ",") != "node.example.com" {
+		t.Fatalf("directForNodes=false 不该追加: %v", got)
 	}
 }
 

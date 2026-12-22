@@ -22,7 +22,7 @@ func TestWriteArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(fs.files["/d/etc/mihomo.yaml"]); got != "mode: rule\nmixed-port: 7891\n" {
+	if got := string(fs.files["/d/etc/mihomo.yaml"]); got != `{"mixed-port":7891,"mode":"rule"}` {
 		t.Errorf("mihomo.yaml = %q", got)
 	}
 	if got := string(fs.files["/d/etc/mihomo-entry-bypass.nft"]); got != "add rule\n" {

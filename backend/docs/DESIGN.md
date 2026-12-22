@@ -131,3 +131,9 @@
 - 入口 nft（`internal/mihomo/entrynft.go` / `entrynftprofile.go`）：`tcpMss` 对齐 511 的双 `tcp_mss_out` 规则（`meta mark and 0x02000024 == 0x02000024` 与 `meta skgid 20260`，带 `ct mark` 与 `maxseg size 1361-65535`）+ `tcp_mss_in` 回程链；sing-box 入口 nft 在 tun 无 `dns_address` 时回退固定 TUN DNS（`172.19.0.2` / `fdfe:dcba:9876::2`），纯 TUN 也输出 `terminal_dns_forward/egress` 防泄露链；`LANDevices` 跳过 `openbox-tun`/`openbox-probe` 等带 tun 的隧道口；mihomo 的 dnsmasq `terminal_dns` 改道链仅在 `autoRedirect && dnsMode=="dnsmasq"` 时写。
 - mihomo 组：`openbox.node_score_weights` 只在组开启带宽择优时写权重对象，否则为 `null`（511 行为）；`yaml.sortedOrdered` 保留来自 core/JSON 的显式 null 键，避免序列化时吞掉 `node_score_weights:null`。
 - 前端非功能收口：`GithubIcon` 显式绑定 `:class="$attrs.class"` 得到 511 的 SVG 属性顺序；`main.css` `@theme` 定义 `--ease-out: cubic-bezier(0.23, 1, 0.32, 1)`；`ProxyGroupRulePenetrationDialog` 提升到 App 根（`appMounted` 后挂载）并从 ProxiesPage 移除，使后端设置页隐藏弹窗与 511 的差异只剩例外 A 的教程弹窗。时区弹出层实测与 511 同为 384×320、距触发器 4px、动画计算值一致（页面纵向 113px 偏移来自例外 C 业务优选表单）。
+
+### 11.2 剩余基线差异对齐（2026-12-22 追加）
+- `backend/internal/mihomo/buildconfig.go`：`dnsProxyHosts` = 代理服务器域名（proxies 顺序）+ `HostsOf` 的节点/订阅直连域名（`directForNodes=false` 不追加），供 `fake-ip-filter` real-ip 与 `nameserver-policy` inline provider 使用。
+- `core/internal/mihomo/proxies.go`：hysteria2 对齐 511：`udp:true`、默认 `openbox-chrome-parrot:true`（disable_chrome_parrot 时省略）、`openbox-hop-interval` 用 Go duration 字符串、不再写标准 `hop-interval`。
+- `backend/internal/mihomo/yaml.go`：`MarshalYAML` 输出 511 的单行紧凑 JSON（递归键字典序、无结尾换行），仍可被 `ParseYAML` 读回；`provider.go` 文件名哈希用纯文本 items 载荷；`kernelgen.go` 在 `.srs` 存在时重新转换 provider 并允许新增 tag。
+- 已知未对齐：511 `mihomo.inputs` 是 64-hex 输入指纹，main 仍写快照 JSON（内部状态文件，精确算法未复现）；例外 C `business_preference` 不补；geo-cache 数据版本差异导致的 provider 路径不同属设备数据差异。

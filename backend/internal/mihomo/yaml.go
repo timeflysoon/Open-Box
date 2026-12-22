@@ -9,24 +9,61 @@ import (
 	"strings"
 )
 
-// 把配置写成 mihomo.yaml(双内核 3e-5)。
+// 把配置写成 mihomo.yaml（双内核 3e-5）。
 //
-// 只需要覆盖 Mihomo 配置用到的那几种形状:有序对象(*OrderedMap)、普通 map、切片、字符串、布尔、数字。
-// 上游是 JS 对象,`JSON.stringify` 之后由服务端进程写成 YAML,键序就是字面量顺序;这里用 *OrderedMap 保住这个顺序,
-// 普通 map 按字典序输出(只出现在不影响行为的边角,例如 hosts)。
+// 511 上游实际落盘的是单行紧凑 JSON（递归键按字典序、无结尾换行，Go encoding/json 风格）；
+// 这里保持 MarshalYAML 函数名兼容既有调用点，但输出改为 511 形态。OrderedMap 只用于装配期
+// 保持内部顺序，写出时统一转成普通 map 交给 encoding/json 排序。
 //
-// 引号规则:只要值不是「一眼能看出是字符串」的,就加双引号。宁可多引几个,也不要让 Mihomo
-// 把 `1.1.1.1` / `no-resolve` / `0x2024` 之类解析成别的类型。
-
-// MarshalYAML 把配置写成 YAML 文本(结尾带换行)。顶层必须是对象。
+// MarshalYAML 把配置写成 511 的紧凑 JSON 文本。顶层必须是对象。
 func MarshalYAML(v any) ([]byte, error) {
-	m, ok := asOrdered(v)
-	if !ok {
+	switch v.(type) {
+	case *OrderedMap, map[string]any, map[string]string:
+	default:
 		return nil, fmt.Errorf("mihomo: 配置顶层必须是对象,拿到 %T", v)
 	}
-	var b strings.Builder
-	writeYAMLMap(&b, m, 0)
-	return []byte(b.String()), nil
+	return json.Marshal(plainJSONValue(v))
+}
+
+// plainJSONValue 把 OrderedMap / 嵌套 map / 切片转成 encoding/json 可排序编码的普通值。
+func plainJSONValue(v any) any {
+	switch t := v.(type) {
+	case *OrderedMap:
+		if t == nil {
+			return nil
+		}
+		m := make(map[string]any, t.Len())
+		for _, k := range t.keys {
+			m[k] = plainJSONValue(t.vals[k])
+		}
+		return m
+	case map[string]any:
+		m := make(map[string]any, len(t))
+		for k, val := range t {
+			m[k] = plainJSONValue(val)
+		}
+		return m
+	case map[string]string:
+		m := make(map[string]any, len(t))
+		for k, val := range t {
+			m[k] = val
+		}
+		return m
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = plainJSONValue(val)
+		}
+		return out
+	case []string:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = val
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // asOrdered 把各种「键值对」都归一成有序对象;普通 map 的键按字典序。

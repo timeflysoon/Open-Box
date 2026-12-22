@@ -195,7 +195,15 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 
 	// 节点的「节点 DNS」:域名节点补一条 openbox-node-dns。
 	proxies := withNodeDNS(model.Proxies, in.Nodes, in.Subscriptions)
-	proxyHosts := proxyServerHosts(proxies)
+	directHostsEnabled := true
+	if v, ok := profile["directForNodes"].(bool); ok && !v {
+		directHostsEnabled = false
+	}
+	directHosts := Hosts{Domains: []string{}, CIDRs: []string{}}
+	if directHostsEnabled {
+		directHosts = HostsOf(in.Nodes, in.Subscriptions)
+	}
+	proxyHosts := dnsProxyHosts(proxies, directHosts.Domains, directHostsEnabled)
 
 	directTag := targetOf(model, "direct", "DIRECT")
 	blockTag := targetOf(model, "block", "REJECT")
@@ -286,10 +294,7 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 	}
 
 	// 节点与订阅要直连解析的主机(上游 hn / U)。
-	hosts := Hosts{Domains: []string{}, CIDRs: []string{}}
-	if v, ok := profile["directForNodes"].(bool); !ok || v {
-		hosts = HostsOf(in.Nodes, in.Subscriptions)
-	}
+	hosts := directHosts
 	directCIDRs := filterDirectCIDRs(hosts.CIDRs)
 	var nodeDirect any
 	if d.ResolveDirectHosts && d.LookupHost != nil && len(hosts.Domains) > 0 {
@@ -808,6 +813,16 @@ func membersOf(publicTags []string, b BuiltinNames) []string {
 		return []string{b.Direct}
 	}
 	return out
+}
+
+// dnsProxyHosts 是 fake-ip-filter / nameserver-policy 的代理域名列表：先按 proxies 里的出现顺序取代理
+// 服务器域名，再按 511 的顺序追加节点 / 订阅直连域名（directForNodes 关闭时不追加）。
+func dnsProxyHosts(proxies []any, directDomains []string, directEnabled bool) []string {
+	hosts := proxyServerHosts(proxies)
+	if directEnabled {
+		hosts = normalizeProxyHosts(append(append([]string{}, hosts...), directDomains...))
+	}
+	return normalizeProxyHosts(hosts)
 }
 
 // proxyServerHosts 取 proxies 里的 server 字段(按出现顺序)。IP 字面量与重复项交给

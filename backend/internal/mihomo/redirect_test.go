@@ -61,8 +61,8 @@ func TestMihomoDeployDegradesOnPreflightFailure(t *testing.T) {
 		t.Fatalf("应先预检原入口、再预检纯 TUN 入口: %v", *calls)
 	}
 	text, err := os.ReadFile(d.Paths.Config)
-	if err != nil || !strings.Contains(string(text), "auto-redirect: false") {
-		t.Fatalf("落盘应是 auto-redirect: false: %v %s", err, text)
+	if err != nil || !strings.Contains(string(text), `"auto-redirect":false`) {
+		t.Fatalf("落盘应是 auto-redirect=false: %v %s", err, text)
 	}
 	meta, err := os.ReadFile(d.Paths.Inputs)
 	if err != nil || !strings.Contains(string(meta), "warning") || !strings.Contains(string(meta), "纯 TUN 兼容模式") {
@@ -163,8 +163,8 @@ func TestMihomoDeployDegradesOnTunRedirectFailure(t *testing.T) {
 		t.Fatalf("message 应为空、warning 为降级文案: %+v", got)
 	}
 	text, err := os.ReadFile(d.Paths.Config)
-	if err != nil || !strings.Contains(string(text), "auto-redirect: false") {
-		t.Fatalf("落盘应是 auto-redirect: false: %v %s", err, text)
+	if err != nil || !strings.Contains(string(text), `"auto-redirect":false`) {
+		t.Fatalf("落盘应是 auto-redirect=false: %v %s", err, text)
 	}
 }
 

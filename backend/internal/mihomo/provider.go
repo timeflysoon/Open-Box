@@ -458,7 +458,8 @@ func (OSFS) WriteFile(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-// ProviderFile 返回 provider 文件名:<tag>-<sha256(behavior \0 payload)>.<ext>(上游 cg / $E)。
+// ProviderFile 返回 provider 文件名:<tag>-<sha256(behavior \0 纯文本载荷)>.<ext>(上游 cg / $E)。
+// 511 的哈希输入是 entries 逐行加换行（不是 yamlPayload 的 `payload:` 缩进形态）。
 // 内容相同文件名就相同,所以已存在就不用再写。
 func ProviderFile(tag, behavior, payload, ext string) string {
 	h := sha256.New()
@@ -495,7 +496,8 @@ func WriteProviderEncoded(fs FS, rulesDir, tag string, src Source, kind string, 
 		}
 		ext, format, data = "mrs", "mrs", b
 	}
-	name := ProviderFile(tag, behavior, payload, ext)
+	hashPayload := strings.Join(items, "\n") + "\n"
+	name := ProviderFile(tag, behavior, hashPayload, ext)
 	full := filepath.Join(rulesDir, name)
 	if !fs.Exists(full) {
 		if err := fs.WriteFile(full, data, 0o600); err != nil {

@@ -101,7 +101,7 @@ func TestDeployedReaderPayloadShape(t *testing.T) {
 	// 文件末尾多余的空白 / 换行不影响(上游先 trimEnd)。
 	fs := newMemFS()
 	content := "payload:\n  - 1.0.0.0/24\n  - ::1/128\n\n\n"
-	file := ProviderFile("geoip-x", "ipcidr", content, "yaml")
+	file := ProviderFile("geoip-x", "ipcidr", "1.0.0.0/24\n::1/128\n", "yaml")
 	fs.files[filepath.Join(testMihomoDir, "rules", file)] = []byte(content)
 	p := Provider{Type: "file", Behavior: "ipcidr", Format: "yaml", Path: "./rules/" + file}
 	got, ok := NewDeployedReader(fs, testMihomoDir).GeoIP("geoip-x", p)

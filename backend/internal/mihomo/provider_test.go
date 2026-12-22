@@ -176,9 +176,9 @@ func TestDuplicateKeysKeepFirstPositionLastValue(t *testing.T) {
 }
 
 func TestProviderFileName(t *testing.T) {
-	sum := sha256.Sum256([]byte("domain\x00payload:\n  - a.com\n"))
+	sum := sha256.Sum256([]byte("domain\x00a.com\n"))
 	want := "geosite-x-" + hex.EncodeToString(sum[:]) + ".yaml"
-	if got := ProviderFile("geosite-x", "domain", "payload:\n  - a.com\n", "yaml"); got != want {
+	if got := ProviderFile("geosite-x", "domain", "a.com\n", "yaml"); got != want {
 		t.Errorf("文件名 %s,想要 %s", got, want)
 	}
 }

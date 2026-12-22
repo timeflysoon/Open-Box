@@ -396,26 +396,9 @@ func TestMarshalYAML(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `mode: rule
-port: 7891
-flag: true
-ratio: 1.5
-nested:
-  a: b
-empty: {}
-list:
-  - x
-  - 1.1.1.1
-  - a,b
-  - true
-  - {}
-items:
-  - name: n1
-    port: 8388
-nothing: []
-`
+	want := `{"empty":{},"flag":true,"items":[{"name":"n1","port":8388}],"list":["x","1.1.1.1","a,b",true,{}],"mode":"rule","nested":{"a":"b"},"nothing":[],"port":7891,"ratio":1.5}`
 	if string(got) != want {
-		t.Fatalf("YAML =\n%s\n想要 =\n%s", got, want)
+		t.Fatalf("JSON =\n%s\n想要 =\n%s", got, want)
 	}
 }
 

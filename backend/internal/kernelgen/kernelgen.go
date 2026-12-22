@@ -473,21 +473,32 @@ func (g *Generator) mihomoBuild(ctx context.Context, profilePatch map[string]any
 	// 官方那份 .mrs 本身就是合法的 mihomo provider,不需要反编译、直接引用即可 ——
 	// 这里把目录里已有的 provider 扫出来交给 BuildInput,BuildConfig 会优先用它、跳过这些 tag 的转换。
 	deployedProviders := scanDeployedProviders(filepath.Join(mihomoDir, "rules"))
+	// 511 在 .srs 源文件存在时按当前源重新转换（文件名哈希由源内容决定，源更新后会生成新哈希文件）；
+	// 只有源文件缺失的官方接管场景才复用已部署 provider。
+	if deployedProviders != nil && g.converter != nil && g.d.FS != nil {
+		for tag := range deployedProviders {
+			srs, err := g.converter.SrsPath(tag)
+			if err == nil && g.d.FS.Exists(srs) {
+				delete(deployedProviders, tag)
+			}
+		}
+	}
 
 	in := mihomo.BuildInput{
-		Platform:          g.d.Platform,
-		DeployedProviders: deployedProviders,
-		DataDir:           g.d.DataDir,
-		Profile:           prof,
-		Nodes:             nodes,
-		Groups:            groupMaps,
-		Subscriptions:     subsList,
-		RuleLists:         ruleLists,
-		Selections:        selections,
-		SystemDNS:         resolvers,
-		Secret:            secret,
-		ChainNodes:        chainNodes(prof),
-		LanIfaces:         lanIfaces,
+		Platform:              g.d.Platform,
+		DeployedProviders:     deployedProviders,
+		AllowNewRuleProviders: true,
+		DataDir:               g.d.DataDir,
+		Profile:               prof,
+		Nodes:                 nodes,
+		Groups:                groupMaps,
+		Subscriptions:         subsList,
+		RuleLists:             ruleLists,
+		Selections:            selections,
+		SystemDNS:             resolvers,
+		Secret:                secret,
+		ChainNodes:            chainNodes(prof),
+		LanIfaces:             lanIfaces,
 	}
 	deps := mihomo.BuildDeps{
 		FS:         g.d.FS,
