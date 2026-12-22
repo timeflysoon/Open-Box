@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: '忽略「与上次整包发布记录的规则库一致」的跳过(已发布的同名资产仍不覆盖)'
+        description: '忽略上游哈希比对,强制构建并发布当前规则库(同名资产已存在时仍不覆盖,平时不用勾)'
         required: false
         type: boolean
         default: false
