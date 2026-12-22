@@ -1,0 +1,1 @@
+import{y as a,o as t,c as o,G as s,D as n}from"./vendor-vue-IMZNJxlm.js";const l=a({__name:"StatusBadge",props:{on:{type:Boolean},onText:{},offText:{}},setup(e){return(c,f)=>(t(),o("span",{class:s(["status-badge badge badge-sm whitespace-nowrap",e.on?"status-on":"status-off"])},n(e.on?e.onText:e.offText),3))}});export{l as _};
