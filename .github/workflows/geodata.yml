@@ -13,10 +13,13 @@ name: Geodata
 #     geodata-<提交号>.tar.gz(顶层目录 geodata/)与 geodata-<提交号>.tar.gz.sha256。
 #
 # 资产放到固定 pre-release Release `mihomo_sing-box`,同时发两个仓库:
-#   - 主目的地:当前仓库(timeflysoon/Open-Box),用 GITHUB_TOKEN 上传;
-#   - 备用公开仓库:`timeflysoon/rule` 下的同名 `mihomo_sing-box`(跨仓库上传用仓库 Secret
-#     `AUTH_PAT_TIMEFLYSOON` —— 一个对 timeflysoon/rule 有 Contents 读写权限的 PAT)。
-#     Open-Box 以后若转私库,备用仓库的资产仍可被设备匿名下载。
+#   - 主目的地:当前仓库(如 timeflysoon/Open-Box),用 GITHUB_TOKEN 上传;
+#   - 备用公开仓库:同一账号下的 `<owner>/rule`(如 timeflysoon/rule、88alt/rule;可用仓库
+#     Variable `GEODATA_MIRROR_REPO` 覆盖成别的仓库)里的同名 `mihomo_sing-box` Release。
+#     跨仓库上传用按「仓库所有者大写」命名的仓库 Secret `AUTH_PAT_<OWNER>` 里的 PAT
+#     (timeflysoon → AUTH_PAT_TIMEFLYSOON,88alt → AUTH_PAT_88ALT,88top → AUTH_PAT_88TOP,
+#     88sys → AUTH_PAT_88SYS);镜像仓库里跑同一 workflow 时,会自动用各自账号的 PAT 发到
+#     各自账号的 rule 仓库。Open-Box 以后若转私库,备用仓库的资产仍可被设备匿名下载。
 #   - 资产名带提交号:geodata-<40 位提交号>.tar.gz / .tar.gz.sha256;只追加、绝不覆盖
 #     (gh release upload --clobber=false)。同一提交号 = 同一份规则数据,先发布的为准。
 #     两个目的地的 Release 都必须保持 pre-release,避免被现有 Latest 逻辑选中。
@@ -52,8 +55,9 @@ concurrency:
 
 env:
   PRIMARY_REPO: ${{ github.repository }}
-  # 备用公开仓库:Open-Box 转私库后设备仍能从这里匿名拉取预编译好的规则库
-  MIRROR_REPO: timeflysoon/rule
+  # 备用公开仓库:默认是同一账号下的 <owner>/rule(Open-Box 转私库后设备仍能从这里匿名拉取);
+  # 仓库 Variable GEODATA_MIRROR_REPO 可以覆盖成任意 "owner/repo"。
+  MIRROR_REPO: ${{ vars.GEODATA_MIRROR_REPO || format('{0}/rule', github.repository_owner) }}
   RELEASE_TAG: mihomo_sing-box
 
 jobs:
@@ -70,12 +74,22 @@ jobs:
         name: Resolve upstream commit and decide whether to publish
         env:
           PRIMARY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MIRROR_TOKEN: ${{ secrets.AUTH_PAT_TIMEFLYSOON }}
+          OWNER: ${{ github.repository_owner }}
+          # GitHub Actions 的 secrets 不能按变量名动态索引,所以把已知账号的 PAT 都传进来,
+          # 运行时按仓库所有者大写(OWNER → AUTH_PAT_<OWNER>)选一个。
+          # 新增镜像账号时在这里(以及下面 Upload 步骤)加一行 AUTH_PAT_<账号大写> 即可。
+          AUTH_PAT_TIMEFLYSOON: ${{ secrets.AUTH_PAT_TIMEFLYSOON }}
+          AUTH_PAT_88ALT: ${{ secrets.AUTH_PAT_88ALT }}
+          AUTH_PAT_88TOP: ${{ secrets.AUTH_PAT_88TOP }}
+          AUTH_PAT_88SYS: ${{ secrets.AUTH_PAT_88SYS }}
           FORCE: ${{ inputs.force && '1' || '0' }}
         run: |
           set -eu
+          owner_upper=$(printf '%s' "$OWNER" | tr '[:lower:]' '[:upper:]')
+          mirror_secret="AUTH_PAT_${owner_upper}"
+          MIRROR_TOKEN="$(printenv "$mirror_secret" 2>/dev/null || true)"
           if [ -z "${MIRROR_TOKEN:-}" ]; then
-            echo "::error::缺少仓库 Secret AUTH_PAT_TIMEFLYSOON:需要一个对 $MIRROR_REPO 有 Contents 读写权限的 PAT(在 Open-Box 仓库 Settings → Secrets and variables → Actions 里添加)" >&2
+            echo "::error::缺少仓库 Secret $mirror_secret(按仓库所有者 $OWNER 大写命名):需要一个对 $MIRROR_REPO 有 Contents 读写权限的 PAT(在 $PRIMARY_REPO 仓库 Settings → Secrets and variables → Actions 里添加)" >&2
             exit 1
           fi
           # shellcheck source=/dev/null
@@ -168,7 +182,7 @@ jobs:
     if: needs.check.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # 主目的地(本仓库)上传需要;备用仓库走 Secret AUTH_PAT_TIMEFLYSOON
+      contents: write   # 主目的地(本仓库)上传需要;备用仓库走按所有者大写的 Secret AUTH_PAT_<OWNER>
     steps:
       - uses: actions/checkout@v4
 
@@ -238,10 +252,21 @@ jobs:
       - name: Upload to fixed releases
         env:
           PRIMARY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MIRROR_TOKEN: ${{ secrets.AUTH_PAT_TIMEFLYSOON }}
+          OWNER: ${{ github.repository_owner }}
+          AUTH_PAT_TIMEFLYSOON: ${{ secrets.AUTH_PAT_TIMEFLYSOON }}
+          AUTH_PAT_88ALT: ${{ secrets.AUTH_PAT_88ALT }}
+          AUTH_PAT_88TOP: ${{ secrets.AUTH_PAT_88TOP }}
+          AUTH_PAT_88SYS: ${{ secrets.AUTH_PAT_88SYS }}
           REF: ${{ needs.check.outputs.ref }}
         run: |
           set -eu
+          owner_upper=$(printf '%s' "$OWNER" | tr '[:lower:]' '[:upper:]')
+          mirror_secret="AUTH_PAT_${owner_upper}"
+          MIRROR_TOKEN="$(printenv "$mirror_secret" 2>/dev/null || true)"
+          if [ -z "${MIRROR_TOKEN:-}" ]; then
+            echo "::error::缺少仓库 Secret $mirror_secret(按仓库所有者 $OWNER 大写命名):需要一个对 $MIRROR_REPO 有 Contents 读写权限的 PAT" >&2
+            exit 1
+          fi
           tar="geodata-${REF}.tar.gz"
           sha="${tar}.sha256"
           [ -s "dist/$tar" ] && [ -s "dist/$sha" ] || { echo "dist 里缺 $tar / $sha" >&2; ls -l dist >&2; exit 1; }
