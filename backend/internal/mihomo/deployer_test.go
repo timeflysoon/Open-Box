@@ -21,6 +21,8 @@ import (
 
 // ---------- 假件 ----------
 
+const testFingerprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
 type fakeSvc struct {
 	mu      sync.Mutex
 	running bool
@@ -83,7 +85,7 @@ func testResult(addr, secret string) *BuildResult {
 	m.Set("external-controller", addr)
 	m.Set("secret", secret)
 	m.Set("mode", "rule")
-	return &BuildResult{Config: m}
+	return &BuildResult{Config: m, Fingerprint: testFingerprint}
 }
 
 // newDep 造一个部署器:配置目录用临时目录,mihomo 可执行文件用假脚本(永远 `-t` 通过)。
@@ -273,7 +275,7 @@ func testResultTun(addr, secret string, autoRedirect bool) *BuildResult {
 	tun.Set("enable", true)
 	tun.Set("auto-redirect", autoRedirect)
 	m.Set("tun", tun)
-	return &BuildResult{Config: m}
+	return &BuildResult{Config: m, Fingerprint: testFingerprint}
 }
 
 // 起不来:按内核原话原样再起一次(tun 撞旧状态),仍不行就恢复原内核设置。
@@ -471,5 +473,25 @@ func TestMihomoNoSecondLookOrWatch(t *testing.T) {
 	}
 	if !strings.Contains(res.Message, reasonNotRunning) {
 		t.Fatalf("原因应是内核没有进入运行状态:%s", res.Message)
+	}
+}
+
+// 511 在启动成功后才写 mihomo.inputs:部署失败/回滚时旧指纹文件必须原样保留。
+func TestMihomoDeployFailureKeepsOldInputs(t *testing.T) {
+	_, addr := fakeController(t, "s")
+	svc := &fakeSvc{running: true, failAction: "restart"}
+	d := newDep(t, svc, testResult(addr, "s"))
+	d.Paths.Inputs = filepath.Join(filepath.Dir(d.Paths.Config), "mihomo.inputs")
+	const oldFP = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if err := os.WriteFile(d.Paths.Inputs, []byte(oldFP), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := d.Deploy(context.Background())
+	if res.OK {
+		t.Fatalf("应失败: %+v", res)
+	}
+	got, err := os.ReadFile(d.Paths.Inputs)
+	if err != nil || string(got) != oldFP {
+		t.Fatalf("失败部署不该覆盖旧 mihomo.inputs: %v %q", err, got)
 	}
 }

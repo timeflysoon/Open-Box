@@ -65,8 +65,8 @@ func TestMihomoDeployDegradesOnPreflightFailure(t *testing.T) {
 		t.Fatalf("落盘应是 auto-redirect=false: %v %s", err, text)
 	}
 	meta, err := os.ReadFile(d.Paths.Inputs)
-	if err != nil || !strings.Contains(string(meta), "warning") || !strings.Contains(string(meta), "纯 TUN 兼容模式") {
-		t.Fatalf("config.meta.json 应带 warning: %v %s", err, meta)
+	if err != nil || string(meta) != testFingerprint {
+		t.Fatalf("mihomo.inputs 应写 64 位输入指纹(不是快照 JSON/warning): %v %s", err, meta)
 	}
 }
 

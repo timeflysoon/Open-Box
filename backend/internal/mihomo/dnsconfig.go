@@ -308,7 +308,7 @@ type DNSBuildResult struct {
 	Providers map[string]Provider
 	Config    *OrderedMap
 	// Warnings 是装配时跳过了什么(例如「不进 FakeIP 的域名」里引用了没注册的规则集)。
-	// 跳过不能静默:会带进 BuildResult.Warnings,再写进 inputs 快照的 warning。
+	// 跳过不能静默:带进 BuildResult.Warnings,由 Deployer 合并进部署响应 warning(不写进 mihomo.inputs 指纹)。
 	Warnings []string
 }
 

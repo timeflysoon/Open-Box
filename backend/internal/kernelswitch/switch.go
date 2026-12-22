@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/dnsdecide"
 	"github.com/timeflysoon/Open-Box/backend/internal/dnssync"
@@ -41,7 +40,6 @@ type SwitchDeps struct {
 	// OnSwitched 在切换成功(DNS 对齐也做完)之后调用,给后端重写 config.meta.json 用
 	// (上游切换内核会写一份目标内核 schema 的新元数据,generatedAt 也刷新)。
 	OnSwitched func(ctx context.Context, kernel string, sbBuilt *singbox.Built, mhRes *mihomo.BuildResult)
-	Now        func() time.Time
 }
 
 // Service 是内核服务控制(*system.Services 满足)。
@@ -232,10 +230,7 @@ func (d SwitchDeps) stage(ctx context.Context, kernel string) (apply func() erro
 			return nil, nil, nil, fmt.Errorf("生成 mihomo 配置失败: %w", err)
 		}
 		dnsMode, _ := nestedString(profile, "dns", "mode")
-		meta := mihomo.ArtifactMeta{
-			Kernel: "mihomo", Failover: res.Failover, NodeDirectResolution: res.NodeDirectResolution,
-			DNSMasq: d.Platform == "openwrt" && dnsMode == "dnsmasq", GeneratedAt: d.now(),
-		}
+		meta := mihomo.ArtifactMeta{DNSMasq: d.Platform == "openwrt" && dnsMode == "dnsmasq"}
 		paths := []string{d.MihomoPaths.Config, d.MihomoPaths.Inputs, d.MihomoPaths.EntryBypass, d.MihomoPaths.DNSMasq}
 		fs := d.fs()
 		var save func() error
@@ -309,13 +304,6 @@ func (d SwitchDeps) fs() mihomo.FS {
 		return d.FS
 	}
 	return mihomo.OSFS{}
-}
-
-func (d SwitchDeps) now() time.Time {
-	if d.Now != nil {
-		return d.Now()
-	}
-	return time.Now()
 }
 
 // saved 是切换前的一份文件。

@@ -218,7 +218,7 @@ func TestUserFakeIPFilterDedup(t *testing.T) {
 	}
 }
 
-// 警告要一路带到 inputs 快照的 warning,不能静默。
+// 警告要合并到部署响应 warning(joinWarnings),不能因 mihomo.inputs 改为指纹而静默。
 func TestWriteArtifactsCarriesBuildWarnings(t *testing.T) {
 	if got := joinWarnings("", nil); got != "" {
 		t.Errorf("没有警告应为空: %q", got)

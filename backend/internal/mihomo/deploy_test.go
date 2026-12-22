@@ -1,24 +1,20 @@
 package mihomo
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestWriteArtifacts(t *testing.T) {
 	fs := newMemFS()
-	res := &BuildResult{Config: NewOrdered().Set("mode", "rule").Set("mixed-port", 7891), Entry: "add rule"}
+	const fp = "21e1140cac30b7318d572652319079601b666effa443be78490447babac17c24"
+	res := &BuildResult{Config: NewOrdered().Set("mode", "rule").Set("mixed-port", 7891), Entry: "add rule", Fingerprint: fp}
 	paths := ArtifactPaths{
 		Config: "/d/etc/mihomo.yaml", Inputs: "/d/etc/mihomo.inputs",
 		EntryBypass: "/d/etc/mihomo-entry-bypass.nft", RouterKernel: "/d/etc/router-kernel",
 		DNSMasq: "/d/etc/mihomo-dnsmasq",
 	}
-	at := time.Date(2026, 11, 25, 1, 2, 3, 0, time.UTC)
-	err := WriteArtifacts(fs, paths, res, ArtifactMeta{
-		Failover: json.RawMessage(`[{"group":"PROXY"}]`), DNSMasq: true, GeneratedAt: at,
-	})
+	err := WriteArtifacts(fs, paths, res, ArtifactMeta{DNSMasq: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,19 +30,9 @@ func TestWriteArtifacts(t *testing.T) {
 	if got := string(fs.files["/d/etc/mihomo-dnsmasq"]); got != "dnsmasq\n" {
 		t.Errorf("mihomo-dnsmasq = %q", got)
 	}
-	var snap map[string]any
-	if err := json.Unmarshal(fs.files["/d/etc/mihomo.inputs"], &snap); err != nil {
-		t.Fatal(err)
-	}
-	if snap["kernel"] != "mihomo" || snap["generatedAt"] != "2026-11-25T01:02:03.000Z" {
-		t.Errorf("inputs = %v", snap)
-	}
-	if _, ok := snap["monitoring"]; !ok {
-		t.Error("monitoring 缺省也要写空数组")
-	}
-	filter, _ := snap["dnsFilter"].(map[string]any)
-	if filter["enabled"] != false || filter["key"] != "" {
-		t.Errorf("dnsFilter = %v", filter)
+	// 511: mihomo.inputs 是 64 位小写 hex 指纹原文,不是 JSON 快照,也不带换行。
+	if got := string(fs.files["/d/etc/mihomo.inputs"]); got != fp {
+		t.Errorf("mihomo.inputs = %q, want fingerprint", got)
 	}
 
 	// 入口 nft 空串时要把旧文件删掉(上游同样 remove)。
@@ -59,6 +45,10 @@ func TestWriteArtifacts(t *testing.T) {
 	}
 	if _, has := fs.files["/d/etc/mihomo-dnsmasq"]; has {
 		t.Error("不是 dnsmasq 模式时该删掉标记文件")
+	}
+	// 空指纹(最小假件)不覆盖已有指纹文件。
+	if got := string(fs.files["/d/etc/mihomo.inputs"]); got != fp {
+		t.Errorf("空指纹不该覆盖旧文件: %q", got)
 	}
 }
 

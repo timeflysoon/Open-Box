@@ -3,7 +3,6 @@ package mihomo
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -13,13 +12,13 @@ import (
 
 // 把装配结果落盘,并做语法校验(双内核 3e-5 的收尾部分)。
 //
-// 上游 di 只回内存里的对象,落盘在切换内核那段(`D=async({config,entry,failover,monitoring,configText,...})`)里做:
+// 上游 511 的落盘在部署/切换步骤里做:
 //   - `<etc>/mihomo.yaml` 写整份配置(0600);
 //   - `<etc>/mihomo-entry-bypass.nft` 写入口 nft(内容后面补一个换行),没有就删掉;
-//   - `<etc>/mihomo.inputs` 写一份快照 JSON(generatedAt / kernel / failover / monitoring /
-//     可选 warning / nodeDirectResolution / dnsFilter);
+//   - `<etc>/mihomo.inputs` 写 64 位小写十六进制输入指纹(无换行;算法见 inputs.go Fingerprint);
 //   - `<etc>/router-kernel` 写 `mihomo` 一个词;
 //   - OpenWrt 的 dnsmasq 模式再写 `<etc>/mihomo-dnsmasq`(内容 `dnsmasq`),否则删掉。
+//   warning / nodeDirectResolution / monitoring 等部署元数据属于 `<etc>/config.meta.json`,不写进 mihomo.inputs。
 //
 // 这些文件名与内容都按上游口径;真正的「切换 + 失败回滚 + 拉起服务」在第 5 步做,这里只负责把文件写对。
 
@@ -32,17 +31,18 @@ type ArtifactPaths struct {
 	DNSMasq      string
 }
 
-// ArtifactMeta 是 inputs 快照里除配置以外的字段。
+// ArtifactMeta 是落盘伴生文件要用到的口径(目前只有 OpenWrt 的 dnsmasq 模式标记)。
 type ArtifactMeta struct {
-	Kernel               string
-	Failover             json.RawMessage
-	Monitoring           json.RawMessage
-	Warning              string
-	NodeDirectResolution any
-	DNSFilterEnabled     bool
-	DNSFilterKey         string
-	DNSMasq              bool // OpenWrt 且档案 dns.mode 是 dnsmasq
-	GeneratedAt          time.Time
+	DNSMasq bool // OpenWrt 且档案 dns.mode 是 dnsmasq
+}
+
+// WriteInputs 把输入指纹写进 mihomo.inputs(0600,64 位小写 hex,无换行)。
+// 空指纹(测试里的最小假件)跳过写入,不覆盖已有文件。
+func WriteInputs(fs FS, path, fingerprint string) error {
+	if path == "" || fingerprint == "" {
+		return nil
+	}
+	return fs.WriteFile(path, []byte(fingerprint), 0o600)
 }
 
 // WriteArtifacts 把装配结果写成 mihomo.yaml 与几个伴生文件。空内容按上游的做法删除旧文件。
@@ -68,37 +68,7 @@ func WriteArtifacts(fs FS, paths ArtifactPaths, res *BuildResult, meta ArtifactM
 			return err
 		}
 	}
-	if paths.Inputs == "" {
-		return nil
-	}
-	snap := NewOrdered()
-	at := meta.GeneratedAt
-	if at.IsZero() {
-		at = time.Now()
-	}
-	kernel := meta.Kernel
-	if kernel == "" {
-		kernel = "mihomo"
-	}
-	snap.Set("generatedAt", at.UTC().Format("2006-01-02T15:04:05.000Z"))
-	snap.Set("kernel", kernel)
-	snap.Set("failover", rawOrEmptyArray(meta.Failover))
-	snap.Set("monitoring", rawOrEmptyArray(meta.Monitoring))
-	if warning := joinWarnings(meta.Warning, res.Warnings); warning != "" {
-		snap.Set("warning", warning)
-	}
-	if meta.NodeDirectResolution != nil {
-		snap.Set("nodeDirectResolution", meta.NodeDirectResolution)
-	}
-	filter := NewOrdered()
-	filter.Set("enabled", meta.DNSFilterEnabled)
-	filter.Set("key", meta.DNSFilterKey)
-	snap.Set("dnsFilter", filter)
-	data, err := json.Marshal(snap)
-	if err != nil {
-		return err
-	}
-	return fs.WriteFile(paths.Inputs, data, 0o600)
+	return WriteInputs(fs, paths.Inputs, res.Fingerprint)
 }
 
 func writeOrRemove(fs FS, path, text, suffix string) error {
@@ -112,13 +82,6 @@ func writeOrRemove(fs FS, path, text, suffix string) error {
 		return nil
 	}
 	return fs.WriteFile(path, []byte(text+suffix), 0o600)
-}
-
-func rawOrEmptyArray(raw json.RawMessage) any {
-	if len(raw) == 0 || string(raw) == "null" {
-		return []any{}
-	}
-	return raw
 }
 
 // CheckArgs 是 `mihomo -t` 的参数(-d 是工作目录,-f 是要检查的配置文件)。

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -191,27 +190,36 @@ func HostsOf(nodes, subs []map[string]any) Hosts {
 }
 
 // 参与输入指纹的档案键:改了其中任何一个,Mihomo 的配置就得重新生成。
-// 注意没有 businessPreference(业务优选整体不做,见 HANDOFF 第五节 C)。
+// 与上游 v0.1.511 的 kernel.MihomoInputsFingerprint 同一组 18 个键(含 businessPreference)。
+// 例外 C 下 main 的档案服务会丢弃 businessPreference;这里仍按 511 原样取值,缺键就是 null。
 var fingerprintKeys = []string{
 	"ipv6", "ipv6Proxy", "directBypass", "directForNodes", "bypassPorts", "bypassPortsMode", "bypassPortsWhitelist",
 	"tun", "dns", "routing", "rejectQuic", "clientRoutes", "servers", "testUrl", "testExpectedStatus",
-	"chainProxies", "nodeScoreWeights",
+	"chainProxies", "nodeScoreWeights", "businessPreference",
 }
 
-// Fingerprint 是 Mihomo 一侧的「输入指纹」:档案里影响配置的那些键、节点、用户分组、订阅主机、各订阅的节点 DNS 的摘要。
-// 启动 Mihomo 成功时写进 mihomo.inputs,之后当前指纹和它不一样就是「配置改了、内核还没用上」(待重启)。
-// 键序、空白不影响结果;档案里没写的键和写成 null 的键是两回事。
+// Fingerprint 是 Mihomo 一侧的「输入指纹」:档案里影响配置的那些键、节点、用户分组、直连主机、各订阅的节点 DNS 的摘要。
+// 与上游 v0.1.511 kernel.MihomoInputsFingerprint(闭源二进制 mihomo_config.go:1372-1408)逐项一致:
+//   - x 固定包含 18 个档案键(缺键写 null;与 upstream Go map 取值的语义一致),嗅探端口规整后非空再追加
+//     mihomoTlsSniffPorts,directForNodes 不是显式 false 时追加 nodeDirectResolved:true;
+//   - 直连主机同时收节点 server 与订阅 URL/官网(CollectDirectHosts 口径,保持出现顺序、不排序);
+//   - 节点 DNS 条目按订阅顺序输出 [id, {nameserver, 可选 bootstrap}];
+//   - 最后对 [x, nodes, groups, {domains,cidrs}, pairs] 做 Go encoding/json 规范序列化再 SHA-256。
+//
+// 启动 Mihomo 成功时写进 mihomo.inputs(64 位小写 hex、无换行)。
 func Fingerprint(profile map[string]any, nodes, groups any, subs []map[string]any, valid func(map[string]any) error) string {
 	x := map[string]any{}
 	for _, k := range fingerprintKeys {
-		if v, ok := profile[k]; ok {
-			x[k] = v
-		}
+		// 不写成 if ok:511 对缺键也赋值,encoding/json 会输出 null。
+		x[k] = profile[k]
 	}
 	if ports := SniffPorts(profile); len(ports) > 0 {
 		x["mihomoTlsSniffPorts"] = ports
 	}
-	hosts := HostsOf(nil, subs)
+	if b, ok := profile["directForNodes"].(bool); !ok || b {
+		x["nodeDirectResolved"] = true
+	}
+	hosts := HostsOf(mapSlice(nodes), subs)
 	nd := NodeDNSOf(subs, valid)
 	pairs := make([]any, 0, len(nd))
 	for _, n := range nd {
@@ -226,10 +234,27 @@ func Fingerprint(profile map[string]any, nodes, groups any, subs []map[string]an
 	return hex.EncodeToString(sum[:])
 }
 
+// mapSlice 把 []map[string]any 或 []any 里的 map 交给 HostsOf;JSON 序列化仍用调用方给的原始 nodes。
+func mapSlice(v any) []map[string]any {
+	switch t := v.(type) {
+	case []map[string]any:
+		return t
+	case []any:
+		out := make([]map[string]any, 0, len(t))
+		for _, item := range t {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// nonNil 保留出现顺序(511 的 CollectDirectHosts 不排序),只把 nil 变成空数组。
 func nonNil(s []string) []string {
 	if s == nil {
 		return []string{}
 	}
-	sort.Strings(s)
 	return s
 }

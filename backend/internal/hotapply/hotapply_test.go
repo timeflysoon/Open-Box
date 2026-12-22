@@ -600,3 +600,69 @@ func TestMihomoSwapChainInvalidBeforeInfraGate(t *testing.T) {
 		t.Fatalf("链正常时应返回基础设施 gate: %+v", res)
 	}
 }
+
+// mihomo 热重载成功(以及配置无变化)后要把当前输入指纹写回 mihomo.inputs;失败时不写。
+func TestMihomoSwapWritesInputFingerprint(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "mihomo.yaml")
+	deployedMap := map[string]any{
+		"proxies":      []any{map[string]any{"name": "HK", "type": "ss", "password": "old"}},
+		"proxy-groups": []any{map[string]any{"name": "手动", "type": "select", "proxies": []any{"HK"}}},
+		"rules":        []any{"MATCH,手动"},
+	}
+	writeFile(t, cfgPath, yamlOf(t, deployedMap))
+	freshMap := map[string]any{
+		"proxies":      []any{map[string]any{"name": "HK", "type": "ss", "password": "new"}},
+		"proxy-groups": []any{map[string]any{"name": "手动", "type": "select", "proxies": []any{"HK"}}},
+		"rules":        []any{"MATCH,手动"},
+	}
+	const fp = "b5cc07d77315e568ce4d0ead93ba8ed90737a91c661d6680585e912605ec9a02"
+	var calls []call
+	var wroteInputs []string
+	swap := &MihomoSwap{
+		ConfigFile: cfgPath,
+		HotFile:    filepath.Join(dir, "mihomo.hot.yaml"),
+		Build: func(context.Context) (*mihomo.BuildResult, error) {
+			return &mihomo.BuildResult{Config: mustOrdered(t, freshMap), Fingerprint: fp}, nil
+		},
+		Parse:       mihomo.ParseYAML,
+		Marshal:     mihomo.MarshalYAML,
+		WriteConfig: func([]byte) error { return nil },
+		WriteHot:    func([]byte) error { return nil },
+		WriteInputs: func(data []byte) error { wroteInputs = append(wroteInputs, string(data)); return nil },
+		Controller:  func() (string, string, error) { return "127.0.0.1:9095", "s", nil },
+		Do:          fakeDoer(204, "", &calls),
+	}
+	if res := swap.Apply(context.Background(), &fakeTracker{}, nil); !res.OK {
+		t.Fatalf("first apply: %+v", res)
+	}
+	if len(wroteInputs) != 1 || wroteInputs[0] != fp {
+		t.Fatalf("热重载成功应写指纹: %v", wroteInputs)
+	}
+	// 配置没变(changed=0)也应把当前指纹写回,与 462/511 的热更新后写 inputs 一致。
+	swap.Build = func(context.Context) (*mihomo.BuildResult, error) {
+		return &mihomo.BuildResult{Config: mustOrdered(t, freshMap), Fingerprint: fp}, nil
+	}
+	different := map[string]any{
+		"proxies":      []any{map[string]any{"name": "HK", "type": "ss", "password": "new"}},
+		"proxy-groups": []any{map[string]any{"name": "手动", "type": "select", "proxies": []any{"HK"}}},
+		"rules":        []any{"MATCH,手动"},
+	}
+	// 先让盘上配置 = freshMap,再 build 同样的 freshMap => changed=0
+	writeFile(t, cfgPath, yamlOf(t, different))
+	if res := swap.Apply(context.Background(), &fakeTracker{}, nil); !res.OK || res.Changed != 0 {
+		t.Fatalf("zero change apply: %+v", res)
+	}
+	if len(wroteInputs) != 2 {
+		t.Fatalf("无变化也应写指纹: %v", wroteInputs)
+	}
+	// 热重载失败不写。
+	swap.Do = fakeDoer(500, "boom", &calls)
+	writeFile(t, cfgPath, yamlOf(t, deployedMap))
+	if res := swap.Apply(context.Background(), &fakeTracker{}, nil); res.OK {
+		t.Fatalf("应失败: %+v", res)
+	}
+	if len(wroteInputs) != 2 {
+		t.Fatalf("失败不该写指纹: %v", wroteInputs)
+	}
+}

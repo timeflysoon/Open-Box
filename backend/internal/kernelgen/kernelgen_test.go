@@ -12,6 +12,7 @@ import (
 
 	"github.com/timeflysoon/Open-Box/backend/internal/mihomo"
 	"github.com/timeflysoon/Open-Box/backend/internal/rulelist"
+	"github.com/timeflysoon/Open-Box/backend/internal/sub"
 	"github.com/timeflysoon/Open-Box/backend/internal/subs"
 )
 
@@ -378,5 +379,77 @@ func TestMihomoBuildFirstLayer(t *testing.T) {
 	dnsKeys := []string{"dnsForward", "dnsForwardReason", "dnsForwardPlanned", "dnsForwardDomains", "dnsForwardExpanded", "dnsForwardSuperset"}
 	if len(fl)+len(dnsKeys) != 14 {
 		t.Fatalf("mihomo firstLayer 键数应为 14: %d + %d", len(fl), len(dnsKeys))
+	}
+}
+
+// BuildResult.Fingerprint 要按 511 MihomoInputsFingerprint 的入参口径算:
+// 档案 + 启用订阅的节点 + 用户分组 + 全部订阅(含停用;停用订阅主机仍参与指纹)。
+type fingerprintCatalog struct {
+	recs  []subs.Record
+	nodes []subs.CatalogNode
+}
+
+func (c fingerprintCatalog) Catalog(context.Context) ([]subs.Record, []subs.CatalogNode, error) {
+	return c.recs, c.nodes, nil
+}
+
+func TestMihomoBuildFingerprint(t *testing.T) {
+	fs := newMemFS()
+	d := minimalDeps(t, fs, fakeLists{})
+	prof := map[string]any{
+		"ipv6": true, "directForNodes": true,
+		"tun":     map[string]any{"stack": "mixed", "autoRedirect": false},
+		"dns":     map[string]any{"mode": "hijack", "split": false},
+		"servers": []any{}, "clientRoutes": []any{},
+	}
+	d.Profiles = fakeProfiles{p: prof}
+	d.Groups = fakeGroups{g: []any{map[string]any{"id": "g1", "name": "G", "type": "selector"}}}
+	d.Catalog = fingerprintCatalog{
+		recs: []subs.Record{
+			{ID: "s1", Name: "启用", URL: "https://enabled.example.com/x", Enabled: true},
+			{ID: "s2", Name: "停用", URL: "https://disabled.example.org/y", Enabled: false},
+		},
+		nodes: []subs.CatalogNode{{
+			SubscriptionID: "s1",
+			Node:           sub.Node{Tag: "n1", Type: "ss", Server: "node.example.com", ServerPort: 8388, SubscriptionID: "s1"},
+		}},
+	}
+	res, err := New(d).MihomoBuild(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Fingerprint) != 64 {
+		t.Fatalf("Fingerprint = %q, want 64 hex", res.Fingerprint)
+	}
+	// 停用订阅也必须在指纹里(511 收全部订阅):只塞启用订阅算出来的值应不同。
+	subEnabled, err := toMap(d.Catalog.(fingerprintCatalog).recs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	subDisabled, err := toMap(d.Catalog.(fingerprintCatalog).recs[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeMap, err := toMap(d.Catalog.(fingerprintCatalog).nodes[0].Node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeMap["subscriptionId"] = "s1"
+	groups := []any{map[string]any{"id": "g1", "name": "G", "type": "selector"}}
+	onlyEnabled := mihomo.Fingerprint(prof, []any{nodeMap}, groups, []map[string]any{subEnabled}, nil)
+	if res.Fingerprint == onlyEnabled {
+		t.Fatal("指纹应包含停用订阅")
+	}
+	both := mihomo.Fingerprint(prof, []any{nodeMap}, groups, []map[string]any{subEnabled, subDisabled}, nil)
+	if res.Fingerprint != both {
+		t.Fatalf("指纹入参口径不对: got %s want %s", res.Fingerprint, both)
+	}
+	// 同进程再构建一次(输入未变)指纹稳定。
+	res2, err := New(d).MihomoBuild(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Fingerprint != res.Fingerprint {
+		t.Fatalf("重复构建指纹变了: %s != %s", res2.Fingerprint, res.Fingerprint)
 	}
 }

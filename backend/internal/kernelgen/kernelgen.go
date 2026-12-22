@@ -423,14 +423,18 @@ func (g *Generator) mihomoBuild(ctx context.Context, profilePatch map[string]any
 		m["subscriptionId"] = cn.SubscriptionID // 节点 DNS 靠它找所属订阅
 		nodes = append(nodes, m)
 	}
+	allSubs := make([]map[string]any, 0, len(recs))
 	subsList := make([]map[string]any, 0, len(recs))
 	for _, r := range recs {
-		if !r.Enabled {
-			continue
-		}
 		m, err := toMap(r)
 		if err != nil {
 			return nil, err
+		}
+		// 511 MihomoInputsFingerprint 收全部订阅(含停用):停用订阅的 URL/官网/开关仍参与指纹,
+		// 节点专用 DNS 则在指纹内部按 enabled===false 跳过。
+		allSubs = append(allSubs, m)
+		if !r.Enabled {
+			continue
 		}
 		subsList = append(subsList, m)
 	}
@@ -526,7 +530,13 @@ func (g *Generator) mihomoBuild(ctx context.Context, profilePatch map[string]any
 	if deps.LookupHost == nil {
 		deps.LookupHost = lookupDirectHosts
 	}
-	return mihomo.BuildConfig(ctx, in, deps)
+	res, err := mihomo.BuildConfig(ctx, in, deps)
+	if err != nil {
+		return nil, err
+	}
+	// mihomo.inputs 指纹：与 511 kernel.MihomoInputsFingerprint 同样的入参（档案、启用订阅的节点、用户分组、全部订阅）。
+	res.Fingerprint = mihomo.Fingerprint(prof, nodes, groupMaps, allSubs, nil)
+	return res, nil
 }
 
 // MihomoCompat 问 core:Mihomo 表达不了的配置有哪些(空 = 没有)。

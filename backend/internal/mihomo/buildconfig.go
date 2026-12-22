@@ -129,6 +129,8 @@ type BuildResult struct {
 	Selections map[string]string
 	// Warnings 是装配时「跳过了什么」的说明(不让内核起不来,但也不能让用户以为全部生效)。
 	Warnings []string
+	// Fingerprint 是这次装配输入对应的 mihomo.inputs 64 位输入指纹(对齐 511 kernel.MihomoInputsFingerprint)。
+	Fingerprint string
 	// Nodes / Subscriptions 是这次装配用到的节点与订阅:校验失败时 DescribeConfigError 用它们把
 	// 内核的编号报错说成「节点「X」，订阅「Y」，原名「Z」」(与 singbox.Built 的同名字段同义)。
 	Nodes         []map[string]any `json:"-"`

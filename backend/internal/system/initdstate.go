@@ -134,7 +134,7 @@ func ReadRoutingHash(configDir string) (string, bool) {
 }
 
 // RecordNodeDirectResolution 把这次 mihomo 部署时「节点域名 → 直连 IP 段」的解析结果写进
-// config.meta.json(与 <配置目录>/mihomo.inputs 里的 nodeDirectResolution 同一份,上游部署时两者都写)。
+// config.meta.json(上游 511 的部署元数据;mihomo.inputs 只存 64 位输入指纹,不存 nodeDirectResolution)。
 // 规则路由按当前设置推算时要用它把 obnode-direct-ip 内联成 ip_cidr:sing-box 那份规则集文件还是
 // 切内核之前的解析结果,只读它会把已经变了的节点 IP 漏掉(2026-12-11 真机复现)。
 // 传 nil 表示这次没解析(没有节点域名),把旧记录删掉,免得拿上一次的地址继续内联。

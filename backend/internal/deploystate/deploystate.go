@@ -101,7 +101,7 @@ func (s *Service) Run(ctx context.Context) singbox.DeployResult {
 		return res
 	}
 	// 511 实测:sing-box 降级后部署状态的 message 记 warning 文案;mihomo 降级后 state 的 message 仍是
-	// 空串(warning 只在响应的 warning 字段与 mihomo.inputs 里)。mihomo 结果带 Kernel:"mihomo",据此区分。
+	// 空串(warning 只在响应的 warning 字段里;mihomo.inputs 仅存输入指纹,不含 warning)。mihomo 结果带 Kernel:"mihomo",据此区分。
 	msg := res.Message
 	if res.Warning != "" && res.Kernel != "mihomo" {
 		msg = res.Warning

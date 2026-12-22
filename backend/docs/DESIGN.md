@@ -82,7 +82,7 @@
 
 ### 9.1 路径与选择
 - 选择文件 `<root>/etc/router-kernel`,内容 `sing-box` / `mihomo`,没有或认不出 = sing-box。
-- Mihomo 的可执行文件在 `<root>/bin/mihomo`,配置在 `<root>/etc/mihomo.yaml`,`-d` 目录 `<root>/data/mihomo`;入口旁路规则 `<root>/etc/mihomo-entry-bypass.nft`(存在时服务脚本导出 `OPENBOX_MIHOMO_ENTRY_BYPASS=1`);dnsmasq 模式的判断看 `etc/mihomo-dnsmasq`;装配用的输入快照在 `etc/mihomo.inputs`。
+- Mihomo 的可执行文件在 `<root>/bin/mihomo`,配置在 `<root>/etc/mihomo.yaml`,`-d` 目录 `<root>/data/mihomo`;入口旁路规则 `<root>/etc/mihomo-entry-bypass.nft`(存在时服务脚本导出 `OPENBOX_MIHOMO_ENTRY_BYPASS=1`);dnsmasq 模式的判断看 `etc/mihomo-dnsmasq`;装配用的输入指纹(64 位小写 hex,算法同 511 `kernel.MihomoInputsFingerprint`)在 `etc/mihomo.inputs`。
 - `GET /api/openbox/kernel/version` 回 `{kernel, version, raw, ok, mihomoAvailable}`:`mihomoAvailable` 只看 `bin/mihomo` 在不在,Mihomo 的版本取 `mihomo -v` 首行(`Mihomo Meta v1.x.y …`),`service/status` 的 `core.kernel` 同源。
 
 ### 9.2 生成分层:core 4 个方法 + 后端装配
@@ -136,4 +136,4 @@
 - `backend/internal/mihomo/buildconfig.go`：`dnsProxyHosts` = 代理服务器域名（proxies 顺序）+ `HostsOf` 的节点/订阅直连域名（`directForNodes=false` 不追加），供 `fake-ip-filter` real-ip 与 `nameserver-policy` inline provider 使用。
 - `core/internal/mihomo/proxies.go`：hysteria2 对齐 511：`udp:true`、默认 `openbox-chrome-parrot:true`（disable_chrome_parrot 时省略）、`openbox-hop-interval` 用 Go duration 字符串、不再写标准 `hop-interval`。
 - `backend/internal/mihomo/yaml.go`：`MarshalYAML` 输出 511 的单行紧凑 JSON（递归键字典序、无结尾换行），仍可被 `ParseYAML` 读回；`provider.go` 文件名哈希用纯文本 items 载荷；`kernelgen.go` 在 `.srs` 存在时重新转换 provider 并允许新增 tag。
-- 已知未对齐：511 `mihomo.inputs` 是 64-hex 输入指纹，main 仍写快照 JSON（内部状态文件，精确算法未复现）；例外 C `business_preference` 不补；geo-cache 数据版本差异导致的 provider 路径不同属设备数据差异。
+- 已对齐：`mihomo.inputs` 按 511 `kernel.MihomoInputsFingerprint` 写 64 位小写 hex 输入指纹（x 18 键 + 规整嗅探端口 + `nodeDirectResolved`、节点+订阅直连主机保序、节点 DNS 有序条目、Go 规范 JSON 后 SHA-256；部署/切换/热更新成功时写，降级 warning 走部署响应、`nodeDirectResolution` 等元数据走 `config.meta.json`）。未改限制：例外 C `business_preference` 不补（main 档案服务会丢弃该键，指纹按 511 缺键写 null）；geo-cache 数据版本差异导致的 provider 路径不同属设备数据差异。

@@ -73,7 +73,7 @@ type Deployer struct {
 	Build Builder
 	FS    FS
 	Paths ArtifactPaths
-	Meta  ArtifactMeta // Kernel 留空时补 "mihomo"
+	Meta  ArtifactMeta // 伴生文件口径(目前只有 DNSMasq)
 	// DNSMode 读档案此刻的 dns.mode;给了就按它决定 Meta.DNSMasq(每次部署都读,改了模式不用重启后端)。
 	DNSMode func(ctx context.Context) string
 	Mihomo  string // mihomo 可执行文件(-t 校验与健康检查都用它)
@@ -265,9 +265,8 @@ func (d *Deployer) Deploy(ctx context.Context) DeployResult {
 			return mihomoFail(MihomoStageError, "备份旧配置失败,未应用:"+err.Error(), nil)
 		}
 	}
-	meta := d.artifactMeta(actx, res)
-	meta.Warning = warning
-	if err := WriteArtifacts(d.fs(), d.Paths, res, meta); err != nil {
+	meta := d.artifactMeta(actx)
+	if err := d.writeArtifacts(res, meta); err != nil {
 		// 写失败时尽量把旧配置放回去(WriteArtifacts 是逐个文件写的,可能写了一半)
 		if hadPrev {
 			_ = store.WriteFileAtomic(d.Paths.Config, prev, 0o600)
@@ -351,9 +350,8 @@ func (d *Deployer) Deploy(ctx context.Context) DeployResult {
 			if derr == nil {
 				res = nb
 				warning = w
-				meta = d.artifactMeta(actx, res)
-				meta.Warning = warning
-				if werr := WriteArtifacts(d.fs(), d.Paths, res, meta); werr != nil {
+				meta = d.artifactMeta(actx)
+				if werr := d.writeArtifacts(res, meta); werr != nil {
 					return d.restoreKernel(actx, prev, hadPrev, reason)
 				}
 				if _, serr := d.Service.Do(actx, d.ServiceName, "stop"); serr != nil {
@@ -379,6 +377,14 @@ func (d *Deployer) Deploy(ctx context.Context) DeployResult {
 	// 失败不阻断部署:内核已经在跑,只是重启后不会自动回来,记进提示里。
 	if _, eerr := d.Service.Do(actx, d.ServiceName, "enable"); eerr != nil {
 		note = "已运行,但设置开机自启失败:" + eerr.Error()
+	}
+	if err := WriteInputs(d.fs(), d.Paths.Inputs, res.Fingerprint); err != nil {
+		m := "写入输入指纹失败:" + err.Error()
+		if note == "" {
+			note = m
+		} else {
+			note += ";" + m
+		}
 	}
 	if d.SaveSelections != nil {
 		if err := d.SaveSelections(res.SelectionsAny()); err != nil {
@@ -417,7 +423,7 @@ func (d *Deployer) Deploy(ctx context.Context) DeployResult {
 	// 511 的 mihomo 路径没有「确认在跑之后继续盯」的后台盯防(实测 1/2/8/20/50 秒崩都不回收),
 	// 所以这里不交出 Watch;晚崩交给面板的内核看门狗(internal/kernelwatchdog)按 511 的口径处理。
 	return DeployResult{OK: true, Stage: MihomoStageRunning,
-		Message: note, Warning: warning, BadTags: []string{}, Kernel: "mihomo"}
+		Message: note, Warning: joinWarnings(warning, res.Warnings), BadTags: []string{}, Kernel: "mihomo"}
 }
 
 // 511 的两条失败原因(逐字):进程没起来 / 控制接口没答话。
@@ -503,21 +509,10 @@ func (d *Deployer) restoreKernel(ctx context.Context, prev []byte, hadPrev bool,
 	return DeployResult{Stage: MihomoStageStart, Message: reason + "，" + outcome, BadTags: []string{}}
 }
 
-// artifactMeta 是落盘用的 inputs 快照字段:内核名、生成时间、这条流程要知道的 dnsmasq 口径。
+// artifactMeta 是落盘伴生文件的口径:目前只需要知道是不是 OpenWrt 的 dnsmasq 模式。
 // 正常部署与 auto_redirect 降级后的重新落盘共用一份算法,免得两处各写一遍还对不上。
-func (d *Deployer) artifactMeta(ctx context.Context, res *BuildResult) ArtifactMeta {
+func (d *Deployer) artifactMeta(ctx context.Context) ArtifactMeta {
 	meta := d.Meta
-	if meta.Kernel == "" {
-		meta.Kernel = "mihomo"
-	}
-	if meta.GeneratedAt.IsZero() {
-		meta.GeneratedAt = time.Now()
-	}
-	if res != nil {
-		meta.Failover = res.Failover
-		meta.Monitoring = res.Monitoring
-		meta.NodeDirectResolution = res.NodeDirectResolution
-	}
 	if d.DNSMode != nil {
 		meta.DNSMasq = d.DNSMode(ctx) == "dnsmasq"
 	}
@@ -525,6 +520,14 @@ func (d *Deployer) artifactMeta(ctx context.Context, res *BuildResult) ArtifactM
 		meta.DNSMasq = d.Platform == "openwrt"
 	}
 	return meta
+}
+
+// writeArtifacts 先写配置/入口/内核标记,不写 mihomo.inputs:511 是内核启动成功后才写输入指纹,
+// 失败/取消/回滚时旧指纹文件必须原样留着,否则会误判「配置已应用」。
+func (d *Deployer) writeArtifacts(res *BuildResult, meta ArtifactMeta) error {
+	paths := d.Paths
+	paths.Inputs = ""
+	return WriteArtifacts(d.fs(), paths, res, meta)
 }
 
 // waitHealthy 等到「服务在跑 + 控制接口答话 + 稳定一小会儿仍然如此」。

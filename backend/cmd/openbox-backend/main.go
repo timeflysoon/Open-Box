@@ -2083,6 +2083,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		WriteHot: func(data []byte) error {
 			return store.WriteFileAtomic(filepath.Join(cfg.MihomoHome(), "mihomo.hot.yaml"), data, 0o600)
 		},
+		WriteInputs: func(data []byte) error {
+			return store.WriteFileAtomic(cfg.MihomoInputsFile(), data, 0o600)
+		},
 		Controller: func() (string, string, error) {
 			return mihomo.ControllerFromFile(cfg.MihomoConfigFile())
 		},

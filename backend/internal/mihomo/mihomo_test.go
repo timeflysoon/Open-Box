@@ -1,6 +1,7 @@
 package mihomo
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -302,7 +303,7 @@ func TestFingerprint(t *testing.T) {
 	same("无关键", p, nodes, groups, subs)
 	p = prof()
 	p["businessPreference"] = map[string]any{"x": 2}
-	same("业务优选整体不做,不参与指纹", p, nodes, groups, subs)
+	diff("511 指纹含 businessPreference 键(例外 C 下 main 档案服务会丢弃它)", p, nodes, groups, subs)
 	p = prof()
 	p["mihomoTlsSniffPorts"] = "8443, 443, 8443" // 规整后一样
 	same("嗅探端口写法不同、规整后一样", p, nodes, groups, subs)
@@ -326,10 +327,18 @@ func TestFingerprint(t *testing.T) {
 	diff("分组", prof(), nodes, []any{map[string]any{"name": "g"}}, subs)
 	diff("订阅 nodeDns", prof(), nodes, groups, []map[string]any{{"id": "a", "url": "https://s.example.org/x", "nodeDns": map[string]any{"url": "https://d2.example/q", "bootstrap": "1.1.1.1"}}})
 	diff("订阅主机", prof(), nodes, groups, []map[string]any{{"id": "a", "url": "https://other.example.org/x", "nodeDns": subs[0]["nodeDns"]}})
-	// null 和没写不同
+	// 511 Go 实现对缺键和显式 null 都写进 x(null),两者指纹相同。
 	p = prof()
 	p["tun"] = nil
-	diff("tun 写成 null", p, nodes, groups, subs)
+	same("tun 写成 null 与缺键同为 null", p, nodes, groups, subs)
+	// 直连主机包含节点 server(511 CollectDirectHosts(nodes, subs))。
+	withServer := []any{map[string]any{"name": "n1", "server": "node.example.com"}}
+	diff("节点 server 进入直连主机", prof(), withServer, groups, subs)
+	// directForNodes 非显式 false(缺失/null/非 bool)都追加 nodeDirectResolved。
+	same("directForNodes=null 等同缺失", prof(), nodes, groups, subs)
+	p = prof()
+	p["directForNodes"] = "no"
+	diff("directForNodes 非 bool 仍按 resolved", p, nodes, groups, subs)
 }
 
 // 三个直连开关在 Mihomo 一侧也要生效,并且与 sing-box 一侧(core 的 directhosts.Collect)同一口径:
@@ -358,5 +367,34 @@ func TestHostsOfDirectSwitches(t *testing.T) {
 	}
 	if len(got.CIDRs) != 0 {
 		t.Errorf("CIDR 应为空: %v", got.CIDRs)
+	}
+}
+
+// 511 指纹向量:与上游 kernel.MihomoInputsFingerprint 的输入形状一致(缺 businessPreference 写 null、
+// 嗅探端口混合数字/范围、directNodes/directWebsite/urlEntries、停用订阅进主机但不进节点 DNS、bootstrap 规整)。
+// 期望值由独立实现按 511 的 [x,nodes,groups,{domains,cidrs},pairs] 规范 JSON + SHA-256 算出。
+func TestFingerprint511Vector(t *testing.T) {
+	const profileJSON = `{"ipv6":true,"ipv6Proxy":"node","directBypass":true,"directForNodes":true,"bypassPorts":"22","bypassPortsMode":"blacklist","bypassPortsWhitelist":"","tun":{"autoRedirect":false,"mtu":0,"stack":"mixed","tcpMss":0},"dns":{"mode":"hijack"},"routing":{"custom":{"enabled":false,"rules":[]}},"rejectQuic":true,"clientRoutes":[],"servers":[],"testUrl":"http://www.gstatic.com/generate_204","testExpectedStatus":"","chainProxies":[],"nodeScoreWeights":{"download":30,"jitter":30,"latency":40},"mihomoTlsSniffPorts":"8443, 443, 8000-8100, 9000-9100, 80","unrelated":"z"}`
+	const nodesJSON = `[{"tag":"n1","server":"node.example.com","subscriptionId":"s1","type":"ss","port":8388},{"tag":"n2","server":"1.2.3.4","subscriptionId":"s1","chain":true},{"tag":"n3","server":"10.0.0.1","subscriptionId":"s2"}]`
+	const groupsJSON = `[{"id":"g1","name":"G","type":"selector","members":["n1"]}]`
+	const subsJSON = `[{"id":"s1","enabled":true,"url":"https://sub1.example.com/x","directWebsite":false,"account":{"url":"https://acct.example.net/login"},"nodeDns":{"url":"https://dns.example/q","bootstrap":"223.5.5.5"}},{"id":"s2","enabled":false,"url":"https://disabled.example.org/y","urls":["https://disabled.example.org/z"],"nodeDns":{"url":"https://dns2.example/q","bootstrap":"1.1.1.1"}},{"id":"s3","enabled":true,"urlEntries":[{"url":"https://e1.example.com/a","enabled":true},{"url":"https://e2.example.com/b","enabled":false}],"directNodes":false,"nodeDns":{"url":"tls://1.1.1.1"}}]`
+	var profile map[string]any
+	var nodes, groups any
+	var subs []map[string]any
+	if err := json.Unmarshal([]byte(profileJSON), &profile); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(nodesJSON), &nodes); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(groupsJSON), &groups); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(subsJSON), &subs); err != nil {
+		t.Fatal(err)
+	}
+	const want = "b5cc07d77315e568ce4d0ead93ba8ed90737a91c661d6680585e912605ec9a02"
+	if got := Fingerprint(profile, nodes, groups, subs, nil); got != want {
+		t.Fatalf("511 向量 = %s, want %s", got, want)
 	}
 }

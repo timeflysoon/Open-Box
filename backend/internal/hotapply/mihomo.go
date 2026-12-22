@@ -44,6 +44,9 @@ type MihomoSwap struct {
 	// Profile 非 nil 时,生成配置后核对启用的链式代理是否都还在生成的 proxies 里;有被核心丢掉的
 	// (上游无效 / 上游是内置直连拒绝 / 上游停用 / 成环)按 511 回 generate 失败,不写盘不热更新。
 	Profile func(ctx context.Context) (map[string]any, error)
+	// WriteInputs 非 nil 时在热加载成功(或配置无变化)后把当前输入指纹写回 mihomo.inputs;
+	// 对齐 511:输入指纹文件随已应用配置更新,写失败不影响本轮在线更新结果。
+	WriteInputs func(data []byte) error
 	// Infra 非 nil 时,坏链 generate 检查通过之后、真正 reload 之前问一遍基础设施类 gate
 	// (DNS 基础设置 / TUN、监听或系统入口)。511 实测(.5):这些和坏链一起改时报 generate 坏链失败。
 	Infra func(ctx context.Context) (reason, message string)
@@ -97,6 +100,9 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 	if len(changedKeys) == 0 {
 		// 配置和已部署的一模一样(比如只改了停用的链式代理):511 实测 applied{changed:0, ok:true,
 		// pendingRestart:{pending:false}} —— 此刻输入也算「已应用」,不然只改停用条目会一直挂着待重启。
+		if deploying == nil || !deploying() {
+			s.writeInputFingerprint(built)
+		}
 		if track != nil && !(deploying != nil && deploying()) {
 			if wt, ok := track.(WholeTracker); ok {
 				_ = wt.RecordWhole(ctx)
@@ -142,6 +148,7 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 	if err := s.WriteConfig(text); err != nil {
 		return Result{OK: false, Reason: "error", Message: "配置文件写不回去:" + err.Error()}
 	}
+	s.writeInputFingerprint(built)
 	if track != nil {
 		// 记不上只影响右上角提示(会多报一次重启),不影响这次换的结果。
 		// mihomo 是整份配置 reload(不是 sing-box 那种只换出站):此刻的输入全都被内核用上了,
@@ -156,6 +163,13 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 		s.SyncPlan(ctx, built.Failover)
 	}
 	return Result{OK: true, Changed: changed}
+}
+
+func (s *MihomoSwap) writeInputFingerprint(built *mihomo.BuildResult) {
+	if s.WriteInputs == nil || built == nil || built.Fingerprint == "" {
+		return
+	}
+	_ = s.WriteInputs([]byte(built.Fingerprint))
 }
 
 func unionKeys(a, b map[string]any) []string {
