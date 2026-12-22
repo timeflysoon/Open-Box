@@ -8,51 +8,66 @@ import (
 
 	"github.com/timeflysoon/Open-Box/backend/internal/policyentries"
 	"github.com/timeflysoon/Open-Box/backend/internal/profile"
+	"github.com/timeflysoon/Open-Box/backend/internal/rulelist"
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
 
 type fakeSrc struct {
-	routing policyentries.Routing
-	entries map[string][]policyentries.Entry // 按站点集 id
-	missing map[string][]string
-	err     error
-	expand  int
+	routing  policyentries.Routing
+	ruleSets map[string]*policyentries.RuleSetEntries // tag（list-* 用 rawURL）→ 条目；nil 值表示缺失/出错
+	missing  map[string]bool
+	err      error
+	calls    []string
 }
 
 func (f *fakeSrc) Routing(context.Context) (policyentries.Routing, error) { return f.routing, f.err }
-func (f *fakeSrc) ExpandPolicy(_ context.Context, p policyentries.Policy) ([]policyentries.Entry, []string, error) {
-	f.expand++
-	return f.entries[p.ID], f.missing[p.ID], nil
+func (f *fakeSrc) ExpandPolicy(context.Context, policyentries.Policy) ([]policyentries.Entry, []string, error) {
+	return nil, nil, nil
 }
 
-func custom(typ, v string) policyentries.Entry {
-	return policyentries.Entry{Type: typ, Family: "x", Content: v, Source: policyentries.SourceCustom}
+func (f *fakeSrc) RuleSetEntries(_ context.Context, tag, rawURL string) (*policyentries.RuleSetEntries, error) {
+	f.calls = append(f.calls, tag)
+	key := tag
+	if rawURL != "" {
+		key = "url:" + rawURL
+	}
+	if f.missing[key] || f.ruleSets == nil {
+		return nil, errors.New("ruleset not found")
+	}
+	res, ok := f.ruleSets[key]
+	if !ok || res == nil {
+		return nil, errors.New("ruleset not found")
+	}
+	return res, nil
 }
-func fromSet(typ, v, src string) policyentries.Entry {
-	return policyentries.Entry{Type: typ, Family: "x", Content: v, Source: src}
+
+func rs(entries ...rulelist.Entry) *policyentries.RuleSetEntries {
+	return &policyentries.RuleSetEntries{Entries: entries}
 }
+
+func re(typ, v string) rulelist.Entry { return rulelist.Entry{Type: typ, Value: v} }
 
 func newFake() *fakeSrc {
 	return &fakeSrc{
 		routing: policyentries.Routing{Policies: []policyentries.Policy{
-			{ID: "a", Name: "流媒体", Default: "美国", Enabled: true},
-			{ID: "off", Name: "停用的", Default: "direct", Enabled: false},
-			{ID: "b", Name: "国内", Default: "direct", Enabled: true},
+			{
+				ID: "a", Name: "流媒体", Default: "美国", Enabled: true,
+				Rulesets:      []string{"geosite-netflix"},
+				Domain:        []string{"www.netflix.com"},
+				DomainSuffix:  []string{"netflix.com"},
+				DomainKeyword: []string{"flix"},
+				IPCidr:        []string{"8.8.8.0/24"},
+			},
+			{ID: "off", Name: "停用的", Default: "direct", Enabled: false, DomainSuffix: []string{"netflix.com"}},
+			{
+				ID: "b", Name: "国内", Default: "direct", Enabled: true,
+				Rulesets: []string{"geosite-cn"},
+				IPCidr:   []string{"2001:db8::/32"},
+			},
 		}},
-		entries: map[string][]policyentries.Entry{
-			"a": {
-				custom("domain", "www.netflix.com"),
-				custom("domain_suffix", "netflix.com"),
-				custom("domain_keyword", "flix"),
-				custom("ip_cidr", "8.8.8.0/24"),
-				fromSet("domain_suffix", "nflxvideo.net", "geosite-netflix"),
-				fromSet("domain_regex", `^cdn[0-9]+\.netflix\.com$`, "geosite-netflix"),
-			},
-			"off": {custom("domain_suffix", "netflix.com")},
-			"b": {
-				fromSet("domain_suffix", "netflix.com", "geosite-cn"),
-				custom("ip_cidr", "2001:db8::/32"),
-			},
+		ruleSets: map[string]*policyentries.RuleSetEntries{
+			"geosite-netflix": rs(re("domain_suffix", "netflix.com"), re("domain_suffix", "nflxvideo.net"), re("domain_regex", `^cdn[0-9]+\.netflix\.com$`)),
+			"geosite-cn":      rs(re("domain_suffix", "baidu.com")),
 		},
 	}
 }
@@ -80,7 +95,7 @@ func TestParseTarget(t *testing.T) {
 		{"fe80::1%eth0", "ip", Addition{}, true},
 		{"example.com", "ip", Addition{}, true},
 		{"192.168.1.77/24", "ip_cidr", Addition{"ip_cidr", "192.168.1.0/24"}, false},
-		{"10.0.0.1", "ip_cidr", Addition{"ip_cidr", "10.0.0.1/32"}, false},
+		{"10.0.0.1", "ip_cidr", Addition{}, true}, // ip_cidr 必须带 /
 		{"[2001:db8::5]/64", "ip_cidr", Addition{"ip_cidr", "2001:db8::/64"}, false},
 		{"1.2.3.4/33", "ip_cidr", Addition{}, true},
 		{"x", "bogus", Addition{}, true},
@@ -104,51 +119,11 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
-type fastSrc struct {
-	routing policyentries.Routing
-	custom  map[string][]policyentries.Entry
-	expand  int
-}
-
-func (f *fastSrc) Routing(context.Context) (policyentries.Routing, error) { return f.routing, nil }
-func (f *fastSrc) ExpandPolicy(context.Context, policyentries.Policy) ([]policyentries.Entry, []string, error) {
-	f.expand++
-	return nil, nil, nil
-}
-func (f *fastSrc) CustomEntries(p policyentries.Policy) []policyentries.Entry { return f.custom[p.ID] }
-
-func TestFindFastPathSkipsRulesetExpansion(t *testing.T) {
-	f := &fastSrc{
-		routing: policyentries.Routing{Policies: []policyentries.Policy{
-			{ID: "a", Name: "Speed", Enabled: true, Rulesets: []string{"geosite-speed"}},
-		}},
-		custom: map[string][]policyentries.Entry{
-			"a": {custom("domain", "speed.cloudflare.com")},
-		},
-	}
-	res, err := New(f, nil).Find(context.Background(), "speed.cloudflare.com", "domain", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.expand != 0 {
-		t.Fatalf("快路径不该展开规则集: expand=%d", f.expand)
-	}
-	if !res.Incomplete {
-		t.Fatalf("有规则集的站点集应标 incomplete: %+v", res)
-	}
-	if len(res.Matches) != 1 || res.Matches[0].Name != "Speed" || res.Matches[0].Value != "speed.cloudflare.com" {
-		t.Fatalf("快路径命中不符: %+v", res.Matches)
-	}
-	first, err := New(f, nil).Find(context.Background(), "speed.cloudflare.com", "", true)
-	if err != nil || first.First == nil || first.First.Name != "Speed" {
-		t.Fatalf("快路径 first=1 不符: %+v %v", first, err)
-	}
-}
-
 func TestFindDomainOrderAndSources(t *testing.T) {
 	src := newFake()
 	s := New(src, nil)
-	res, err := s.Find(context.Background(), "www.netflix.com", "domain", false)
+	ctx := context.Background()
+	res, err := s.Find(ctx, "www.netflix.com", "domain", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,8 +131,8 @@ func TestFindDomainOrderAndSources(t *testing.T) {
 	if !reflect.DeepEqual(res.Policies, wantPol) {
 		t.Errorf("policies = %+v", res.Policies)
 	}
-	// 511:只返回手写规则命中；规则集条目计入 incomplete，不进入 matches，且不带 outbound。
 	want := []Match{
+		{Source: SourceRuleset, Name: "流媒体", PolicyID: "a", Type: "geosite", Value: "geosite-netflix", Removable: false},
 		{Source: SourcePolicy, Name: "流媒体", PolicyID: "a", Type: "domain", Value: "www.netflix.com", Removable: true},
 		{Source: SourcePolicy, Name: "流媒体", PolicyID: "a", Type: "domain_suffix", Value: "netflix.com", Removable: true},
 		{Source: SourcePolicy, Name: "流媒体", PolicyID: "a", Type: "domain_keyword", Value: "flix", Removable: true},
@@ -168,92 +143,388 @@ func TestFindDomainOrderAndSources(t *testing.T) {
 	if res.Addition == nil || *res.Addition != (Addition{"domain", "www.netflix.com"}) {
 		t.Errorf("addition = %+v", res.Addition)
 	}
-	if !res.Incomplete || res.First != nil {
-		t.Errorf("规则集存在时应标 incomplete: %+v", res)
+	if res.Incomplete || res.First != nil {
+		t.Errorf("规则集可核对时不该标 incomplete: %+v", res)
 	}
-}
 
-func TestFindSuffixRegexAndBoundaries(t *testing.T) {
-	s := New(newFake(), nil)
-	// 后缀匹配只认整段:notnetflix.com 不命中 netflix.com
-	res, _ := s.Find(context.Background(), "notnetflix.com", "domain", false)
-	for _, m := range res.Matches {
-		if m.Type == "domain_suffix" {
-			t.Errorf("notnetflix.com 不该命中后缀 netflix.com: %+v", m)
-		}
-	}
-	if len(res.Matches) != 1 || res.Matches[0].Type != "domain_keyword" { // 只有关键字 flix 命中
-		t.Errorf("命中 = %+v", res.Matches)
-	}
-	// 规则集条目（包括正则）按 511 不进入 matches，只标 incomplete。
-	res, _ = s.Find(context.Background(), "cdn12.netflix.com", "domain", false)
-	if len(res.Matches) != 2 || !res.Incomplete {
-		t.Errorf("规则集正则应过滤并标 incomplete: matches=%+v incomplete=%v", res.Matches, res.Incomplete)
-	}
-	// 输入的是后缀时按主机名匹配；规则集条目仍不返回。
-	res, _ = s.Find(context.Background(), "nflxvideo.net", "domain_suffix", false)
-	if len(res.Matches) != 0 || !res.Incomplete {
-		t.Errorf("规则集后缀应过滤并标 incomplete: %+v", res.Matches)
-	}
-}
-
-func TestFindIP(t *testing.T) {
-	s := New(newFake(), nil)
-	ctx := context.Background()
-	res, err := s.Find(ctx, "8.8.8.8", "ip", false)
+	// 无命中:规则集都核对过且没命中 → matches=[], incomplete=false(不再误报兜底)
+	res, err = s.Find(ctx, "example.org", "domain", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Matches) != 1 || res.Matches[0].Value != "8.8.8.0/24" || !res.Matches[0].Removable {
-		t.Errorf("IP 命中 = %+v", res.Matches)
+	if len(res.Matches) != 0 || res.Incomplete {
+		t.Errorf("example.org = %+v", res)
 	}
-	// IP 段:条目要把整段包住才算
-	res, _ = s.Find(ctx, "8.8.8.0/25", "ip_cidr", false)
-	if len(res.Matches) != 1 {
-		t.Errorf("/25 应被 /24 包住: %+v", res.Matches)
+	// 规则集命中:国内 geosite-cn
+	res, _ = s.Find(ctx, "www.baidu.com", "domain", false)
+	if len(res.Matches) != 1 || res.Matches[0].Name != "国内" || res.Matches[0].Type != "geosite" || res.Matches[0].Value != "geosite-cn" || res.Matches[0].Removable {
+		t.Errorf("baidu 命中 = %+v", res.Matches)
 	}
-	res, _ = s.Find(ctx, "8.8.0.0/16", "ip_cidr", false)
-	if len(res.Matches) != 0 {
-		t.Errorf("/16 比 /24 大,不该命中: %+v", res.Matches)
+	if res.Incomplete {
+		t.Errorf("baidu incomplete = true")
 	}
-	// IPv6
-	res, _ = s.Find(ctx, "2001:db8::1", "ip", false)
-	if len(res.Matches) != 1 || res.Matches[0].PolicyID != "b" {
-		t.Errorf("IPv6 命中 = %+v", res.Matches)
+}
+
+func TestFindRuleSetRegexAndSuffix(t *testing.T) {
+	src := newFake()
+	src.routing.Policies = []policyentries.Policy{
+		{ID: "a", Name: "流媒体", Enabled: true, Rulesets: []string{"geosite-netflix"}, DomainSuffix: []string{"netflix.com"}, DomainKeyword: []string{"flix"}},
+		{ID: "r", Name: "正则", Enabled: true, Rulesets: []string{"geosite-regex"}},
 	}
-	// 域名条目不会被 IP 命中
-	res, _ = s.Find(ctx, "1.2.3.4", "ip", false)
-	if len(res.Matches) != 0 || res.Addition == nil || res.Addition.Value != "1.2.3.4/32" {
-		t.Errorf("无命中: %+v %+v", res.Matches, res.Addition)
+	src.ruleSets["geosite-regex"] = rs(re("domain_regex", `^cdn[0-9]+\.netflix\.com$`))
+	s := New(src, nil)
+	ctx := context.Background()
+	// 后缀匹配只认整段:notnetflix.com 不命中 netflix.com(只有关键字 flix)
+	res, _ := s.Find(ctx, "notnetflix.com", "domain", false)
+	if len(res.Matches) != 1 || res.Matches[0].Type != "domain_keyword" || res.Incomplete {
+		t.Errorf("notnetflix.com 命中 = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+	// 规则集后缀命中
+	res, _ = s.Find(ctx, "nflxvideo.net", "domain", false)
+	if len(res.Matches) != 1 || res.Matches[0].Value != "geosite-netflix" || res.Matches[0].Type != "geosite" || res.Incomplete {
+		t.Errorf("nflxvideo.net 命中 = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+	// 规则集正则命中和不命中
+	res, _ = s.Find(ctx, "cdn12.netflix.com", "domain", false)
+	hasRegex := false
+	for _, m := range res.Matches {
+		if m.Name == "正则" && m.Value == "geosite-regex" {
+			hasRegex = true
+		}
+	}
+	if !hasRegex || res.Incomplete {
+		t.Errorf("cdn12.netflix.com 应命中规则集正则: %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+	res, _ = s.Find(ctx, "cdnx.netflix.com", "domain", false)
+	for _, m := range res.Matches {
+		if m.Name == "正则" {
+			t.Errorf("cdnx 不该命中正则规则集: %+v", m)
+		}
+	}
+}
+
+func TestFindRuleSetKinds(t *testing.T) {
+	src := newFake()
+	src.routing.Policies = []policyentries.Policy{
+		{ID: "g", Name: "Google", Enabled: true, Rulesets: []string{"geosite-google", "geoip-google"}},
+		{ID: "r", Name: "自定义", Enabled: true, Rulesets: []string{"my-set"}},
+	}
+	src.ruleSets["geosite-google"] = rs(re("domain_suffix", "google.com"))
+	src.ruleSets["geoip-google"] = rs(re("ip_cidr", "142.251.215.0/24"))
+	src.ruleSets["my-set"] = rs(re("domain", "www.google.com"), re("ip_cidr", "8.8.8.0/24"))
+	s := New(src, nil)
+	ctx := context.Background()
+	res, _ := s.Find(ctx, "www.google.com", "domain", false)
+	want := []Match{
+		{Source: SourceRuleset, Name: "Google", PolicyID: "g", Type: "geosite", Value: "geosite-google", Removable: false},
+		{Source: SourceRuleset, Name: "自定义", PolicyID: "r", Type: "ruleset", Value: "my-set", Removable: false},
+	}
+	if !reflect.DeepEqual(res.Matches, want) || res.Incomplete {
+		t.Errorf("domain 规则集命中 = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+	res, _ = s.Find(ctx, "142.251.215.10", "ip", false)
+	if len(res.Matches) != 1 || res.Matches[0].Name != "Google" || res.Matches[0].Type != "geoip" || res.Matches[0].Value != "geoip-google" || res.Incomplete {
+		t.Errorf("ip 规则集命中 = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+}
+
+func TestFindRuleUrlShapes(t *testing.T) {
+	const listURL = "https://lists.example.com/test.list"
+	tag := policyentries.ListTagForURL(listURL)
+	if tag == "" {
+		t.Fatal("ListTagForURL 为空")
+	}
+	newList := func(entries ...rulelist.Entry) *fakeSrc {
+		src := newFake()
+		src.routing.Policies = []policyentries.Policy{{
+			ID: "p", Name: "列表", Enabled: true, RuleUrls: []string{listURL}, Rulesets: []string{tag},
+		}}
+		src.ruleSets = map[string]*policyentries.RuleSetEntries{
+			"url:" + listURL: rs(entries...),
+		}
+		return src
+	}
+	ctx := context.Background()
+	// 域名 + IP 两份:域名目标和 IP 目标都命中,类型 ruleUrl、值是原 URL
+	src := newList(re("domain_suffix", "example.com"), re("ip_cidr", "203.0.113.0/24"))
+	res, err := New(src, nil).Find(ctx, "sub.example.com", "domain", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Match{Source: SourceRuleset, Name: "列表", PolicyID: "p", Type: "ruleUrl", Value: listURL, Removable: false}
+	if len(res.Matches) != 1 || res.Matches[0] != want || res.Incomplete {
+		t.Errorf("ruleUrl domain = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+	res, _ = New(src, nil).Find(ctx, "203.0.113.9", "ip", false)
+	if len(res.Matches) != 1 || res.Matches[0] != want || res.Incomplete {
+		t.Errorf("ruleUrl ip = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+	// 只有域名那份:IP 目标不核对也不标 incomplete
+	src = newList(re("domain_suffix", "example.com"))
+	res, _ = New(src, nil).Find(ctx, "203.0.113.9", "ip", false)
+	if len(res.Matches) != 0 || res.Incomplete {
+		t.Errorf("domain-only list ip = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+	res, _ = New(src, nil).Find(ctx, "sub.example.com", "domain", false)
+	if len(res.Matches) != 1 || res.Matches[0].Value != listURL || res.Incomplete {
+		t.Errorf("domain-only list domain = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+	// 只有 IP 那份:域名目标不核对也不标 incomplete
+	src = newList(re("ip_cidr", "203.0.113.0/24"))
+	res, _ = New(src, nil).Find(ctx, "sub.example.com", "domain", false)
+	if len(res.Matches) != 0 || res.Incomplete {
+		t.Errorf("ip-only list domain = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+	res, _ = New(src, nil).Find(ctx, "203.0.113.9", "ip", false)
+	if len(res.Matches) != 1 || res.Matches[0].Value != listURL || res.Incomplete {
+		t.Errorf("ip-only list ip = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+}
+
+func TestFindCustomRules(t *testing.T) {
+	const listURL = "https://lists.example.com/custom.list"
+	tag := policyentries.ListTagForURL(listURL)
+	src := newFake()
+	src.routing = policyentries.Routing{Policies: []policyentries.Policy{{
+		ID: "a", Name: "流媒体", Enabled: true, Domain: []string{"www.netflix.com"},
+	}}}
+	src.routing.Custom.Enabled = true
+	src.routing.Custom.Name = "自定义"
+	src.routing.Custom.Rules = []policyentries.CustomRule{
+		{Type: "domainSuffix", Value: "netflix.com", Outbound: "direct"},
+		{Type: "geosite", Value: "netflix", Outbound: "proxy"},
+		{Type: "ruleUrl", Value: listURL, Outbound: "美国"},
+	}
+	src.ruleSets = map[string]*policyentries.RuleSetEntries{
+		"geosite-netflix": rs(re("domain_suffix", "netflix.com")),
+		"url:" + listURL:  rs(re("domain", "www.netflix.com")),
+	}
+	if tag == "" {
+		t.Fatal("ListTagForURL 为空")
+	}
+	s := New(src, nil)
+	res, err := s.Find(context.Background(), "www.netflix.com", "domain", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Match{
+		{Source: "custom", Name: "自定义", Type: "domainSuffix", Value: "netflix.com", Outbound: "direct", Removable: true},
+		{Source: "custom", Name: "自定义", Type: "geosite", Value: "netflix", Outbound: "proxy", Removable: false},
+		{Source: "custom", Name: "自定义", Type: "ruleUrl", Value: listURL, Outbound: "美国", Removable: false},
+		{Source: SourcePolicy, Name: "流媒体", PolicyID: "a", Type: "domain", Value: "www.netflix.com", Removable: true},
+	}
+	if !reflect.DeepEqual(res.Matches, want) || res.Incomplete {
+		t.Errorf("custom 命中 = %+v\nincomplete=%v", res.Matches, res.Incomplete)
+	}
+	// 停用前置自定义分流就不匹配
+	src.routing.Custom.Enabled = false
+	res, _ = s.Find(context.Background(), "www.netflix.com", "domain", false)
+	for _, m := range res.Matches {
+		if m.Source == "custom" {
+			t.Errorf("停用的 custom 不该命中: %+v", m)
+		}
 	}
 }
 
 func TestFindIncompleteAndFirst(t *testing.T) {
 	src := newFake()
-	src.missing = map[string][]string{"b": {"geosite-gone"}}
+	src.routing.Policies = []policyentries.Policy{
+		{ID: "a", Name: "缺库", Enabled: true, Rulesets: []string{"geosite-gone"}, Domain: []string{"missing.example"}},
+		{ID: "b", Name: "正常", Enabled: true, Rulesets: []string{"geosite-netflix"}},
+	}
+	src.ruleSets["geosite-netflix"] = rs(re("domain_suffix", "netflix.com"))
+	// missing map 不需要:geosite-gone 不在 ruleSets 中 → RuleSetEntries 报错 → incomplete
 	s := New(src, nil)
-	res, _ := s.Find(context.Background(), "nothing.example", "domain", false)
+	ctx := context.Background()
+	res, _ := s.Find(ctx, "example.org", "domain", false)
 	if !res.Incomplete || len(res.Matches) != 0 {
 		t.Errorf("规则集缺失应标 incomplete: %+v", res)
 	}
-	// first=1:回第一个命中,忽略 type,不给 addition,键 first 始终在
-	src.expand = 0
-	res, err := s.Find(context.Background(), "www.netflix.com", "ip", true)
+	// 缺失规则集后继续核对其它规则集,手写规则命中仍正常返回,同时 incomplete
+	res, _ = s.Find(ctx, "missing.example", "domain", false)
+	if !res.Incomplete || len(res.Matches) != 1 || res.Matches[0].Name != "缺库" {
+		t.Errorf("缺失规则集应继续匹配其它项: %+v", res)
+	}
+	// 非法规则集名不调用 RuleSetEntries,也标 incomplete
+	src2 := newFake()
+	src2.routing.Policies = []policyentries.Policy{{ID: "x", Name: "坏名", Enabled: true, Rulesets: []string{"bad..tag"}}}
+	res, _ = New(src2, nil).Find(ctx, "nothing.example", "domain", false)
+	if !res.Incomplete || len(src2.calls) != 0 {
+		t.Errorf("非法规则集名应直接 incomplete 且不读库: %+v calls=%v", res, src2.calls)
+	}
+	// Unverified 且没命中 → incomplete;命中时不算未核对
+	src3 := newFake()
+	src3.routing.Policies = []policyentries.Policy{{ID: "u", Name: "逻辑", Enabled: true, Rulesets: []string{"geosite-logic"}}}
+	src3.ruleSets = map[string]*policyentries.RuleSetEntries{
+		"geosite-logic": {Entries: []rulelist.Entry{re("domain_suffix", "hit.example")}, Unverified: true},
+	}
+	res, _ = New(src3, nil).Find(ctx, "miss.example", "domain", false)
+	if !res.Incomplete {
+		t.Errorf("未核对完整的规则集不命中时应 incomplete: %+v", res)
+	}
+	res, _ = New(src3, nil).Find(ctx, "sub.hit.example", "domain", false)
+	if res.Incomplete || len(res.Matches) != 1 {
+		t.Errorf("未核对完整但已命中 = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+	// first=1:回第一个命中(规则集命中排在手写字段之前),忽略 addition,只查到这个命中就停
+	src = newFake()
+	s = New(src, nil)
+	res, err := s.Find(ctx, "www.netflix.com", "domain", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.First == nil || res.First.PolicyID != "a" || res.First.Type != "domain" || res.Addition != nil {
+	if res.First == nil || res.First.Source != SourceRuleset || res.First.Name != "流媒体" || res.First.Type != "geosite" ||
+		res.First.Value != "geosite-netflix" || res.First.PolicyID != "a" || res.Addition != nil {
 		t.Errorf("first = %+v addition=%+v", res.First, res.Addition)
-	}
-	if src.expand != 1 {
-		t.Errorf("第一个站点集就命中了,不该再展开后面的:展开了 %d 次", src.expand)
 	}
 	if len(res.Matches) != 1 {
 		t.Errorf("first 模式 matches = %+v", res.Matches)
 	}
-	res, _ = s.Find(context.Background(), "nothing.example", "", true)
-	if res.First != nil {
-		t.Errorf("没命中 first 应为 nil")
+	if !reflect.DeepEqual(src.calls, []string{"geosite-netflix"}) {
+		t.Errorf("first 命中后不该再核对其它规则集: calls=%v", src.calls)
+	}
+	// 没命中 first 应为 nil,incomplete=false
+	res, _ = s.Find(ctx, "nothing.example", "", true)
+	if res.First != nil || res.Incomplete {
+		t.Errorf("没命中 first = %+v incomplete=%v", res, res.Incomplete)
+	}
+	// 526:first 仍校验传入的 type(不再忽略 type 自动判断)
+	var in *InputError
+	if _, err := s.Find(ctx, "www.netflix.com", "ip", true); !errors.As(err, &in) {
+		t.Errorf("first + 不匹配 type 应报 InputError,得到 %v", err)
+	}
+}
+
+func TestFindWithOriginal(t *testing.T) {
+	src := newFake()
+	src.routing.Policies = []policyentries.Policy{
+		{ID: "s", Name: "Speed", Enabled: true, Domain: []string{"speed.cloudflare.com"}},
+		{ID: "p", Name: "单IP", Enabled: true, IPCidr: []string{"142.251.215.130/32"}},
+	}
+	s := New(src, nil)
+	ctx := context.Background()
+	// 后缀查询 + original 匹配后缀时,用 original 完整域名核对命中;addition 仍是后缀目标
+	res, err := s.Find(ctx, "cloudflare.com", "domain_suffix", false)
+	if err != nil || len(res.Matches) != 0 || res.Incomplete {
+		t.Fatalf("无 original 的 suffix 查询 = %+v err=%v", res, err)
+	}
+	res, err = s.FindWithOriginal(ctx, "cloudflare.com", "domain_suffix", "speed.cloudflare.com", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Matches) != 1 || res.Matches[0].Name != "Speed" || res.Matches[0].Type != "domain" || res.Matches[0].Value != "speed.cloudflare.com" {
+		t.Errorf("original suffix 命中 = %+v", res.Matches)
+	}
+	if res.Addition == nil || *res.Addition != (Addition{"domain_suffix", "cloudflare.com"}) {
+		t.Errorf("addition 应按 target 计算: %+v", res.Addition)
+	}
+	if res.ProbeTarget != "speed.cloudflare.com" {
+		t.Errorf("original 命中时 probeTarget = %q,想要 speed.cloudflare.com", res.ProbeTarget)
+	}
+	// original 不匹配后缀 → 仍按 target 核对
+	res, _ = s.FindWithOriginal(ctx, "cloudflare.com", "domain_suffix", "example.org", false)
+	if len(res.Matches) != 0 {
+		t.Errorf("不匹配 suffix 的 original 不该改变结果: %+v", res.Matches)
+	}
+	// ip_cidr 查询:original 落在 CIDR 内时按 original 地址核对
+	res, _ = s.Find(ctx, "142.251.215.128/25", "ip_cidr", false)
+	if len(res.Matches) != 0 {
+		t.Errorf("按掩码网络地址 .128 不该命中 .130/32: %+v", res.Matches)
+	}
+	if res.ProbeTarget != "" {
+		t.Errorf("非 /32 的 ip_cidr 无 original 时 probeTarget 应为空: %q", res.ProbeTarget)
+	}
+	res, _ = s.FindWithOriginal(ctx, "142.251.215.128/25", "ip_cidr", "142.251.215.130", false)
+	if len(res.Matches) != 1 || res.Matches[0].Name != "单IP" || res.ProbeTarget != "142.251.215.130" {
+		t.Errorf("original IP 命中 = %+v probe=%q", res.Matches, res.ProbeTarget)
+	}
+	// 462/526:方括号 IPv4 的 original 不合法,忽略
+	res, _ = s.FindWithOriginal(ctx, "142.251.215.128/25", "ip_cidr", "[142.251.215.130]", false)
+	if len(res.Matches) != 0 || res.ProbeTarget != "" {
+		t.Errorf("方括号 IPv4 original 应忽略: %+v probe=%q", res.Matches, res.ProbeTarget)
+	}
+	// original 不在 CIDR 内 → 忽略
+	res, _ = s.FindWithOriginal(ctx, "142.251.215.128/25", "ip_cidr", "8.8.8.8", false)
+	if len(res.Matches) != 0 {
+		t.Errorf("不在 CIDR 内的 original 不该命中: %+v", res.Matches)
+	}
+}
+
+func TestFindIP(t *testing.T) {
+	src := newFake()
+	src.routing.Policies = []policyentries.Policy{
+		{ID: "a", Name: "流媒体", Enabled: true, Rulesets: []string{"geosite-netflix"}, IPCidr: []string{"8.8.8.0/24"}},
+		{ID: "b", Name: "国内", Enabled: true, Rulesets: []string{"geosite-cn"}, IPCidr: []string{"2001:db8::/32"}},
+		{ID: "g", Name: "Google", Enabled: true, Rulesets: []string{"geoip-google"}},
+	}
+	src.ruleSets["geoip-google"] = rs(re("ip_cidr", "142.251.215.0/24"))
+	s := New(src, nil)
+	ctx := context.Background()
+	res, err := s.Find(ctx, "8.8.8.8", "ip", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Matches) != 1 || res.Matches[0].Value != "8.8.8.0/24" || !res.Matches[0].Removable || res.Incomplete {
+		t.Errorf("IP 命中 = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+	// ip_cidr 取掩码后的网络地址核对
+	if res.ProbeTarget != "8.8.8.8" {
+		t.Errorf("ip 查询 probeTarget = %q", res.ProbeTarget)
+	}
+	res, _ = s.Find(ctx, "8.8.8.0/25", "ip_cidr", false)
+	if len(res.Matches) != 1 || res.ProbeTarget != "" {
+		t.Errorf("/25 网络地址 8.8.8.0 应命中 /24 且 probe 为空: %+v probe=%q", res.Matches, res.ProbeTarget)
+	}
+	res, _ = s.Find(ctx, "8.8.8.8/32", "ip_cidr", false)
+	if res.ProbeTarget != "8.8.8.8" {
+		t.Errorf("/32 查询 probeTarget = %q", res.ProbeTarget)
+	}
+	res, _ = s.Find(ctx, "8.8.0.0/16", "ip_cidr", false)
+	if len(res.Matches) != 0 {
+		t.Errorf("8.8.0.0/16 网络地址 8.8.0.0 不该命中 8.8.8.0/24: %+v", res.Matches)
+	}
+	// 142.251.215.1/16 掩码后是 142.251.0.0,不该命中 geoip-google 的 142.251.215.0/24; /24 命中
+	res, _ = s.Find(ctx, "142.251.215.1/16", "ip_cidr", false)
+	if len(res.Matches) != 0 {
+		t.Errorf("/16 应按网络地址 142.251.0.0 核对: %+v", res.Matches)
+	}
+	res, _ = s.Find(ctx, "142.251.215.1/24", "ip_cidr", false)
+	if len(res.Matches) != 1 || res.Matches[0].Type != "geoip" || res.Matches[0].Value != "geoip-google" {
+		t.Errorf("/24 应命中 geoip-google: %+v", res.Matches)
+	}
+	// IPv6
+	res, _ = s.Find(ctx, "2001:db8::1", "ip", false)
+	if len(res.Matches) != 1 || res.Matches[0].PolicyID != "b" || res.Incomplete {
+		t.Errorf("IPv6 命中 = %+v incomplete=%v", res.Matches, res.Incomplete)
+	}
+	// 域名条目不会被 IP 命中
+	res, _ = s.Find(ctx, "1.2.3.4", "ip", false)
+	if len(res.Matches) != 0 || res.Addition == nil || res.Addition.Value != "1.2.3.4/32" || res.Incomplete {
+		t.Errorf("无命中: %+v %+v incomplete=%v", res.Matches, res.Addition, res.Incomplete)
+	}
+}
+
+func TestParseOriginal(t *testing.T) {
+	cases := []struct {
+		in, want string
+		isIP, ok bool
+	}{
+		{"WWW.Example.COM.", "www.example.com", false, true},
+		{"*.mail.google.com", "", false, false},
+		{".example.com", "", false, false},
+		{"mail.google.com..", "", false, false},
+		{"142.251.215.130", "142.251.215.130", true, true},
+		{"[142.251.215.130]", "", false, false},
+		{"[2001:db8::5]", "2001:db8::5", true, true},
+		{"2001:db8::5", "2001:db8::5", true, true},
+		{"fe80::1%eth0", "", false, false},
+		{"a b.com", "", false, false},
+	}
+	for _, c := range cases {
+		got, ip, ok := parseOriginal(c.in)
+		if got != c.want || ip != c.isIP || ok != c.ok {
+			t.Errorf("parseOriginal(%q) = %q,%v,%v;想要 %q,%v,%v", c.in, got, ip, ok, c.want, c.isIP, c.ok)
+		}
 	}
 }
 

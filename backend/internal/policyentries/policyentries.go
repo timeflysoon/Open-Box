@@ -71,15 +71,17 @@ type Policy struct {
 
 // CustomRule 是前置自定义分流的一行。
 type CustomRule struct {
-	Type  string `json:"type"`
-	Value string `json:"value"`
+	Type     string `json:"type"`
+	Value    string `json:"value"`
+	Outbound string `json:"outbound,omitempty"`
 }
 
 // Routing 是核心 normalizeRouting 的返回里本功能用得到的部分。
 type Routing struct {
 	Custom struct {
-		Name  string       `json:"name"`
-		Rules []CustomRule `json:"rules"`
+		Enabled bool         `json:"enabled"`
+		Name    string       `json:"name"`
+		Rules   []CustomRule `json:"rules"`
 	} `json:"custom"`
 	Policies []Policy `json:"policies"`
 	Fallback struct {
@@ -553,9 +555,50 @@ func (s *Service) ExpandPolicy(ctx context.Context, p Policy) ([]Entry, []string
 	return s.fromPolicy(ctx, p)
 }
 
+// RuleSetEntries 是目标分流核对规则集命中时用到的条目。
+// Unverified 为真表示还有没有展开成条目的条件(逻辑规则、被截断等),只凭 Entries 判「不命中」不可靠。
+type RuleSetEntries struct {
+	Entries    []rulelist.Entry
+	Unverified bool
+}
+
+// RuleSetEntries 返回规则集 tag 的条目,供连接页「改分流」核对规则集命中(与 462/526 相同的按规则集实际核对):
+//   - geosite-* / geoip-* 从随包规则库读(压缩规则库由 geodata 解码);
+//   - list-* 用 rawURL 走规则集链接拉取服务;
+//   - 其他名字(或不认识/缺失的)报错,由调用方记为 incomplete。
+func (s *Service) RuleSetEntries(ctx context.Context, tag, rawURL string) (*RuleSetEntries, error) {
+	if strings.HasPrefix(tag, "geosite-") || strings.HasPrefix(tag, "geoip-") {
+		if !geodata.ValidTag(tag) {
+			return nil, geodata.ErrInvalidTag
+		}
+		if s.geo == nil {
+			return nil, geodata.ErrNoLibrary
+		}
+		res, err := s.geo.Entries(ctx, tag)
+		if err != nil {
+			return nil, err
+		}
+		return &RuleSetEntries{Entries: res.Entries, Unverified: res.Skipped > 0 || res.Truncated}, nil
+	}
+	if strings.HasPrefix(tag, "list-") {
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL == "" {
+			return nil, errors.New("找不到规则集链接")
+		}
+		if s.lists == nil {
+			return nil, errors.New("没有规则集链接的拉取服务")
+		}
+		res, err := s.lists.Load(ctx, rawURL)
+		if err != nil {
+			return nil, err
+		}
+		return &RuleSetEntries{Entries: res.Entries}, nil
+	}
+	return nil, fmt.Errorf("规则集不存在:%s", tag)
+}
+
 // CustomEntries 只返回站点集自己手写的条目(domain / domainSuffix / domainKeyword / ipCidr / ports),
-// 不去展开规则集链接 / 规则库分类。连接页「改分流」只拿手写条目做匹配,规则集统一记 incomplete,
-// 展开 geosite 这类大库纯属浪费(511 查询是毫秒级)。
+// 不展开规则集链接 / 规则库分类。给旧的调用方保留;连接页「改分流」已改为用 RuleSetEntries 实际核对规则集。
 func (s *Service) CustomEntries(p Policy) []Entry {
 	c := newCollector()
 	for _, v := range p.Domain {

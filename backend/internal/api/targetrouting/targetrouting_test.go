@@ -18,7 +18,7 @@ type fakeSrc struct{ err error }
 
 func (f fakeSrc) Routing(context.Context) (policyentries.Routing, error) {
 	return policyentries.Routing{Policies: []policyentries.Policy{
-		{ID: "a", Name: "流媒体", Default: "美国", Enabled: true},
+		{ID: "a", Name: "流媒体", Default: "美国", Enabled: true, DomainSuffix: []string{"netflix.com"}},
 		{ID: "b", Name: "国内", Default: "direct", Enabled: true},
 	}}, f.err
 }

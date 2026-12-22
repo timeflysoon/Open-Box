@@ -1099,3 +1099,9 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 视觉效果：同背景图下 `.5/.6` 根节点 `custom-background-{transparency} custom-background bg-cover bg-center blur-intensity-{blur}`，根 `background-image` data URL、`.card`/`.settings-menu` 的 `backdrop-filter: blur(Npx)` 与半透明背景 `oklab(... / alpha)` 完全一致；透明度 75→30、毛玻璃 7→20 实时切换，刷新保持，无背景时无 `custom-background` 类和模糊效果。
 - 发现并修复的既有差异：main `App.vue` 的根 CSS 变量公式原为 panel=R+2、bar=R*0.04，导致 `.card` 计算半径 18px、`.modal-box` 17px（511 均 19px）；已按 511 runtime `hR` 改为 field=R、card=R+1、panel=R+3、`--radius-box: var(--app-radius-panel)`、selector/field/nav 指向 field、bar=(R+3)*0.04、round=9999px。修复后两机根 style 变量逐项相同（16/17/19/0.8px/9999px），computed style 差异清零。
 - 双内核/状态：`.6` 切 mihomo 后前端面板背景按钮/滑块/计算样式仍与 `.5` 一致（0 控制台错误）；测完切回 sing-box。两机 profile 原始响应与基线逐字节一致，storage 与 `background-image` 内容与测试前快照一致，`pendingRestart=false`；`.6` 保留最新 `panel/dist`，无本轮 /tmp 残留。仅 `panel/src/App.vue` 的根 CSS 变量块有代码变更，未改 backend。
+
+## 2026-12-23 v0.1.526 「改分流」规则集匹配 / incomplete（追加）
+
+- 差异：main v0.1.511 期间为了速度把 target-routing GET 改为仅手写条件快路径，凡是站点集带 rulesets/ruleUrls 就整体 `incomplete:true`、规则集不返回命中、first=1 返回 null；v0.1.526 修复了压缩规则库下漏显示已有分流及未核对完整误报兜底，且 462 明文已实现同样的规则集实际核对（`DF` 逻辑）。
+- 对齐：`policyentries.Service.RuleSetEntries(ctx, tag, rawURL)` 从随包规则库 geodata 解码 geosite-/geoip- 或按 URL 拉取 list-* 条目；`targetrouting.FindWithOriginal` 逐规则集核对命中（source=ruleset、removable=false，type=geosite/geoip/ruleUrl/ruleset，value 原链接或 tag），顺序为 custom → override → 站点集（规则集先于手写字段 domain/domain_suffix/domain_keyword/ip_cidr）；可核对时 `incomplete:false`，仅缺失/非法 tag/解码失败/无法完整展开（Unverified 未命中）/超过 200 条时 true；`original` 参与匹配（与 462/526 的 Jf/Ad 一致，含方括号 IPv6 合法、IPv4 方括号与 `*.` 开头非法）；target-routing GET 响应新增 526 的 `probeTarget`（域名或单 IP，非 /32 /128 CIDR 无匹配 original 时为空串）；`first=1` 仍校验 type 且命中第一条即停止；`ip_cidr` 必须带 `/` 并按掩码网络地址核对。
+- 真机：.5(v0.1.526 压缩规则库) 与 .6(新二进制，随包规则库) 53 个 GET 查询原始响应逐字节完全相等；含 google/baidu/cloudflare/example.org、IP 与 IPv4/IPv6、original 边界、first=1 错 type、非法输入。仅只读查询，两机 profile 未变。

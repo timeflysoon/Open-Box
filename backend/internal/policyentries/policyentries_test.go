@@ -310,8 +310,8 @@ func TestCustomPolicy(t *testing.T) {
 	rt := routing()
 	const listURL = "https://lists.example.com/c.list"
 	rt.Custom.Rules = []CustomRule{
-		{"domain", "a.com"}, {"domainSuffix", "b.com"}, {"domainKeyword", "kw"}, {"ipCidr", "10.0.0.0/8"},
-		{"port", "51820"}, {"geosite", "cn"}, {"geoip", "cn"}, {"ruleset", "geosite-x"}, {"ruleUrl", listURL},
+		{Type: "domain", Value: "a.com"}, {Type: "domainSuffix", Value: "b.com"}, {Type: "domainKeyword", Value: "kw"}, {Type: "ipCidr", Value: "10.0.0.0/8"},
+		{Type: "port", Value: "51820"}, {Type: "geosite", Value: "cn"}, {Type: "geoip", Value: "cn"}, {Type: "ruleset", Value: "geosite-x"}, {Type: "ruleUrl", Value: listURL},
 	}
 	s := newSvc(rt, &fakeLists{res: map[string]*rulelist.Result{listURL: {Entries: []rulelist.Entry{{Type: rulelist.TypeDomain, Value: "l.org"}}}}})
 	res, err := s.Query(context.Background(), Query{Name: "前置自定义分流", Limit: 100})

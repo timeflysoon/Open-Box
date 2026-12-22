@@ -30,8 +30,14 @@ func TestFindTargetOverrides(t *testing.T) {
 	if m.Source != SourceOverride || m.Name != "流媒体" || m.PolicyID != "a" || m.Type != TypeDomain || m.Value != "www.netflix.com" || !m.Removable {
 		t.Fatalf("override 命中 = %+v", m)
 	}
-	if res.Matches[1].Source != SourcePolicy {
-		t.Fatalf("站点集自己的命中应排在 override 之后: %+v", res.Matches)
+	hasPolicy := false
+	for _, x := range res.Matches[1:] {
+		if x.Source == SourcePolicy {
+			hasPolicy = true
+		}
+	}
+	if !hasPolicy || res.Matches[1].Source != SourceRuleset {
+		t.Fatalf("override 之后应先排规则集命中再排站点集自己的命中: %+v", res.Matches)
 	}
 	// 子域不命中 override(仍然只有 policy 的 domain_suffix 命中)
 	res2, _ := s.Find(ctx, "sub.www.netflix.com", "domain", false)

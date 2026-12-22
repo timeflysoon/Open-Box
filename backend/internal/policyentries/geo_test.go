@@ -111,7 +111,7 @@ func TestSameContentFromDifferentCategoriesKeptSeparately(t *testing.T) {
 func TestCustomPolicyExpandsGeoRows(t *testing.T) {
 	rt := routing()
 	rt.Custom.Rules = []CustomRule{
-		{"geosite", "cn"}, {"geoip", "cn"}, {"ruleset", "geosite-x"}, {"geosite", "a b"}, {"ruleset", "list-abc"}, {"domain", "d.com"},
+		{Type: "geosite", Value: "cn"}, {Type: "geoip", Value: "cn"}, {Type: "ruleset", Value: "geosite-x"}, {Type: "geosite", Value: "a b"}, {Type: "ruleset", Value: "list-abc"}, {Type: "domain", Value: "d.com"},
 	}
 	g := &fakeGeo{res: map[string]*geodata.Result{
 		"geosite-cn": geoRes(suffix("baidu.com")),

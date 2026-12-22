@@ -78,7 +78,7 @@ func fail(w http.ResponseWriter, err error, what string) {
 func (h *handlers) get(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	first := q.Get("first") == "1"
-	res, err := h.s.Find(r.Context(), q.Get("target"), q.Get("type"), first)
+	res, err := h.s.FindWithOriginal(r.Context(), q.Get("target"), q.Get("type"), q.Get("original"), first)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return

@@ -4,10 +4,12 @@
 // 对齐依据(上游闭源,只看前端行为):panel/src/api/openbox.ts 的 OpenboxTargetRouting* 类型与
 // ConnectionTargetRoutingDialog.vue ——
 //   - 「目标分流」就是档案 routing.policies 里的站点集;停用的站点集不进内核配置,所以既不参与命中、也不能被选;
-//   - 命中按站点集的先后排列,同一个站点集里按「domain → domain_suffix → domain_keyword → ip_cidr → 规则集」的先后
-//     (与 policyentries 展开、内核生成路由规则的顺序一致);站点集手写的条目 source=policy(可删),
-//     规则集链接 / 规则库分类里的条目 source=ruleset(只读);
+//   - 命中顺序对齐 462/526:custom → targetOverrides → 各启用站点集(先规则集,再手写字段 domain → domain_suffix →
+//     domain_keyword → ip_cidr);站点集手写的条目 source=policy(可删),规则集链接 / 规则库分类里的条目
+//     source=ruleset/geosite/geoip/ruleUrl(只读,实际展开规则集核对是否命中);规则集可核对时 incomplete=false,
+//     只有缺失 / 解码失败 / 无法完整核对时才标 incomplete=true;
 //   - addition 是「按当前输入添加时会写进去的那一条」(域名 / 后缀小写去点,IP 写成 /32 或 /128 的 CIDR,IP 段取网络地址);
+//   - probeTarget 是 526 新增的连通性测试目标(original 命中覆盖时用 original;非 /32、/128 的 IP 段为空);
 //   - 增删只改档案、不自动重启内核(重启会断开连接),调用方据 pendingRestart 提示「内核尚未应用」。
 package targetrouting
 
@@ -59,15 +61,11 @@ type ConflictError struct{ Msg string }
 
 func (e *ConflictError) Error() string { return e.Msg }
 
-// Source 提供规范化后的分流和站点集条目展开(*policyentries.Service 满足它)。
-// CustomEntries 是可选快路径(只取手写条目,不展开规则集);未实现时退回 ExpandPolicy。
+// Source 提供规范化后的分流(*policyentries.Service 满足它)。
+// 规则集实际核对用可选接口 ruleSetSource(RuleSetEntries);未实现时规则集一律记为无法核对(incomplete)。
 type Source interface {
 	Routing(ctx context.Context) (policyentries.Routing, error)
 	ExpandPolicy(ctx context.Context, p policyentries.Policy) ([]policyentries.Entry, []string, error)
-}
-
-type customSource interface {
-	CustomEntries(p policyentries.Policy) []policyentries.Entry
 }
 
 // Store 在存储锁里读改写站点集列表(*profile.Service 满足它)。
@@ -93,14 +91,15 @@ type Policy struct {
 }
 
 // Match 是一条命中的规则(前端 OpenboxTargetRoutingMatch)。
+// 字段顺序按 526 响应里的键序(字母序)排列,便于直接逐字节比对。
 type Match struct {
-	Source    string `json:"source"`
 	Name      string `json:"name"`
+	Outbound  string `json:"outbound,omitempty"`
 	PolicyID  string `json:"policyId,omitempty"`
+	Removable bool   `json:"removable"`
+	Source    string `json:"source"`
 	Type      string `json:"type"`
 	Value     string `json:"value"`
-	Outbound  string `json:"outbound,omitempty"`
-	Removable bool   `json:"removable"`
 }
 
 // Addition 是按当前输入「添加」时会写进去的那一条。
@@ -117,6 +116,8 @@ type Lookup struct {
 	Incomplete bool      `json:"incomplete"`
 	// PolicyID 是 511 响应里的顶层字段（当前查询语义下为 null）。
 	PolicyID *string `json:"policyId"`
+	// ProbeTarget 是 526 新增:供「改分流」连通性测试探测的目标(域名或单个 IP;IP 段取不出单个地址时为空)。
+	ProbeTarget string `json:"probeTarget"`
 }
 
 // FirstLookup 是 first=1 的结果:在 Lookup 之上多一个 first(没有命中时是 null,键始终在)。
@@ -132,6 +133,7 @@ type target struct {
 	host   string       // 域名类:小写、去尾点
 	prefix netip.Prefix // IP 类:已取网络地址
 	isIP   bool
+	qtype  string // 解析后的输入类型:domain / domain_suffix / ip / ip_cidr
 	add    Addition
 }
 
@@ -209,20 +211,24 @@ func parseTarget(text, typ string) (target, error) {
 		if !validHost(h) {
 			return target{}, invalidTarget()
 		}
-		return target{host: h, add: Addition{Type: typ, Value: h}}, nil
+		return target{host: h, qtype: typ, add: Addition{Type: typ, Value: h}}, nil
 	case typeIP:
 		a, ok := parseAddr(stripBrackets(text))
 		if !ok {
 			return target{}, invalidTarget()
 		}
 		p := netip.PrefixFrom(a, a.BitLen())
-		return target{isIP: true, prefix: p, add: Addition{Type: TypeIPCIDR, Value: p.String()}}, nil
+		return target{isIP: true, prefix: p, qtype: typ, add: Addition{Type: TypeIPCIDR, Value: p.String()}}, nil
 	case TypeIPCIDR:
+		// 462/526 的 ip_cidr 必须显式带 "/"(裸 IP 要用 ip 或自动识别),否则回 400 Invalid destination。
+		if !strings.Contains(text, "/") {
+			return target{}, invalidTarget()
+		}
 		p, ok := parseCIDR(stripBrackets(text))
 		if !ok {
 			return target{}, invalidTarget()
 		}
-		return target{isIP: true, prefix: p, add: Addition{Type: TypeIPCIDR, Value: p.String()}}, nil
+		return target{isIP: true, prefix: p, qtype: typ, add: Addition{Type: TypeIPCIDR, Value: p.String()}}, nil
 	}
 	return target{}, &InputError{Msg: "type 只能是 domain、domain_suffix、ip 或 ip_cidr"}
 }
@@ -252,51 +258,375 @@ func parseCIDR(s string) (netip.Prefix, bool) {
 
 // ---- 匹配 ----
 
+var ruleSetTagRe = regexp.MustCompile(`^[A-Za-z0-9._!@-]+$`)
+
+func validRuleSetTag(tag string) bool {
+	return tag != "" && ruleSetTagRe.MatchString(tag) && !strings.Contains(tag, "..")
+}
+
 type matcher struct {
 	t     target
 	regex map[string]*regexp.Regexp // 编不出来的记 nil
 }
 
-func (m *matcher) hit(e policyentries.Entry) bool {
+func (m *matcher) hitRule(typ, content string) bool {
 	if !m.t.isIP {
 		h := m.t.host
-		switch e.Type {
+		switch typ {
 		case TypeDomain:
-			return strings.EqualFold(strings.TrimSuffix(e.Content, "."), h)
+			return strings.EqualFold(strings.TrimSuffix(content, "."), h)
 		case TypeDomainSuffix:
-			v := strings.ToLower(strings.TrimLeft(e.Content, "."))
-			return v != "" && (h == v || strings.HasSuffix(h, "."+v))
+			v := strings.ToLower(content)
+			if v == "" {
+				return false
+			}
+			// 462/526:带前导点的后缀只算子域(裸域本身不算)。
+			if strings.HasPrefix(v, ".") {
+				return strings.HasSuffix(h, v)
+			}
+			return h == v || strings.HasSuffix(h, "."+v)
 		case TypeDomainKeyword:
-			return e.Content != "" && strings.Contains(h, strings.ToLower(e.Content))
+			return content != "" && strings.Contains(h, strings.ToLower(content))
 		case rulelist.TypeDomainRegex:
-			re, seen := m.regex[e.Content]
+			re, seen := m.regex[content]
 			if !seen {
-				if len(e.Content) <= maxRegexLen {
-					re, _ = regexp.Compile(e.Content)
+				if len(content) <= maxRegexLen {
+					re, _ = regexp.Compile(content)
 				}
-				m.regex[e.Content] = re
+				m.regex[content] = re
 			}
 			return re != nil && re.MatchString(h)
 		}
 		return false
 	}
-	if e.Type != TypeIPCIDR {
+	if typ != TypeIPCIDR {
 		return false
 	}
-	p, ok := parseCIDR(e.Content)
+	p, ok := parseCIDR(content)
 	if !ok {
 		return false
 	}
-	// 条目的范围把整个目标(IP 或 IP 段)都包住,才算命中
-	return p.Bits() <= m.t.prefix.Bits() && p.Contains(m.t.prefix.Addr())
+	// 462/526 把查询目标规整成单个地址(ip_cidr 取掩码后的网络地址)再核对是否落在条目网段里。
+	return p.Contains(m.t.prefix.Addr())
 }
 
-// Find 查目标命中哪些站点集的规则。typ 为空(first=1)按文本自动判断类型,且只回第一个命中、不给 addition。
-// original 是连接原本的目标,目前只作参数占位(命中只看 text)。
-func (s *Service) Find(ctx context.Context, text, typ string, first bool) (*FirstLookup, error) {
-	if first {
-		typ = ""
+// parseOriginal 规整连接原本的目标(462 的 Jf):IP 走 netip 规范写法,域名小写去点;不合法返回 ok=false。
+// 与 462 一致:IPv4 不接受方括号,[IPv6] 接受;以 . 或 * 开头或含空白/路径/端口等符号的不算合法 original。
+func parseOriginal(raw string) (text string, isIP, ok bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false, false
 	}
+	if len(s) >= 2 && s[0] == '[' && s[len(s)-1] == ']' {
+		inner := s[1 : len(s)-1]
+		if strings.Contains(inner, ":") && !strings.Contains(inner, "%") {
+			if a, err := netip.ParseAddr(inner); err == nil {
+				return a.String(), true, true
+			}
+		}
+		return "", false, false
+	}
+	if !strings.ContainsAny(s, " \t\r\n\v\f/\\[]") && !strings.Contains(s, "%") {
+		if a, err := netip.ParseAddr(s); err == nil && a.Zone() == "" {
+			return a.Unmap().String(), true, true
+		}
+	}
+	if strings.HasPrefix(s, ".") || strings.HasPrefix(s, "*") || strings.HasSuffix(s, "..") ||
+		strings.ContainsAny(s, " \t\r\n\v\f%/:@#?\\[]") {
+		return "", false, false
+	}
+	h := strings.ToLower(s)
+	h = strings.TrimSuffix(h, ".")
+	if !validHost(h) {
+		return "", false, false
+	}
+	return h, false, true
+}
+
+// matchTargetWithOriginal 按 462/526 的 GET 处理:original 与查询目标匹配同一类型/范围时,命中核对用 original;
+// 否则用规整后的 target(ip_cidr 用掩码后的网络地址)。addition 始终按 target 计算。
+func matchTargetWithOriginal(t target, original string) target {
+	orig, origIP, ok := parseOriginal(original)
+	if !ok {
+		return t
+	}
+	out := t
+	if t.isIP {
+		if !origIP {
+			return out
+		}
+		a, err := netip.ParseAddr(orig)
+		if err != nil {
+			return out
+		}
+		switch t.qtype {
+		case typeIP:
+			if t.prefix.Addr() == a {
+				out.prefix = netip.PrefixFrom(a, a.BitLen())
+			}
+		case TypeIPCIDR:
+			if t.prefix.Contains(a) {
+				out.prefix = netip.PrefixFrom(a, a.BitLen())
+			}
+		}
+		return out
+	}
+	if origIP {
+		return out
+	}
+	same := false
+	switch t.qtype {
+	case TypeDomain:
+		same = orig == t.host
+	case TypeDomainSuffix:
+		same = orig == t.host || strings.HasSuffix(orig, "."+t.host)
+	}
+	if same {
+		out.host = orig
+	}
+	return out
+}
+
+// ruleSetSource 是可选能力:按 tag 取规则集条目供实际核对(*policyentries.Service 满足它)。
+type ruleSetSource interface {
+	RuleSetEntries(ctx context.Context, tag, rawURL string) (*policyentries.RuleSetEntries, error)
+}
+
+type ruleSetShape struct{ domain, ip bool }
+type shapeEntry struct {
+	shape ruleSetShape
+	ok    bool
+}
+type rawRuleSet struct {
+	entries    []rulelist.Entry
+	unverified bool
+	err        error
+}
+type checkResult struct {
+	hit bool
+	err bool
+}
+
+type finder struct {
+	ctx      context.Context
+	out      *FirstLookup
+	m        *matcher
+	first    bool
+	rs       ruleSetSource
+	urlByTag map[string]string
+	raw      map[string]rawRuleSet
+	shapes   map[string]shapeEntry
+	checked  map[string]checkResult
+}
+
+func isIPBucketTag(tag string) bool {
+	return strings.HasPrefix(tag, "geoip-") || (strings.HasPrefix(tag, "list-") && strings.HasSuffix(tag, "-ip"))
+}
+
+// skipForDomain / skipForIP 对应 462 的 B_ / U_:域名侧跳过 geoip-* 与 *-ip,IP 侧跳过 geosite-*/dns-filter-*/域名那份 list-*。
+func skipForDomain(tag string) bool {
+	return strings.HasPrefix(tag, "geoip-") || strings.HasSuffix(tag, "-ip")
+}
+
+func skipForIP(tag string) bool {
+	if strings.HasPrefix(tag, "geosite-") || strings.HasPrefix(tag, "dns-filter-") {
+		return true
+	}
+	return strings.HasPrefix(tag, "list-") && !strings.HasSuffix(tag, "-ip")
+}
+
+func (f *finder) lookupURL(tag string) string {
+	if u, ok := f.urlByTag[tag]; ok {
+		return u
+	}
+	if strings.HasPrefix(tag, "list-") && strings.HasSuffix(tag, "-ip") {
+		return f.urlByTag[strings.TrimSuffix(tag, "-ip")]
+	}
+	return ""
+}
+
+func (f *finder) loadRaw(tag string) rawRuleSet {
+	key := "tag:" + tag
+	url := ""
+	if strings.HasPrefix(tag, "list-") {
+		url = f.lookupURL(tag)
+		if url == "" {
+			return rawRuleSet{err: errors.New("找不到规则集链接")}
+		}
+		key = "url:" + url
+	}
+	if r, ok := f.raw[key]; ok {
+		return r
+	}
+	if f.rs == nil {
+		r := rawRuleSet{err: errors.New("没有规则集核对能力")}
+		f.raw[key] = r
+		return r
+	}
+	res, err := f.rs.RuleSetEntries(f.ctx, tag, url)
+	if err != nil {
+		r := rawRuleSet{err: err}
+		if f.ctx.Err() == nil {
+			f.raw[key] = r
+		}
+		return r
+	}
+	r := rawRuleSet{entries: res.Entries, unverified: res.Unverified}
+	f.raw[key] = r
+	return r
+}
+
+// shapeOf 判断 list-* 规则集链接编译出哪几份(域名 / IP),对应 462 的 rule-lists.json 元数据。
+// 拿不到形状(没有元数据/读取失败)按未知处理,保持 tag 原样。
+func (f *finder) shapeOf(tag string) (ruleSetShape, bool) {
+	if c, ok := f.shapes[tag]; ok {
+		return c.shape, c.ok
+	}
+	var sh ruleSetShape
+	known := false
+	if strings.HasPrefix(tag, "list-") {
+		if url, has := f.urlByTag[tag]; has && url != "" {
+			if r := f.loadRaw(tag); r.err == nil {
+				known = true
+				for _, e := range r.entries {
+					switch e.Type {
+					case TypeDomain, TypeDomainSuffix, TypeDomainKeyword, rulelist.TypeDomainRegex:
+						sh.domain = true
+					case TypeIPCIDR:
+						sh.ip = true
+					}
+				}
+			}
+		}
+	}
+	f.shapes[tag] = shapeEntry{shape: sh, ok: known}
+	return sh, known
+}
+
+func (f *finder) expandRulesetTag(tag string) []string {
+	if !strings.HasPrefix(tag, "list-") {
+		return []string{tag}
+	}
+	sh, ok := f.shapeOf(tag)
+	if !ok {
+		return []string{tag}
+	}
+	out := make([]string, 0, 2)
+	if sh.domain {
+		out = append(out, tag)
+	}
+	if sh.ip {
+		out = append(out, tag+"-ip")
+	}
+	return out
+}
+
+func (f *finder) checkRuleSet(tag string, isIP bool) (bool, error) {
+	if c, ok := f.checked[tag]; ok {
+		if c.err {
+			f.out.Incomplete = true
+		}
+		return c.hit, nil
+	}
+	fail := func() (bool, error) {
+		f.checked[tag] = checkResult{err: true}
+		f.out.Incomplete = true
+		return false, nil
+	}
+	if !validRuleSetTag(tag) {
+		return fail()
+	}
+	if isIP {
+		if skipForIP(tag) {
+			f.checked[tag] = checkResult{}
+			return false, nil
+		}
+	} else if skipForDomain(tag) {
+		f.checked[tag] = checkResult{}
+		return false, nil
+	}
+	r := f.loadRaw(tag)
+	if r.err != nil {
+		if f.ctx.Err() != nil {
+			return false, f.ctx.Err()
+		}
+		return fail()
+	}
+	hit := false
+	for _, e := range r.entries {
+		if f.m.hitRule(e.Type, e.Value) {
+			hit = true
+			break
+		}
+	}
+	if !hit && r.unverified {
+		return fail()
+	}
+	f.checked[tag] = checkResult{hit: hit}
+	return hit, nil
+}
+
+func customRuleTag(r policyentries.CustomRule) string {
+	switch r.Type {
+	case "geosite", "geoip":
+		return r.Type + "-" + r.Value
+	case "ruleset":
+		return r.Value
+	case "ruleUrl":
+		return policyentries.ListTagForURL(r.Value)
+	}
+	return ""
+}
+
+func customHandType(typ string) (string, bool) {
+	switch typ {
+	case "domain":
+		return TypeDomain, true
+	case "domainSuffix":
+		return TypeDomainSuffix, true
+	case "domainKeyword":
+		return TypeDomainKeyword, true
+	case "ipCidr":
+		return TypeIPCIDR, true
+	}
+	return "", false
+}
+
+func findRuleURL(ruleUrls []string, tag string) string {
+	for _, u := range ruleUrls {
+		t := policyentries.ListTagForURL(u)
+		if t == "" {
+			continue
+		}
+		if t == tag || t+"-ip" == tag {
+			return u
+		}
+	}
+	return ""
+}
+
+// hit 追加一条命中;返回 true 表示本次查询该停下来了(命中 first 或达到条数上限)。
+func (f *finder) hit(m Match) bool {
+	if len(f.out.Matches) >= maxMatches {
+		f.out.Incomplete = true
+		return true
+	}
+	f.out.Matches = append(f.out.Matches, m)
+	if f.first {
+		f.out.First = &f.out.Matches[0]
+		f.out.Matches = f.out.Matches[:1]
+		return true
+	}
+	return false
+}
+
+// Find 查目标命中哪些站点集的规则。typ 为空按文本自动判断类型;first=1 只回第一个命中、不给 addition。
+func (s *Service) Find(ctx context.Context, text, typ string, first bool) (*FirstLookup, error) {
+	return s.FindWithOriginal(ctx, text, typ, "", first)
+}
+
+// FindWithOriginal 同 Find,并接收连接原本的目标 original(462/526:与查询目标同类且被其覆盖时用 original 核对命中)。
+func (s *Service) FindWithOriginal(ctx context.Context, text, typ, original string, first bool) (*FirstLookup, error) {
 	t, err := parseTarget(text, typ)
 	if err != nil {
 		return nil, err
@@ -306,11 +636,83 @@ func (s *Service) Find(ctx context.Context, text, typ string, first bool) (*Firs
 		return nil, err
 	}
 	out := &FirstLookup{Lookup: Lookup{Policies: []Policy{}, Matches: []Match{}}}
+	matchT := matchTargetWithOriginal(t, original)
 	if !first {
 		add := t.add
 		out.Addition = &add
+		// probeTarget 与 DF 的命中核对目标同一个口径:original 命中覆盖时用 original,否则用 target;
+		// 非 /32(IPv6 /128)的 ip_cidr 没有单个可探测地址,为空。
+		if matchT.isIP {
+			if matchT.prefix.Bits() == matchT.prefix.Addr().BitLen() {
+				out.ProbeTarget = matchT.prefix.Addr().String()
+			}
+		} else if matchT.host != "" {
+			out.ProbeTarget = matchT.host
+		}
 	}
-	m := &matcher{t: t, regex: map[string]*regexp.Regexp{}}
+	m := &matcher{t: matchT, regex: map[string]*regexp.Regexp{}}
+	f := &finder{
+		ctx: ctx, out: out, m: m, first: first,
+		urlByTag: map[string]string{}, raw: map[string]rawRuleSet{},
+		shapes: map[string]shapeEntry{}, checked: map[string]checkResult{},
+	}
+	if rs, ok := s.src.(ruleSetSource); ok {
+		f.rs = rs
+	}
+	for _, p := range rt.Policies {
+		if p.Enabled {
+			out.Policies = append(out.Policies, Policy{ID: p.ID, Name: p.Name})
+		}
+	}
+	if rt.Fallback.Name != "" {
+		out.Policies = append(out.Policies, Policy{ID: "", Name: rt.Fallback.Name})
+	}
+	addURL := func(raw string) {
+		tag := policyentries.ListTagForURL(raw)
+		if tag != "" {
+			if _, has := f.urlByTag[tag]; !has {
+				f.urlByTag[tag] = raw
+			}
+		}
+	}
+	for _, p := range rt.Policies {
+		for _, u := range p.RuleUrls {
+			addURL(u)
+		}
+	}
+	for _, r := range rt.Custom.Rules {
+		if r.Type == "ruleUrl" {
+			addURL(r.Value)
+		}
+	}
+
+	// 前置自定义分流(462/526:排在最前,按规则原顺序核对;规则集类不可删,手写字段可删)。
+	if rt.Custom.Enabled && len(rt.Custom.Rules) > 0 {
+		for _, r := range rt.Custom.Rules {
+			tag := customRuleTag(r)
+			matched := false
+			if tag != "" {
+				for _, tg := range f.expandRulesetTag(tag) {
+					ok, err := f.checkRuleSet(tg, t.isIP)
+					if err != nil {
+						return nil, err
+					}
+					if ok {
+						matched = true
+					}
+				}
+			} else if typ, ok := customHandType(r.Type); ok {
+				matched = m.hitRule(typ, r.Value)
+			}
+			if !matched {
+				continue
+			}
+			if f.hit(Match{Source: "custom", Name: rt.Custom.Name, Type: r.Type, Value: r.Value, Outbound: r.Outbound, Removable: tag == ""}) {
+				return out, nil
+			}
+		}
+	}
+
 	// 目标覆写(511 增量):命中的 source=override、可删;排在站点集自己的命中之前。
 	if len(rt.TargetOverrides) > 0 {
 		active := map[string]policyentries.Policy{}
@@ -320,10 +722,6 @@ func (s *Service) Find(ctx context.Context, text, typ string, first bool) (*Firs
 			}
 		}
 		for _, ov := range rt.TargetOverrides {
-			if len(out.Matches) >= maxMatches {
-				out.Incomplete = true
-				break
-			}
 			p, ok := active[ov.PolicyID]
 			if !ok {
 				continue
@@ -332,66 +730,68 @@ func (s *Service) Find(ctx context.Context, text, typ string, first bool) (*Firs
 			if !ok {
 				continue
 			}
-			out.Matches = append(out.Matches, Match{Source: SourceOverride, Name: p.Name, PolicyID: p.ID, Type: typ, Value: val, Removable: true})
-			if first {
-				break
+			if f.hit(Match{Source: SourceOverride, Name: p.Name, PolicyID: p.ID, Type: typ, Value: val, Removable: true}) {
+				return out, nil
 			}
 		}
 	}
+
+	// 站点集:先按规则集(按 rulesets 顺序实际核对),再按手写字段 domain → domain_suffix → domain_keyword → ip_cidr。
 	for _, p := range rt.Policies {
 		if !p.Enabled {
 			continue
 		}
-		out.Policies = append(out.Policies, Policy{ID: p.ID, Name: p.Name})
-		if first && len(out.Matches) > 0 {
-			continue
-		}
-		var entries []policyentries.Entry
-		if fast, ok := s.src.(customSource); ok {
-			entries = fast.CustomEntries(p)
-			// 规则集 / 规则集链接不在这里展开核对(511 同样无法核对):有就整体标 incomplete。
-			if len(p.Rulesets) > 0 || len(p.RuleUrls) > 0 {
-				out.Incomplete = true
+		for _, tag := range p.Rulesets {
+			for _, tg := range f.expandRulesetTag(tag) {
+				if t.isIP != isIPBucketTag(tg) {
+					continue
+				}
+				ok, err := f.checkRuleSet(tg, t.isIP)
+				if err != nil {
+					return nil, err
+				}
+				if !ok {
+					continue
+				}
+				rawURL := findRuleURL(p.RuleUrls, tg)
+				mtyp, mval := "ruleset", tg
+				switch {
+				case rawURL != "":
+					mtyp, mval = "ruleUrl", rawURL
+				case strings.HasPrefix(tg, "geosite-"):
+					mtyp = "geosite"
+				case strings.HasPrefix(tg, "geoip-"):
+					mtyp = "geoip"
+				}
+				if f.hit(Match{Source: SourceRuleset, Name: p.Name, PolicyID: p.ID, Type: mtyp, Value: mval, Removable: false}) {
+					return out, nil
+				}
 			}
+		}
+		type field struct {
+			typ, key string
+			vals     []string
+		}
+		var fields []field
+		if t.isIP {
+			fields = []field{{TypeIPCIDR, "ip_cidr", p.IPCidr}}
 		} else {
-			var missing []string
-			entries, missing, err = s.src.ExpandPolicy(ctx, p)
-			if err != nil {
-				return nil, err
-			}
-			if len(missing) > 0 {
-				out.Incomplete = true
+			fields = []field{
+				{TypeDomain, "domain", p.Domain},
+				{TypeDomainSuffix, "domain_suffix", p.DomainSuffix},
+				{TypeDomainKeyword, "domain_keyword", p.DomainKeyword},
 			}
 		}
-		for _, e := range entries {
-			if len(out.Matches) >= maxMatches {
-				out.Incomplete = true
-				break
-			}
-			// 511 只把站点集手写的规则作为命中返回；规则集条目无法在此核对，统一记 incomplete。
-			if e.Source != policyentries.SourceCustom {
-				out.Incomplete = true
-				continue
-			}
-			if !m.hit(e) {
-				continue
-			}
-			out.Matches = append(out.Matches, Match{
-				Source: SourcePolicy, Name: p.Name, PolicyID: p.ID, Type: e.Type, Value: e.Content,
-				Removable: true,
-			})
-			if first {
-				break
+		for _, fd := range fields {
+			for _, val := range fd.vals {
+				if !m.hitRule(fd.typ, val) {
+					continue
+				}
+				if f.hit(Match{Source: SourcePolicy, Name: p.Name, PolicyID: p.ID, Type: fd.key, Value: val, Removable: true}) {
+					return out, nil
+				}
 			}
 		}
-	}
-	if rt.Fallback.Name != "" {
-		out.Policies = append(out.Policies, Policy{ID: "", Name: rt.Fallback.Name})
-	}
-	if first && len(out.Matches) > 0 {
-		f := out.Matches[0]
-		out.First = &f
-		out.Matches = out.Matches[:1]
 	}
 	return out, nil
 }
