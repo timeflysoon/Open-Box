@@ -15,7 +15,7 @@ name: Geodata
 # 资产放到固定 pre-release Release `mihomo_sing-box`,同时发两个仓库:
 #   - 主目的地:当前仓库(timeflysoon/Open-Box),用 GITHUB_TOKEN 上传;
 #   - 备用公开仓库:`timeflysoon/rule` 下的同名 `mihomo_sing-box`(跨仓库上传用仓库 Secret
-#     `RULE_RELEASE_TOKEN` —— 一个对 timeflysoon/rule 有 Contents 读写权限的 PAT)。
+#     `AUTH_PAT_TIMEFLYSOON` —— 一个对 timeflysoon/rule 有 Contents 读写权限的 PAT)。
 #     Open-Box 以后若转私库,备用仓库的资产仍可被设备匿名下载。
 #   - 资产名带提交号:geodata-<40 位提交号>.tar.gz / .tar.gz.sha256;只追加、绝不覆盖
 #     (gh release upload --clobber=false)。同一提交号 = 同一份规则数据,先发布的为准。
@@ -70,12 +70,12 @@ jobs:
         name: Resolve upstream commit and decide whether to publish
         env:
           PRIMARY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MIRROR_TOKEN: ${{ secrets.RULE_RELEASE_TOKEN }}
+          MIRROR_TOKEN: ${{ secrets.AUTH_PAT_TIMEFLYSOON }}
           FORCE: ${{ inputs.force && '1' || '0' }}
         run: |
           set -eu
           if [ -z "${MIRROR_TOKEN:-}" ]; then
-            echo "::error::缺少仓库 Secret RULE_RELEASE_TOKEN:需要一个对 $MIRROR_REPO 有 Contents 读写权限的 PAT(在 Open-Box 仓库 Settings → Secrets and variables → Actions 里添加)" >&2
+            echo "::error::缺少仓库 Secret AUTH_PAT_TIMEFLYSOON:需要一个对 $MIRROR_REPO 有 Contents 读写权限的 PAT(在 Open-Box 仓库 Settings → Secrets and variables → Actions 里添加)" >&2
             exit 1
           fi
           # shellcheck source=/dev/null
@@ -168,7 +168,7 @@ jobs:
     if: needs.check.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # 主目的地(本仓库)上传需要;备用仓库走 Secret RULE_RELEASE_TOKEN
+      contents: write   # 主目的地(本仓库)上传需要;备用仓库走 Secret AUTH_PAT_TIMEFLYSOON
     steps:
       - uses: actions/checkout@v4
 
@@ -238,7 +238,7 @@ jobs:
       - name: Upload to fixed releases
         env:
           PRIMARY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MIRROR_TOKEN: ${{ secrets.RULE_RELEASE_TOKEN }}
+          MIRROR_TOKEN: ${{ secrets.AUTH_PAT_TIMEFLYSOON }}
           REF: ${{ needs.check.outputs.ref }}
         run: |
           set -eu
