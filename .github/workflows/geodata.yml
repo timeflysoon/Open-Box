@@ -12,16 +12,21 @@ name: Geodata
 #     由 backend/packaging/geodatapack 复用 internal/release 写 geodata.json 并打成
 #     geodata-<提交号>.tar.gz(顶层目录 geodata/)与 geodata-<提交号>.tar.gz.sha256。
 #
-# 资产放到固定 pre-release Release `mihomo_sing-box`(与内核源码包同一个 tag):
+# 资产放到固定 pre-release Release `mihomo_sing-box`,同时发两个仓库:
+#   - 主目的地:当前仓库(timeflysoon/Open-Box),用 GITHUB_TOKEN 上传;
+#   - 备用公开仓库:`timeflysoon/rule` 下的同名 `mihomo_sing-box`(跨仓库上传用仓库 Secret
+#     `RULE_RELEASE_TOKEN` —— 一个对 timeflysoon/rule 有 Contents 读写权限的 PAT)。
+#     Open-Box 以后若转私库,备用仓库的资产仍可被设备匿名下载。
 #   - 资产名带提交号:geodata-<40 位提交号>.tar.gz / .tar.gz.sha256;只追加、绝不覆盖
 #     (gh release upload --clobber=false)。同一提交号 = 同一份规则数据,先发布的为准。
-#     整包 Release 里的 geodata 留在它自己的 v1.1.x 包里,不往这个 tag 写,两者互不覆盖。
+#     两个目的地的 Release 都必须保持 pre-release,避免被现有 Latest 逻辑选中。
 #   - 什么时候跳过(不重编、不上传):
-#       1) 该提交号的两个资产已经在 Release 上(之前发布过);
+#       1) 两个目的地都已有该提交号的两个资产;
 #       2) 上游 sing 分支最新提交 == backend/packaging/upstream-state.json 里上次整包发布
-#          记录的 geodata.commit(上游哈希一致,没有新版本)。手动勾选 force 可忽略这一条。
-#     只有「既没发布过、也不是上次整包发布那个提交」才构建并上传。
-#   - 固定 Release 必须保持 pre-release,避免被现有 Latest 逻辑选中(与 kernel-sources.yml 同约束)。
+#          记录的 geodata.commit(上游哈希一致,没有新版本)。手动勾选 force 可忽略这一条
+#          (比如给备用仓库补发当前版本);已存在的同名资产仍然跳过、不覆盖。
+#   - 构建后逐个目的地检查:缺资产的才上传,已有的跳过;只剩一半(只有 tar 或只有 sha)报错。
+#     整包 Release 里的 geodata 留在它自己的 v1.1.x 包里,不往这个 tag 写,两者互不覆盖。
 #
 # 定时发布:默认注释掉,需要时取消注释。启用后上游有新提交会自动编译并发布,没变就跳过。
 # 手动发布:Actions → Geodata → Run workflow;满足跳过条件时不会真正构建和上传。
@@ -45,6 +50,12 @@ concurrency:
   group: geodata-mihomo_sing-box
   cancel-in-progress: false
 
+env:
+  PRIMARY_REPO: ${{ github.repository }}
+  # 备用公开仓库:Open-Box 转私库后设备仍能从这里匿名拉取预编译好的规则库
+  MIRROR_REPO: timeflysoon/rule
+  RELEASE_TAG: mihomo_sing-box
+
 jobs:
   check:
     name: Check upstream
@@ -58,29 +69,40 @@ jobs:
       - id: c
         name: Resolve upstream commit and decide whether to publish
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
+          PRIMARY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MIRROR_TOKEN: ${{ secrets.RULE_RELEASE_TOKEN }}
           FORCE: ${{ inputs.force && '1' || '0' }}
         run: |
           set -eu
+          if [ -z "${MIRROR_TOKEN:-}" ]; then
+            echo "::error::缺少仓库 Secret RULE_RELEASE_TOKEN:需要一个对 $MIRROR_REPO 有 Contents 读写权限的 PAT(在 Open-Box 仓库 Settings → Secrets and variables → Actions 里添加)" >&2
+            exit 1
+          fi
           # shellcheck source=/dev/null
           . backend/packaging/versions.env
 
-          # 固定 Release 必须已经存在且保持 pre-release(与 kernel-sources.yml 相同约束)
-          gh release view mihomo_sing-box --json tagName,isPrerelease,assets > /tmp/release.json
-          python3 - <<'PY'
-          import json
-          with open("/tmp/release.json", encoding="utf-8") as fh:
+          cat > /tmp/check_release.py <<'PY'
+          import json, sys
+          path, out, repo, tag, label = sys.argv[1:6]
+          with open(path, encoding="utf-8") as fh:
               r = json.load(fh)
-          if r.get("tagName") != "mihomo_sing-box":
-              raise SystemExit("固定 Release tag 不是 mihomo_sing-box")
+          if r.get("tagName") != tag:
+              raise SystemExit(f"[{label}] 固定 Release tag 不是 {tag}")
           if not r.get("isPrerelease"):
-              raise SystemExit("mihomo_sing-box 必须保持 pre-release，避免被现有 Latest 逻辑选中")
+              raise SystemExit(f"[{label}] {repo} 的 {tag} 必须保持 pre-release，避免被现有 Latest 逻辑选中")
           names = [a.get("name") for a in (r.get("assets") or []) if a.get("name")]
-          with open("/tmp/assets.txt", "w", encoding="utf-8") as out:
-              out.write("\n".join(names) + ("\n" if names else ""))
-          print("现有资产:", names)
+          with open(out, "w", encoding="utf-8") as fh:
+              fh.write("\n".join(names) + ("\n" if names else ""))
+          print(f"[{label}] 现有资产:", names)
           PY
+          view_release() {
+            repo="$1"; token="$2"; label="$3"
+            GH_TOKEN="$token" gh release view "$RELEASE_TAG" -R "$repo" --json tagName,isPrerelease,assets > "/tmp/release-$label.json"
+            python3 /tmp/check_release.py "/tmp/release-$label.json" "/tmp/assets-$label.txt" "$repo" "$RELEASE_TAG" "$label"
+          }
+          # 两个目的地的固定 Release 都必须已经存在且保持 pre-release(与 kernel-sources.yml 相同约束)
+          view_release "$PRIMARY_REPO" "$PRIMARY_TOKEN" primary
+          view_release "$MIRROR_REPO" "$MIRROR_TOKEN" mirror
 
           # 版本号逻辑同发布端:取 GEODATA_UPSTREAM_REPO 的 GEODATA_UPSTREAM_BRANCH 分支头提交
           ref=$(git ls-remote --refs "https://github.com/$GEODATA_UPSTREAM_REPO" "refs/heads/$GEODATA_UPSTREAM_BRANCH" 2>/dev/null | awk '{print $1}' | head -n 1)
@@ -96,19 +118,24 @@ jobs:
 
           tar="geodata-${ref}.tar.gz"
           sha="${tar}.sha256"
-          has_tar=false
-          has_sha=false
-          if grep -qxF "$tar" /tmp/assets.txt; then has_tar=true; fi
-          if grep -qxF "$sha" /tmp/assets.txt; then has_sha=true; fi
+          target_state() {
+            if grep -qxF "$tar" "$1" && grep -qxF "$sha" "$1"; then echo complete
+            elif grep -qxF "$tar" "$1" || grep -qxF "$sha" "$1"; then echo partial
+            else echo missing
+            fi
+          }
+          st_primary=$(target_state /tmp/assets-primary.txt)
+          st_mirror=$(target_state /tmp/assets-mirror.txt)
+          if [ "$st_primary" = partial ] || [ "$st_mirror" = partial ]; then
+            echo "$PRIMARY_REPO / $MIRROR_REPO 上 $tar / $sha 只存在一半，状态不一致；不覆盖，请先人工核对" >&2
+            exit 1
+          fi
 
           publish=true
           reason=""
-          if [ "$has_tar" = true ] && [ "$has_sha" = true ]; then
+          if [ "$st_primary" = complete ] && [ "$st_mirror" = complete ]; then
             publish=false
-            reason="上游提交 $ref 的规则库资产已发布过($tar 已存在)，跳过"
-          elif [ "$has_tar" = true ] || [ "$has_sha" = true ]; then
-            echo "mihomo_sing-box 上 $tar / $sha 只存在一半，状态不一致；不覆盖，请先人工核对" >&2
-            exit 1
+            reason="两个目的地($PRIMARY_REPO / $MIRROR_REPO)都已有 $tar，跳过"
           elif [ "$FORCE" != "1" ] && [ "$ref" = "$state_ref" ]; then
             publish=false
             reason="上游 sing 分支最新提交 $ref 与上次整包发布记录的规则库一致(upstream-state.json)，没有新版本，跳过"
@@ -118,18 +145,19 @@ jobs:
           {
             echo "### Geodata"
             echo ""
-            echo "- Release: \`mihomo_sing-box\` (pre-release)"
+            echo "- 发布目的地: \`$PRIMARY_REPO@$RELEASE_TAG\`、\`$MIRROR_REPO@$RELEASE_TAG\`(均须 pre-release)"
             echo "- 上游 \`$GEODATA_UPSTREAM_REPO@$GEODATA_UPSTREAM_BRANCH\`: \`$ref\`"
             echo "- 上次整包发布记录(upstream-state.json): \`${state_ref:-无}\`"
+            echo "- 当前资产(primary / mirror): \`$st_primary\` / \`$st_mirror\`(\`$tar\`)"
             if [ "$publish" = "true" ]; then
-              echo "- 结论: 有新版本，构建并发布 \`$tar\`"
+              echo "- 结论: 构建 \`$tar\` 并发布到仍缺它的目的地"
             else
               echo "- 结论: 跳过（不重编、不上传）——$reason"
             fi
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$publish" = "true" ]; then
-            echo "上游提交 $ref 尚未发布，准备构建 $tar"
+            echo "上游提交 $ref 的规则库需要发布(primary=$st_primary mirror=$st_mirror)，准备构建 $tar"
           else
             echo "$reason"
           fi
@@ -140,7 +168,7 @@ jobs:
     if: needs.check.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # 只有这个任务需要写权限(往固定 pre-release tag 上传资产)
+      contents: write   # 主目的地(本仓库)上传需要;备用仓库走 Secret RULE_RELEASE_TOKEN
     steps:
       - uses: actions/checkout@v4
 
@@ -207,51 +235,64 @@ jobs:
               -dir ../geodata-srs -out ../dist -date "$(date -u +%Y-%m-%d)" )
           ls -l dist
 
-      - name: Upload to fixed release
+      - name: Upload to fixed releases
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
+          PRIMARY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MIRROR_TOKEN: ${{ secrets.RULE_RELEASE_TOKEN }}
           REF: ${{ needs.check.outputs.ref }}
         run: |
           set -eu
           tar="geodata-${REF}.tar.gz"
           sha="${tar}.sha256"
           [ -s "dist/$tar" ] && [ -s "dist/$sha" ] || { echo "dist 里缺 $tar / $sha" >&2; ls -l dist >&2; exit 1; }
-
-          # 上传前再核一次固定 Release 仍是 pre-release，并取现有资产(与 kernel-sources.yml 同约束)
-          gh release view mihomo_sing-box --json tagName,isPrerelease,assets > /tmp/release.json
-          python3 - <<'PY'
-          import json
-          with open("/tmp/release.json", encoding="utf-8") as fh:
-              r = json.load(fh)
-          if r.get("tagName") != "mihomo_sing-box":
-              raise SystemExit("固定 Release tag 不是 mihomo_sing-box")
-          if not r.get("isPrerelease"):
-              raise SystemExit("mihomo_sing-box 必须保持 pre-release，避免被现有 Latest 逻辑选中")
-          names = [a.get("name") for a in (r.get("assets") or []) if a.get("name")]
-          with open("/tmp/assets.txt", "w", encoding="utf-8") as out:
-              out.write("\n".join(names) + ("\n" if names else ""))
-          PY
-
-          if grep -qxF "$tar" /tmp/assets.txt || grep -qxF "$sha" /tmp/assets.txt; then
-            if grep -qxF "$tar" /tmp/assets.txt && grep -qxF "$sha" /tmp/assets.txt; then
-              echo "$tar 已存在(并发或重跑)，保持已有资产不变，不再上传"
-              exit 0
-            fi
-            echo "mihomo_sing-box 上 $tar / $sha 只存在一半，状态不一致；不覆盖" >&2
-            exit 1
-          fi
-          # 只追加、不覆盖:同名资产万一已存在由 --clobber=false 兜底报错，不会悄悄改掉已发布数据
-          gh release upload mihomo_sing-box "dist/$tar" "dist/$sha" --clobber=false
-
           digest=$(cut -d' ' -f1 "dist/$sha")
+
+          cat > /tmp/check_release.py <<'PY'
+          import json, sys
+          path, out, repo, tag, label = sys.argv[1:6]
+          with open(path, encoding="utf-8") as fh:
+              r = json.load(fh)
+          if r.get("tagName") != tag:
+              raise SystemExit(f"[{label}] 固定 Release tag 不是 {tag}")
+          if not r.get("isPrerelease"):
+              raise SystemExit(f"[{label}] {repo} 的 {tag} 必须保持 pre-release，避免被现有 Latest 逻辑选中")
+          names = [a.get("name") for a in (r.get("assets") or []) if a.get("name")]
+          with open(out, "w", encoding="utf-8") as fh:
+              fh.write("\n".join(names) + ("\n" if names else ""))
+          print(f"[{label}] 现有资产:", names)
+          PY
           {
             echo "### Geodata published"
             echo ""
-            echo "- Release: \`mihomo_sing-box\` (pre-release)"
-            echo "- 资产: \`$tar\`、\`$sha\`"
             echo "- 版本(上游提交): \`$REF\`"
+            echo "- 资产: \`$tar\`、\`$sha\`"
             echo "- sha256: \`$digest\`"
-            echo "- 解压到安装根即得到 \`geodata/\`:\`tar -xzf $tar -C /opt/open-box\`"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "已发布 $tar ($digest)"
+
+          upload_one() {
+            repo="$1"; token="$2"; label="$3"
+            [ -n "$token" ] || { echo "::error::[$label] 缺少上传 token"; return 1; }
+            # 上传前再核一次该目的地的固定 Release 仍是 pre-release，并取现有资产(与 kernel-sources.yml 同约束)
+            GH_TOKEN="$token" gh release view "$RELEASE_TAG" -R "$repo" --json tagName,isPrerelease,assets > "/tmp/release-$label.json"
+            python3 /tmp/check_release.py "/tmp/release-$label.json" "/tmp/assets-$label.txt" "$repo" "$RELEASE_TAG" "$label"
+            has_tar=false
+            has_sha=false
+            if grep -qxF "$tar" "/tmp/assets-$label.txt"; then has_tar=true; fi
+            if grep -qxF "$sha" "/tmp/assets-$label.txt"; then has_sha=true; fi
+            if [ "$has_tar" = true ] && [ "$has_sha" = true ]; then
+              echo "[$label] $repo 已有 $tar(并发或重跑)，保持已有资产不变，跳过上传"
+              echo "- [$label] \`$repo@$RELEASE_TAG\`：已存在，跳过（不覆盖）" >> "$GITHUB_STEP_SUMMARY"
+              return 0
+            fi
+            if [ "$has_tar" = true ] || [ "$has_sha" = true ]; then
+              echo "::error::[$label] $repo 上 $tar / $sha 只存在一半，状态不一致；不覆盖" >&2
+              return 1
+            fi
+            # 只追加、不覆盖:同名资产万一已存在由 --clobber=false 兜底报错，不会悄悄改掉已发布数据
+            GH_TOKEN="$token" gh release upload "$RELEASE_TAG" -R "$repo" "dist/$tar" "dist/$sha" --clobber=false
+            echo "[$label] 已发布 $tar 到 $repo ($digest)"
+            echo "- [$label] \`$repo@$RELEASE_TAG\`：已上传 \`$tar\`、\`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+          }
+          upload_one "$PRIMARY_REPO" "$PRIMARY_TOKEN" primary
+          upload_one "$MIRROR_REPO" "$MIRROR_TOKEN" mirror
+          echo "- 解压到安装根即得到 \`geodata/\`:\`tar -xzf $tar -C /opt/open-box\`" >> "$GITHUB_STEP_SUMMARY"
