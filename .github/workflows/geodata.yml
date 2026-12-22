@@ -1,0 +1,257 @@
+name: Geodata
+
+# 独立发布 GeoSite / GeoIP 规则库(不跟 Open-Box 整包发版)。
+#
+# 复用发布端现有的文件与口径:
+#   - 上游版本号 = MetaCubeX/meta-rules-dat sing 分支最新提交(40 位提交号),与
+#     release-backend 的 check-upstream 取到的 geodata_ref 同口径(versions.env 的
+#     GEODATA_UPSTREAM_REPO / GEODATA_UPSTREAM_BRANCH);
+#   - 编译调 backend/packaging/build-geodata.sh:取 sing 分支源码,用本次现编的 sing-box
+#     把 geo/geosite/*.json、geo/geoip/*.json 全部编成 .srs;
+#   - 清单/份数/日期与整包里的 geodata/ 一致:version=提交号、date=UTC 日期、counts 数 *.srs,
+#     由 backend/packaging/geodatapack 复用 internal/release 写 geodata.json 并打成
+#     geodata-<提交号>.tar.gz(顶层目录 geodata/)与 geodata-<提交号>.tar.gz.sha256。
+#
+# 资产放到固定 pre-release Release `mihomo_sing-box`(与内核源码包同一个 tag):
+#   - 资产名带提交号:geodata-<40 位提交号>.tar.gz / .tar.gz.sha256;只追加、绝不覆盖
+#     (gh release upload --clobber=false)。同一提交号 = 同一份规则数据,先发布的为准。
+#     整包 Release 里的 geodata 留在它自己的 v1.1.x 包里,不往这个 tag 写,两者互不覆盖。
+#   - 什么时候跳过(不重编、不上传):
+#       1) 该提交号的两个资产已经在 Release 上(之前发布过);
+#       2) 上游 sing 分支最新提交 == backend/packaging/upstream-state.json 里上次整包发布
+#          记录的 geodata.commit(上游哈希一致,没有新版本)。手动勾选 force 可忽略这一条。
+#     只有「既没发布过、也不是上次整包发布那个提交」才构建并上传。
+#   - 固定 Release 必须保持 pre-release,避免被现有 Latest 逻辑选中(与 kernel-sources.yml 同约束)。
+#
+# 定时发布:默认注释掉,需要时取消注释。启用后上游有新提交会自动编译并发布,没变就跳过。
+# 手动发布:Actions → Geodata → Run workflow;满足跳过条件时不会真正构建和上传。
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '忽略「与上次整包发布记录的规则库一致」的跳过(已发布的同名资产仍不覆盖)'
+        required: false
+        type: boolean
+        default: false
+  # 定时发布:默认注释掉,需要时取消注释。
+  # 每天 04:40 UTC(北京时间 12:40),排在 MetaCubeX/meta-rules-dat 例行更新之后。
+  # schedule:
+  #   - cron: '40 4 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: geodata-mihomo_sing-box
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check upstream
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.c.outputs.ref }}
+      publish: ${{ steps.c.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: c
+        name: Resolve upstream commit and decide whether to publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force && '1' || '0' }}
+        run: |
+          set -eu
+          # shellcheck source=/dev/null
+          . backend/packaging/versions.env
+
+          # 固定 Release 必须已经存在且保持 pre-release(与 kernel-sources.yml 相同约束)
+          gh release view mihomo_sing-box --json tagName,isPrerelease,assets > /tmp/release.json
+          python3 - <<'PY'
+          import json
+          with open("/tmp/release.json", encoding="utf-8") as fh:
+              r = json.load(fh)
+          if r.get("tagName") != "mihomo_sing-box":
+              raise SystemExit("固定 Release tag 不是 mihomo_sing-box")
+          if not r.get("isPrerelease"):
+              raise SystemExit("mihomo_sing-box 必须保持 pre-release，避免被现有 Latest 逻辑选中")
+          names = [a.get("name") for a in (r.get("assets") or []) if a.get("name")]
+          with open("/tmp/assets.txt", "w", encoding="utf-8") as out:
+              out.write("\n".join(names) + ("\n" if names else ""))
+          print("现有资产:", names)
+          PY
+
+          # 版本号逻辑同发布端:取 GEODATA_UPSTREAM_REPO 的 GEODATA_UPSTREAM_BRANCH 分支头提交
+          ref=$(git ls-remote --refs "https://github.com/$GEODATA_UPSTREAM_REPO" "refs/heads/$GEODATA_UPSTREAM_BRANCH" 2>/dev/null | awk '{print $1}' | head -n 1)
+          case "$ref" in
+            ""|*[!0-9a-f]*) echo "取不到 $GEODATA_UPSTREAM_REPO 的 $GEODATA_UPSTREAM_BRANCH 分支提交(网络不通?分支改名?):'$ref'" >&2; exit 1 ;;
+          esac
+          [ "${#ref}" -eq 40 ] || { echo "上游提交号不是 40 位:$ref" >&2; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+          # 上次整包发布实际用的规则库提交(发布端状态文件,本工作流只读不写;
+          # upstream-state.json 只在整包成功发布后更新)
+          state_ref=$(python3 -c 'import json; print((json.load(open("backend/packaging/upstream-state.json", encoding="utf-8")).get("geodata") or {}).get("commit") or "")')
+
+          tar="geodata-${ref}.tar.gz"
+          sha="${tar}.sha256"
+          has_tar=false
+          has_sha=false
+          if grep -qxF "$tar" /tmp/assets.txt; then has_tar=true; fi
+          if grep -qxF "$sha" /tmp/assets.txt; then has_sha=true; fi
+
+          publish=true
+          reason=""
+          if [ "$has_tar" = true ] && [ "$has_sha" = true ]; then
+            publish=false
+            reason="上游提交 $ref 的规则库资产已发布过($tar 已存在)，跳过"
+          elif [ "$has_tar" = true ] || [ "$has_sha" = true ]; then
+            echo "mihomo_sing-box 上 $tar / $sha 只存在一半，状态不一致；不覆盖，请先人工核对" >&2
+            exit 1
+          elif [ "$FORCE" != "1" ] && [ "$ref" = "$state_ref" ]; then
+            publish=false
+            reason="上游 sing 分支最新提交 $ref 与上次整包发布记录的规则库一致(upstream-state.json)，没有新版本，跳过"
+          fi
+
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Geodata"
+            echo ""
+            echo "- Release: \`mihomo_sing-box\` (pre-release)"
+            echo "- 上游 \`$GEODATA_UPSTREAM_REPO@$GEODATA_UPSTREAM_BRANCH\`: \`$ref\`"
+            echo "- 上次整包发布记录(upstream-state.json): \`${state_ref:-无}\`"
+            if [ "$publish" = "true" ]; then
+              echo "- 结论: 有新版本，构建并发布 \`$tar\`"
+            else
+              echo "- 结论: 跳过（不重编、不上传）——$reason"
+            fi
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$publish" = "true" ]; then
+            echo "上游提交 $ref 尚未发布，准备构建 $tar"
+          else
+            echo "$reason"
+          fi
+
+  build:
+    name: Build and publish geodata
+    needs: check
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # 只有这个任务需要写权限(往固定 pre-release tag 上传资产)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
+      # 编译规则集要一个本机能跑的 sing-box:用发布端同一套 build-kernels.sh 现编 amd64 版。
+      # 规则集编译与架构无关;真正打进安装包的内核仍由 Release (backend) 另行发布。
+      - id: fp
+        name: Kernel fingerprint
+        run: |
+          set -eu
+          echo "sb=$(sh backend/packaging/kernel-fingerprint.sh amd64 --kernel sing-box)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore sing-box cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/openbox-kernel-bin
+          key: kernel-sing-box-${{ steps.fp.outputs.sb }}
+
+      - name: Restore Go module cache
+        uses: actions/cache@v4
+        with:
+          path: ~/go/pkg/mod
+          key: geodata-singbox-mod-${{ hashFiles('scripts/kernels/kernels.lock.json') }}
+          restore-keys: geodata-singbox-mod-
+
+      - name: Build sing-box
+        run: |
+          set -eu
+          export OPENBOX_KERNEL_OUT_CACHE="$HOME/.cache/openbox-kernel-bin"
+          sh backend/packaging/build-kernels.sh amd64 bin sing-box
+          bin/sing-box version
+
+      # 与 Release (backend) 的 package 任务同一套规则库构建;GEODATA_REF 用 check 任务取到的
+      # 提交号,别让脚本自己再取一次(两次之间上游可能又动)。
+      - name: Build geodata
+        env:
+          GEODATA_REF: ${{ needs.check.outputs.ref }}
+        run: |
+          set -eu
+          sh backend/packaging/build-geodata.sh amd64 geodata-srs bin
+
+      - name: Verify geodata
+        env:
+          REF: ${{ needs.check.outputs.ref }}
+        run: |
+          set -eu
+          [ "$(tr -d '\r\n' < geodata-srs/REF)" = "$REF" ] || { echo "geodata-srs/REF 与上游提交号不一致" >&2; exit 1; }
+          for f in geodata-srs/geosite-cn.srs geodata-srs/geoip-cn.srs; do
+            [ -s "$f" ] || { echo "规则库缺 $f" >&2; exit 1; }
+          done
+          n_site=$(ls geodata-srs/geosite-*.srs 2>/dev/null | wc -l | tr -d ' ')
+          n_ip=$(ls geodata-srs/geoip-*.srs 2>/dev/null | wc -l | tr -d ' ')
+          [ "$n_site" -ge 1000 ] && [ "$n_ip" -ge 100 ] || { echo "规则库分类太少(geosite=$n_site geoip=$n_ip)，可能没编全" >&2; exit 1; }
+          echo "规则库已编:geosite $n_site 份 / geoip $n_ip 份"
+
+      - name: Pack geodata archive
+        run: |
+          set -eu
+          ( cd backend && go run ./packaging/geodatapack \
+              -dir ../geodata-srs -out ../dist -date "$(date -u +%Y-%m-%d)" )
+          ls -l dist
+
+      - name: Upload to fixed release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          REF: ${{ needs.check.outputs.ref }}
+        run: |
+          set -eu
+          tar="geodata-${REF}.tar.gz"
+          sha="${tar}.sha256"
+          [ -s "dist/$tar" ] && [ -s "dist/$sha" ] || { echo "dist 里缺 $tar / $sha" >&2; ls -l dist >&2; exit 1; }
+
+          # 上传前再核一次固定 Release 仍是 pre-release，并取现有资产(与 kernel-sources.yml 同约束)
+          gh release view mihomo_sing-box --json tagName,isPrerelease,assets > /tmp/release.json
+          python3 - <<'PY'
+          import json
+          with open("/tmp/release.json", encoding="utf-8") as fh:
+              r = json.load(fh)
+          if r.get("tagName") != "mihomo_sing-box":
+              raise SystemExit("固定 Release tag 不是 mihomo_sing-box")
+          if not r.get("isPrerelease"):
+              raise SystemExit("mihomo_sing-box 必须保持 pre-release，避免被现有 Latest 逻辑选中")
+          names = [a.get("name") for a in (r.get("assets") or []) if a.get("name")]
+          with open("/tmp/assets.txt", "w", encoding="utf-8") as out:
+              out.write("\n".join(names) + ("\n" if names else ""))
+          PY
+
+          if grep -qxF "$tar" /tmp/assets.txt || grep -qxF "$sha" /tmp/assets.txt; then
+            if grep -qxF "$tar" /tmp/assets.txt && grep -qxF "$sha" /tmp/assets.txt; then
+              echo "$tar 已存在(并发或重跑)，保持已有资产不变，不再上传"
+              exit 0
+            fi
+            echo "mihomo_sing-box 上 $tar / $sha 只存在一半，状态不一致；不覆盖" >&2
+            exit 1
+          fi
+          # 只追加、不覆盖:同名资产万一已存在由 --clobber=false 兜底报错，不会悄悄改掉已发布数据
+          gh release upload mihomo_sing-box "dist/$tar" "dist/$sha" --clobber=false
+
+          digest=$(cut -d' ' -f1 "dist/$sha")
+          {
+            echo "### Geodata published"
+            echo ""
+            echo "- Release: \`mihomo_sing-box\` (pre-release)"
+            echo "- 资产: \`$tar\`、\`$sha\`"
+            echo "- 版本(上游提交): \`$REF\`"
+            echo "- sha256: \`$digest\`"
+            echo "- 解压到安装根即得到 \`geodata/\`:\`tar -xzf $tar -C /opt/open-box\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "已发布 $tar ($digest)"
