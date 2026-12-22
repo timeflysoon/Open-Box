@@ -21,9 +21,11 @@ import (
 // 普通终端的改道目标会写成 `redirect to :0`(上游 `L` 这一支没看 dnsPort);照抄,免得两边行为不同。
 
 const (
-	nftMark       = "0x02000000"
-	nftTCPMssMark = "0x2024"
-	nftTunMark    = "0x2023"
+	nftMark         = "0x02000000"
+	nftTCPMssFlag   = "0x02000024"
+	nftTCPMssSkGID  = "20260"
+	nftTCPMssMaxSeg = "1361-65535"
+	nftTunMark      = "0x2023"
 
 	// nftMarkRule 是上游 gt:同时给 socket 与连接跟踪打记号。
 	nftMarkRule = "meta mark set meta mark or " + nftMark + " ct mark set ct mark or " + nftMark
@@ -442,8 +444,17 @@ func BuildEntryNft(in EntryNftInput) string {
 		lines = append(lines, nftChain("entry_bypass_out", "route hook output", "mangle - 10", s)...)
 	}
 	if tcpMss == 1 {
+		mss := strconv.Itoa(in.TCPMss)
+		outRule := func(match string) string {
+			return match + " tcp flags syn ct mark set ct mark or " + nftMark + " tcp option maxseg size " + nftTCPMssMaxSeg + " tcp option maxseg size set " + mss
+		}
 		lines = append(lines, nftChain("tcp_mss_out", "filter hook output", "mangle - 10",
-			[]string{"meta mark " + nftTCPMssMark + " tcp flags syn tcp option maxseg size set " + strconv.Itoa(in.TCPMss)})...)
+			[]string{
+				outRule(`oifname != "lo" meta mark and ` + nftTCPMssFlag + ` == ` + nftTCPMssFlag),
+				outRule(`oifname != "lo" meta skgid ` + nftTCPMssSkGID),
+			})...)
+		lines = append(lines, nftChain("tcp_mss_in", "filter hook input", "mangle - 10",
+			[]string{`iifname != "lo" ct mark and ` + nftMark + ` != 0 ct direction reply tcp flags syn tcp option maxseg size ` + nftTCPMssMaxSeg + ` tcp option maxseg size set ` + mss})...)
 	}
 	if len(n) > 0 {
 		lines = append(lines, nftChain("terminal_dns", "nat hook prerouting", "dstnat - 5", n)...)

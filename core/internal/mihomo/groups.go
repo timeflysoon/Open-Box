@@ -182,8 +182,12 @@ func Groups(args any) (*GroupsResult, error) {
 			// 内核对自动组默认 lazy: true:组上最近没有流量就跳过定时检测。写 false 严格定时检测,
 			// 与上游面板长期保持绿点一致。
 			g["lazy"] = false
+			var nodeWeights any
+			if o.Bandwidth {
+				nodeWeights = weights
+			}
 			g["openbox"] = map[string]any{
-				"bandwidth": o.Bandwidth, "node_score_weights": weights, "probe_timeout_ms": 5000,
+				"bandwidth": o.Bandwidth, "node_score_weights": nodeWeights, "probe_timeout_ms": 5000,
 			}
 			out.First[o.Tag] = members[0]
 		default:

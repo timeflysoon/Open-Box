@@ -170,13 +170,19 @@ func TestEntryNftFromProfileProtectTunDNS(t *testing.T) {
 		}
 	}
 
-	// 关掉 auto_redirect:三条链都不该出现(纯 tun 没有 redirect,也不需要护 TUN DNS)
-	out, err = BuildEntryNftFromProfile(singbox.EntryNftRequest{Profile: map[string]any{}, Config: tunCfg(false)})
+	// 关掉 auto_redirect:511 仍保留终端 DNS 防泄露链(纯 tun 也拦直打 TUN DNS),
+	// 但没有 DNS 上游记号与 dnsmasq 的 terminal_dns 改道链。
+	cfgPure := map[string]any{"inbounds": []any{map[string]any{"type": "tun", "tag": "tun-in"}}}
+	out, err = BuildEntryNftFromProfile(singbox.EntryNftRequest{Profile: map[string]any{}, Config: cfgPure})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 纯 tun 只有应答方向放行,不该有 DNS 上游记号与两条终端 DNS 链
-	for _, bad := range []string{"chain terminal_dns_forward", "chain terminal_dns_egress", "meta skuid 0 ip daddr"} {
+	for _, want := range []string{"chain terminal_dns_forward", "chain terminal_dns_egress", `oifname != "openbox-tun" ip daddr 172.19.0.2 meta l4proto { tcp, udp } th dport 53 counter drop`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("纯 tun 缺 %q:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"chain terminal_dns {", "meta skuid 0 ip daddr"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("纯 tun 不该有 %q:\n%s", bad, out)
 		}

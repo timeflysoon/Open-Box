@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, type Ref, watch } from 'vue'
 import { RouterView } from 'vue-router'
 import ConfirmDialog from './components/common/ConfirmDialog.vue'
 import OpenboxUpdateDialog from './components/kernel/OpenboxUpdateDialog.vue'
+import ProxyGroupRulePenetrationDialog from './components/proxies/ProxyGroupRulePenetrationDialog.vue'
 import { resumeUpdateWatch } from './composables/openboxUpdate'
 import { useKeyboard } from './composables/keyboard'
 import { EMOJIS, FONTS, IS_APPLE_DEVICE } from './constant'
@@ -207,6 +208,7 @@ useKeyboard()
          没有弹窗)。路由页的弹窗不受影响,因为路由是懒加载的、挂载时根节点已经在文档里了。 -->
     <OpenboxUpdateDialog v-if="appMounted" />
     <ConfirmDialog v-if="appMounted" />
+    <ProxyGroupRulePenetrationDialog v-if="appMounted" />
     <div
       ref="toast"
       aria-live="polite"

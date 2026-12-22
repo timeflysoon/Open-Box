@@ -449,8 +449,18 @@ func PlanNodeDNS(subscriptions any) NodeDNSPlan {
 }
 
 // WithNodeResolver:出站的服务器是域名才需要解析器;是 IP 的不带,免得内核对着一个用不上的解析器报警告。
-// 不改原对象,需要加时返回一份拷贝。
+// 不改原对象,需要加时返回一份拷贝。默认按 IPv4-only 场景写带 strategy 的对象形态。
 func WithNodeResolver(outbound map[string]any, tag string) map[string]any {
+	return withNodeResolver(outbound, tag, false)
+}
+
+// WithNodeResolverFor 按 511 的 IPv6 开关选择 domain_resolver 形态:
+// ipv6 关闭时写成对象 {server, strategy:"prefer_ipv4"}；ipv6 开启时只写解析器 tag 字符串。
+func WithNodeResolverFor(outbound map[string]any, tag string, ipv6 bool) map[string]any {
+	return withNodeResolver(outbound, tag, ipv6)
+}
+
+func withNodeResolver(outbound map[string]any, tag string, ipv6 bool) map[string]any {
 	server, _ := outbound["server"].(string)
 	if tag == "" || outbound == nil || server == "" || isIP(server) {
 		return outbound
@@ -459,8 +469,11 @@ func WithNodeResolver(outbound map[string]any, tag string) map[string]any {
 	for k, v := range outbound {
 		out[k] = v
 	}
-	// 与上游 511 一样写成对象:tag + 地址族偏好(IPv4 优先;V6 优先的场景等 IPv6 开关实测后再定)
-	out["domain_resolver"] = map[string]any{"server": tag, "strategy": "prefer_ipv4"}
+	if ipv6 {
+		out["domain_resolver"] = tag
+	} else {
+		out["domain_resolver"] = map[string]any{"server": tag, "strategy": "prefer_ipv4"}
+	}
 	return out
 }
 

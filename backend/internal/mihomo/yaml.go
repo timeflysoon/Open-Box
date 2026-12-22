@@ -54,7 +54,11 @@ func sortedOrdered(m map[string]any) *OrderedMap {
 	sort.Strings(keys)
 	out := NewOrdered()
 	for _, k := range keys {
-		out.Set(k, m[k])
+		// 来自 core / JSON 解码的普通 map 可能显式带 null(例如 511 的
+		// node_score_weights:null):普通 map 的键都来自字面量对象,原样保留;
+		// OrderedMap.Set 的「nil 删键」语义只用于程序化构造时省略条件键。
+		out.keys = append(out.keys, k)
+		out.vals[k] = m[k]
 	}
 	return out
 }

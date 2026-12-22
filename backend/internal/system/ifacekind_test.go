@@ -169,7 +169,7 @@ func TestCollectLANDropsWAN(t *testing.T) {
 }
 
 func TestSkipLANName(t *testing.T) {
-	skip := []string{"tun0", "utun3", "singtun", "wg0", "docker0", "veth12ab", "virbr0",
+	skip := []string{"tun0", "utun3", "singtun", "wg0", "openbox-tun", "openbox-probe", "docker0", "veth12ab", "virbr0",
 		"lxcbr0", "lxdbr0", "incusbr0", "podman0", "cni0", "tailscale0", "ztabc", "tap0", "br-0123456789ab"}
 	keep := []string{"br-lan", "lan", "lan1", "eth0", "eth0.2", "pppoe-wan", "br-guest", "br-0123456789ABCD", "br-lanx"}
 	for _, n := range skip {

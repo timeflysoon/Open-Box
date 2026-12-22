@@ -129,10 +129,10 @@ func TestGroupsWeightsAndBandwidthSwitches(t *testing.T) {
 	if jsonOf(asMap(t, groupByName(t, bad, "A")["openbox"])) != `{"bandwidth":true,"node_score_weights":null,"probe_timeout_ms":5000}` {
 		t.Error("weights not summing to 100 must be written as null")
 	}
-	off := runGroups(t, `{"profile":{"disableBandwidth":true},"nodes":[{"type":"trojan","tag":"hk1","server":"a","server_port":1,"fields":{"password":"p"},"regionName":"HK"}],
+	off := runGroups(t, `{"profile":{"nodeScoreWeights":{"latency":50,"download":30,"jitter":20},"disableBandwidth":true},"nodes":[{"type":"trojan","tag":"hk1","server":"a","server_port":1,"fields":{"password":"p"},"regionName":"HK"}],
 	  "groups":[{"id":"a","name":"A","type":"urltest","mode":"dynamic","keywords":[],"interval":"3m","bandwidth":true,"enabled":true}]}`)
-	if asMap(t, groupByName(t, off, "A")["openbox"])["bandwidth"] != false {
-		t.Error("disableBandwidth must turn bandwidth off")
+	if got := jsonOf(asMap(t, groupByName(t, off, "A")["openbox"])); got != `{"bandwidth":false,"node_score_weights":null,"probe_timeout_ms":5000}` {
+		t.Errorf("bandwidth off must write null weights (511): %s", got)
 	}
 }
 

@@ -617,6 +617,16 @@ func TestPatchBandwidthEndpointPersists(t *testing.T) {
 		t.Fatalf("custom 站点没存全: %v", b)
 	}
 
+	// 从自定义切回内置站点时显式传 customUrl:"" 要清掉旧地址(511 行为)。
+	got, err = svc.Patch(ctx, j(t, `{"bandwidth":{"endpoint":"cloudflare","customUrl":""}}`))
+	if err != nil {
+		t.Fatalf("切回 cloudflare 应成功: %v", err)
+	}
+	b, _ = got["bandwidth"].(map[string]any)
+	if b["endpoint"] != "cloudflare" || b["customUrl"] != "" {
+		t.Fatalf("customUrl 应被显式清空: %v", b)
+	}
+
 	// 不认识的站点、custom 却没有地址、地址是内网,都要 400
 	for _, bad := range []string{
 		`{"bandwidth":{"endpoint":"fastly"}}`,

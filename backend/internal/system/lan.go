@@ -197,10 +197,10 @@ func realIfaces() []IfaceAddrs {
 	return in
 }
 
-// skipLANName 是不可能代表「家里局域网」的接口:隧道类(与 isTunName 同一批)和容器 / 虚拟机网桥、
-// 虚拟对(名单对齐上游 `vP` 的 xP,另加 br-<12 位容器 id> 这种 docker 自己建的网桥)。
+// skipLANName 是不可能代表「家里局域网」的接口:隧道类(含 openbox-tun 这种名字里带 tun 的)
+// 和容器 / 虚拟机网桥、虚拟对(名单对齐上游 `vP` 的 xP,另加 br-<12 位容器 id> 这种 docker 自己建的网桥)。
 func skipLANName(n string) bool {
-	if isTunName(n) {
+	if isTunIfaceName(n) {
 		return true
 	}
 	n = strings.ToLower(n)

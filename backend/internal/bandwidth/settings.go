@@ -36,14 +36,15 @@ type Settings struct {
 	hasStart bool
 }
 
-// MarshalJSON 按 511 口径输出 settings:intervalUnit/startHour 仅在档案里显式给出(或非默认)时才带。
-// 字段顺序按 511:intervalHours、maxDownloadMB、intervalUnit、startHour、endpoint、customUrl。
+// MarshalJSON 按 511 口径输出 settings:intervalUnit 仅在档案里显式给出(或非默认)时才带;
+// startHour 只在周期单位为 days 时输出(实测 511:显式存了 startHour 但单位是 hours 时不返回)。
+// 字段顺序按 511:intervalHours、intervalUnit、startHour、maxDownloadMB、endpoint、customUrl。
 func (s Settings) MarshalJSON() ([]byte, error) {
 	type settingsJSON struct {
 		IntervalHours int     `json:"intervalHours"`
-		MaxDownloadMB int     `json:"maxDownloadMB"`
 		IntervalUnit  *string `json:"intervalUnit,omitempty"`
 		StartHour     *int    `json:"startHour,omitempty"`
+		MaxDownloadMB int     `json:"maxDownloadMB"`
 		Endpoint      string  `json:"endpoint,omitempty"`
 		CustomURL     string  `json:"customUrl,omitempty"`
 	}
@@ -52,7 +53,7 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 		v := s.IntervalUnit
 		out.IntervalUnit = &v
 	}
-	if s.hasStart || s.StartHour != DefaultStartHour {
+	if out.IntervalUnit != nil && *out.IntervalUnit == UnitDays {
 		v := s.StartHour
 		out.StartHour = &v
 	}

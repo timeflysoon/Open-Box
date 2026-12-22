@@ -400,8 +400,9 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 			FakeIPCidrs:  FakeIPCidrs{V4: []string{mihomoPoolV4, mihomoRejectV4}, V6: []string{mihomoPoolV6, mihomoRejectV6}},
 			AdmitDNSPort: pickInt(admitDNS, mihomoAdmitDNSPort), ProxyTerminals: proxyTerminals,
 			TunDNSAddresses: defaultTunDNS, ProtectTunDNS: true,
-			// 511 的 dnsmasq 兜底:局域网终端的对外 53 改回本机 53。hijack 模式不写(实测 511 同样)。
-			LANRedirectDNS: dnsMode == "dnsmasq",
+			// 511 的 dnsmasq 兜底:auto_redirect 下把局域网终端发往非私网的 53 改回本机 53。
+			// 实测 511:纯 TUN(auto_redirect 关闭)或 hijack 模式都不写这条 terminal_dns 链。
+			LANRedirectDNS: autoRedirect && dnsMode == "dnsmasq",
 		})
 	}
 

@@ -131,6 +131,13 @@ func TestWithNodeResolverSkipsIPServer(t *testing.T) {
 		got["domain_resolver"].(map[string]any)["server"] != "dns-sub-x" {
 		t.Fatalf("域名节点应带 resolver: %v", got)
 	}
+	// 511 实测:IPv6 开启时 resolver 写成纯 tag 字符串,关闭时才是带 strategy 的对象。
+	if got := WithNodeResolverFor(domNode, "dns-sub-x", true); got["domain_resolver"] != "dns-sub-x" {
+		t.Fatalf("IPv6 开启时 domain_resolver 应为字符串: %v", got)
+	}
+	if got := WithNodeResolverFor(domNode, "dns-sub-x", false); got["domain_resolver"].(map[string]any)["server"] != "dns-sub-x" {
+		t.Fatalf("IPv6 关闭时 domain_resolver 应为对象: %v", got)
+	}
 }
 
 // 511 实测:tag = sha256("协议|主机|端口|路径|bootstrap")[:12],默认端口写 0,

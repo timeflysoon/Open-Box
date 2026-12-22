@@ -220,7 +220,7 @@ func BuildDetailed(args any) (map[string]any, error) {
 			// 链式代理不是订阅:511 实测链式节点不带 domain_resolver(既没有默认 dns-direct,也不吃链路的 dns 字段)。
 			resolver = "dns-direct"
 		}
-		outbounds = append(outbounds, WithNodeResolver(o, resolver))
+		outbounds = append(outbounds, WithNodeResolverFor(o, resolver, jsx.Truthy(jsx.Get(profile, "ipv6"))))
 	}
 	endpoints := []any{}
 	for _, n := range wireguardNodes {

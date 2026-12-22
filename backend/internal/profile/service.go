@@ -798,7 +798,10 @@ func normalizeBandwidth(clean map[string]any) error {
 	if norm.Endpoint != "" {
 		out["endpoint"] = norm.Endpoint
 	}
-	if norm.CustomURL != "" {
+	// 显式传 customUrl（包括空串）时要落盘：从自定义切回内置站点时面板会带 "" 清空旧地址。
+	if _, has := raw["customUrl"]; has {
+		out["customUrl"] = norm.CustomURL
+	} else if norm.CustomURL != "" {
 		out["customUrl"] = norm.CustomURL
 	}
 	clean["bandwidth"] = out

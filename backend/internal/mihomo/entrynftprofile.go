@@ -56,6 +56,12 @@ func BuildEntryNftFromProfile(req singbox.EntryNftRequest) (string, error) {
 	}
 
 	tunV4, tunV6 := tunDNSAddresses(config)
+	// sing-box 的 tun 入站没有 dns_address 字段:511 仍把固定 TUN DNS 地址写进入口 nft 的防泄露链。
+	if tunV4 == "" && tunV6 == "" {
+		if hasInboundTag(config, "tun-in") {
+			tunV4, tunV6 = "172.19.0.2", "fdfe:dcba:9876::2"
+		}
+	}
 	return BuildEntryNft(EntryNftInput{
 		Ports:            ports.Ports,
 		PortsMode:        ports.Mode,
@@ -75,9 +81,9 @@ func BuildEntryNftFromProfile(req singbox.EntryNftRequest) (string, error) {
 		FakeIPCidrs:     FakeIPCidrs{V4: fakeV4, V6: fakeV6},
 		AdmitDNSPort:    admitPort,
 		TunDNSAddresses: TunDNS{V4: tunV4, V6: tunV6},
-		// 与 511 一致:auto_redirect 且有 TUN DNS 地址时,另建两条 drop 链,拦终端绕过 dnsmasq
-		// 直接打 TUN DNS / fake-ip 池(不拦的话 dnsmasq 接管等于被绕开)。
-		ProtectTunDNS:  auto && (tunV4 != "" || tunV6 != ""),
+		// 与 511 一致:有 TUN DNS 地址时另建两条 drop 链,拦终端绕过 dnsmasq
+		// 直接打 TUN DNS / fake-ip 池(纯 TUN 也保留;不拦的话 dnsmasq 接管等于被绕开)。
+		ProtectTunDNS:  tunV4 != "" || tunV6 != "",
 		DNSUpstreamIPs: directDNSIPs(config),
 	}), nil
 }

@@ -7,6 +7,9 @@
 }
 
 @theme {
+  /* 511 的全局缓动变量(与上游 dist 的 :root 一致) */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+
   --font-MiSans-NotoEmoji: 'MiSans-VF', 'NotoEmoji', system-ui;
   --font-SarasaUI-NotoEmoji: 'SarasaUiSC-Regular', 'NotoEmoji', system-ui;
   --font-PingFang-NotoEmoji: 'PingFangSC-Regular', 'NotoEmoji', system-ui;

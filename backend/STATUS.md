@@ -330,6 +330,14 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 键集:`python3 panel/scripts/cmp-upstream-i18n.py`;引用:`python3 panel/scripts/cmp-upstream-refs.py`。口径、例外剔除与方法学陷阱见 `docs/ALIGNMENT.md` 第 2 节。
 - 界面比对:`panel/docs/UI-ALIGN.md` 与 `panel/docs/ui-align/`。
 
+### 2026-12-22 后端设置页全量真机矩阵与修复
+
+- 范围与口径：`.5`=v0.1.511 上游、`.6`=main（本轮最终部署最新 `openbox-panel`/`openbox-core`/`panel/dist`）；逐字段同时 PUT 到两台并 `POST /api/openbox/deploy`，抓取 `/opt/open-box/etc/config.json`、`mihomo.yaml`、`entry-bypass.nft`、`mihomo-entry-bypass.nft`。跨设备整文件同时受 JSON 格式（.5 pretty）、mihomo 序列化（.5 紧凑 JSON/.6 YAML）、随机密钥/节点端口/选择快照/规则集路径哈希等设备基线影响，因此字段对照采用「规范化 canonical JSON 哈希 + nft 原文逐字节」；修复后全部用例规范化哈希相等、nft 逐字节相等。
+- 全量矩阵：覆盖 `directBypass`、`rejectQuic`、`bypassPorts/bypassPortsWhitelist/bypassPortsMode`（黑/白名单）、`mihomoTlsSniffPorts`、`ipv6/ipv6Proxy`（node/ipv4/bypass）、`tun.stack/mtu/tcpMss`、`testUrl/directTestUrl/testExpectedStatus`、`bandwidth.*`、`nodeScoreWeights.*`、`traffic.keepMonths`、`updates.openbox.*` 及非法值 400；sing-box 与 mihomo 各 35 个用例首发（配置文件对照 28 个落盘用例，7 个非法值校验），修复后两内核各重跑 21 个配置/产物用例 + `autoRedirect=true`/`directBypass` 组合用例，全部通过。带宽 API 另行复验 hours/days/clear 三态：`settings` 字段顺序、`startHour` 仅 days 返回、显式 `customUrl:""` 清空旧地址均与 `.5` 原文一致。
+- 本轮修复：① `bandwidth.Settings.MarshalJSON` 字段顺序与 `startHour` 条件、`normalizeBandwidth` 显式空 `customUrl` 落盘；② core `domain_resolver` 在 IPv6 开启时为字符串、关闭时为 `{server,strategy:"prefer_ipv4"}`（同步重建 core 与 golden）；③ mihomo 组 `openbox.node_score_weights` 未开带宽写 `null`，`yaml.sortedOrdered` 保留显式 null 键；④ 入口 nft `tcpMss` 改 511 的 `tcp_mss_out` 双规则 + `tcp_mss_in`，sing-box 纯 TUN 也写终端 DNS 防泄露链（无 `dns_address` 回退 `172.19.0.2/fdfe:dcba:9876::2`），`LANDevices` 排除 `openbox-tun`/`openbox-probe`，mihomo `terminal_dns` 仅在 `autoRedirect && dnsmasq` 时写；⑤ 前端 `GithubIcon` SVG 属性顺序、`--ease-out` 主题变量、`ProxyGroupRulePenetrationDialog` 移到 App 根。
+- 真机非功能收口：sing-box/mihomo 两内核下 `.5`/`.6` SVG 属性顺序完全一致（仅缺例外 C 业务优选说明的 info 图标 1 个）；隐藏 DialogWrapper 11 vs 10（差 1 个例外 A 教程弹窗）；时区下拉两机同为 384×320、距触发器 4px、`transform-origin: 192px 320px`、`animation: 0.15s cubic-bezier(0.23,1,0.32,1) ob-pop-in` 一致；纵向 113px 差来自例外 C 表单高度，不存在此前记录的 2px 几何差（此前为动画结束前采样到缩放中 transform）。
+- 测试与边界：backend 定向 `go test ./internal/bandwidth ./internal/profile ./internal/system` 与 `./internal/mihomo` 相关用例通过，core 全量 `go test ./...` 通过；backend 全量 `go test ./...` 仅剩 Windows 既有环境失败（`internal/mihomo` 路径/权限、`internal/nsprobe` Windows 连接错误文案）。已知基线差异不在后端设置字段内、未改：`.5` mihomo `fake-ip-filter`/`nameserver-policy` 多订阅 URL 主机 `api6.nimenshishangdi.cc`（subscription DNS 既有基线）、hysteria2 节点 `openbox-chrome-parrot/openbox-hop-interval/udp` 字段与端口、`mihomo.yaml` 序列化格式（.5 紧凑 JSON vs .6 YAML）、组 `business_preference:null`（例外 C）以及随机 secret/规则集路径哈希；设备最终恢复原始档案/选择项/内核（.5 sing-box、.6 mihomo）。
+
 ### 2026-12-22 「后端设置」页签对齐 v0.1.511
 
 - 范围：设置页「后端设置」一级页签（顶部总卡与内核切换、恢复出厂、直连/QUIC/放行端口/Mihomo TLS 嗅探端口/IPv6/TUN、测速地址、带宽测试与帮助弹窗、评分权重、分析数据保留、时区、导出导入、诊断包及相关后端接口/文档）；A~G 例外未动（例外 A 教程按钮、例外 C 业务优选、例外 E 等未改）。
