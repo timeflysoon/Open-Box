@@ -124,6 +124,11 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		return Result{OK: false, Reason: "generate", Message: "没有生成出配置"}
 	}
 	fresh := built.Config
+	// 目标分流解锁筛选:规则目标从策略名改成 __uf: 派生组(或派生组指纹变化)是规则结构变化,
+	// 只换出站的内核接口改不了;保留运行中的安全配置并提示需要重启部署。
+	if singbox.UnlockStructureChanged(deployed, fresh, built.Profile) {
+		return Result{OK: false, Reason: "route", Message: "目标分流解锁规则结构已变更，需要重启内核后生效"}
+	}
 	applied := map[string]any{}
 	for k, v := range built.Selections {
 		if name, ok := v.(string); ok && k != "" && name != "" {

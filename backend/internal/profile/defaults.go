@@ -214,8 +214,10 @@ func Default() map[string]any {
 		// 462/511 默认档案包含 bandwidth 与 nodeScoreWeights（业务优选 businessPreference 属例外 C 不加）。
 		"bandwidth":        map[string]any{"intervalHours": float64(12), "maxDownloadMB": float64(64), "endpoint": "cloudflare", "customUrl": ""},
 		"nodeScoreWeights": map[string]any{"latency": float64(40), "download": float64(30), "jitter": float64(30)},
-		"dns":              DefaultDNS(RegionCN),
-		"routing":          DefaultRouting(),
+		// 514:目标分流解锁定时复测(intervalDays 1/3/7,startHour 0..23)。
+		"unlockSchedule": map[string]any{"intervalDays": float64(3), "startHour": float64(4)},
+		"dns":            DefaultDNS(RegionCN),
+		"routing":        DefaultRouting(),
 		// 测速地址与上游 engine/test-url.mjs 的两条常量一字不差:默认 HTTP(内核侧原样保留协议)。
 		// 以前这里写的是 https 版本,和上游默认不一致,自动择优组与内置直连出站一开始就多一跳 TLS。
 		"testUrl":            DefaultTestURL,

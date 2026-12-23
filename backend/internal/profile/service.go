@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/bandwidth"
@@ -157,6 +158,7 @@ func effective(stored map[string]any) map[string]any {
 	}
 	eff := Merge(d, stored)
 	normalizePolicyDefaults(eff)
+	normalizeUnlockPolicyFields(eff)
 	renameCustomURL(eff)
 	dropRemovedKeys(eff)
 	return eff
@@ -375,6 +377,66 @@ func (s *Service) Get(ctx context.Context) (map[string]any, error) {
 
 // Patch 把 patch 深度合并进档案并保存,返回合并后的完整档案。
 // 校验失败返回 *ValidationError,不改动已保存的内容。
+// normalizeUnlockPolicyFields 对齐上游 v0.1.514 的档案规整:
+//   - unlockFilter 小写/去空白/去重并按能力项升序保存;
+//   - unlockFilterMode 为缺省 and 时删掉该键(or 保留)。
+func normalizeUnlockPolicyFields(eff map[string]any) {
+	routing, _ := eff["routing"].(map[string]any)
+	if routing == nil {
+		return
+	}
+	list, _ := routing["policies"].([]any)
+	for _, item := range list {
+		p, _ := item.(map[string]any)
+		if p == nil {
+			continue
+		}
+		if raw, has := p["unlockFilter"]; has {
+			if arr, ok := raw.([]any); ok {
+				ids := make([]string, 0, len(arr))
+				seen := map[string]bool{}
+				valid := true
+				for _, x := range arr {
+					str, ok := x.(string)
+					if !ok {
+						valid = false
+						break
+					}
+					id := strings.ToLower(strings.TrimSpace(str))
+					if !unlockPlatformIDs[id] {
+						valid = false
+						break
+					}
+					if !seen[id] {
+						seen[id] = true
+						ids = append(ids, id)
+					}
+				}
+				if valid {
+					sort.Strings(ids)
+					out := make([]any, len(ids))
+					for i, id := range ids {
+						out[i] = id
+					}
+					p["unlockFilter"] = out
+				}
+			}
+		}
+		if rawMode, has := p["unlockFilterMode"]; has {
+			mode, ok := rawMode.(string)
+			if !ok {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(mode)) {
+			case "and":
+				delete(p, "unlockFilterMode")
+			case "or":
+				p["unlockFilterMode"] = "or"
+			}
+		}
+	}
+}
+
 func (s *Service) Patch(ctx context.Context, patch map[string]any) (map[string]any, error) {
 	s.repairLegacyDefaults()
 	var result map[string]any
@@ -447,6 +509,7 @@ func (s *Service) Patch(ctx context.Context, patch map[string]any) (map[string]a
 		if err := CheckWithReserved(next, s.reservedFor(ctx)); err != nil {
 			return &ValidationError{Msg: err.Error()}
 		}
+		normalizeUnlockPolicyFields(next)
 		// 出站名冲突检查只跟着链式代理走(511):站点集叫成链式代理的名字 511 允许保存,
 		// 站点集撞节点组 / 兜底由上面的 CheckWithReserved 先拦;只在这次改了 chainProxies 时
 		// 才拿链式代理名去和节点、节点组、站点集(含兜底)比。

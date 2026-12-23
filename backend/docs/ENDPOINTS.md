@@ -669,3 +669,12 @@
 - 内核切换（`POST /api/openbox/kernel/switch` 及 `/preflight`）：切换前对 DNS 接管做快照，切换失败/取消按快照恢复原接管现场；`dnsGuard` 预检对过渡规则做 `nft -c -f` 校验，切换期间安装/清理同一张表。
 - 热切换/热更新（`FlipSyncer`、`hotapply`、`/api/openbox/profile|subscriptions|groups|nodes` 的 applied）：入口旁路与 dnsmasq 转发可在线更新；失败/取消时交换 flags、入口文件与 nft 表、DNS 接管文件/UCI、`config.meta.json` 与内核出站/配置全部回滚，下一轮自动重试。
 - 入口文件：`entry-bypass.nft` / `mihomo-entry-bypass.nft` 写入失败时连同配置成对恢复；`WriteArtifacts` 任一伴生文件失败恢复已写文件；启动失败恢复 `mihomo` 原配置/入口/`router-kernel`/`mihomo-dnsmasq`/`config.meta.json`/`firewall-startup.conf` 与 DNS 快照。
+
+## 解锁调度接口（v0.1.514～517）
+
+- `GET /api/openbox/unlock-schedule/status` → 200：
+  `{"active":bool,"running":bool,"progress":{"done":n,"total":n},"schedule":{"intervalDays":1|3|7,"startHour":0..23},"lastRunAt":ms,"nextRunAt":ms,"dedupedNodes":n,"dedupedChecks":n,"correlatedHoldPlatforms":[],"lastError":"","hotApplyPending"?:bool,"hotApplyState"?:"applied|pending|failed","policies":{策略名:{"policyId","status":"active|inactive_builtin|inactive_manual|blocked|blocked_untested","logicalTarget","effectiveOutbound","filter":[],"filterMode":"and|or","matchedCount","totalCount","untestedCount","matchedNodes"?[],"untestedNodes"?[],"excludedManualLanes":bool,"updatedAt":ms}}}`。基线无解锁策略时 `active=false`、`nextRunAt=0`、`policies={}`。
+- `POST /api/openbox/unlock-schedule/run`（body 可空，可选 `{"force":bool}` 或 `?force=1`）→ 200：
+  `{"ok":true,"reason":"queued|running","started":bool,"status":{同上 Status}}`；同轮已在执行时 `started=false, reason="running"`，不重复开轮次。
+- `POST /api/openbox/node-info/{tag}/unlock`：原有手动解锁接口，结果写入解锁账本并触发调度器热应用（不新增响应字段）。
+- 相关错误文案：Profile 校验（`unlockSchedule.*`、`routing.policies[].unlockFilter*`、`routing.custom does not support unlockFilter*`、`fallback target routing does not support unlockFilter*`、Netflix full/originals 互斥）；热应用结构变化返回 `applied:{"ok":false,"reason":"route","message":"目标分流解锁规则结构已变更，需要重启内核后生效"}`。

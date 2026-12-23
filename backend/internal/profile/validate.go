@@ -97,6 +97,9 @@ func checkAll(p map[string]any, reserved []string) error {
 	if err := checkDNS(p); err != nil {
 		return err
 	}
+	if err := checkUnlockSchedule(p); err != nil {
+		return err
+	}
 	if err := checkRoutingWithReserved(p, reserved); err != nil {
 		return err
 	}
@@ -313,6 +316,28 @@ func checkRoutingWithReserved(p map[string]any, reserved []string) error {
 				return fmt.Errorf("routing.displayOrder must be an array of strings")
 			}
 		}
+	}
+	// 514:兜底目标分流不接受解锁筛选。
+	if v, has := routing["fallback"]; has {
+		if m, ok := v.(map[string]any); ok {
+			if _, has := m["unlockFilter"]; has {
+				return fmt.Errorf("fallback target routing does not support unlockFilter")
+			}
+			if _, has := m["unlockFilterMode"]; has {
+				return fmt.Errorf("fallback target routing does not support unlockFilterMode")
+			}
+		}
+	}
+	if v, has := routing["fallbackUnlockFilter"]; has {
+		if s, ok := v.([]any); ok && len(s) > 0 {
+			return fmt.Errorf("fallback target routing does not support unlockFilter")
+		}
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			return fmt.Errorf("fallback target routing does not support unlockFilter")
+		}
+	}
+	if _, has := routing["fallbackUnlockFilterMode"]; has {
+		return fmt.Errorf("fallback target routing does not support unlockFilterMode")
 	}
 	if v, has := routing["custom"]; has {
 		if err := validateCustomPolicyMerged(v); err != nil {
@@ -1212,4 +1237,35 @@ func anyNonEmpty(modes map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// checkUnlockSchedule 校验 514 的目标分流解锁定时复测配置。
+func checkUnlockSchedule(p map[string]any) error {
+	v, ok := p["unlockSchedule"]
+	if !ok {
+		return nil
+	}
+	m, ok := v.(map[string]any)
+	if !ok || m == nil {
+		return fmt.Errorf("unlockSchedule must be an object")
+	}
+	if raw, has := m["intervalDays"]; has {
+		f, isNum := raw.(float64)
+		if i, isInt := raw.(int); isInt {
+			f = float64(i)
+		}
+		if !isNum || f != math.Trunc(f) || (f != 1 && f != 3 && f != 7) {
+			return fmt.Errorf("unlockSchedule.intervalDays must be 1, 3, or 7")
+		}
+	}
+	if raw, has := m["startHour"]; has {
+		f, isNum := raw.(float64)
+		if i, isInt := raw.(int); isInt {
+			f = float64(i)
+		}
+		if !isNum || f != math.Trunc(f) || f < 0 || f > 23 {
+			return fmt.Errorf("unlockSchedule.startHour must be an integer between 0 and 23")
+		}
+	}
+	return nil
 }

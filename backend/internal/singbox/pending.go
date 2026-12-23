@@ -230,6 +230,8 @@ func subFingerprintNoDNS(r subs.Record, direct bool) subInput {
 
 var profileKeyIgnored = map[string]bool{
 	"updates": true, "traffic": true, "shareRegions": true, "serverInfo": true, "clashApiSecret": true, "bandwidth": true, "mihomoTlsSniffPorts": true,
+	// unlockSchedule 只在后端调度器里用,不进内核配置,改它不该提示重启。
+	"unlockSchedule": true,
 }
 
 func profileReason(key string) (reason string, ignored bool) {

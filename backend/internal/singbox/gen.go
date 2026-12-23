@@ -93,6 +93,8 @@ type Generator struct {
 	filter   FilterSource
 	// selections 返回正在运行的内核里各 selector 组此刻选中的出站({组: 出站});nil / 返回 nil = 按档案默认装配。
 	selections func(ctx context.Context) map[string]any
+	// unlockTokens 返回解锁账本里每个节点 tag 已通过的平台(用于目标分流解锁派生组 __uf:)。
+	unlockTokens func(ctx context.Context) map[string][]string
 }
 
 // FilterSource 提供域名过滤的产物(*dnsfilter.Service 满足)。
@@ -115,6 +117,13 @@ func (g *Generator) WithFilter(f FilterSource) *Generator {
 // f 返回 nil(内核没在跑等)时同样退回默认。返回 g 方便链式调用。
 func (g *Generator) WithSelections(f func(ctx context.Context) map[string]any) *Generator {
 	g.selections = f
+	return g
+}
+
+// WithUnlockTokens 接上解锁账本 token(tag → 已解锁平台)。nil 时任何带 unlockFilter 的策略都按无匹配处理
+// (严格 fail-closed,生成 __uf:block 而不是放行直连)。
+func (g *Generator) WithUnlockTokens(f func(ctx context.Context) map[string][]string) *Generator {
+	g.unlockTokens = f
 	return g
 }
 
@@ -524,6 +533,19 @@ func (g *Generator) BuildWith(ctx context.Context, o *Override) (*Built, error) 
 		Profile: p, Groups: groups, Selections: selections}
 	if err := json.Unmarshal(res.Config, &b.Config); err != nil {
 		return nil, fmt.Errorf("核心返回的配置不是 JSON 对象: %w", err)
+	}
+	// 目标分流解锁筛选(v0.1.514):按账本 token 生成 __uf: 派生组并把策略规则改指派生组;
+	// 无匹配节点时派生组指向 __uf:block（严格拒绝,不放行直连）。没有启用解锁策略时清理孤儿派生组。
+	if g.unlockTokens != nil || hasUnlockPolicies(p) {
+		tokens := map[string][]string{}
+		if g.unlockTokens != nil {
+			if t := g.unlockTokens(ctx); t != nil {
+				tokens = t
+			}
+		}
+		if ApplyUnlockRouting(b.Config, p, groups, tokens, selections) {
+			b.InvalidateRaw()
+		}
 	}
 	// 入口旁路(etc/entry-bypass.nft):端口放行与不进内核的终端。
 	// 这一步以前完全没有——sing-box 下「进内核前放行端口」因此是个只写进档案、没有实现的开关。

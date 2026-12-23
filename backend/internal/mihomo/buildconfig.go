@@ -98,6 +98,9 @@ type BuildInput struct {
 	DeployedBypass *DeployedBypass
 	// BaseCacheKey 是上游的 baseCacheKey(非空时组与规则的缓存键以它打底)。
 	BaseCacheKey string
+	// UnlockTokens 是解锁账本里每个节点 tag 已解锁的平台列表(tag → [platform id])。
+	// 带 unlockFilter 的目标分流据此生成 __uf: 派生组;nil 时按 0 个匹配处理(严格 __uf:block)。
+	UnlockTokens map[string][]string
 }
 
 // BuildDeps 是装配要的外部能力。
@@ -219,6 +222,10 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 
 	directTag := targetOf(model, "direct", "DIRECT")
 	blockTag := targetOf(model, "block", "REJECT")
+
+	// 目标分流解锁筛选(v0.1.514):在生成规则之前改写 model.Targets 并追加 __uf: 派生组,
+	// 策略名对应的规则/终端/目标覆写全部改指派生组;无匹配节点时派生组指向 __uf:block。
+	applyUnlockRoutingMihomo(model, proxies, in.Groups, profile, in.UnlockTokens, in.Selections, blockTag)
 
 	dnsMode := nestedString(profile, "dns", "mode")
 	if dnsMode == "" {

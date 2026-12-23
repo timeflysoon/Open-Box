@@ -37,6 +37,8 @@
             <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
             <BandwidthSettingsCard :profile="profile" :patch-profile="patchProfile" />
             <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
+            <UnlockScheduleCard :profile="profile" :patch-profile="patchProfile" />
+            <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
             <TrafficRetentionCard :profile="profile" :patch-profile="patchProfile" embedded />
             <template v-if="serviceStatus?.platform !== 'container'">
               <div class="border-base-300/60 mx-[var(--app-card-space)] border-t"></div>
@@ -82,6 +84,7 @@ import MihomoTlsSniffPortsCard from '@/components/kernel/MihomoTlsSniffPortsCard
 import RouterKernelSwitch from '@/components/kernel/RouterKernelSwitch.vue'
 import BackupCard from '@/components/kernel/BackupCard.vue'
 import BandwidthSettingsCard from '@/components/kernel/BandwidthSettingsCard.vue'
+import UnlockScheduleCard from '@/components/kernel/UnlockScheduleCard.vue'
 import TrafficRetentionCard from '@/components/kernel/TrafficRetentionCard.vue'
 import TimezoneCard from '@/components/kernel/TimezoneCard.vue'
 import DiagnosticsCard from '@/components/kernel/DiagnosticsCard.vue'

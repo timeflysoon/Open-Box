@@ -195,9 +195,22 @@ type Service struct {
 	Probes     Probes
 	ProbesJobs ProbesJobs
 	Now        func() time.Time // 只给测试替换
+	// Ledger 非空时,完整 Query(节点信息手动解锁)的结果会写入持久化账本。
+	Ledger *Ledger
+	// Fingerprint 可选:给节点 tag 返回稳定指纹(用于改名/去重后继承 token)。
+	Fingerprint func(tag string) string
+	// OnRecorded 可选:手动解锁结果写入账本后回调(主程序用它触发解锁策略热应用)。
+	OnRecorded func(tag string)
 
-	mu    sync.Mutex
-	cache map[string]entry
+	mu       sync.Mutex
+	cache    map[string]entry
+	inflight map[string]*queryCall
+}
+
+type queryCall struct {
+	done chan struct{}
+	res  *Result
+	err  error
 }
 
 type entry struct {
@@ -539,6 +552,94 @@ func (s *Service) disney(ctx context.Context, tag string) Item {
 
 // Query 查一个节点。refresh 为真时跳过缓存(15 秒内刚查过的仍按缓存答,与出口查询同一口径)。
 func (s *Service) Query(ctx context.Context, tag string, refresh bool) (*Result, error) {
+	// 并发刷新去重:同一 tag 已有一轮在跑时等它的结果,不重复起临时内核;等待方 ctx 取消可立即返回。
+	s.mu.Lock()
+	if s.inflight == nil {
+		s.inflight = map[string]*queryCall{}
+	}
+	if call, ok := s.inflight[tag]; ok {
+		s.mu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return nil, call.err
+			}
+			out := *call.res
+			out.Cached = true
+			return &out, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &queryCall{done: make(chan struct{})}
+	s.inflight[tag] = call
+	s.mu.Unlock()
+
+	res, err := s.query(ctx, tag, nil, true, refresh)
+	if err == nil && res != nil {
+		s.mu.Lock()
+		if s.cache == nil {
+			s.cache = map[string]entry{}
+		}
+		// 重新写回缓存:并发期间别的 tag 的清空缓存不应丢掉本轮结果。
+		if len(s.cache) < cacheMax {
+			s.cache[tag] = entry{res: *res, at: s.now()}
+		}
+		s.mu.Unlock()
+		if s.Ledger != nil {
+			fp := ""
+			if s.Fingerprint != nil {
+				fp = s.Fingerprint(tag)
+			}
+			s.Ledger.RecordNodeItems(tag, fp, res.AllItems(), "", "node-info", s.now())
+			_ = s.Ledger.Save()
+			if s.OnRecorded != nil {
+				s.OnRecorded(tag)
+			}
+		}
+	}
+	s.mu.Lock()
+	call.res, call.err = res, err
+	delete(s.inflight, tag)
+	close(call.done)
+	s.mu.Unlock()
+	return res, err
+}
+
+// ExportCache 返回当前内存缓存快照(启动迁移用)。
+func (s *Service) ExportCache() map[string]*Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]*Result, len(s.cache))
+	for tag, e := range s.cache {
+		if e.res.Empty() {
+			continue
+		}
+		cp := e.res
+		out[tag] = &cp
+	}
+	return out
+}
+
+// QueryPlatforms 只探测 platforms 指定的平台,并且始终绕过缓存(调度器/账本重测用)。
+// 返回的 Result 只包含被请求的平台。空列表按全部平台处理。
+func (s *Service) QueryPlatforms(ctx context.Context, tag string, platforms []string) (*Result, error) {
+	var allow map[string]bool
+	if len(platforms) > 0 {
+		allow = make(map[string]bool, len(platforms))
+		for _, id := range platforms {
+			if IsPlatform(id) {
+				allow[id] = true
+			}
+		}
+		if len(allow) == 0 {
+			return &Result{OK: true, At: s.now().UnixMilli(), Source: Source}, nil
+		}
+	}
+	return s.query(ctx, tag, allow, false, true)
+}
+
+func (s *Service) query(ctx context.Context, tag string, allow map[string]bool, useCache, refresh bool) (*Result, error) {
 	if tag == "" {
 		return nil, ErrNoOutbound
 	}
@@ -547,23 +648,37 @@ func (s *Service) Query(ctx context.Context, tag string, refresh bool) (*Result,
 	}
 	now := s.now()
 
-	s.mu.Lock()
-	if s.cache == nil {
-		s.cache = map[string]entry{}
-	}
-	if e, ok := s.cache[tag]; ok && !e.res.Empty() {
-		if !refresh || now.Sub(e.at) < minRefresh {
-			out := e.res
-			out.Cached = true
-			s.mu.Unlock()
-			return &out, nil
+	if useCache {
+		s.mu.Lock()
+		if s.cache == nil {
+			s.cache = map[string]entry{}
 		}
+		if e, ok := s.cache[tag]; ok && !e.res.Empty() {
+			if !refresh || now.Sub(e.at) < minRefresh {
+				out := e.res
+				out.Cached = true
+				s.mu.Unlock()
+				return &out, nil
+			}
+		}
+		s.mu.Unlock()
 	}
-	s.mu.Unlock()
 
 	all := make([]provider, 0, len(streamingProviders)+len(aiProviders))
-	all = append(all, streamingProviders...)
-	all = append(all, aiProviders...)
+	streamCount := 0
+	for _, p := range streamingProviders {
+		if allow != nil && !allow[p.id] {
+			continue
+		}
+		all = append(all, p)
+		streamCount++
+	}
+	for _, p := range aiProviders {
+		if allow != nil && !allow[p.id] {
+			continue
+		}
+		all = append(all, p)
+	}
 
 	// 每个服务一个主地址,补充探测(迪士尼的三步、netflix 的两个标题页)接在后面。
 	// 迪士尼不能并进这一批(要按上一步的结果串起来),它的主地址位置留空,结果单独跑。
@@ -598,17 +713,19 @@ func (s *Service) Query(ctx context.Context, tag string, refresh bool) (*Result,
 
 	var got []probe.Result
 	var err error
-	if s.ProbesJobs != nil {
-		got, err = s.ProbesJobs(runCtx, tag, jobs)
-	} else {
-		urls := make([]string, len(jobs))
-		for i, j := range jobs {
-			urls[i] = j.URL
+	if len(jobs) > 0 {
+		if s.ProbesJobs != nil {
+			got, err = s.ProbesJobs(runCtx, tag, jobs)
+		} else {
+			urls := make([]string, len(jobs))
+			for i, j := range jobs {
+				urls[i] = j.URL
+			}
+			got, err = s.Probes(runCtx, tag, urls)
 		}
-		got, err = s.Probes(runCtx, tag, urls)
-	}
-	if err != nil {
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// 出口地区:同一次检测里 trace 报的 loc=。4gtv 只能靠它分地区(见 kind4GTV)。
@@ -635,7 +752,7 @@ func (s *Service) Query(ctx context.Context, tag string, refresh bool) (*Result,
 			}
 			it = judge(p, home, extra, exitRegion)
 		}
-		if i < len(streamingProviders) {
+		if i < streamCount {
 			res.Streaming = append(res.Streaming, it)
 		} else {
 			res.AI = append(res.AI, it)
@@ -652,12 +769,14 @@ func (s *Service) Query(ctx context.Context, tag string, refresh bool) (*Result,
 		}
 	}
 
-	s.mu.Lock()
-	if len(s.cache) >= cacheMax {
-		s.cache = map[string]entry{}
+	if useCache {
+		s.mu.Lock()
+		if len(s.cache) >= cacheMax {
+			s.cache = map[string]entry{}
+		}
+		s.cache[tag] = entry{res: res, at: now}
+		s.mu.Unlock()
 	}
-	s.cache[tag] = entry{res: res, at: now}
-	s.mu.Unlock()
 
 	out := res
 	return &out, nil

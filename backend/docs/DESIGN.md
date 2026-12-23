@@ -197,3 +197,13 @@
 - v0.1.516 原子回滚：`DNSTakeover.Snapshot` 捕获接管 UCI 与受管文件并返回恢复闭包，`ApplyWith` 失败自动回滚；`Coordinator.Snapshot` 供内核切换/热更新/翻面复用。`DNSTransitionGuard` 在 hijack 模式部署/切换期间临时安装 `openbox_dns_transition` nft 表并以脱离取消的 context 清理。`ApplyFirewall` 写失败执行 `uci revert firewall` 并恢复旧 startup 文件。sing-box 配置/入口与降级重写成对快照回滚；mihomo `WriteArtifacts` 只恢复已写路径，启动失败恢复原配置/入口/内核标记/DNS 快照并重启原内核。`ApplyEntryBypassWithText` 以单次 nft 事务替换 `inet openbox` 入口链（保留 dns_out/terminal_dns_* 守卫）并落盘；`FlipSyncer` 与 hotapply 在入口/DNS 更新失败时恢复 flags/入口/DNS/meta 快照且不推进重试游标。
 
 - 补充（真机）：`InitdDNSState.Prepare` 同时改写 `dnsMode`/`firstLayer.dnsMode`/`restartSnapshot.dnsMode`，避免服务脚本 grep 旧值误判；domains 接管保留用户基线 `noresolv`；hotapply 入口更新成功后由 `Applied.RecordEntry` 只清除 `bypass_ports` 系统明细，存在其它未应用系统改动时不误清。
+
+## 16. 目标分流解锁账本、调度与派生组（v0.1.514～517）
+
+- 数据流：`nodeunlock.Service.Query`（手动解锁）与 `UnlockScheduler`（增量/定时/退避补测）→ `nodeunlock.Ledger`（`openbox/unlock-schedule-state`，按节点 tag + 稳定指纹存平台原始结论与能力 token）→ `unlockfilter.Plan`（按 Profile 策略与节点组元数据解析逻辑出口、计算能力匹配与派生组规划）→ `singbox.ApplyUnlockRouting` / `mihomo.applyUnlockRoutingMihomo`（在核心配置生成后注入派生组与规则改写）。
+- 能力模型：13 个能力项（11 平台 + `netflix:full`/`netflix:originals`）；`netflix:full` 同时满足 `netflix:originals`；探测平台映射 `netflix:* -> netflix`，其余同名。
+- 账本语义：平台状态含最近结论/地区、429 指数退避（5m→1h）与关联 hold（24h 清理，`NextRetryAt`/`BackoffPending`/`MissedPeriodic`）；节点记录全 failed 或单平台 failed 保留旧有效结论；同指纹节点通过 `EffectiveTokensForFingerprint` 对账改名后的 token；调度器同轮串行并去重，`progress` 结束后保留，`dedupedNodes`=计划唯一节点数、`dedupedChecks`=节点×要求探测平台去重数。
+- 策略状态与派生组：策略默认出口经组元数据解析为 `inactive_builtin`（内置）、`inactive_manual`（手动 selector）、`active`（自动组）；自动组按能力 `and/or` 过滤其成员，生成保留原组类型/参数的 `__uf:<组id>:<hash8>` 筛选克隆组与 `__uf:p:<策略id>` 单成员 selector；无匹配时策略规则直接指向 `__uf:block`（sing-box block / mihomo select→REJECT），严格 fail-closed。孤儿 `__uf:` 组/规则/成员在每次生成时清理，派生组按 tag 稳定排序。
+- 哈希：`and` = sha256(紧凑 JSON 能力项排序数组) 前 8 位；`or` = sha256(`{"mode":"or","tokens":[...]}`) 前 8 位，与 526 二进制实测一致。
+- 热应用与快照：sing-box 只换出站，规则结构（策略名↔派生/包装 selector/block 目标变化）通过 `UnlockStructureChanged` 判为需要重启；失败保留运行配置并由调度器记录 lastError、`hotApplyPending`/`hotApplyState=failed` 30 秒重试，部署或内核切换成功 `ConfirmAppliedUnlockSnapshot` 清态；`__uf:` 内部组在 selectors 解析、mihomo 选择存储/迁移与主程序选择提交中统一剔除，避免进入快照或回写策略默认出口。
+- 面板：目标分流编辑弹窗能力多选 + 模式；内核页解锁调度卡片读写 `unlockSchedule`、轮询状态、展示匹配/未测/hold/错误并触发立即复测。

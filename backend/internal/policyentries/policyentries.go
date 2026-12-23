@@ -67,6 +67,9 @@ type Policy struct {
 	// Ports 是站点集的目标端口条件(对齐上游 v0.1.500):51820 或 1000-2000。
 	// 列成 port 条目,与前置自定义分流的端口行一致。
 	Ports []string `json:"ports,omitempty"`
+	// UnlockFilter / UnlockFilterMode 对齐上游 v0.1.514 的目标分流解锁筛选。
+	UnlockFilter     []string `json:"unlockFilter,omitempty"`
+	UnlockFilterMode string   `json:"unlockFilterMode,omitempty"`
 }
 
 // CustomRule 是前置自定义分流的一行。

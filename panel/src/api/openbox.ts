@@ -38,6 +38,10 @@ export interface OpenboxRoutingPolicy {
   ports?: string[]
   // 每条规则的备注:键是「类型:值」(geosite-cn 这类规则集记成 ruleset:geosite-cn),值是备注文字
   notes?: Record<string, string>
+  // 目标分流解锁条件(对齐上游 v0.1.514):只有账本里解锁通过的平台匹配条件的节点才会进入派生组;
+  // 无匹配节点时该分流严格拒绝(__uf:block),不会回落到直连。
+  unlockFilter?: string[]
+  unlockFilterMode?: 'and' | 'or'
 }
 
 // 前置自定义分流:固定置顶、删不掉的一条,排在所有站点集之前。
@@ -347,6 +351,8 @@ export interface OpenboxProfile {
   bandwidth?: OpenboxBandwidthSettings
   // 节点评分权重(百分点,三项合计 100,可以为 0);没设置时是 40 / 30 / 30
   nodeScoreWeights?: OpenboxNodeScoreWeights
+  // 目标分流解锁定时复测(对齐上游 v0.1.514):intervalDays 1/3/7,startHour 0..23
+  unlockSchedule?: { intervalDays: number; startHour: number }
   // 客户端直连 DNS 使用当前网络(默认开):关掉后导给 App 的分组 DNS 换成这里配置的直连上游
   clientSystemDns?: boolean
   rulesetDir?: string
@@ -2544,6 +2550,52 @@ export const fetchNodeUnlock = (tag: string, refresh = false, signal?: AbortSign
     method: 'POST',
     body: JSON.stringify({ refresh }),
     signal: signal ?? AbortSignal.timeout(55_000),
+  })
+
+// ===== 目标分流解锁调度(对齐上游 v0.1.514) =====
+export interface OpenboxUnlockSchedulePolicyStatus {
+  policyId?: string
+  status?: 'active' | 'inactive_builtin' | 'inactive_manual' | 'blocked' | 'blocked_untested'
+  logicalTarget?: string
+  effectiveOutbound?: string
+  filter?: string[]
+  filterMode?: 'and' | 'or'
+  matchedCount?: number
+  totalCount?: number
+  untestedCount?: number
+  matchedNodes?: string[]
+  untestedNodes?: string[]
+  excludedManualLanes?: boolean
+  updatedAt?: number
+}
+export interface OpenboxUnlockScheduleStatus {
+  active: boolean
+  running: boolean
+  progress: { done: number; total: number }
+  schedule: { intervalDays: number; startHour: number }
+  lastRunAt: number
+  nextRunAt: number
+  dedupedNodes: number
+  dedupedChecks: number
+  correlatedHoldPlatforms: string[]
+  lastError: string
+  hotApplyPending?: boolean
+  hotApplyState?: string
+  policies: Record<string, OpenboxUnlockSchedulePolicyStatus>
+}
+export interface OpenboxUnlockScheduleRunResponse {
+  ok: boolean
+  reason?: string
+  started?: boolean
+  status: OpenboxUnlockScheduleStatus
+}
+export const fetchUnlockScheduleStatus = (signal?: AbortSignal) =>
+  requestJson<OpenboxUnlockScheduleStatus>('/api/openbox/unlock-schedule/status', { signal })
+export const runUnlockSchedule = (force = true, signal?: AbortSignal) =>
+  requestJson<OpenboxUnlockScheduleRunResponse>('/api/openbox/unlock-schedule/run', {
+    method: 'POST',
+    body: JSON.stringify({ force }),
+    signal,
   })
 
 // ===== 节点质量(概览页「节点质量」卡,对齐上游 v0.1.391) =====

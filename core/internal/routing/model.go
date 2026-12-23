@@ -5,6 +5,7 @@ import (
 	"github.com/timeflysoon/Open-Box/core/internal/jsx"
 	"net/netip"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -128,10 +129,45 @@ type Policy struct {
 	// 与域名 / IP 是「或」的关系——端口命中就走这个站点集。写错的项整理时丢掉
 	// (与 ipCidr 同:原样写进配置会让内核启动失败)。没有端口时不输出该字段,老档案与指纹不变。
 	Ports []string `json:"ports,omitempty"`
+	// v0.1.514:目标分流解锁筛选(可选)。有值时该站点集的规则由后端改指 __uf: 派生组。
+	UnlockFilter     []string `json:"unlockFilter,omitempty"`
+	UnlockFilterMode string   `json:"unlockFilterMode,omitempty"`
 	// 每条规则的备注(只给界面看,不进内核配置,也不算进指纹)
 	Notes map[string]string `json:"notes"`
 	// 随包规则库里已经没有、被去掉的规则集;没有就不带这个字段
 	MissingRulesets []string `json:"missingRulesets,omitempty"`
+}
+
+var unlockPlatforms = map[string]bool{
+	"tiktok": true, "primevideo": true, "disneyplus": true, "netflix:full": true, "netflix:originals": true,
+	"max": true, "4gtv": true, "chatgpt": true, "claude": true, "gemini": true, "copilot": true, "grok": true, "dola": true,
+}
+
+// normalizeUnlockFilter 对应上游 engine.NormalizeUnlockFilter:只保留已知平台 ID、去重保序。
+func normalizeUnlockFilter(raw any) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, v := range strList(raw) {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if !unlockPlatforms[v] || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
+}
+
+// normalizeUnlockFilterMode 对应上游 engine.NormalizeUnlockFilterMode:仅 and / or,缺省按 and。
+func normalizeUnlockFilterMode(raw any) string {
+	if s, ok := raw.(string); ok && strings.EqualFold(strings.TrimSpace(s), "or") {
+		return "or"
+	}
+	return "and"
 }
 
 func (p Policy) hasCondition() bool {
@@ -174,6 +210,10 @@ func normalizePolicy(raw any, index int) Policy {
 		DomainKeyword:   strList(get(raw, "domainKeyword")),
 		IPCidr:          strList(get(raw, "ipCidr")),
 		Ports:           normalizePolicyPorts(get(raw, "ports")),
+		UnlockFilter:    normalizeUnlockFilter(get(raw, "unlockFilter")),
+	}
+	if len(p.UnlockFilter) > 0 {
+		p.UnlockFilterMode = normalizeUnlockFilterMode(get(raw, "unlockFilterMode"))
 	}
 	var ok bool
 	if p.ID, ok = nonEmpty(get(raw, "id")); !ok {

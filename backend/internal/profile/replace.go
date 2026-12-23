@@ -51,6 +51,7 @@ func (s *Service) buildReplaceWithReserved(ctx context.Context, cur, in map[stri
 	if err := CheckWithReserved(next, reserved); err != nil {
 		return nil, &ValidationError{Msg: err.Error()}
 	}
+	normalizeUnlockPolicyFields(next)
 	return next, nil
 }
 

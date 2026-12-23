@@ -99,6 +99,12 @@ func writePolicy(buf *bytes.Buffer, p Policy) {
 		writeField(buf, "ports", false)
 		writeStrs(buf, p.Ports)
 	}
+	if len(p.UnlockFilter) > 0 {
+		writeField(buf, "unlockFilter", false)
+		writeStrs(buf, p.UnlockFilter)
+		writeField(buf, "unlockFilterMode", false)
+		quote(buf, p.UnlockFilterMode)
+	}
 	if len(p.MissingRulesets) > 0 {
 		writeField(buf, "missingRulesets", false)
 		writeStrs(buf, p.MissingRulesets)

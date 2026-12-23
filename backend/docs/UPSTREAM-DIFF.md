@@ -1170,3 +1170,12 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 
 ### 真机对照补充（2026-12-24）
 - `initdstate.Prepare` 同步更新顶层/firstLayer/restartSnapshot 的 dnsMode，避免从 dnsmasq 切 hijack 时 init 脚本因残留旧 `dnsMode` 误接管；domains 模式保留用户 `noresolv`（对齐 462/526）；`Applied.RecordEntry` 仅清除入口在线应用覆盖的 `bypass_ports` 明细，热更新 applied.changed 计入入口变更。.5/.6 真机对照（正常部署、dnsmasq↔hijack 模式切换、dnsGuard 预检、bypassPorts 在线入口更新与 pending 清零）通过并恢复两机基线。
+
+## v0.1.514～517 目标分流解锁可靠性与双内核派生组（对齐 526）
+
+- 对齐：`unlockSchedule` 默认/校验/备份导入导出；`routing.policies[].unlockFilter/unlockFilterMode` 校验（13 能力项、大小写与空白规整、去重升序、最多 32 项、Netflix full/originals 互斥、未知能力项、custom/fallback 拒绝）与保存规整；profile 归一后 `unlockFilter` 排序、`and` 省略模式键。
+- 账本：`openbox/unlock-schedule-state` 持久化节点/能力/平台状态/限流退避/关联 hold/NextRetryAt/BackoffPending/MissedPeriodic/HotApplyState/LastCompletedCycle/ScheduleKey 与运行元数据；启动恢复、hold 清扫、旧缓存键迁移、旧结论保留、指纹 token 继承。
+- 调度：定时/增量复测（只探策略要求平台）、`RunNow`/强制复测、429 退避与唤醒、missed periodic、重启恢复、时钟回拨保护、并发去重/取消、热应用失败保留安全态并重试；`GET /unlock-schedule/status` 与 `POST /unlock-schedule/run` 响应字段/文案按 526 对齐（含 `hotApplyPending`/`hotApplyState`、策略级 `policyId/status/logicalTarget/effectiveOutbound/filter/filterMode/matchedCount/totalCount/untestedCount/matchedNodes/untestedNodes/excludedManualLanes/updatedAt`）。
+- 双内核：按目标自动组过滤节点，生成 `__uf:<组id>:<hash8>` 类型/选项克隆组 + `__uf:p:<策略id>` 包装 selector；无匹配目标 `__uf:block` 严格拒绝；同指纹复用、派生组/规则/成员孤儿清理；策略规则/目标覆写/终端出口统一改指包装 selector；mihomo 与 sing-box 行为一致。
+- 热应用/快照：sing-box 解锁规则结构变化返回 `ok:false, reason:"route", message:"目标分流解锁规则结构已变更，需要重启内核后生效"`（不误报 applied）；部署/切内核成功清错重试；`__uf:` 内部组不进入选择快照/迁移/默认出口回写；核心 routing 模型与指纹纳入 `unlockFilter`，`unlockSchedule` 忽略待重启指纹。
+- 已知差异（非本项新增语义）：`pendingRestart.reasons` 保留本仓既有 `["route"]`（526 为 `["dns","route","routing"]`）；旧 `node_unlock_records` 表未直接读取（旧 main 无持久化解锁缓存，保留 `node-unlock-cache`/`node-info-cache` 迁移入口）。

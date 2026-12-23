@@ -32,7 +32,8 @@ func ParseSingBox(cfg map[string]any) map[string][]string {
 			continue
 		}
 		tag, _ := m["tag"].(string)
-		if tag == "" {
+		// 目标分流解锁派生组(__uf:)是内部组:不参与选择迁移/快照,避免把内部节点选择写回持久化。
+		if tag == "" || strings.HasPrefix(tag, "__uf:") {
 			continue
 		}
 		members := stringList(m["outbounds"])
@@ -57,7 +58,7 @@ func ParseMihomo(cfg map[string]any) map[string][]string {
 			continue
 		}
 		name, _ := m["name"].(string)
-		if name == "" {
+		if name == "" || strings.HasPrefix(name, "__uf:") {
 			continue
 		}
 		members := stringList(m["proxies"])

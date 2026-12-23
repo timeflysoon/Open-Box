@@ -60,6 +60,10 @@ func (s SelectionsStore) withTx(fn func(tx selectionTx) error) error {
 func normalizeSelections(in map[string]any) map[string]any {
 	out := make(map[string]any, len(in))
 	for k, v := range in {
+		// 内部解锁派生组(__uf:)不写进选择快照/待生效,旧的脏记录在下次提交时顺手清掉。
+		if len(k) >= 5 && k[:5] == "__uf:" {
+			continue
+		}
 		name, ok := v.(string)
 		if ok && k != "" && name != "" {
 			out[k] = name

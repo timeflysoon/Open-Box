@@ -131,3 +131,32 @@ func TestMigrateRollsBackPartialChangesOnFailure(t *testing.T) {
 		t.Fatalf("已切换的 A 应回滚回 a1: got %v want %v", puts, want)
 	}
 }
+
+func TestParseSkipsUnlockDerivedGroups(t *testing.T) {
+	sb := map[string]any{"outbounds": []any{
+		map[string]any{"type": "selector", "tag": "__uf:p:p1", "outbounds": []any{"__uf:all-auto:abc"}},
+		map[string]any{"type": "selector", "tag": "__uf:all-auto:abc", "outbounds": []any{"n1"}},
+		map[string]any{"type": "selector", "tag": "普通", "outbounds": []any{"n1"}},
+	}}
+	got := ParseSingBox(sb)
+	if _, has := got["__uf:p:p1"]; has {
+		t.Fatalf("sing-box wrapper selector must be skipped: %v", got)
+	}
+	if _, has := got["__uf:all-auto:abc"]; has {
+		t.Fatalf("sing-box filtered group must be skipped: %v", got)
+	}
+	if _, has := got["普通"]; !has {
+		t.Fatalf("normal selector missing: %v", got)
+	}
+	mh := map[string]any{"proxy-groups": []any{
+		map[string]any{"type": "select", "name": "__uf:p:p1", "proxies": []any{"__uf:all-auto:abc"}},
+		map[string]any{"type": "select", "name": "普通", "proxies": []any{"n1"}},
+	}}
+	gotm := ParseMihomo(mh)
+	if _, has := gotm["__uf:p:p1"]; has {
+		t.Fatalf("mihomo wrapper selector must be skipped: %v", gotm)
+	}
+	if _, has := gotm["普通"]; !has {
+		t.Fatalf("normal mihomo selector missing: %v", gotm)
+	}
+}

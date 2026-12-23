@@ -67,6 +67,7 @@ import (
 	terminaltestapi "github.com/timeflysoon/Open-Box/backend/internal/api/terminaltest"
 	timezoneapi "github.com/timeflysoon/Open-Box/backend/internal/api/timezone"
 	trafficapi "github.com/timeflysoon/Open-Box/backend/internal/api/traffic"
+	unlockscheduleapi "github.com/timeflysoon/Open-Box/backend/internal/api/unlockschedule"
 	updateapi "github.com/timeflysoon/Open-Box/backend/internal/api/update"
 	"github.com/timeflysoon/Open-Box/backend/internal/apikeys"
 	"github.com/timeflysoon/Open-Box/backend/internal/auth"
@@ -950,6 +951,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		})
 	}
 	var resolveDirectCIDRs func(context.Context, []any, []any) []string
+	// 目标分流解锁账本(v0.1.514):启动时从 app_storage(openbox/unlock-schedule-state)恢复。
+	unlockLedger := nodeunlock.NewLedger(st)
+	unlockW := &unlockWiring{ledger: unlockLedger, subs: subsSvc, profiles: profileSvc}
 	gen := singbox.NewGenerator(genCore, st, profileSvc, groupsSvc, subsSvc,
 		singbox.System{
 			Resolvers: func() []string { return system.ReadWANDNS(system.WANResolverFiles) },
@@ -986,6 +990,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			CertPath:   filepath.Join(cfg.ConfigDir, "certs", "server.crt"),
 			KeyPath:    filepath.Join(cfg.ConfigDir, "certs", "server.key"),
 		})
+	gen.WithUnlockTokens(unlockW.tokens)
 	configpreviewapi.Register(srv.Mux(), configpreviewapi.Deps{Gen: gen})
 	// 「上次成功部署用的输入指纹」:部署成功时记,服务状态的 pendingRestart 用它判断配置改了、内核还没用上
 	applied := &singbox.Applied{Store: st, Source: gen}
@@ -1298,6 +1303,33 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		log.Warn("创建测速临时目录失败,节点测速、DNS 上游测试不可用", "dir", probeDir, "error", err)
 	}
 	probeRunner := &probe.Runner{Bin: cfg.SingBox, Dir: probeDir}
+	// 解锁检测服务与调度器(v0.1.514):手动解锁(node-info)与定时复测共用同一份账本。
+	unlockSvc := &nodeunlock.Service{
+		ProbesJobs:  nodeunlock.ProbesJobsVia(gen, probeRunner, 8*time.Second),
+		Ledger:      unlockLedger,
+		Fingerprint: unlockW.fingerprintByTag,
+	}
+	unlockLedger.SetLegacyNodeResults(unlockSvc.ExportCache())
+	var unlockSched *nodeunlock.Scheduler
+	unlockSched = nodeunlock.NewScheduler(nodeunlock.SchedulerOptions{
+		Ledger:  unlockLedger,
+		Service: unlockSvc,
+		Catalog: unlockW.catalog,
+		Profile: profileSvc.Get,
+		Groups:  groupsSvc.Groups,
+		OnHotApply: func(ctx context.Context, policies []nodeunlock.UnlockPolicy) error {
+			r := hotSvc.RunNow(ctx)
+			if r.OK || r.Skipped != "" {
+				return nil
+			}
+			if r.Message != "" {
+				return fmt.Errorf("%s", r.Message)
+			}
+			return fmt.Errorf("解锁策略热应用失败")
+		},
+	})
+	unlockSvc.OnRecorded = func(tag string) { unlockSched.OnNodeRecovered(tag) }
+	unlockscheduleapi.Register(srv.Mux(), unlockscheduleapi.Deps{Scheduler: unlockSched})
 	// 随包规则库(只读):按分类名查条目时交给 sing-box 解码;临时文件放在上面建好的 tmp 里。
 	// 出口 IP 的国家判定(egresscountry)也用这一份,所以先建好
 	geoLib := geodata.New(cfg.GeoDir, cfg.SingBox, probeDir)
@@ -1668,7 +1700,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Country:  entryDetector.LookupCountry,
 		IsPublic: regiondetect.Public,
 	}, Exit: &nodeexit.Service{Probe: nodeexit.ProbeVia(gen, probeRunner, 8*time.Second)},
-		Unlock:  &nodeunlock.Service{ProbesJobs: nodeunlock.ProbesJobsVia(gen, probeRunner, 8*time.Second)},
+		Unlock:  unlockSvc,
 		Sharing: &nodesharing.Service{IsPublic: regiondetect.Public}})
 
 	// 规则集链接服务共用一份(含 60 秒内存缓存):规则集预览和「域名穿透」都会拉同一批链接
@@ -1732,13 +1764,15 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		return selectionsStore.SnapshotForHotApply()
 	}
 	commitSelections := func(ctx context.Context, base, applied map[string]any) error {
+		base = withoutInternalSelections(base)
+		applied = withoutInternalSelections(applied)
 		res, err := selectionsStore.CommitHotApply(mihomo.HotApplyCommit{Base: base, Applied: applied})
 		if err != nil {
 			return err
 		}
 		// 写回默认出口要用事务提交后的最终有效选择(待生效覆盖快照),不能拿可能已被并发
 		// 切选择淘汰的旧 applied 回写——否则旧热更新完成时会把档案默认出口改回旧值。
-		final := mihomo.MergeSelections(res.Snapshot, res.Pending)
+		final := withoutInternalSelections(mihomo.MergeSelections(res.Snapshot, res.Pending))
 		toPersist := map[string]any{}
 		for k := range applied {
 			if v, ok := final[k].(string); ok && v != "" {
@@ -1763,10 +1797,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		pending := selectionsStore.GetPending()
 		if k, err := kernelOf(); err == nil && (k == "" || k == "sing-box") {
 			if sel, err := singbox.KernelSelections(ctx, filepath.Join(cfg.ConfigDir, "config.json")); err == nil && len(sel) > 0 {
-				return mihomo.SelectionsAnyToTags(mihomo.MergeSelections(sel, pending), builtin)
+				return withoutInternalSelections(mihomo.SelectionsAnyToTags(mihomo.MergeSelections(sel, pending), builtin))
 			}
 		}
-		return mihomo.SelectionsAnyToTags(mihomo.MergeSelections(selectionsStore.Get(), pending), builtin)
+		return withoutInternalSelections(mihomo.SelectionsAnyToTags(mihomo.MergeSelections(selectionsStore.Get(), pending), builtin))
 	})
 	selectionResolver := controllerproxy.KernelResolver(cfg.ConfigDir, kernelOf)
 	migrateSelectionsFor := func(kind string) func(ctx context.Context, config map[string]any, base, applied map[string]any) (map[string]any, error) {
@@ -1777,7 +1811,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			}
 			// 实时 / 本次生成的实际选择(applied)优先于旧快照,待生效选择(pend)优先级最高:
 			// 这样故障转移或外部控制器刚切换的选择不会在部署迁移时被旧快照改回去。
-			desired := mihomo.MergeSelections(snap, applied, pend)
+			desired := withoutInternalSelections(mihomo.MergeSelections(snap, applied, pend))
 			builtin := builtinTagsNow(ctx)
 			var groups map[string][]string
 			if kind == "mihomo" {
@@ -1805,9 +1839,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				return nil, err
 			}
 			doer := hotapply.DoHTTP(target.Addr, target.Secret)
-			return selectors.Migrate(ctx, groups, desired, func(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
+			migrated, merr := selectors.Migrate(ctx, groups, desired, func(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
 				return doer(ctx, method, path, body, target.Secret)
 			})
+			return withoutInternalSelections(migrated), merr
 		}
 	}
 	if hotSvc.SignBox != nil {
@@ -2007,6 +2042,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Selections: func(context.Context) map[string]any {
 			return selectionsStore.Effective()
 		},
+		UnlockTokens: unlockW.tokens,
 		LiveSelections: func(ctx context.Context) (map[string]string, error) {
 			secret, err := gen.ClashSecret()
 			if err != nil {
@@ -2072,6 +2108,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			if switchMetaHook != nil {
 				switchMetaHook(ctx, kernel, sb, mh)
 			}
+			// 切内核后新配置里已经带上当前的 __uf: 派生组,清除热应用待重试状态。
+			unlockSched.ConfirmAppliedUnlockSnapshot()
 		},
 		Services: svcCtl, ServiceName: cfg.CoreService, DNS: dnsSync,
 		KernelFile: cfg.RouterKernelFile(), SingBoxConfig: filepath.Join(cfg.ConfigDir, "config.json"),
@@ -2644,6 +2682,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		}
 		if res.OK {
 			writeDeployMeta(ctx, hash, nil, nil)
+			// 部署成功时配置已按最新账本生成(含 __uf: 派生组),解锁策略热应用待重试状态可以清掉。
+			unlockSched.ConfirmAppliedUnlockSnapshot()
 		}
 		return res
 	},
@@ -3846,6 +3886,13 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		go func() { defer close(nqDone); nqSvc.Run(ctx) }() // 退出前会再写一次盘,要等它
 		probeDone := make(chan struct{})
 		go func() { defer close(probeDone); latencyScheduler.Run(ctx) }()
+		unlockDone := make(chan struct{})
+		go func() {
+			defer close(unlockDone)
+			unlockSched.Start()
+			<-ctx.Done()
+			unlockSched.Stop()
+		}()
 		return func() {
 			wait()
 			<-done
@@ -3853,6 +3900,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			<-probeDone
 			<-watchDone
 			<-flipDone
+			<-unlockDone
 		}
 	}
 

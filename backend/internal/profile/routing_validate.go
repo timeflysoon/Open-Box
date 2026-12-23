@@ -116,6 +116,12 @@ func validateCustomPolicyMode(v any, checkTabs bool) error {
 	if !ok {
 		return fmt.Errorf("routing.custom must be an object")
 	}
+	if _, has := custom["unlockFilter"]; has {
+		return fmt.Errorf("routing.custom does not support unlockFilter")
+	}
+	if _, has := custom["unlockFilterMode"]; has {
+		return fmt.Errorf("routing.custom does not support unlockFilterMode")
+	}
 	if x, has := custom["name"]; has {
 		s, ok := x.(string)
 		if !ok || strings.TrimSpace(s) == "" {
@@ -386,6 +392,16 @@ func validatePolicies(v any, fallbackName string, reserved []string) error {
 				return fmt.Errorf("routing.policies[].iconScale must be an integer within ±20")
 			}
 		}
+		if x, has := p["unlockFilter"]; has {
+			if err := validateUnlockFilter(x); err != nil {
+				return fmt.Errorf("routing.policies[].unlockFilter: %w", err)
+			}
+		}
+		if x, has := p["unlockFilterMode"]; has {
+			if err := validateUnlockFilterMode(x); err != nil {
+				return fmt.Errorf("routing.policies[].unlockFilterMode: %w", err)
+			}
+		}
 		if x, has := p["rulesets"]; has {
 			if !isStringArray(x) {
 				return fmt.Errorf("routing.policies[].rulesets must be an array of strings")
@@ -427,4 +443,77 @@ func validatePolicies(v any, fallbackName string, reserved []string) error {
 		}
 	}
 	return nil
+}
+
+// 解锁能力平台 ID(与 nodeunlock.PlatformIDs 一致;避免 profile 依赖 nodeunlock 的探测实现)。
+var unlockPlatformIDs = map[string]bool{
+	"tiktok": true, "primevideo": true, "disneyplus": true, "netflix:full": true, "netflix:originals": true,
+	"max": true, "4gtv": true, "chatgpt": true, "claude": true, "gemini": true, "copilot": true, "grok": true, "dola": true,
+}
+
+const maxUnlockFilterItems = 32
+
+func validateUnlockFilter(v any) error {
+	list, ok := v.([]any)
+	if !ok {
+		return fmt.Errorf("unlockFilter 必须是字符串数组")
+	}
+	for _, it := range list {
+		if _, ok := it.(string); !ok {
+			return fmt.Errorf("unlockFilter 只能包含字符串")
+		}
+	}
+	if len(list) > maxUnlockFilterItems {
+		return fmt.Errorf("unlockFilter 项数超出限制")
+	}
+	hasFull, hasOriginals := false, false
+	for _, it := range list {
+		s := it.(string)
+		id := strings.ToLower(strings.TrimSpace(s))
+		if !unlockPlatformIDs[id] {
+			return fmt.Errorf("未知的解锁能力项：%s", s)
+		}
+		if id == "netflix:full" {
+			hasFull = true
+		}
+		if id == "netflix:originals" {
+			hasOriginals = true
+		}
+	}
+	if hasFull && hasOriginals {
+		return fmt.Errorf("Netflix 解锁条件不能同时选择「全部剧集」和「仅自制剧」")
+	}
+	return nil
+}
+
+func validateUnlockFilterMode(v any) error {
+	s, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("unlockFilterMode 必须是字符串（and 或 or）")
+	}
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "and", "or":
+		return nil
+	default:
+		return fmt.Errorf("unlockFilterMode 仅支持 and 或 or")
+	}
+}
+
+// ValidateUnlockFilterList 导出给核心/调度器复用:规范化平台 ID 列表(去空白、去重、保序)。
+func ValidateUnlockFilterList(v any) ([]string, error) {
+	if err := validateUnlockFilter(v); err != nil {
+		return nil, err
+	}
+	list := v.([]any)
+	out := make([]string, 0, len(list))
+	seen := map[string]bool{}
+	for _, it := range list {
+		id := strings.ToLower(strings.TrimSpace(it.(string)))
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out, nil
 }

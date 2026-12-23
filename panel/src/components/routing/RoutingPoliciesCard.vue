@@ -355,6 +355,44 @@
             </div>
           </div>
 
+          <!-- 目标分流解锁条件(v0.1.514):只对站点集生效;命中后规则改走 __uf: 派生组。 -->
+          <div
+            v-if="!editingCustom && draft"
+            class="flex flex-col gap-2"
+            data-unlock-filter
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <label class="text-xs font-medium">{{ $t('routingUnlockFilterLabel') }}</label>
+              <select
+                v-model="draft.unlockFilterMode"
+                class="select select-xs w-auto"
+                :aria-label="$t('routingUnlockFilterModeLabel')"
+                :disabled="!draft.unlockFilter?.length"
+              >
+                <option value="and">{{ $t('routingUnlockFilterModeAnd') }}</option>
+                <option value="or">{{ $t('routingUnlockFilterModeOr') }}</option>
+              </select>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <label
+                v-for="p in UNLOCK_PLATFORMS"
+                :key="p.id"
+                class="border-base-300 hover:border-primary flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-xs"
+                :class="draft.unlockFilter?.includes(p.id) && 'bg-primary/10 border-primary'"
+              >
+                <input
+                  type="checkbox"
+                  class="checkbox checkbox-xs"
+                  :checked="draft.unlockFilter?.includes(p.id)"
+                  :aria-label="p.name"
+                  @change="toggleUnlockFilter(p.id)"
+                />
+                <span>{{ p.name }}</span>
+              </label>
+            </div>
+            <p class="text-base-content/50 text-xs">{{ $t('routingUnlockFilterHint') }}</p>
+          </div>
+
           <!-- 一条规则一行:拖动柄 + 类型 + 值 + 备注(前置自定义分流还多一列这一行自己的出口)。
                前置自定义分流按拖动后的顺序保存(顺序即匹配顺序);站点集里各行是「或」的关系,
                拖完按类型归位,备注挂在「类型:值」上。站点集走哪条线路不在这儿定:在「代理」页点选。 -->
@@ -742,6 +780,28 @@ const toggleEnabled = async (policy: OpenboxRoutingPolicy) => {
 }
 
 const { t } = useI18n()
+
+// 目标分流解锁平台(与后端 nodeunlock.PlatformIDs 一致;品牌名不进语言包)。
+const UNLOCK_PLATFORMS = [
+  { id: 'tiktok', name: 'TikTok' },
+  { id: 'primevideo', name: 'Amazon Prime' },
+  { id: 'disneyplus', name: 'Disney+' },
+  { id: 'netflix', name: 'Netflix' },
+  { id: 'max', name: 'HBO MAX' },
+  { id: '4gtv', name: '4GTV' },
+  { id: 'chatgpt', name: 'ChatGPT' },
+  { id: 'claude', name: 'Claude' },
+  { id: 'gemini', name: 'Gemini' },
+  { id: 'copilot', name: 'Copilot' },
+  { id: 'grok', name: 'Grok' },
+  { id: 'dola', name: 'Dola' },
+]
+const toggleUnlockFilter = (id: string) => {
+  if (!draft.value) return
+  const cur = draft.value.unlockFilter || []
+  draft.value.unlockFilter = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
+  if (!draft.value.unlockFilterMode) draft.value.unlockFilterMode = 'and'
+}
 
 type ConditionKey =
   | 'rulesets'
@@ -1229,7 +1289,9 @@ const openEditor = (policy: OpenboxRoutingPolicy | null) => {
   customTabs.value = []
   activeTabId.value = ''
   editing.value = policy
-  draft.value = policy ? JSON.parse(JSON.stringify(policy)) : { id: '', name: '', icon: '', iconScale: 0 }
+  draft.value = policy
+    ? JSON.parse(JSON.stringify(policy))
+    : { id: '', name: '', icon: '', iconScale: 0, unlockFilter: [], unlockFilterMode: 'and' }
   rules.value = []
   if (policy) {
     const notes = policy.notes || {}
@@ -1406,6 +1468,14 @@ const saveDraft = async () => {
     name,
     ...collected,
     notes,
+  }
+  const unlockFilter = (draft.value.unlockFilter || []).filter((id) => UNLOCK_PLATFORMS.some((p) => p.id === id))
+  if (unlockFilter.length) {
+    item.unlockFilter = unlockFilter
+    item.unlockFilterMode = draft.value.unlockFilterMode === 'or' ? 'or' : 'and'
+  } else {
+    delete item.unlockFilter
+    delete item.unlockFilterMode
   }
 
   saving.value = true

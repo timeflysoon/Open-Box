@@ -51,6 +51,9 @@ func (s SelectionsStore) Get() map[string]any {
 		return out
 	}
 	for k, v := range raw {
+		if strings.HasPrefix(k, "__uf:") {
+			continue
+		}
 		if name, ok := v.(string); ok && k != "" && name != "" {
 			out[k] = name
 		}
@@ -65,6 +68,9 @@ func (s SelectionsStore) Set(sel map[string]any) error {
 	}
 	out := make(map[string]any, len(sel))
 	for k, v := range sel {
+		if strings.HasPrefix(k, "__uf:") {
+			continue
+		}
 		if name, ok := v.(string); ok && k != "" && name != "" {
 			out[k] = name
 		}
@@ -128,6 +134,9 @@ func SelectionsToTags(now map[string]string, b BuiltinNames) map[string]any {
 	b = b.withDefaults()
 	out := make(map[string]any, len(now))
 	for group, pick := range now {
+		if strings.HasPrefix(group, "__uf:") {
+			continue
+		}
 		switch pick {
 		case "DIRECT":
 			pick = b.Direct
