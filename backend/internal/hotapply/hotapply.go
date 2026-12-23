@@ -60,6 +60,11 @@ type NodeTracker interface {
 	RecordNodes(ctx context.Context) error
 }
 
+// EntryTracker 是可选能力:入口旁路在线应用后把被覆盖的系统明细(bypass_ports 等)记为已应用。
+type EntryTracker interface {
+	RecordEntry(ctx context.Context, codes ...string) error
+}
+
 // WholeTracker 是可选能力:内核整份配置被热加载(mihomo 的 PUT /configs 就是整份 reload)之后,
 // 把「此刻的全部输入」一次性记为已应用(511 实测:mihomo 下改分流热更新后 pendingRestart 为 false)。
 // sing-box 的在线更新只换出站,不用这个,仍走 RecordNodes。

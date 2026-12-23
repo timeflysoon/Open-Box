@@ -93,12 +93,12 @@ func TestRecordForwardKeepsOtherKeys(t *testing.T) {
 	if meta["dnsMode"] != "hijack" {
 		t.Fatalf("dnsMode:%v", meta["dnsMode"])
 	}
-	if fl, _ = meta["firstLayer"].(map[string]any); fl == nil || fl["dnsForward"] != "domains" {
-		t.Fatalf("Prepare 把 firstLayer 抹掉了:%v", meta)
+	if fl, _ = meta["firstLayer"].(map[string]any); fl == nil || fl["dnsForward"] != "domains" || fl["dnsMode"] != "hijack" {
+		t.Fatalf("Prepare 应保留 other keys 并同步 firstLayer.dnsMode:%v", meta)
 	}
 	// 读侧拿到的就是这份
 	got, ok := ReadForwardMeta(dir)
-	if !ok || got.DNSMode != "dnsmasq" || got.Forward != "domains" || got.Domains != 1 ||
+	if !ok || got.DNSMode != "hijack" || got.Forward != "domains" || got.Domains != 1 ||
 		len(got.Expanded) != 1 || got.Expanded[0] != "t:1" || got.Planned != "domains" {
 		t.Fatalf("ReadForwardMeta = %+v, %v", got, ok)
 	}

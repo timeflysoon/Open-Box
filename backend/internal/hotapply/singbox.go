@@ -288,9 +288,18 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 	if track != nil {
 		// 记不上只影响右上角提示(会多报一次重启),不影响这次换的结果
 		_ = track.RecordNodes(ctx)
+		if entryChanged {
+			if et, ok := track.(EntryTracker); ok {
+				_ = et.RecordEntry(ctx, singbox.DetailBypassPorts)
+			}
+		}
+	}
+	changedCount := total
+	if entryChanged {
+		changedCount++
 	}
 	return Result{
-		OK: true, Changed: total,
+		OK: true, Changed: changedCount,
 		Created: plan.Created, Replaced: plan.Replaced, Removed: plan.Remove,
 		NodeDirect: nodeDirect,
 	}

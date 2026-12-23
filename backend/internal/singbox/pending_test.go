@@ -773,3 +773,45 @@ func TestAppliedLegacyRecordGivesLegacyDeploy(t *testing.T) {
 		t.Fatalf("记录更新后不该再提示: %+v", p)
 	}
 }
+
+func TestAppliedRecordEntryClearsOnlyEntryDetails(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := baseInput()
+	src := &fakeSource{fp: fullFingerprint(cur)}
+	a := &Applied{Store: st, Source: src, Now: func() time.Time { return time.UnixMilli(1700000000000) }}
+	ctx := context.Background()
+	fp, _ := a.Snapshot(ctx)
+	if err := a.Record(fp); err != nil {
+		t.Fatal(err)
+	}
+	// 只改 bypassPorts:在线更新入口后 RecordEntry 应把 system/bypass_ports 清掉
+	cur.Profile["bypassPorts"] = "18080"
+	src.mu.Lock()
+	src.fp = fullFingerprint(cur)
+	src.mu.Unlock()
+	if p, _ := a.Pending(ctx); !p.Pending || !reflect.DeepEqual(p.Details, []string{DetailBypassPorts}) {
+		t.Fatalf("应报 bypass_ports: %+v", p)
+	}
+	if err := a.RecordEntry(ctx, DetailBypassPorts); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := a.Pending(ctx); p.Pending {
+		t.Fatalf("入口在线应用后应清掉 bypass_ports: %+v", p)
+	}
+	// 同时改了 tun(不在 codes 里):不能把 system 整组清掉
+	cur.Profile["tun"] = map[string]any{"stack": "gvisor"}
+	src.mu.Lock()
+	src.fp = fullFingerprint(cur)
+	src.mu.Unlock()
+	if err := a.RecordEntry(ctx, DetailBypassPorts); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := a.Pending(ctx)
+	if !p.Pending || !reflect.DeepEqual(p.Details, []string{DetailTunSettings}) {
+		t.Fatalf("有未应用的 tun 改动时应保留待重启: %+v", p)
+	}
+}

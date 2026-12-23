@@ -670,6 +670,51 @@ func (a *Applied) RecordNodes(ctx context.Context) error {
 	return a.Store.Save(fileApplied, rec)
 }
 
+// RecordEntry 把「入口旁路在线应用」覆盖的系统明细(目前是 bypass_ports)记为已应用。
+// 只有本次变化的明细码全部落在 codes 里时才更新 ReasonSystem 与对应明细键;同时还改了
+// 其它未在线应用的键时保持原记录,让待重启提示照常保留。
+func (a *Applied) RecordEntry(ctx context.Context, codes ...string) error {
+	var rec appliedFile
+	ok, err := a.Store.Load(fileApplied, &rec)
+	if err != nil || !ok || len(rec.Fingerprint) == 0 {
+		return err
+	}
+	cur, err := a.Source.Fingerprint(ctx)
+	if err != nil {
+		return err
+	}
+	allowed := map[string]bool{}
+	for _, c := range codes {
+		allowed[c] = true
+	}
+	var changed []string
+	for _, c := range detailOrder {
+		k := detailKeyPrefix + c
+		if rec.Fingerprint[k] != cur[k] {
+			changed = append(changed, c)
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	for _, c := range changed {
+		if !allowed[c] {
+			return nil
+		}
+	}
+	rec.Fingerprint[ReasonSystem] = cur[ReasonSystem]
+	for _, c := range changed {
+		k := detailKeyPrefix + c
+		rec.Fingerprint[k] = cur[k]
+	}
+	now := time.Now
+	if a.Now != nil {
+		now = a.Now
+	}
+	rec.At = now().UnixMilli()
+	return a.Store.Save(fileApplied, rec)
+}
+
 // Pending 比较存着的记录和当前输入。没有记录就是「没有」,读不到记录或算不出当前指纹返回错误(调用方当作没有)。
 func (a *Applied) Pending(ctx context.Context) (PendingRestart, error) {
 	out := PendingRestart{Reasons: []string{}, Details: []string{}}

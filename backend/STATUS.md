@@ -496,3 +496,8 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 过渡防泄露：新增 `system.DNSTransitionGuard`（hijack 模式生成 `table inet openbox_dns_transition`，`nft -c -f` 预检后安装、脱离取消清理，放行 LAN 内网目的与 bypass 终端），接入部署、内核切换与 `dnsGuard` 预检。
 - 入口在线应用：新增 `system.ApplyEntryBypassWithText`（一次 nft 事务替换 `inet openbox` 入口链并保留 `dns_out`/`terminal_dns_*` 守卫链，再原子写文件）；`FlipSyncer` 与 hotapply 支持入口、DNS 转发在线更新及 flags/入口/DNS/meta 快照回滚、失败后重试。
 - 单测新增：DNS 接管提交/重启/写失败回滚与快照恢复、防火墙失败撤销/startup 恢复、DNS 过渡规则/检查/清理/取消防泄露、入口在线应用成功/失败/清空、mihomo `WriteArtifacts` 文件级回滚、hotapply sing-box/mihomo 入口+DNS 失败回滚。`go vet ./...`、linux amd64/arm64 交叉构建、受影响包测试通过（mihomo 全量仅既有 Windows 用例失败）。真机 `.5/.6` 对照尚未执行（需另行批准临时修改）。
+
+### 真机对照与补充修复（2026-12-24）
+- 真机 `.5(v0.1.526)/.6(main 新二进制)` 对照发现并修复 3 个问题：① `InitdDNSState.Prepare` 只改顶层 `dnsMode`，meta 里 `firstLayer.dnsMode/restartSnapshot.dnsMode` 仍为旧 `dnsmasq`，从 dnsmasq 切 hijack 重启内核时 init 脚本误判回 dnsmasq 并重新接管；现三处同步更新。② domains 模式保留用户基线 `noresolv`（不再强制写 1），与 462/526 一致。③ 热更新入口旁路后 `bypassPorts` 仍报待重启且 changed=0；新增 `Applied.RecordEntry` 仅清除被入口在线应用覆盖的明细，sing-box/mihomo hotapply 的 changed 计入入口变更。
+- 真机对照结果：两机 baseline 正常部署（dnsmasq 模式）、切 hijack 后部署（DNS 接管撤销/备份状态清理/过渡守卫表 `openbox_dns_transition` 检查与清理，结束后无残留）、`/kernel/switch/preflight` 的 `dnsGuard` passed、`bypassPorts=18080` 热更新（内核 PID 不变、entry-bypass.nft 与 live `inet openbox` 立即出现/移除 8 条规则、pendingRestart=false、applied.changed=1）、切回 dnsmasq 部署均符合预期；.5/.6 唯一数据差异是 .6 基线自带 `noresolv=1`（按基线保留）。
+- 测后两机已恢复基线：旧二进制 sha 一致（b570b1f4…/f4b0a13d…）、profile 逐字节一致（8794/8521）、etc tar 11/9 个文件 sha 全部一致、data 的 firewall-startup/dnsmasq 文件 sha 一致、service running + autostart true + pendingRestart=false + failover groups 0、无 NFD 残留表/临时 nft 文件；DB 除后台测速/延迟历史/client-app 3 个运行时键外 app_storage 全部一致（profile/selections/applied-config 等 SAME）。

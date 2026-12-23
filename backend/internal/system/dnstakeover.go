@@ -1251,10 +1251,9 @@ func (t *DNSTakeover) applyLockedInner(ctx context.Context, in TakeoverInput) (T
 		if old, ok := readIfExists(installed); ok && old == text {
 			confSame = true
 		}
-		// 与上游 v0.1.462 / v0.1.511 一致:domains 模式也写 noresolv=1(真机 .5/.7 的 takeover 文件
-		// 都记着 noresolv=1),否则 dnsmasq 还会读 /etc/resolv.conf 的上游,转发清单外的域名绕过内核。
-		one := "1"
-		target := dnsmasqBaseline{Servers: baseline.Servers, Noresolv: &one}
+		// domains 模式 uci 保持用户基线原样(server 与 noresolv 都保留):dnsmasq 只按转发文件把
+		// 名单内域名交给内核,其余域名仍走路由器原有上游与 no-resolv 基线的组合。
+		target := dnsmasqBaseline{Servers: baseline.Servers, Noresolv: baseline.Noresolv}
 		uciSame := sameUci(current, target)
 		stateText := stateTextFor(PlanDomains, nil, installed, target.Noresolv != nil && *target.Noresolv == "1")
 		if _, err := t.writeManagedFiles(ctx, text); err != nil {

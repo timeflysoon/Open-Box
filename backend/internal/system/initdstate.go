@@ -54,8 +54,19 @@ func (s *InitdDNSState) update(mut func(meta map[string]any)) error {
 
 // Prepare 在动内核之前按此刻的 dns.mode 写 config.meta.json。dnsmasq 的接管 / 还原由 DNSTakeover 做,
 // 这里一个字都不碰那三个文件(以前在这里删过,会把刚写好的接管状态删掉,开机就重放不出来)。
+// 顶层 dnsMode、firstLayer.dnsMode 与 restartSnapshot.dnsMode 必须一起改:服务脚本用
+// grep "dnsMode": "dnsmasq" 判断接管模式,留下任意一处旧值都会让从 dnsmasq 切到 hijack/off 时
+// 内核重启被误判回 dnsmasq 并重新接管(真机 2026-12-24 复现)。
 func (s *InitdDNSState) Prepare(_ context.Context, mode string) error {
-	return s.update(func(meta map[string]any) { meta["dnsMode"] = mode })
+	return s.update(func(meta map[string]any) {
+		meta["dnsMode"] = mode
+		if fl, ok := meta["firstLayer"].(map[string]any); ok && fl != nil {
+			fl["dnsMode"] = mode
+		}
+		if rs, ok := meta["restartSnapshot"].(map[string]any); ok && rs != nil {
+			rs["dnsMode"] = mode
+		}
+	})
 }
 
 // RecordForward 把这次部署的 DNS 转发判定写进元数据的 firstLayer(上游 writeConfigAndMeta 里的

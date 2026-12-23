@@ -1167,3 +1167,6 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 加固：`DNSTakeover.Snapshot/ApplyWith` 快照回滚；`ApplyFirewall` 失败 revert firewall + startup 恢复；`singbox` 配置/入口成对回滚、`RecordFirstLayer` 失败回滚；`mihomo.WriteArtifacts` 与 `restoreKernel` 全量产物恢复；`FlipSyncer`/`hotapply` 支持入口/DNS 在线更新及失败/取消回滚（flags/entry/DNS/meta/config）；`kernelswitch` 用 DNS 快照恢复切换前接管现场。
 - 边界：不新增 526 的 `SwitchMihomoSelection`/`policy-selection` 端点；`RestoreDNSTakeover` 的 `cachesize/max_cache_ttl` 属 v0.1.521，未纳入本项。
 - 验证：新增 `system`（dnstakeover_snapshot/dnstransition/entryapply/firewall_rollback）、`mihomo` deploy_rollback、`hotapply` entry_dns 测试；`go vet ./...`、amd64/arm64 构建、受影响包测试通过（mihomo 既有 Windows 用例除外）。真机对照待批准后补。
+
+### 真机对照补充（2026-12-24）
+- `initdstate.Prepare` 同步更新顶层/firstLayer/restartSnapshot 的 dnsMode，避免从 dnsmasq 切 hijack 时 init 脚本因残留旧 `dnsMode` 误接管；domains 模式保留用户 `noresolv`（对齐 462/526）；`Applied.RecordEntry` 仅清除入口在线应用覆盖的 `bypass_ports` 明细，热更新 applied.changed 计入入口变更。.5/.6 真机对照（正常部署、dnsmasq↔hijack 模式切换、dnsGuard 预检、bypassPorts 在线入口更新与 pending 清零）通过并恢复两机基线。

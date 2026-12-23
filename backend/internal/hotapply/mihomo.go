@@ -296,6 +296,9 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 	if s.SyncPlan != nil {
 		s.SyncPlan(ctx, built.Failover)
 	}
+	if entryChanged {
+		changed++
+	}
 	return Result{OK: true, Changed: changed}
 }
 
