@@ -42,11 +42,16 @@ func (d *Deployer) applyRebuilt(ctx context.Context, built *Built) error {
 	if err != nil {
 		return err
 	}
+	// 配置与入口文件成对替换:入口写失败(或删旧入口失败)时把配置也放回去,
+	// 否则磁盘上是「新配置 + 旧入口」或「新配置 + 无入口」的半截状态。
+	snaps := store.CaptureFiles(d.configPath(), d.EntryFile)
 	if err := store.WriteFileAtomic(d.configPath(), data, 0o600); err != nil {
+		_ = store.RestoreFiles(snaps)
 		return err
 	}
 	if d.EntryFile != "" {
 		if err := writeEntryFile(d.EntryFile, built.Entry); err != nil {
+			_ = store.RestoreFiles(snaps)
 			return err
 		}
 	}

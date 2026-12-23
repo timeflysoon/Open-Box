@@ -267,6 +267,19 @@ func (c *Coordinator) AfterKernelStart(ctx context.Context) (Result, error) {
 	}
 }
 
+// Snapshotter 是能保存/恢复接管现场的 Taker(*system.DNSTakeover 满足)。测试里的假实现可不实现。
+type Snapshotter interface {
+	Snapshot(ctx context.Context) (func(context.Context) error, error)
+}
+
+// Snapshot 捕获此刻 DNS 接管的完整现场,返回恢复闭包;没有快照能力时返回空操作。
+func (c *Coordinator) Snapshot(ctx context.Context) (func(context.Context) error, error) {
+	if s, ok := c.Taker.(Snapshotter); ok && s != nil {
+		return s.Snapshot(ctx)
+	}
+	return func(context.Context) error { return nil }, nil
+}
+
 // Reflow 在热切换翻面之后按此刻的节点选择重算 dnsmasq 的转发名单(上游 api/deploy-runner.mjs 的
 // applyHotFlip 里 applyDnsForwardNow 那一步)。返回是否真的改了系统。
 //

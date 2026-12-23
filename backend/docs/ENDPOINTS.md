@@ -663,3 +663,9 @@
 - 运行状态存于 app_storage 原样 key `openbox/failover-state`，JSON `{ "groups": { "<groupId>": { "laneId": string|null, "at": ms|null, "lastSwitch": Switch|null, "laneOrder": string[], "reorder": Reorder|null } } }`；派生组（`derived:true`/`id` 前缀 `uf:`）不落盘，移除的组/页签状态随下一次落盘清理，内容未变不重复写。
 - 自动切换成功后：mihomo 内核且目标非 `__fo:`/`__uf:` 时重排 `mihomo.yaml` 对应 select 组 members（目标置首位）并合并 selections 快照，再异步 POST 控制接口 `/openbox/failover/connections`（body `{group,previous,selected,url,expected,maxAgeMS,reason?}`，`lane-failed`/空 reason 省略，3 次重试、间隔 1s、每次 10s/总 30s，失败只记日志）；其它内核非内部目标直接将 `[group]=target` 合并进 selections 快照。
 - `GET /api/openbox/failover/status`：`paused` 可出现 `kernel-mismatch`/`parent-missing`（缺 ref/subTag/rejectTag/proxy 或内核成员与计划不符）；mihomo 下计划拒绝目标「拒绝」会解析到内核实际成员 `REJECT`。热更新/部署在配置无变化且无 `selections-pending` 时不迁移/写选择，有待生效选择仍提交消费；迁移选择优先级为快照 < 实时/本次 applied < pending。
+
+## v0.1.516 内部原子回滚行为（无新增 HTTP 端点）
+- 部署（`POST /api/openbox/deploy`、服务启动/重启、DNS 过滤应用）：hijack 模式在部署期间临时安装 `inet openbox_dns_transition`（LAN 53 端口防泄露，放行路由器内网目的与 bypass 终端），结束/取消后删除；失败按 `dnsSync` 快照/回滚到直连恢复。
+- 内核切换（`POST /api/openbox/kernel/switch` 及 `/preflight`）：切换前对 DNS 接管做快照，切换失败/取消按快照恢复原接管现场；`dnsGuard` 预检对过渡规则做 `nft -c -f` 校验，切换期间安装/清理同一张表。
+- 热切换/热更新（`FlipSyncer`、`hotapply`、`/api/openbox/profile|subscriptions|groups|nodes` 的 applied）：入口旁路与 dnsmasq 转发可在线更新；失败/取消时交换 flags、入口文件与 nft 表、DNS 接管文件/UCI、`config.meta.json` 与内核出站/配置全部回滚，下一轮自动重试。
+- 入口文件：`entry-bypass.nft` / `mihomo-entry-bypass.nft` 写入失败时连同配置成对恢复；`WriteArtifacts` 任一伴生文件失败恢复已写文件；启动失败恢复 `mihomo` 原配置/入口/`router-kernel`/`mihomo-dnsmasq`/`config.meta.json`/`firewall-startup.conf` 与 DNS 快照。

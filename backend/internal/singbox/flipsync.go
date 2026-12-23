@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
+	"strings"
 	"time"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
 
 // FlipSyncer 让 DNS 解析的方向(热切换开关 obflip-*)跟着内核此刻的节点选择走。
@@ -42,8 +46,14 @@ type FlipSyncer struct {
 
 	// DNSForward 在有开关文件真的被改写之后调用:dnsmasq 模式下按此刻的选择重算转发名单
 	// (与元数据里计划阶段的形态比,有变化才应用)。可为 nil = 不重算。
-	// 返回 error 表示名单没跟上:这时不清 DNS 缓存(清了也白清),只记一条日志。
+	// 返回 error 表示名单没跟上:这时回滚开关文件/入口/DNS 快照,不清缓存,下次 Tick 重试。
 	DNSForward func(ctx context.Context) error
+	// EntryFile / EntryApply 非 nil 时:翻面后如果入口旁路(mihomo-entry-bypass.nft 等)随选择变了,
+	// 在线应用新入口规则;失败连同开关文件与 DNS 快照一起回滚。
+	EntryFile  string
+	EntryApply func(ctx context.Context, entry string) error
+	// SnapshotDNS 在改 DNS 转发前捕获接管现场,失败时恢复。
+	SnapshotDNS func(ctx context.Context) (func(context.Context) error, error)
 
 	// Interval 是检查间隔,默认 3 秒;失败后退避 Backoff,默认 30 秒。
 	Interval time.Duration
@@ -145,29 +155,92 @@ func (s *FlipSyncer) Tick(ctx context.Context) {
 	if s.stale(ctx) {
 		return
 	}
-	changed, err := s.SyncOnce(ctx)
-	if err != nil {
-		s.hold("热切换开关没能跟上内核当前的节点选择,稍后重试", err)
+	cfg, cerr := s.Config()
+	if cerr != nil {
+		s.hold("热切换开关没能跟上内核当前的节点选择,稍后重试", cerr)
 		return
 	}
-	s.last = key
-	if len(changed) > 0 {
+	built, berr := s.Build(ctx)
+	if berr != nil {
+		s.hold("热切换开关没能跟上内核当前的节点选择,稍后重试", berr)
+		return
+	}
+	if built == nil || built.FlipFlags == nil {
+		s.last = key
+		return
+	}
+	flagSnaps := store.CaptureFiles(FlipFlagFiles(cfg)...)
+	entrySnap := store.CaptureFile(s.EntryFile)
+	oldEntry := entrySnapText(s.EntryFile)
+	entryChanged := false
+	desiredEntry := ""
+	if s.EntryFile != "" && s.EntryApply != nil {
+		desiredEntry = strings.TrimSpace(built.Entry)
+		if desiredEntry != strings.TrimSpace(oldEntry) {
+			entryChanged = true
+		}
+	}
+	var dnsRestore func(context.Context) error
+	if (entryChanged || len(flagSnaps) > 0) && s.SnapshotDNS != nil {
+		if fn, serr := s.SnapshotDNS(ctx); serr == nil {
+			dnsRestore = fn
+		}
+	}
+	rollback := func() {
+		_ = store.RestoreFiles(flagSnaps)
+		if entryChanged && s.EntryApply != nil {
+			_ = s.EntryApply(ctx, oldEntry)
+		}
+		_ = entrySnap.Restore()
+		if dnsRestore != nil {
+			if rerr := dnsRestore(ctx); rerr != nil && s.Log != nil {
+				s.Log.Warn("热切换失败后恢复 DNS 接管失败", "error", rerr)
+			}
+		}
+	}
+	changed, werr := s.Files.WriteFlipFlags(cfg, built.FlipFlags)
+	if werr != nil {
+		rollback()
+		s.hold("热切换开关没能跟上内核当前的节点选择,稍后重试", werr)
+		return
+	}
+	if entryChanged {
+		if eerr := s.EntryApply(ctx, desiredEntry); eerr != nil {
+			rollback()
+			s.hold("热切换入口规则没能跟上内核当前的节点选择,稍后重试", eerr)
+			return
+		}
+	}
+	if len(changed) > 0 || entryChanged {
 		if s.Log != nil {
 			s.Log.Info("热切换开关已按内核当前的节点选择重写", "files", len(changed))
 		}
 		// dnsmasq 模式:走代理的域名名单跟着翻面变(上游 applyHotFlip 里 applyDnsForwardNow 那一步)
 		if s.DNSForward != nil {
 			if ferr := s.DNSForward(ctx); ferr != nil {
-				if s.Log != nil {
-					s.Log.Warn("翻面后重算 dnsmasq 转发名单失败,名单仍是上一次部署的那份", "error", ferr)
-				}
-				return // 名单没跟上:不清 DNS 缓存(清了也白清),等下一次翻面或重新部署
+				rollback()
+				s.hold("翻面后重算 dnsmasq 转发名单失败,已回滚开关与入口文件", ferr)
+				return
 			}
 		}
+		s.last = key
 		if s.AfterChange != nil {
 			s.AfterChange(ctx)
 		}
+		return
 	}
+	s.last = key
+}
+
+func entrySnapText(path string) string {
+	if path == "" {
+		return ""
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }
 
 // SyncOnce 装配一次并把开关状态写回,返回被改写的文件。core 没给 flipFlags(旧版本)时什么也不做。

@@ -466,9 +466,24 @@ func (f Files) WriteLocalSetsFlip(ctx context.Context, cfg map[string]any, direc
 // 内容没变不动。运行时用户改了节点选择,开关要跟着翻面,不用重新部署也不重启内核
 // (sing-box 对本地规则集文件的改动会自己重新加载,已在 1.14.4 上实测:原子改名和原地覆写都生效)。
 // 返回实际改写了的文件路径。flips 里没有的 tag 不动(不知道状态就不猜)。
+// FlipFlagFiles 返回 cfg 里所有热切换开关文件的路径(用于翻面失败时整份恢复)。
+func FlipFlagFiles(cfg map[string]any) []string {
+	var out []string
+	for _, s := range LocalSets(cfg) {
+		if Classify(s) == KindFlipFlag && s.Format == "source" && s.Path != "" {
+			out = append(out, s.Path)
+		}
+	}
+	return out
+}
+
 func (f Files) WriteFlipFlags(cfg map[string]any, flips map[string]bool) ([]string, error) {
 	changed := []string{}
-	var firstErr error
+	type pendingWrite struct {
+		path string
+		data []byte
+	}
+	var pending []pendingWrite
 	for _, s := range LocalSets(cfg) {
 		if Classify(s) != KindFlipFlag || s.Format != "source" {
 			continue
@@ -484,15 +499,24 @@ func (f Files) WriteFlipFlags(cfg map[string]any, flips map[string]bool) ([]stri
 		if old, err := os.ReadFile(s.Path); err == nil && string(old) == string(data) {
 			continue
 		}
-		if err := writeFile(s.Path, data); err != nil {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("%s: %w", s.Tag, err)
-			}
-			continue
-		}
-		changed = append(changed, s.Path)
+		pending = append(pending, pendingWrite{path: s.Path, data: data})
 	}
-	return changed, firstErr
+	if len(pending) == 0 {
+		return changed, nil
+	}
+	paths := make([]string, 0, len(pending))
+	for _, p := range pending {
+		paths = append(paths, p.path)
+	}
+	snaps := store.CaptureFiles(paths...)
+	for _, p := range pending {
+		if err := writeFile(p.path, p.data); err != nil {
+			_ = store.RestoreFiles(snaps)
+			return []string{}, fmt.Errorf("%s: %w", filepath.Base(p.path), err)
+		}
+		changed = append(changed, p.path)
+	}
+	return changed, nil
 }
 
 // directHostLists 从 core 返回的 directHosts({domains, cidrs} 或 null)取出两份名单。

@@ -58,6 +58,11 @@ type MihomoSwap struct {
 	// MigrateSelections 非 nil 时,在配置生效后把选择迁移 / 恢复到内核 selector;
 	// 返回最终实际生效的选择(供 CommitSelections 提交),失败会回滚内核与配置。
 	MigrateSelections func(ctx context.Context, config map[string]any, base, applied map[string]any) (map[string]any, error)
+	// EntryFile / ApplyEntry / DNSForward / SnapshotDNS 与 SingBoxSwap 同义。
+	EntryFile   string
+	ApplyEntry  func(ctx context.Context, entry string) error
+	DNSForward  func(ctx context.Context) error
+	SnapshotDNS func(ctx context.Context) (func(context.Context) error, error)
 }
 
 // Apply 跑一次。失败时 mihomo.yaml 一个字节都不动。
@@ -121,14 +126,48 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 		}
 	}
 	if len(changedKeys) == 0 {
+		oldEntry := ""
+		if s.EntryFile != "" {
+			if b, rerr := os.ReadFile(s.EntryFile); rerr == nil {
+				oldEntry = strings.TrimSpace(string(b))
+			}
+		}
+		desiredEntry := strings.TrimSpace(built.Entry)
+		entryChanged := s.EntryFile != "" && s.ApplyEntry != nil && desiredEntry != oldEntry
+		var dnsRestore func(context.Context) error
+		if (entryChanged || s.DNSForward != nil) && s.SnapshotDNS != nil {
+			if fn, serr := s.SnapshotDNS(ctx); serr == nil {
+				dnsRestore = fn
+			}
+		}
+		rollbackEntryDNS := func() {
+			if entryChanged && s.ApplyEntry != nil {
+				_ = s.ApplyEntry(ctx, oldEntry)
+			}
+			if dnsRestore != nil {
+				_ = dnsRestore(ctx)
+			}
+		}
 		// 配置和已部署的一模一样(比如只改了停用的链式代理):511 实测 applied{changed:0, ok:true,
 		// pendingRestart:{pending:false}} —— 此刻输入也算「已应用」,不然只改停用条目会一直挂着待重启。
 		if deploying == nil || !deploying() {
+			if entryChanged {
+				if err := s.ApplyEntry(ctx, desiredEntry); err != nil {
+					return Result{OK: false, Reason: "error", RolledBack: true, Message: "更新入口规则失败:" + err.Error()}
+				}
+			}
+			if s.DNSForward != nil {
+				if err := s.DNSForward(ctx); err != nil {
+					rollbackEntryDNS()
+					return Result{OK: false, Reason: "error", RolledBack: entryChanged, Message: "更新 DNS 转发失败:" + err.Error()}
+				}
+			}
 			// 配置完全没变时选择器结构没变,不跑迁移(PUT selector 会在重启 / 重载时把实时选择改回旧快照);
 			// 有待生效选择(或旧调用方没有快照信息)时仍提交,消费待生效项并同步快照。
 			if !hasPendingInfo || len(pendingSelections) > 0 {
 				if s.CommitSelections != nil {
 					if err := s.CommitSelections(ctx, baseSnapshot, applied); err != nil {
+						rollbackEntryDNS()
 						return Result{OK: false, Reason: "error", Message: "保存选中项失败:" + err.Error()}
 					}
 				}
@@ -184,7 +223,30 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 		}
 		return Result{OK: false, Reason: "error", RolledBack: true, Message: "配置文件写不回去:" + err.Error()}
 	}
+	oldEntry := ""
+	if s.EntryFile != "" {
+		if b, rerr := os.ReadFile(s.EntryFile); rerr == nil {
+			oldEntry = strings.TrimSpace(string(b))
+		}
+	}
+	desiredEntry := strings.TrimSpace(built.Entry)
+	entryChanged := s.EntryFile != "" && s.ApplyEntry != nil && desiredEntry != oldEntry
+	var dnsRestore func(context.Context) error
+	dnsApplied := false
+	if (entryChanged || s.DNSForward != nil) && s.SnapshotDNS != nil {
+		if fn, serr := s.SnapshotDNS(ctx); serr == nil {
+			dnsRestore = fn
+		}
+	}
 	rollbackAll := func(reason string) Result {
+		if entryChanged && s.ApplyEntry != nil {
+			_ = s.ApplyEntry(ctx, oldEntry)
+		}
+		if dnsApplied && dnsRestore != nil {
+			if rerr := dnsRestore(ctx); rerr != nil {
+				reason += ";DNS 回滚失败:" + rerr.Error()
+			}
+		}
 		if rerr := s.rollbackConfig(ctx, do, secret, raw); rerr != nil {
 			return Result{OK: false, Reason: "error", RollbackFailed: true,
 				Message: reason + ";内核回滚失败:" + rerr.Error()}
@@ -204,18 +266,20 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 			applied = migrated
 		}
 	}
+	if entryChanged {
+		if err := s.ApplyEntry(ctx, desiredEntry); err != nil {
+			return rollbackAll("更新入口规则失败:" + err.Error())
+		}
+	}
+	if s.DNSForward != nil {
+		dnsApplied = true
+		if err := s.DNSForward(ctx); err != nil {
+			return rollbackAll("更新 DNS 转发失败:" + err.Error())
+		}
+	}
 	if s.CommitSelections != nil {
 		if cerr := s.CommitSelections(ctx, baseSnapshot, applied); cerr != nil {
-			reason := "保存选中项失败:" + cerr.Error()
-			if rerr := s.rollbackConfig(ctx, do, secret, raw); rerr != nil {
-				return Result{OK: false, Reason: "error", RollbackFailed: true,
-					Message: reason + ";内核回滚失败:" + rerr.Error()}
-			}
-			if werr := s.WriteConfig(raw); werr != nil {
-				return Result{OK: false, Reason: "error", RollbackFailed: true,
-					Message: reason + ";内核已回滚但旧配置写不回去:" + werr.Error()}
-			}
-			return Result{OK: false, Reason: "error", RolledBack: true, Message: reason}
+			return rollbackAll("保存选中项失败:" + cerr.Error())
 		}
 	}
 	s.writeInputFingerprint(built)

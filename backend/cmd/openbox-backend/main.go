@@ -1053,6 +1053,50 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		m, ok := system.ReadForwardMeta(cfg.ConfigDir)
 		return m.Planned, ok
 	}
+	dnsmasqModeNow := func(ctx context.Context) bool {
+		if initKind != system.InitOpenWrt {
+			return false
+		}
+		p, err := profileSvc.Get(ctx)
+		if err != nil {
+			return false
+		}
+		dns, _ := p["dns"].(map[string]any)
+		m, _ := dns["mode"].(string)
+		return m == "dnsmasq"
+	}
+	// 热切换/翻面用的 DNS 快照:除了接管文件/uci,连 config.meta.json 一起恢复,
+	// 避免 DNS 已回滚但元数据里的 dnsForward/firstLayer 还停在新形态。
+	snapshotDNSWithMeta := func(ctx context.Context) (func(context.Context) error, error) {
+		restoreDNS, err := dnsSync.Snapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		metaSnap := store.CaptureFile(filepath.Join(cfg.ConfigDir, "config.meta.json"))
+		return func(rctx context.Context) error {
+			var problems []string
+			if err := restoreDNS(rctx); err != nil {
+				problems = append(problems, err.Error())
+			}
+			if err := metaSnap.Restore(); err != nil {
+				problems = append(problems, err.Error())
+			}
+			if len(problems) > 0 {
+				return fmt.Errorf("%s", strings.Join(problems, "; "))
+			}
+			return nil
+		}, nil
+	}
+	// 热切换/翻面在线换入口旁路:写 nft 表(OpenWrt 上)并原子落盘,失败由调用方用旧正文回滚。
+	applyEntryHook := func(path string) func(context.Context, string) error {
+		return func(ctx context.Context, entry string) error {
+			var runner system.Runner
+			if initKind == system.InitOpenWrt {
+				runner = svcCtl.Run
+			}
+			return system.ApplyEntryBypassWithText(ctx, runner, cfg.ConfigDir, path, entry, system.EntryBypassText(path), dnsmasqModeNow(ctx))
+		}
+	}
 	// 启动 / 重启要走真正的部署(生成配置并应用),deploySvc 在下面才建好,先用 holder 占位
 	coreDeploy := &deployHolder{}
 	// 在线换出站(不重启内核):档案 / 节点 / 节点组 / 订阅一改就在后台重算一份配置,只有出站 / endpoint
@@ -1083,6 +1127,15 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			},
 			Controller: func() (string, string, error) {
 				return singbox.ControllerFromFile(filepath.Join(cfg.ConfigDir, "config.json"))
+			},
+			EntryFile:  cfg.EntryBypassFile(),
+			ApplyEntry: applyEntryHook(cfg.EntryBypassFile()),
+			DNSForward: func(ctx context.Context) error {
+				_, err := dnsSync.Reflow(ctx)
+				return err
+			},
+			SnapshotDNS: func(ctx context.Context) (func(context.Context) error, error) {
+				return snapshotDNSWithMeta(ctx)
 			},
 		},
 		Track: applied,
@@ -1360,6 +1413,11 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		DNSForward: func(ctx context.Context) error {
 			_, err := dnsSync.Reflow(ctx)
 			return err
+		},
+		EntryFile:  cfg.EntryBypassFile(),
+		EntryApply: applyEntryHook(cfg.EntryBypassFile()),
+		SnapshotDNS: func(ctx context.Context) (func(context.Context) error, error) {
+			return snapshotDNSWithMeta(ctx)
 		},
 		Log: log,
 	}
@@ -1962,6 +2020,15 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		},
 	})
 	resolveDirectCIDRs = kg.ResolveDirectHostCIDRs
+	dnsTransitionGuard := &system.DNSTransitionGuard{
+		Exec:      svcCtl.Run,
+		Profile:   profileSvc.Get,
+		LANIfaces: func() ([]string, error) { return system.LANDeviceNames(), nil },
+		Dir:       cfg.ConfigDir,
+		Logf: func(format string, args ...any) {
+			log.Warn(fmt.Sprintf(format, args...))
+		},
+	}
 	kernelSwitch := kernelswitch.New(kernelswitch.Deps{
 		KernelFile: cfg.RouterKernelFile(), SingBox: cfg.SingBox, Mihomo: cfg.Mihomo,
 		InitdCore: initdPath(initKind, cfg.CoreService), DataDir: cfg.DataDir,
@@ -1989,6 +2056,12 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				// 511 实测:dnsmasq 接管模式下 dnsGuard 预检返回 notApplicable。
 				return false, nil, nil
 			}
+			if mode != "" && mode != "hijack" {
+				return false, nil, nil
+			}
+			if err := dnsTransitionGuard.Check(ctx); err != nil {
+				return true, nil, err
+			}
 			return true, []string{"切换时先撤销 dnsmasq 接管,新内核起来后按 dns.mode 重新对齐"}, nil
 		},
 	})
@@ -2014,7 +2087,24 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 	kernelapi.Register(srv.Mux(), kernelapi.Deps{
 		Engine: kernelSwitch,
-		Switch: switcher.Switch,
+		Switch: func(ctx context.Context, kernel string) kernelswitch.Result {
+			var res kernelswitch.Result
+			gerr := dnsTransitionGuard.Run(ctx, func(gctx context.Context) error {
+				res = switcher.Switch(gctx, kernel)
+				return nil
+			})
+			if gerr != nil {
+				if res.Code == 0 && res.Stderr == "" {
+					return kernelswitch.Result{Code: 1, Stderr: gerr.Error()}
+				}
+				if res.Stderr == "" {
+					res.Stderr = gerr.Error()
+				} else {
+					res.Stderr = res.Stderr + "；" + gerr.Error()
+				}
+			}
+			return res
+		},
 		Compatible: func(ctx context.Context) []string {
 			problems, err := kg.MihomoCompat(ctx)
 			if err != nil {
@@ -2270,6 +2360,15 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		SnapshotSelections: snapshotSelections,
 		CommitSelections:   commitSelections,
 		MigrateSelections:  migrateSelectionsFor("mihomo"),
+		EntryFile:          cfg.MihomoEntryBypassFile(),
+		ApplyEntry:         applyEntryHook(cfg.MihomoEntryBypassFile()),
+		DNSForward: func(ctx context.Context) error {
+			_, err := dnsSync.Reflow(ctx)
+			return err
+		},
+		SnapshotDNS: func(ctx context.Context) (func(context.Context) error, error) {
+			return snapshotDNSWithMeta(ctx)
+		},
 	}
 	hotSvc.Mihomo.SyncPlan = syncFailoverPlan
 	mihomoDeployer := &mihomo.Deployer{
@@ -2290,6 +2389,13 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		AfterWrite: func(ctx context.Context) error {
 			_, err := dnsSync.BeforeRestart(ctx)
 			return err
+		},
+		SnapshotDNS: func(ctx context.Context) (func(context.Context) error, error) {
+			return dnsSync.Snapshot(ctx)
+		},
+		ExtraFiles: []string{
+			filepath.Join(cfg.ConfigDir, "config.meta.json"),
+			filepath.Join(cfg.DataDir, "firewall-startup.conf"),
 		},
 		Firewall:           applyFirewall,
 		Precheck:           func(ctx context.Context) error { return svcCtl.EnsureTunDevice(ctx) },
@@ -2511,7 +2617,24 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				hash = h
 			}
 		}
-		res := kernelDeployer.Deploy(ctx)
+		var res singbox.DeployResult
+		if gerr := dnsTransitionGuard.Run(ctx, func(gctx context.Context) error {
+			res = kernelDeployer.Deploy(gctx)
+			return nil
+		}); gerr != nil {
+			switch {
+			case res.Stage == "":
+				res = singbox.DeployResult{Stage: singbox.StageError, Message: gerr.Error(), BadTags: []string{}}
+			case res.OK:
+				if res.Warning == "" {
+					res.Warning = gerr.Error()
+				} else {
+					res.Warning += "\n" + gerr.Error()
+				}
+			default:
+				res.Message += "," + gerr.Error()
+			}
+		}
 		// 部署成功才记:回滚 / 校验失败时内核跑的还是旧配置,记录也必须是旧的。
 		// 记不成只记日志,不影响部署结果(系统已经变了,调用方必须拿到真实结果)。
 		if res.OK && hash != "" {

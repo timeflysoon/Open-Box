@@ -141,18 +141,36 @@ func (d SwitchDeps) Switch(ctx context.Context, kernel string) Result {
 	if err != nil {
 		return Result{Code: 1, Stderr: err.Error()}
 	}
-	// 2. 备份要改的文件(内存里),失败时写回。
+	// 2. 备份要改的文件(内存里),失败时写回。DNS 接管也在撤销前先快照,
+	// 取消/失败时恢复成切换前的接管现场(而不是按当前档案重新对齐一次)。
 	bak := d.backup(paths)
+	dnsTouched := false
+	var dnsSnap func(context.Context) error
+	if d.DNS != nil {
+		if sn, ok := d.DNS.(interface {
+			Snapshot(context.Context) (func(context.Context) error, error)
+		}); ok {
+			if fn, serr := sn.Snapshot(ctx); serr == nil {
+				dnsSnap = fn
+			}
+		}
+	}
 	// 回滚期间即使请求上下文已经取消也要继续把原内核/DNS 恢复好。
 	restoreCtx := func(timeout time.Duration) (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	}
 	restoreDNS := func() []string {
-		if d.DNS == nil {
+		if d.DNS == nil || !dnsTouched {
 			return nil
 		}
-		rctx, cancel := restoreCtx(20 * time.Second)
+		rctx, cancel := restoreCtx(30 * time.Second)
 		defer cancel()
+		if dnsSnap != nil {
+			if derr := dnsSnap(rctx); derr != nil {
+				return []string{"恢复 DNS 接管失败: " + derr.Error()}
+			}
+			return nil
+		}
 		if _, derr := d.DNS.AfterKernelStart(rctx); derr != nil {
 			return []string{"恢复 DNS 接管失败: " + derr.Error()}
 		}
@@ -179,8 +197,10 @@ func (d SwitchDeps) Switch(ctx context.Context, kernel string) Result {
 	}
 	// 3. 撤 DNS 接管:内核停了而 dnsmasq 还指着它,局域网会没有 DNS。
 	if d.DNS != nil {
+		dnsTouched = true
 		if err := d.DNS.BeforeKernelStop(ctx); err != nil {
-			return Result{Code: 1, Stderr: "为安全起见没有切换内核: " + err.Error()}
+			// 撤销中途失败也可能留下半截 uci/受管文件:按切换前快照恢复一次。
+			return Result{Code: 1, Stderr: joinLines("为安全起见没有切换内核: "+err.Error(), restoreDNS())}
 		}
 	}
 	if ctx.Err() != nil {

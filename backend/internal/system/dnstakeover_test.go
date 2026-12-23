@@ -32,6 +32,10 @@ type fakeDnsmasq struct {
 	failAdd     bool
 	failCommit  bool
 	failRestart bool
+	// 只让下一次失败一次:用于验证失败后的自动回滚能重新成功。
+	failAddOnce     bool
+	failCommitOnce  bool
+	failRestartOnce bool
 }
 
 func (f *fakeDnsmasq) Run(_ context.Context, name string, args ...string) (RunResult, error) {
@@ -44,7 +48,8 @@ func (f *fakeDnsmasq) Run(_ context.Context, name string, args ...string) (RunRe
 		return RunResult{Code: 1}, nil
 	case dnsmasqInitd:
 		f.Restarts++
-		if f.failRestart {
+		if f.failRestart || f.failRestartOnce {
+			f.failRestartOnce = false
 			return RunResult{Code: 1, Stderr: "dnsmasq: bad option"}, nil
 		}
 		return RunResult{}, nil
@@ -146,7 +151,8 @@ func (f *fakeDnsmasq) uci(args []string) (RunResult, error) {
 	case "revert":
 		return RunResult{}, nil
 	case "add_list":
-		if f.failAdd {
+		if f.failAdd || f.failAddOnce {
+			f.failAddOnce = false
 			return RunResult{Code: 1, Stderr: "I/O error"}, nil
 		}
 		if i := strings.LastIndex(a[1], "server="); i >= 0 {
@@ -161,7 +167,8 @@ func (f *fakeDnsmasq) uci(args []string) (RunResult, error) {
 		return RunResult{}, nil
 	case "commit":
 		f.Commits++
-		if f.failCommit {
+		if f.failCommit || f.failCommitOnce {
+			f.failCommitOnce = false
 			return RunResult{Code: 1, Stderr: "uci: I/O error"}, nil
 		}
 		return RunResult{}, nil

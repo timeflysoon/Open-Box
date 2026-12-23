@@ -45,7 +45,62 @@ func WriteInputs(fs FS, path, fingerprint string) error {
 	return fs.WriteFile(path, []byte(fingerprint), 0o600)
 }
 
+// fsSnapshot 是单个文件在 FS 上的快照(恢复用)。
+type fsSnapshot struct {
+	path    string
+	data    []byte
+	existed bool
+}
+
+func captureFS(fs FS, paths ...string) []fsSnapshot {
+	out := make([]fsSnapshot, 0, len(paths))
+	seen := map[string]bool{}
+	for _, p := range paths {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		if !fs.Exists(p) {
+			out = append(out, fsSnapshot{path: p})
+			continue
+		}
+		b, err := fs.ReadFile(p)
+		if err != nil {
+			out = append(out, fsSnapshot{path: p, existed: true, data: nil})
+			continue
+		}
+		out = append(out, fsSnapshot{path: p, existed: true, data: b})
+	}
+	return out
+}
+
+func restoreFS(fs FS, snaps []fsSnapshot) error {
+	var problems []string
+	for i := len(snaps) - 1; i >= 0; i-- {
+		s := snaps[i]
+		if s.path == "" {
+			continue
+		}
+		if !s.existed {
+			if fs.Exists(s.path) {
+				if err := fs.Remove(s.path); err != nil {
+					problems = append(problems, err.Error())
+				}
+			}
+			continue
+		}
+		if err := fs.WriteFile(s.path, s.data, 0o600); err != nil {
+			problems = append(problems, err.Error())
+		}
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
+}
+
 // WriteArtifacts 把装配结果写成 mihomo.yaml 与几个伴生文件。空内容按上游的做法删除旧文件。
+// 任一文件写失败时把已写的文件全部恢复回原样(全有或全无),不留半套伴生文件。
 func WriteArtifacts(fs FS, paths ArtifactPaths, res *BuildResult, meta ArtifactMeta) error {
 	if res == nil || res.Config == nil {
 		return errors.New("mihomo: 没有装配结果可写")
@@ -54,21 +109,49 @@ func WriteArtifacts(fs FS, paths ArtifactPaths, res *BuildResult, meta ArtifactM
 	if err != nil {
 		return err
 	}
+	writeInputs := paths.Inputs != "" && res.Fingerprint != ""
+	allSnaps := captureFS(fs, paths.Config, paths.EntryBypass, paths.RouterKernel, paths.DNSMasq, paths.Inputs)
+	snapByPath := map[string]fsSnapshot{}
+	for _, s := range allSnaps {
+		snapByPath[s.path] = s
+	}
+	var written []string
+	abort := func(err error) error {
+		var snaps []fsSnapshot
+		for i := len(written) - 1; i >= 0; i-- {
+			if s, ok := snapByPath[written[i]]; ok {
+				snaps = append(snaps, s)
+			}
+		}
+		if rerr := restoreFS(fs, snaps); rerr != nil {
+			return fmt.Errorf("%w；恢复旧文件失败: %v", err, rerr)
+		}
+		return err
+	}
 	if err := fs.WriteFile(paths.Config, text, 0o600); err != nil {
-		return err
+		return abort(err)
 	}
+	written = append(written, paths.Config)
 	if err := writeOrRemove(fs, paths.EntryBypass, res.Entry, "\n"); err != nil {
-		return err
+		return abort(err)
 	}
+	written = append(written, paths.EntryBypass)
 	if err := writeOrRemove(fs, paths.RouterKernel, "mihomo", "\n"); err != nil {
-		return err
+		return abort(err)
 	}
+	written = append(written, paths.RouterKernel)
 	if paths.DNSMasq != "" {
 		if err := writeOrRemove(fs, paths.DNSMasq, map[bool]string{true: "dnsmasq", false: ""}[meta.DNSMasq], "\n"); err != nil {
-			return err
+			return abort(err)
+		}
+		written = append(written, paths.DNSMasq)
+	}
+	if writeInputs {
+		if err := WriteInputs(fs, paths.Inputs, res.Fingerprint); err != nil {
+			return abort(err)
 		}
 	}
-	return WriteInputs(fs, paths.Inputs, res.Fingerprint)
+	return nil
 }
 
 func writeOrRemove(fs FS, path, text, suffix string) error {

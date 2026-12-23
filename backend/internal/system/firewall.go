@@ -15,12 +15,15 @@ package system
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
 
 // 具名规则段。名字与上游一致(initd / 卸载脚本按它对)。
@@ -103,7 +106,8 @@ func firewallStartupText(plan []firewallStep) string {
 }
 
 // ApplyFirewall 把六类规则各自对齐到目标状态;只要有一条真变了才 commit + reload,且只一次。
-// 任何一条写失败都返回 error,调用方按上游的做法回滚到直连。
+// 任何一条写失败都返回 error,并撤掉未提交的 uci 暂存改动、恢复旧的 firewall-startup.conf;
+// 调用方按上游的做法回滚到直连。
 func (s *Services) ApplyFirewall(ctx context.Context, spec FirewallSpec) (FirewallResult, error) {
 	var res FirewallResult
 	if !s.FirewallReady() {
@@ -114,17 +118,44 @@ func (s *Services) ApplyFirewall(ctx context.Context, spec FirewallSpec) (Firewa
 		return res, err
 	}
 	plan := firewallPlan(spec, tun)
+	var oldStartup []byte
+	hadStartup := false
+	if spec.StartupFile != "" {
+		if b, rerr := os.ReadFile(spec.StartupFile); rerr == nil {
+			oldStartup = b
+			hadStartup = true
+		} else if !errors.Is(rerr, os.ErrNotExist) {
+			return res, fmt.Errorf("读 %s 失败: %w", spec.StartupFile, rerr)
+		}
+	}
+	restoreStartup := func() {
+		if spec.StartupFile == "" {
+			return
+		}
+		if hadStartup {
+			_ = store.WriteFileAtomic(spec.StartupFile, oldStartup, 0o600)
+		} else {
+			_ = os.Remove(spec.StartupFile)
+		}
+	}
+	// 写失败时撤掉暂存的半截 uci（commit 过的改动 revert 不会回退，安全）。
+	abort := func(err error) (FirewallResult, error) {
+		_, _ = s.run(ctx, 10*time.Second, "uci", "-q", "revert", "firewall")
+		restoreStartup()
+		return res, err
+	}
 	// 先给 init 脚本留一份(它是 stop → start 时恢复规则的依据),再改 uci:
 	// 这样哪怕后面 commit 失败,下次 start 也不会把规则丢掉。
 	if spec.StartupFile != "" {
-		if err := os.WriteFile(spec.StartupFile, []byte(firewallStartupText(plan)), 0o600); err != nil {
+		if err := store.WriteFileAtomic(spec.StartupFile, []byte(firewallStartupText(plan)), 0o600); err != nil {
+			restoreStartup()
 			return res, fmt.Errorf("写 %s 失败: %w", spec.StartupFile, err)
 		}
 	}
 	for _, st := range plan {
 		changed, cerr := s.ensureFirewallRule(ctx, st.section, st.desired)
 		if cerr != nil {
-			return res, cerr
+			return abort(cerr)
 		}
 		if changed {
 			res.Changed = append(res.Changed, st.section)
@@ -132,7 +163,7 @@ func (s *Services) ApplyFirewall(ctx context.Context, spec FirewallSpec) (Firewa
 	}
 	changed, cerr := s.applyServerRules(ctx, spec.Servers)
 	if cerr != nil {
-		return res, cerr
+		return abort(cerr)
 	}
 	if changed {
 		res.Changed = append(res.Changed, "firewall."+firewallServerPrefix+"*")
@@ -141,7 +172,7 @@ func (s *Services) ApplyFirewall(ctx context.Context, spec FirewallSpec) (Firewa
 		return res, nil
 	}
 	if err := s.CommitFirewall(ctx); err != nil {
-		return res, err
+		return abort(err)
 	}
 	res.Reloaded = true
 	return res, nil
@@ -308,6 +339,26 @@ func (s *Services) readFirewallSection(ctx context.Context, section string) (uci
 // ensureFirewallRule 把一个具名 rule 段调到目标状态。desired 为 nil 表示不要这条。
 // 返回这次有没有真的改动 uci。删除总是发一次 `uci -q delete`(幂等、便宜),但只有段确实
 // 存在过才算「变了」。
+// runFirewallWrite 执行会改 uci 的写命令;退出码非 0 也算失败(以前只看启动 error,
+// uci 写失败返回 code 1 会被当成成功,留下半截规则)。
+func (s *Services) runFirewallWrite(ctx context.Context, name string, args ...string) error {
+	r, err := s.run(ctx, 10*time.Second, name, args...)
+	if err != nil {
+		return err
+	}
+	if r.Code != 0 {
+		msg := strings.TrimSpace(r.Stderr)
+		if msg == "" {
+			msg = strings.TrimSpace(r.Stdout)
+		}
+		if msg == "" {
+			msg = fmt.Sprintf("退出码 %d", r.Code)
+		}
+		return fmt.Errorf("%s %s 失败(code %d):%s", name, strings.Join(args, " "), r.Code, msg)
+	}
+	return nil
+}
+
 func (s *Services) ensureFirewallRule(ctx context.Context, section string, desired [][2]string) (bool, error) {
 	cur, exists, err := s.readFirewallSection(ctx, section)
 	if err != nil {
@@ -335,12 +386,12 @@ func (s *Services) ensureFirewallRule(ctx context.Context, section string, desir
 	if _, derr := s.run(ctx, 10*time.Second, "uci", "-q", "delete", section); derr != nil {
 		return false, derr
 	}
-	if _, serr := s.run(ctx, 10*time.Second, "uci", "set", section+"=rule"); serr != nil {
-		return false, serr
+	if err := s.runFirewallWrite(ctx, "uci", "set", section+"=rule"); err != nil {
+		return false, err
 	}
 	for _, kv := range desired {
-		if _, serr := s.run(ctx, 10*time.Second, "uci", "set", section+"."+kv[0]+"="+kv[1]); serr != nil {
-			return false, serr
+		if err := s.runFirewallWrite(ctx, "uci", "set", section+"."+kv[0]+"="+kv[1]); err != nil {
+			return false, err
 		}
 	}
 	return true, nil
@@ -391,8 +442,8 @@ func (s *Services) applyServerRules(ctx context.Context, servers []map[string]an
 		if _, keep := desired[section]; keep {
 			continue
 		}
-		if _, derr := s.run(ctx, 10*time.Second, "uci", "-q", "delete", section); derr != nil {
-			return changed, derr
+		if err := s.runFirewallWrite(ctx, "uci", "-q", "delete", section); err != nil {
+			return changed, err
 		}
 		changed = true
 	}

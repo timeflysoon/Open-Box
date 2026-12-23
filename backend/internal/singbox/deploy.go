@@ -351,18 +351,18 @@ func (d *Deployer) Deploy(ctx context.Context) DeployResult {
 			return fail(StageError, "备份旧配置失败,未应用:"+err.Error(), nil)
 		}
 	}
+	// 配置与入口文件成对落盘:任一写入失败都要把两者恢复成落盘前的样子,不能留下
+	// 「配置已换、入口还是旧的」或「配置回滚、入口已删」的半截状态。
+	writeSnaps := store.CaptureFiles(d.configPath(), d.EntryFile)
 	if err := store.WriteFileAtomic(d.configPath(), data, 0o600); err != nil {
+		_ = store.RestoreFiles(writeSnaps)
 		return fail(StageError, "写入新配置失败,未应用:"+err.Error(), nil)
 	}
 	// 入口旁路与配置一起生效:服务脚本在内核启动前读这个文件,晚写就只能等下一次重启。
 	if d.EntryFile != "" {
 		if err := writeEntryFile(d.EntryFile, built.Entry); err != nil {
-			// 配置已替换,但内核还没重启(动作在后面),把旧配置放回去即可,不必重启
-			if hadPrev {
-				_ = store.WriteFileAtomic(d.configPath(), prev, 0o600)
-			} else {
-				_ = os.Remove(d.configPath())
-			}
+			// 配置已替换,但内核还没重启(动作在后面),把配置与入口都放回去,不必重启
+			_ = store.RestoreFiles(writeSnaps)
 			return fail(StageError, "写入入口规则失败,未重启内核:"+err.Error(), nil)
 		}
 	}
@@ -375,9 +375,10 @@ func (d *Deployer) Deploy(ctx context.Context) DeployResult {
 	}
 
 	// 第一层判定写进 config.meta.json(上游在 DNS 接管之后重写元数据,规则路由原样回传它)。
+	// 这一步在 DNS 接管之后:失败同样必须回滚到直连,不能把 dnsmasq 留在半接管状态。
 	if d.RecordFirstLayer != nil && built.FirstLayer != nil {
 		if err := d.RecordFirstLayer(built.FirstLayer); err != nil {
-			return fail(StageError, "写入第一层判定失败:"+err.Error(), nil)
+			return d.toDirect(actx, StageError, "写入第一层判定失败:"+err.Error())
 		}
 	}
 	// 3c. 防火墙(上游第 6 步):六类规则各自对齐,全部改完只 commit + reload 一次。

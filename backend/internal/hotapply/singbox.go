@@ -81,6 +81,14 @@ type SingBoxSwap struct {
 	// MigrateSelections 非 nil 时,在配置生效后把旧选择迁移 / 恢复到内核 selector(组重建后默认值可能变了)。
 	// 返回最终实际生效的选择(供 CommitSelections 提交);失败会回滚内核与配置。
 	MigrateSelections func(ctx context.Context, config map[string]any, base, applied map[string]any) (map[string]any, error)
+	// EntryFile / ApplyEntry 非 nil 时:热更新顺带把入口旁路(mihomo/sing-box entry nft)在线换成
+	// 这次装配出的 built.Entry;失败连同出站/配置/选择一起回滚。
+	EntryFile  string
+	ApplyEntry func(ctx context.Context, entry string) error
+	// DNSForward 非 nil 时:出站/入口更新成功后按当前选择重算 dnsmasq 转发名单(Reflow);
+	// 失败时把入口、DNS 接管与开关状态恢复回更新前。
+	DNSForward  func(ctx context.Context) error
+	SnapshotDNS func(ctx context.Context) (func(context.Context) error, error)
 }
 
 // Apply 跑一次。失败时 config.json 一个字节都不动。
@@ -183,9 +191,30 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		configWritten = true
 	}
 
+	oldEntry := ""
+	if s.EntryFile != "" {
+		if b, rerr := os.ReadFile(s.EntryFile); rerr == nil {
+			oldEntry = strings.TrimSpace(string(b))
+		}
+	}
+	entryChanged := false
+	desiredEntry := strings.TrimSpace(built.Entry)
+	if s.EntryFile != "" && s.ApplyEntry != nil && desiredEntry != oldEntry {
+		entryChanged = true
+	}
+	var dnsRestore func(context.Context) error
+	dnsApplied := false
 	rollback := func(reason string) Result {
+		if entryChanged && s.ApplyEntry != nil {
+			_ = s.ApplyEntry(ctx, oldEntry)
+		}
+		if dnsApplied && dnsRestore != nil {
+			if rerr := dnsRestore(ctx); rerr != nil {
+				reason += ";DNS 回滚失败:" + rerr.Error()
+			}
+		}
 		if total == 0 {
-			return Result{OK: false, Reason: "error", Message: reason}
+			return Result{OK: false, Reason: "error", RolledBack: entryChanged || dnsApplied, Message: reason}
 		}
 		if rerr := s.rollbackOutbounds(ctx, do, secret, fresh, deployed); rerr != nil {
 			return Result{OK: false, Reason: "error", RollbackFailed: true,
@@ -198,6 +227,11 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 			}
 		}
 		return Result{OK: false, Reason: "error", RolledBack: true, Message: reason}
+	}
+	if (entryChanged || s.DNSForward != nil) && s.SnapshotDNS != nil {
+		if fn, serr := s.SnapshotDNS(ctx); serr == nil {
+			dnsRestore = fn
+		}
 	}
 
 	// 只在出站配置确实变化时迁移选择:配置没变(total == 0)时选择器结构没变,再去 PUT 选择既没必要,
@@ -224,6 +258,18 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		nodeDirect = written
 	}
 
+	if entryChanged {
+		if err := s.ApplyEntry(ctx, desiredEntry); err != nil {
+			return rollback("更新入口规则失败:" + err.Error())
+		}
+	}
+	if s.DNSForward != nil && (entryChanged || total > 0) {
+		dnsApplied = true
+		if err := s.DNSForward(ctx); err != nil {
+			return rollback("更新 DNS 转发失败:" + err.Error())
+		}
+	}
+
 	if selectionWork && s.CommitSelections != nil {
 		if err := s.CommitSelections(ctx, baseSnapshot, applied); err != nil {
 			return rollback("保存选中项失败:" + err.Error())
@@ -234,7 +280,7 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		s.SyncPlan(ctx, built.Failover)
 	}
 
-	if total == 0 && len(nodeDirect) == 0 {
+	if total == 0 && len(nodeDirect) == 0 && !entryChanged && !dnsApplied {
 		return Result{OK: true}
 	}
 	// 内核里的出站已经是新的(或者节点直连的名单已经写进规则集):把「节点」这一组记成已应用。

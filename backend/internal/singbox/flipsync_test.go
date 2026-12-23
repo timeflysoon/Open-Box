@@ -305,17 +305,38 @@ func TestFlipSyncerReflowsOnlyWhenFilesChanged(t *testing.T) {
 	}
 }
 
-func TestFlipSyncerReflowErrorDoesNotBlock(t *testing.T) {
-	// 重算失败:开关文件已经写对了,只记日志;不清缓存(名单没跟上,清了也白清)
+func TestFlipSyncerReflowErrorRollsBackAndRetries(t *testing.T) {
+	// 翻面后重算失败:开关文件、入口与 DNS 快照都要回滚,不清缓存,退避后重试成功。
 	f := &flipFixture{dir: t.TempDir(), now: time.Unix(1000, 0),
 		sel: map[string]any{"a": "b"}, flags: map[string]bool{"obflip-aaa": true}}
 	s := f.syncer()
-	s.DNSForward = func(context.Context) error { return errors.New("算不出计划") }
-	s.Tick(context.Background())
-	if readFlag(t, f.dir, "obflip-aaa.json") != flipFlagOnSource {
-		t.Fatal("开关文件该写的还是写了")
+	fail := true
+	calls := 0
+	s.DNSForward = func(context.Context) error {
+		calls++
+		if fail {
+			return errors.New("算不出计划")
+		}
+		return nil
+	}
+	ctx := context.Background()
+	s.Tick(ctx)
+	if _, err := os.Stat(filepath.Join(f.dir, "obflip-aaa.json")); err == nil {
+		t.Fatal("重算失败时开关文件应回滚成不存在")
 	}
 	if f.flushed != 0 {
 		t.Fatalf("名单没跟上时不该清缓存:flushed=%d", f.flushed)
+	}
+	fail = false
+	f.now = f.now.Add(31 * time.Second)
+	s.Tick(ctx)
+	if calls != 2 {
+		t.Fatalf("退避过后应重试: calls=%d", calls)
+	}
+	if readFlag(t, f.dir, "obflip-aaa.json") != flipFlagOnSource {
+		t.Fatal("重试成功后开关文件应写出")
+	}
+	if f.flushed != 1 {
+		t.Fatalf("成功后才清缓存:flushed=%d", f.flushed)
 	}
 }
