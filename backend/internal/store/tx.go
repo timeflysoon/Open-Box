@@ -228,6 +228,27 @@ func (t *Tx) Update(name string, v any, fn func() error) error {
 	return t.Save(name, v)
 }
 
+// UpdateIfChanged 是事务内的「读 → 改 → 写」:fn 返回 changed=false 时不在事务里写这一项。
+func (t *Tx) UpdateIfChanged(name string, v any, fn func() (changed bool, err error)) (bool, error) {
+	if err := t.live(); err != nil {
+		return false, err
+	}
+	if err := ValidName(name); err != nil {
+		return false, err
+	}
+	if _, err := t.Load(name, v); err != nil {
+		return false, err
+	}
+	changed, err := fn()
+	if err != nil || !changed {
+		return false, err
+	}
+	if err := t.Save(name, v); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // SaveMany 在事务里原子地写多个 key(全部成功才提交)。
 func (t *Tx) SaveMany(values map[string]any) error {
 	if err := t.live(); err != nil {

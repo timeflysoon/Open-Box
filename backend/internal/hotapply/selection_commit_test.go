@@ -270,3 +270,115 @@ func TestSingBoxSwapMigrationFailureRollsBackBeforeCommit(t *testing.T) {
 		t.Fatal("迁移失败后配置应恢复原样")
 	}
 }
+
+func TestSingBoxSwapSkipsSelectionWritesWhenNoChangesAndNoPending(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	writeFile(t, cfgPath, deployedCfg)
+	fresh := configJSON(t, deployedCfg)
+	commitCalls, migrateCalls := 0, 0
+	swap := &SingBoxSwap{
+		ConfigFile: cfgPath,
+		Build: func(context.Context) (*singbox.Built, error) {
+			return &singbox.Built{Config: fresh, Selections: map[string]any{"手动": "HK"}}, nil
+		},
+		Check:       func(context.Context, []byte) error { return nil },
+		WriteConfig: func([]byte) error { return nil },
+		Controller:  func() (string, string, error) { return "127.0.0.1:9095", "", nil },
+		SnapshotSelections: func() (map[string]any, map[string]any, error) {
+			return map[string]any{"手动": "旧"}, map[string]any{}, nil
+		},
+		MigrateSelections: func(context.Context, map[string]any, map[string]any, map[string]any) (map[string]any, error) {
+			migrateCalls++
+			return nil, nil
+		},
+		CommitSelections: func(context.Context, map[string]any, map[string]any) error {
+			commitCalls++
+			return nil
+		},
+	}
+	if res := swap.Apply(context.Background(), nil, nil); !res.OK {
+		t.Fatalf("应成功: %+v", res)
+	}
+	if migrateCalls != 0 || commitCalls != 0 {
+		t.Fatalf("配置无变化且无待生效选择时不应迁移 / 写选择: migrate=%d commit=%d", migrateCalls, commitCalls)
+	}
+}
+
+func TestSingBoxSwapCommitsPendingWhenNoChangesWithoutMigration(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	writeFile(t, cfgPath, deployedCfg)
+	fresh := configJSON(t, deployedCfg)
+	commitCalls, migrateCalls := 0, 0
+	var applied map[string]any
+	swap := &SingBoxSwap{
+		ConfigFile: cfgPath,
+		Build: func(context.Context) (*singbox.Built, error) {
+			return &singbox.Built{Config: fresh, Selections: map[string]any{"手动": "HK"}}, nil
+		},
+		Check:       func(context.Context, []byte) error { return nil },
+		WriteConfig: func([]byte) error { return nil },
+		Controller:  func() (string, string, error) { return "127.0.0.1:9095", "", nil },
+		SnapshotSelections: func() (map[string]any, map[string]any, error) {
+			return map[string]any{"手动": "旧"}, map[string]any{"手动": "HK"}, nil
+		},
+		MigrateSelections: func(context.Context, map[string]any, map[string]any, map[string]any) (map[string]any, error) {
+			migrateCalls++
+			return nil, nil
+		},
+		CommitSelections: func(_ context.Context, _ map[string]any, a map[string]any) error {
+			commitCalls++
+			applied = a
+			return nil
+		},
+	}
+	if res := swap.Apply(context.Background(), nil, nil); !res.OK {
+		t.Fatalf("应成功: %+v", res)
+	}
+	if migrateCalls != 0 || commitCalls != 1 || applied["手动"] != "HK" {
+		t.Fatalf("无待生效选择时不应迁移但应提交待生效项: migrate=%d commit=%d applied=%v", migrateCalls, commitCalls, applied)
+	}
+}
+
+func TestMihomoSwapSkipsSelectionWritesWhenNoChangesAndNoPending(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "mihomo.yaml")
+	deployedMap := map[string]any{
+		"proxies":      []any{map[string]any{"name": "HK", "type": "ss", "password": "old"}},
+		"proxy-groups": []any{map[string]any{"name": "手动", "type": "select", "proxies": []any{"HK"}}},
+		"rules":        []any{"MATCH,手动"},
+	}
+	oldRaw := yamlOf(t, deployedMap)
+	writeFile(t, cfgPath, oldRaw)
+	built := &mihomo.BuildResult{Config: mustOrdered(t, deployedMap), Selections: map[string]string{"手动": "HK"}}
+	commitCalls, migrateCalls := 0, 0
+	swap := &MihomoSwap{
+		ConfigFile:  cfgPath,
+		HotFile:     filepath.Join(dir, "mihomo.hot.yaml"),
+		Build:       func(context.Context) (*mihomo.BuildResult, error) { return built, nil },
+		Parse:       mihomo.ParseYAML,
+		Marshal:     mihomo.MarshalYAML,
+		WriteConfig: func([]byte) error { return nil },
+		WriteHot:    func([]byte) error { return nil },
+		Controller:  func() (string, string, error) { return "127.0.0.1:9095", "s", nil },
+		Do:          fakeDoer(204, "", nil),
+		SnapshotSelections: func() (map[string]any, map[string]any, error) {
+			return map[string]any{"手动": "旧"}, map[string]any{}, nil
+		},
+		MigrateSelections: func(context.Context, map[string]any, map[string]any, map[string]any) (map[string]any, error) {
+			migrateCalls++
+			return nil, nil
+		},
+		CommitSelections: func(context.Context, map[string]any, map[string]any) error {
+			commitCalls++
+			return nil
+		},
+	}
+	if res := swap.Apply(context.Background(), nil, nil); !res.OK || res.Changed != 0 {
+		t.Fatalf("应成功且无变化: %+v", res)
+	}
+	if migrateCalls != 0 || commitCalls != 0 {
+		t.Fatalf("mihomo 配置无变化且无待生效选择时不应迁移 / 写选择: migrate=%d commit=%d", migrateCalls, commitCalls)
+	}
+}

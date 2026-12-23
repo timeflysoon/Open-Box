@@ -53,6 +53,45 @@ func (s *Service) updateProfileStorage(dst *map[string]any, fn func() error) err
 	})
 }
 
+// updateIfChangedStore 是 store.Store / store.Tx 的可选能力:fn 报告无变化时不落库、不通知。
+type updateIfChangedStore interface {
+	UpdateIfChanged(name string, v any, fn func() (changed bool, err error)) (bool, error)
+}
+
+// updateProfileStorageIfChanged 与 updateProfileStorage 同义,但 fn 返回 false 时不写库也不触发 OnChange。
+// 写回默认出口 / 组改名这类「可能没有变化」的路径必须用它:否则原样写回 profile 会触发在线热更新,
+// 热更新又写回默认出口,形成磁盘写入放大与热更新死循环(还会把在线切换的选择重置)。
+func (s *Service) updateProfileStorageIfChanged(dst *map[string]any, fn func() (changed bool, err error)) (bool, error) {
+	if u, ok := s.st.(updateIfChangedStore); ok {
+		return u.UpdateIfChanged(storeName, dst, func() (bool, error) {
+			if err := s.unsealServersInPlace(*dst); err != nil {
+				return false, err
+			}
+			changed, err := fn()
+			if err != nil || !changed {
+				return false, err
+			}
+			sealed := Clone(*dst).(map[string]any)
+			if err := s.sealServersInPlace(sealed); err != nil {
+				return false, err
+			}
+			*dst = sealed
+			return true, nil
+		})
+	}
+	// 旧 fake / 自定义存储没有 UpdateIfChanged:保留原写入行为,只把 changed 带回给调用方。
+	var out bool
+	err := s.updateProfileStorage(dst, func() error {
+		changed, err := fn()
+		if err != nil {
+			return err
+		}
+		out = changed
+		return nil
+	})
+	return out, err
+}
+
 func (s *Service) sealServersInPlace(p map[string]any) error {
 	list, ok := p["servers"].([]any)
 	if !ok {

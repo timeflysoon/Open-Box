@@ -71,14 +71,18 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 		return Result{OK: true, Skipped: "not-deployed"}
 	}
 	baseSnapshot := map[string]any{}
+	pendingSelections := map[string]any{}
+	hasPendingInfo := false
 	if s.CommitSelections != nil && s.SnapshotSelections != nil {
-		base, _, serr := s.SnapshotSelections()
+		base, pending, serr := s.SnapshotSelections()
 		if serr != nil {
 			return Result{OK: false, Reason: "error", Message: "读取选中项失败:" + serr.Error()}
 		}
+		hasPendingInfo = true
 		if base != nil {
 			baseSnapshot = base
 		}
+		pendingSelections = pending
 	}
 	built, err := s.Build(ctx)
 	if err != nil {
@@ -120,18 +124,13 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 		// 配置和已部署的一模一样(比如只改了停用的链式代理):511 实测 applied{changed:0, ok:true,
 		// pendingRestart:{pending:false}} —— 此刻输入也算「已应用」,不然只改停用条目会一直挂着待重启。
 		if deploying == nil || !deploying() {
-			if s.MigrateSelections != nil {
-				migrated, merr := s.MigrateSelections(ctx, fresh, baseSnapshot, applied)
-				if merr != nil {
-					return Result{OK: false, Reason: "error", Message: "恢复节点选择失败:" + merr.Error()}
-				}
-				if migrated != nil {
-					applied = migrated
-				}
-			}
-			if s.CommitSelections != nil {
-				if err := s.CommitSelections(ctx, baseSnapshot, applied); err != nil {
-					return Result{OK: false, Reason: "error", Message: "保存选中项失败:" + err.Error()}
+			// 配置完全没变时选择器结构没变,不跑迁移(PUT selector 会在重启 / 重载时把实时选择改回旧快照);
+			// 有待生效选择(或旧调用方没有快照信息)时仍提交,消费待生效项并同步快照。
+			if !hasPendingInfo || len(pendingSelections) > 0 {
+				if s.CommitSelections != nil {
+					if err := s.CommitSelections(ctx, baseSnapshot, applied); err != nil {
+						return Result{OK: false, Reason: "error", Message: "保存选中项失败:" + err.Error()}
+					}
 				}
 			}
 			s.writeInputFingerprint(built)

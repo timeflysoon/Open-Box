@@ -138,6 +138,22 @@ type Options struct {
 	Now func() time.Time
 	// Concurrency 是同时进行的节点检测数的上限(所有组共用),0 = 4。
 	Concurrency int
+	// Store 是运行状态持久化(openbox/failover-state)。nil = 不落盘(单测 / 旧调用点)。
+	Store StateStore
+	// Logf 记运行日志(可空)。用于 [failover] 状态落盘、轮次作废、mihomo 持久化、断连重试等。
+	Logf func(format string, args ...any)
+	// IsMihomo 报告当前路由器内核是不是 mihomo;空 = 按非 mihomo 处理。
+	IsMihomo func() bool
+	// PersistMihomo 在 mihomo 内核下切到非内部前缀目标成功后调用,由主程序重排 mihomo.yaml
+	// 对应 select 组并把选择合并进 selections 快照。失败只记日志,不回滚已成功的内核切换。
+	PersistMihomo func(ctx context.Context, group, target string) error
+	// PersistSelection 在非 mihomo 内核(或未注入 PersistMihomo)下切到非内部前缀目标成功后调用,
+	// 由主程序把 [group]=target 写进 selections 快照;这样面板重启 / 重新部署后仍用切换后的页签。
+	// 内部派生前缀(__fo: / __uf:)不写快照。失败只记日志。
+	PersistSelection func(ctx context.Context, group, target string) error
+	// CloseFailedConnections 在 mihomo 内核下切换成功后异步清理旧出站上的失败连接;
+	// nil 或非 mihomo 时跳过。失败只记日志,不影响切换结果与下次调度。
+	CloseFailedConnections func(ctx context.Context, req FailedConnectionsRequest) error
 }
 
 type laneRT struct {
@@ -172,7 +188,8 @@ type groupRT struct {
 	round           *Round
 	manualRecheckAt time.Time
 	recheckPending  bool
-	planFull        bool // 这一轮是不是整组盘点(拒绝状态下两次盘点之间只测候选)
+	planFull        bool   // 这一轮是不是整组盘点(拒绝状态下两次盘点之间只测候选)
+	rejectRef       string // 当前内核里兜底拒绝的真实出站名(由 plan 按父 selector 成员解析,如 mihomo 的 REJECT)
 	primaryUpSince  time.Time
 	seq             int // 每次作废进行中的一轮就加一
 	cancel          context.CancelFunc
@@ -184,10 +201,28 @@ type Manager struct {
 	now func() time.Time
 	lim *limiter
 
-	mu     sync.Mutex
-	order  []string
-	groups map[string]*groupRT
-	wg     sync.WaitGroup
+	// switchMu 串行化对内核选择 / 计划的修改(内核切换、SetPlan、Refresh、Recheck、
+	// CancelForTags / RefreshForTags)。锁顺序固定为 switchMu -> mu。
+	// 这样用户手动切换触发 CancelForTags 时,进行中的 Select + 读回一定先结束,用户 PUT 最后落地;
+	// 旧轮次也绝不可能在计划已替换后再向内核发 Select。
+	switchMu sync.Mutex
+
+	mu            sync.Mutex
+	order         []string
+	groups        map[string]*groupRT
+	wg            sync.WaitGroup
+	saved         map[string]persistedGroup
+	lastPersisted string
+
+	store            StateStore
+	logfFn           func(format string, args ...any)
+	isMihomo         func() bool
+	persistMihomo    func(ctx context.Context, group, target string) error
+	persistSelection func(ctx context.Context, group, target string) error
+	closeConns       func(ctx context.Context, req FailedConnectionsRequest) error
+
+	// testHookBeforeSwitch 仅供单测稳定复现「决策已算出、还没拿到 switchMu」的并发作废窗口。
+	testHookBeforeSwitch func()
 
 	// 探测吞吐采样(对应前端 OpenboxProbeStats 的 throughputPerSec / backlogMs):
 	// 只统计真正测完的次数,按最近 probeWindow 内的完成数折算每秒;积压 = 此刻想测却排不上队的等待时长。
@@ -204,6 +239,7 @@ type Manager struct {
 const probeWindow = 3 * time.Minute
 
 // NewManager 创建管理器(还没有计划,SetPlan 之后才有组)。
+// 有 Store 时会先读 openbox/failover-state,SetPlan 时把上次的关联 / 页签顺序待办恢复进来。
 func NewManager(o Options) *Manager {
 	n := o.Concurrency
 	if n <= 0 {
@@ -213,13 +249,38 @@ func NewManager(o Options) *Manager {
 	if now == nil {
 		now = time.Now
 	}
-	return &Manager{k: o.Kernel, now: now, lim: newLimiter(n), groups: map[string]*groupRT{}}
+	m := &Manager{
+		k: o.Kernel, now: now, lim: newLimiter(n), groups: map[string]*groupRT{},
+		store: o.Store, logfFn: o.Logf, isMihomo: o.IsMihomo,
+		persistMihomo: o.PersistMihomo, persistSelection: o.PersistSelection,
+		closeConns: o.CloseFailedConnections,
+		saved:      map[string]persistedGroup{},
+	}
+	m.saved = m.loadPersistedState()
+	return m
+}
+
+func (m *Manager) logf(format string, args ...any) {
+	if m != nil && m.logfFn != nil {
+		m.logfFn(format, args...)
+	}
+}
+
+// isCurrent 报告某个 groupRT + seq 此刻还是不是管理器里的当前组(调用方持 m.mu)。
+func (m *Manager) isCurrentLocked(gr *groupRT, seq int) bool {
+	if gr == nil || gr.seq != seq {
+		return false
+	}
+	return m.groups[gr.g.ID] == gr
 }
 
 // SetPlan 换上新的计划(部署成功后调用)。页签顺序没变的组保留运行数据;新增的、内容变了的组从头来过,
 // 并按组的先后错开首轮;没有了的组连同进行中的一轮一起丢掉。
+// 运行关联 / 页签顺序待办在 prev 不存在(面板重启)时从 openbox/failover-state 恢复。
 func (m *Manager) SetPlan(p Plan) {
 	now := m.now()
+	m.switchMu.Lock()
+	defer m.switchMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	old := m.groups
@@ -229,12 +290,21 @@ func (m *Manager) SetPlan(p Plan) {
 	for _, g := range p {
 		prev := old[g.ID]
 		delete(old, g.ID)
-		var gr *groupRT
 		if prev != nil {
-			gr = newGroupRT(g, prev, now)
-		} else {
-			gr = newGroupRT(g, nil, now)
+			// 旧组对象上的 goroutine 即使还在跑,也不能再向内核发 Select 或写新计划的状态。
+			prev.seq++
+			if prev.cancel != nil {
+				prev.cancel()
+				prev.cancel = nil
+			}
+			prev.inFlight, prev.round = false, nil
 		}
+		var saved *persistedGroup
+		if sg, ok := m.saved[g.ID]; ok {
+			cp := sg
+			saved = &cp
+		}
+		gr := m.newGroupRT(g, prev, saved, now)
 		gr.nextAt = now.Add(time.Duration(i) * firstRoundStagger)
 		i++
 		m.groups[g.ID] = gr
@@ -244,27 +314,72 @@ func (m *Manager) SetPlan(p Plan) {
 		gone.seq++
 		if gone.cancel != nil {
 			gone.cancel()
+			gone.cancel = nil
 		}
+		gone.inFlight, gone.round = false, nil
 	}
+	m.persistLocked()
 }
 
-func newGroupRT(g Group, prev *groupRT, now time.Time) *groupRT {
-	sort.SliceStable(g.Lanes, func(i, j int) bool { return g.Lanes[i].Index < g.Lanes[j].Index })
-	gr := &groupRT{g: g, lanes: map[string]*laneRT{}, nodes: map[string]NodeResult{}, status: "pending", nextAt: now}
+func (m *Manager) newGroupRT(g Group, prev *groupRT, saved *persistedGroup, now time.Time) *groupRT {
+	lanes := append([]Lane(nil), g.Lanes...)
+	sort.SliceStable(lanes, func(i, j int) bool { return lanes[i].Index < lanes[j].Index })
+	g.Lanes = lanes
+	gr := &groupRT{g: g, lanes: map[string]*laneRT{}, nodes: map[string]NodeResult{}, status: "pending", nextAt: now, laneOrder: []string{}}
 	for _, l := range g.Lanes {
 		gr.lanes[l.ID] = &laneRT{health: "unknown", nodes: map[string]NodeResult{}}
 		gr.laneOrder = append(gr.laneOrder, l.ID)
 	}
-	if prev == nil {
+	if prev == nil && saved == nil {
 		return gr
 	}
-	// 关联提示:配置重新生成前在哪个页签,只当提示——健康没重新核过之前不据此宣布任何事
-	gr.curLane, gr.curSince, gr.lastSwitch = prev.curLane, prev.curSince, prev.lastSwitch
-	if !sameOrder(prev.laneOrder, gr.laneOrder) {
-		gr.reorder = &Reorder{Since: now.UnixMilli(), Reason: "priority-changed"}
-	} else if prev.reorder != nil {
-		r := *prev.reorder
+	laneIDs := map[string]bool{}
+	for _, l := range g.Lanes {
+		laneIDs[l.ID] = true
+	}
+	// 关联提示(对齐 462 initFailoverState):优先上一版状态里仍存在的页签,
+	// 否则用落盘记录里的 laneId;健康没重新核过之前不据此宣布任何事。
+	if prev != nil && prev.curLane != "" && laneIDs[prev.curLane] {
+		gr.curLane = prev.curLane
+	} else if saved != nil && saved.LaneID != nil && laneIDs[*saved.LaneID] {
+		gr.curLane = *saved.LaneID
+	}
+	if prev != nil && !prev.curSince.IsZero() {
+		gr.curSince = prev.curSince
+	} else if saved != nil && saved.At != nil {
+		gr.curSince = msToTime(saved.At)
+	}
+	if prev != nil && prev.lastSwitch != nil {
+		ls := *prev.lastSwitch
+		gr.lastSwitch = &ls
+	} else if saved != nil && saved.LastSwitch != nil {
+		ls := *saved.LastSwitch
+		gr.lastSwitch = &ls
+	}
+
+	// 页签顺序(稳定 id 的先后)和上次已经应用的顺序比:变了就是用户改了主备优先级,
+	// 记一条待办;上次没办完的待办带过来;老的落盘记录没有顺序信息时记一次「按当前顺序校正」。
+	var prevOrder []string
+	if prev != nil {
+		prevOrder = append([]string{}, prev.laneOrder...)
+	} else if saved != nil && saved.LaneOrder != nil {
+		prevOrder = append([]string{}, saved.LaneOrder...)
+	}
+	var carried *Reorder
+	if prev != nil && prev.reorder != nil {
+		carried = prev.reorder
+	} else if saved != nil && saved.Reorder != nil {
+		carried = saved.Reorder
+	}
+	if carried != nil {
+		r := *carried
 		gr.reorder = &r
+	}
+	if prevOrder != nil && !sameOrder(prevOrder, gr.laneOrder) {
+		gr.reorder = &Reorder{Since: now.UnixMilli(), Reason: "priority-changed"}
+		m.logf("[failover] %s:页签顺序从 %s 改成 %s,下一轮按新顺序重选", g.Tag, strings.Join(prevOrder, "/"), strings.Join(gr.laneOrder, "/"))
+	} else if prevOrder == nil && saved != nil && gr.reorder == nil {
+		gr.reorder = &Reorder{Since: now.UnixMilli(), Reason: "order-unknown"}
 	}
 	return gr
 }
@@ -290,6 +405,8 @@ func sameGroup(a, b Group) bool {
 // Refresh 让所有组马上重新检测一轮(进行中的一轮作废,首轮按顺序错开)。POST /failover/refresh 用。
 func (m *Manager) Refresh() {
 	now := m.now()
+	m.switchMu.Lock()
+	defer m.switchMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := 0
@@ -304,6 +421,8 @@ func (m *Manager) Refresh() {
 // Recheck 把一个组的所有节点强制全测一遍(进行中的一轮作废)。组不存在返回 false。POST /failover/recheck 用。
 func (m *Manager) Recheck(id string) bool {
 	now := m.now()
+	m.switchMu.Lock()
+	defer m.switchMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	gr, ok := m.groups[id]
@@ -460,7 +579,7 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	m.mu.Lock()
-	if gr.seq != seq {
+	if !m.isCurrentLocked(gr, seq) {
 		m.mu.Unlock()
 		return
 	}
@@ -469,10 +588,10 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 	interval := intervalOf(g.Settings)
 	m.mu.Unlock()
 
-	finish := func(apply func()) bool { // 持锁收尾;这一轮已经被作废就什么也不改
+	finish := func(apply func()) bool { // 持锁收尾;这一轮已经被作废 / 计划已替换就什么也不改
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if gr.seq != seq {
+		if !m.isCurrentLocked(gr, seq) {
 			return false
 		}
 		if apply != nil {
@@ -499,7 +618,7 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 	var plan roundPlan
 	var skip string
 	m.mu.Lock()
-	if gr.seq != seq {
+	if !m.isCurrentLocked(gr, seq) {
 		m.mu.Unlock()
 		return
 	}
@@ -570,6 +689,14 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 		})
 		return
 	}
+	if !finish(nil) || ctx.Err() != nil { // 这期间被作废 / 换计划了:不再向内核发任何动作
+		finish(func() {
+			if parent.Err() != nil {
+				gr.inFlight, gr.round = false, nil
+			}
+		})
+		return
+	}
 	assessed, parentNow := gr.assessLanes(ctx, m, proxies, plan, startedAt)
 	if ctx.Err() != nil {
 		finish(func() {
@@ -580,7 +707,9 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 		return
 	}
 
-	// 4. 决策 → 切换(PUT 父组,再读回 now 确认)
+	// 4. 决策 → 切换(PUT 父组,再读回 now 确认)。
+	// 进入切换前必须持有 switchMu,并在锁内重新确认这一轮仍属于当前计划 / 当前 seq:
+	// 旧轮次即使已经算完决策,只要在这期间被 Refresh/Recheck/SetPlan/手动切换作废,就绝不再发 Select。
 	var dec *decision
 	at := m.now()
 	ok = finish(func() {
@@ -595,25 +724,43 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 	var selErr error
 	var switchedTo string
 	if dec != nil && dec.toRef != "" && dec.toRef != parentNow {
-		selErr = m.k.Select(ctx, g.Tag, dec.toRef)
-		if selErr == nil {
-			// 再读回 now 确认:内核没照做就按切换失败处理,不谎报已经切过去
-			if check, err := m.k.Proxies(ctx); err != nil {
-				selErr = err
-			} else if got := check[g.Tag].Now; got != dec.toRef {
-				selErr = errSwitchVerify(got)
-			} else {
-				switchedTo = dec.toRef
-			}
+		if hook := m.testHookBeforeSwitch; hook != nil {
+			hook()
 		}
+		m.switchMu.Lock()
+		m.mu.Lock()
+		current := m.isCurrentLocked(gr, seq)
+		m.mu.Unlock()
+		if !current {
+			m.switchMu.Unlock()
+			return // 已被作废 / 换计划:旧轮次不得再碰内核
+		}
+		if ctx.Err() != nil {
+			m.switchMu.Unlock()
+			finish(func() {
+				if parent.Err() != nil {
+					gr.inFlight, gr.round = false, nil
+				}
+			})
+			return
+		}
+		switchedTo, selErr = m.switchTo(ctx, g.Tag, dec.toRef)
+		m.switchMu.Unlock()
 	}
-	finish(func() {
+	applied := finish(func() {
 		if dec != nil && selErr != nil {
 			gr.lastError = "切换失败: " + clip(selErr.Error())
 		}
 		gr.finishRound(dec, parentNow, switchedTo, at, startedAt)
 		gr.endRound(at, interval, "", true)
+		m.persistLocked()
 	})
+	if !applied {
+		return
+	}
+	if switchedTo != "" && dec != nil {
+		m.scheduleCloseFailedConnections(g, dec.reason, parentNow, switchedTo, plan, interval)
+	}
 }
 
 // probeNode 占一个检测名额测一个节点。名额按 priority 分三档排队(与内核那三档同一套说法)。
@@ -652,23 +799,39 @@ func (gr *groupRT) plan(proxies map[string]ProxyState, at time.Time) (roundPlan,
 		return false
 	}
 	for _, l := range g.Lanes {
-		if l.Ref == nil || *l.Ref == "" {
+		switch l.Mode {
+		case "empty":
 			continue
+		case "single":
+			if l.Ref == nil || strings.TrimSpace(*l.Ref) == "" {
+				return roundPlan{}, "kernel-mismatch"
+			}
+		case "selector", "urltest":
+			if l.SubTag == nil || strings.TrimSpace(*l.SubTag) == "" {
+				return roundPlan{}, "kernel-mismatch"
+			}
+		default:
+			if laneTargetRef(l) == "" {
+				return roundPlan{}, "kernel-mismatch"
+			}
 		}
-		if !inAll(*l.Ref) {
+		target := laneTargetRef(l)
+		if target == "" || !inAll(target) {
 			return roundPlan{}, "kernel-mismatch"
 		}
-		if _, ok := proxies[*l.Ref]; !ok {
+		if _, ok := proxies[target]; !ok {
 			return roundPlan{}, "kernel-mismatch"
 		}
 	}
-	if g.RejectTag != "" && !inAll(g.RejectTag) {
+	reject, ok := resolveRejectTag(g.RejectTag, parent, proxies)
+	if !ok {
 		return roundPlan{}, "kernel-mismatch"
 	}
+	gr.rejectRef = reject
 	url := testURLOf(s.TestURL)
 	interval := intervalOf(s)
 	recheck := gr.recheckPending
-	inReject := g.RejectTag != "" && parent.Now == g.RejectTag
+	inReject := reject != "" && parent.Now == reject
 	manualAt := gr.manualRecheckAt
 	forced := map[string]bool{}
 	if recheck {
@@ -734,20 +897,25 @@ func (gr *groupRT) plan(proxies map[string]ProxyState, at time.Time) (roundPlan,
 
 // recheckTargets 复查看哪几个节点:当前页签(手动选择的只看用户选中的那个节点)。
 func recheckTargets(l Lane, parentNow string, proxies map[string]ProxyState) []string {
-	if l.Ref == nil || *l.Ref != parentNow || l.Mode == "empty" {
+	target := laneTargetRef(l)
+	if target == "" || l.Mode == "empty" || target != parentNow {
 		return nil
 	}
 	if l.Mode == "selector" {
 		if l.SubTag == nil {
 			return nil
 		}
-		picked := proxies[*l.SubTag].Now
+		picked := laneNow(l, proxies)
 		for _, v := range l.Valid {
 			if v == picked {
 				return []string{picked}
 			}
 		}
 		return nil
+	}
+	if l.Mode == "urltest" {
+		// 多节点页签里有节点通过就按通过集合复查;整组有效节点都排上(与 462 一致)
+		return append([]string{}, l.Valid...)
 	}
 	return append([]string{}, l.Valid...)
 }
@@ -762,7 +930,7 @@ func rejectTargets(lanes []Lane, proxies map[string]ProxyState) []string {
 		}
 		pick := l.Valid[0]
 		if l.SubTag != nil {
-			now := proxies[*l.SubTag].Now
+			now := laneNow(l, proxies)
 			for _, v := range l.Valid {
 				if v == now {
 					pick = now
@@ -860,7 +1028,7 @@ func (gr *groupRT) decide(parentNow string, recheckRound bool, at time.Time) *de
 	firstUp := func(except string) *Lane {
 		for i := range g.Lanes {
 			l := g.Lanes[i]
-			if l.ID != except && gr.healthOf(l.ID) == "up" {
+			if l.ID != except && laneTargetRef(l) != "" && gr.healthOf(l.ID) == "up" {
 				return &l
 			}
 		}
@@ -875,10 +1043,10 @@ func (gr *groupRT) decide(parentNow string, recheckRound bool, at time.Time) *de
 	}
 	mk := func(to *Lane, reason string, reorder bool) *decision {
 		d := &decision{reason: reason, fromLane: gr.curLane, fromRef: parentNow, reorder: reorder, recheck: recheckRound}
-		if to == nil {
-			d.toRef = g.RejectTag
+		if to == nil || laneTargetRef(*to) == "" {
+			d.toRef = gr.rejectTarget()
 		} else {
-			d.toRef, d.toLane = *to.Ref, to.ID
+			d.toRef, d.toLane = laneTargetRef(*to), to.ID
 		}
 		return d
 	}
@@ -891,7 +1059,7 @@ func (gr *groupRT) decide(parentNow string, recheckRound bool, at time.Time) *de
 	if cur != nil && gr.reorder != nil {
 		var preferred *Lane
 		for i := range g.Lanes {
-			if gr.healthOf(g.Lanes[i].ID) == "up" {
+			if laneTargetRef(g.Lanes[i]) != "" && gr.healthOf(g.Lanes[i].ID) == "up" {
 				preferred = &g.Lanes[i]
 				break
 			}
@@ -932,25 +1100,25 @@ func (gr *groupRT) decide(parentNow string, recheckRound bool, at time.Time) *de
 			// 复查仍不通:换页签
 			if next := firstUp(cur.ID); next != nil {
 				target, reason = next, "lane-failed"
-			} else if !anyUnknown && g.RejectTag != "" {
+			} else if !anyUnknown && gr.rejectTarget() != "" {
 				toReject, reason = true, "all-failed"
 			}
 		}
 	} else {
 		if next := firstUp(""); next != nil {
 			reason = "initial"
-			if parentNow == g.RejectTag {
+			if gr.isRejectRef(parentNow) {
 				reason = "recovered"
 			}
 			target = next
-		} else if !anyUnknown && g.RejectTag != "" && parentNow != g.RejectTag {
+		} else if !anyUnknown && gr.rejectTarget() != "" && parentNow != gr.rejectTarget() {
 			toReject, reason = true, "all-failed"
 		}
 	}
 	if target == nil && !toReject {
 		return nil
 	}
-	if target != nil && *target.Ref == parentNow {
+	if target != nil && laneTargetRef(*target) == parentNow {
 		// 内核已经在这个页签上:不用切,只把关联挪过去
 		if target.ID != gr.curLane {
 			gr.curLane, gr.curSince = target.ID, at
@@ -971,6 +1139,21 @@ func errSwitchVerify(got string) error {
 	return errors.New("切过去之后读回的是 " + got)
 }
 
+// rejectTarget 返回当前内核里兜底拒绝的真实出站名:plan 解析出的实际成员优先,否则回退计划里的值。
+func (gr *groupRT) rejectTarget() string {
+	if gr.rejectRef != "" {
+		return gr.rejectRef
+	}
+	return gr.g.RejectTag
+}
+
+func (gr *groupRT) isRejectRef(ref string) bool {
+	if ref == "" {
+		return false
+	}
+	return ref == gr.g.RejectTag || (gr.rejectRef != "" && ref == gr.rejectRef)
+}
+
 func (gr *groupRT) healthOf(id string) string {
 	if rt := gr.lanes[id]; rt != nil {
 		return rt.health
@@ -979,20 +1162,20 @@ func (gr *groupRT) healthOf(id string) string {
 }
 
 func (gr *groupRT) laneForNow(now string) *Lane {
-	if now == "" || now == gr.g.RejectTag {
+	if now == "" || gr.isRejectRef(now) {
 		return nil
 	}
 	if gr.curLane != "" {
 		for i := range gr.g.Lanes {
 			l := &gr.g.Lanes[i]
-			if l.ID == gr.curLane && l.Ref != nil && *l.Ref == now {
+			if l.ID == gr.curLane && laneTargetRef(*l) == now {
 				return l
 			}
 		}
 	}
 	for i := range gr.g.Lanes {
 		l := &gr.g.Lanes[i]
-		if l.Ref != nil && *l.Ref == now {
+		if laneTargetRef(*l) == now {
 			return l
 		}
 	}
@@ -1091,7 +1274,7 @@ func (gr *groupRT) finishRound(d *decision, parentNow, switchedTo string, at, st
 	}
 	gr.kernelNow = kernelSel
 	switch {
-	case kernelSel == g.RejectTag || cur == nil:
+	case gr.isRejectRef(kernelSel) || cur == nil:
 		gr.status = "reject"
 	case gr.healthOf(cur.ID) == "up" && cur.Index == 0:
 		gr.status = "ok"

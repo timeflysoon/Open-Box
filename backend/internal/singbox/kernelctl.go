@@ -184,11 +184,24 @@ func KernelReselect(ctx context.Context, configFile, group, testURL string, time
 	if group == "" {
 		return false, errors.New("没有指定要重选的组")
 	}
+	addr, secret, err := ControllerFromFile(configFile)
+	if err != nil {
+		return false, err
+	}
+	return KernelReselectAt(ctx, addr, secret, group, testURL, timeout, expected)
+}
+
+// KernelReselectAt 与 KernelReselect 相同,但直接用给定的控制接口地址与 secret(双内核:当前可能是 mihomo,
+// 它的控制地址 / 密钥不在 config.json 里,由 controllerproxy.KernelResolver 按当前内核给出)。
+func KernelReselectAt(ctx context.Context, addr, secret, group, testURL string, timeout time.Duration, expected string) (bool, error) {
+	if group == "" {
+		return false, errors.New("没有指定要重选的组")
+	}
 	q := url.Values{"url": {testURL}, "timeout": {strconv.FormatInt(timeout.Milliseconds(), 10)}, "force": {"false"}, "reselect_only": {"true"}}
 	if expected != "" {
 		q.Set("expected", expected)
 	}
-	status, _, err := controllerRequest(ctx, configFile, http.MethodGet, "/group/"+url.PathEscape(group)+"/delay", q, nil, 10*time.Second)
+	status, _, err := controllerRequestAt(ctx, addr, secret, http.MethodGet, "/group/"+url.PathEscape(group)+"/delay", q, nil, 10*time.Second)
 	if err != nil {
 		return false, err
 	}
@@ -201,8 +214,20 @@ func KernelSelect(ctx context.Context, configFile, group, choice string) error {
 	if group == "" || choice == "" {
 		return errors.New("组名和要选的出站名都不能为空")
 	}
+	addr, secret, err := ControllerFromFile(configFile)
+	if err != nil {
+		return err
+	}
+	return KernelSelectAt(ctx, addr, secret, group, choice)
+}
+
+// KernelSelectAt 与 KernelSelect 相同,但直接用给定的控制接口地址与 secret。
+func KernelSelectAt(ctx context.Context, addr, secret, group, choice string) error {
+	if group == "" || choice == "" {
+		return errors.New("组名和要选的出站名都不能为空")
+	}
 	body, _ := json.Marshal(map[string]string{"name": choice})
-	status, resp, err := controllerRequest(ctx, configFile, http.MethodPut, "/proxies/"+url.PathEscape(group), nil, body, 8*time.Second)
+	status, resp, err := controllerRequestAt(ctx, addr, secret, http.MethodPut, "/proxies/"+url.PathEscape(group), nil, body, 8*time.Second)
 	if err != nil {
 		return err
 	}

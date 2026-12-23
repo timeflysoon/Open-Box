@@ -109,3 +109,45 @@ func TestRenameGroupReferencesAtomic(t *testing.T) {
 		t.Fatalf("无引用应返回 false: changed=%v err=%v", changed, err)
 	}
 }
+
+func TestPersistSelectionDefaultsNoopDoesNotNotify(t *testing.T) {
+	svc, st := newSvc(t, nil)
+	ctx := context.Background()
+	prof, err := svc.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routing := prof["routing"].(map[string]any)
+	policies := routing["policies"].([]any)
+	p1 := policies[0].(map[string]any)["name"].(string)
+	if changed, err := svc.PersistSelectionDefaults(ctx, map[string]any{p1: "直连"}, "直连", "拒绝"); err != nil || !changed {
+		t.Fatalf("准备写入失败: changed=%v err=%v", changed, err)
+	}
+	notifies := 0
+	st.OnChange(func(name string) {
+		if name == "profile" {
+			notifies++
+		}
+	})
+	changed, err := svc.PersistSelectionDefaults(ctx, map[string]any{
+		p1: "直连", "没有这个站点集": "节点X",
+	}, "直连", "拒绝")
+	if err != nil || changed {
+		t.Fatalf("无变化应返回 false: changed=%v err=%v", changed, err)
+	}
+	if notifies != 0 {
+		t.Fatalf("无变化不应写库 / 触发 OnChange(否则热更新会自激循环): %d", notifies)
+	}
+	if changed, err := svc.RenameGroupReferences(ctx, map[string]string{"不存在的旧组": "新组"}); err != nil || changed {
+		t.Fatalf("无引用改名: changed=%v err=%v", changed, err)
+	}
+	if notifies != 0 {
+		t.Fatalf("无引用的组改名也不应写库 / 触发 OnChange: %d", notifies)
+	}
+	if changed, err := svc.PersistSelectionDefaults(ctx, map[string]any{p1: "拒绝"}, "直连", "拒绝"); err != nil || !changed {
+		t.Fatalf("有变化应写入: changed=%v err=%v", changed, err)
+	}
+	if notifies != 1 {
+		t.Fatalf("有变化应通知一次: %d", notifies)
+	}
+}

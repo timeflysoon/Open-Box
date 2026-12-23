@@ -100,11 +100,20 @@ func fileResolver(configFile string, parse func(string) (string, string, error))
 // 后端用它把新的选择记进待生效选择区,再触发热更新 / 部署时原子提交。
 type SelectionHook func(ctx context.Context, group, choice string)
 
+// BeforeSelectionHook 在 selector PUT 解析出合法 name、转发给内核之前调用。
+// 主程序用它通知故障转移管理器取消命中的进行中轮次,保证用户手动选择最后落地。
+type BeforeSelectionHook func(ctx context.Context, group, choice string)
+
+// ForbiddenSelectionFunc 返回 true 表示拒绝这次 selector PUT(内部保留出站保护)。
+type ForbiddenSelectionFunc func(method, tag string) bool
+
 // Handler 是转发处理器,按前缀分别取 REST() 和 WS()。
 type Handler struct {
 	resolve   Resolver
 	transport *http.Transport
 	onSelect  SelectionHook
+	onBefore  BeforeSelectionHook
+	forbidden ForbiddenSelectionFunc
 }
 
 // New 创建处理器。
@@ -122,6 +131,18 @@ func (h *Handler) OnSelectorSwitch(fn SelectionHook) *Handler {
 	return h
 }
 
+// OnSelectorSwitchBefore 设置 selector 切换转发前的回调,返回 h 方便链式调用。
+func (h *Handler) OnSelectorSwitchBefore(fn BeforeSelectionHook) *Handler {
+	h.onBefore = fn
+	return h
+}
+
+// OnForbiddenSelectorSwitch 设置内部保留出站拦截回调(返回 true 时回 403,不转发内核)。
+func (h *Handler) OnForbiddenSelectorSwitch(fn ForbiddenSelectionFunc) *Handler {
+	h.forbidden = fn
+	return h
+}
+
 // REST 处理 /api/controller/…。
 func (h *Handler) REST() http.Handler { return h.handler(PrefixREST, false) }
 
@@ -129,9 +150,13 @@ func (h *Handler) REST() http.Handler { return h.handler(PrefixREST, false) }
 func (h *Handler) WS() http.Handler { return h.handler(PrefixWS, true) }
 
 func badGateway(w http.ResponseWriter, msg string) {
+	writeJSONMessage(w, http.StatusBadGateway, msg)
+}
+
+func writeJSONMessage(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusBadGateway)
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"message": msg})
 }
 
@@ -154,23 +179,36 @@ func (h *Handler) handler(prefix string, ws bool) http.Handler {
 			http.Error(w, "路径不合法", http.StatusBadRequest)
 			return
 		}
-		t, err := h.resolve()
-		if err != nil {
-			badGateway(w, "内核控制接口不可用:"+err.Error())
-			return
-		}
 		var (
 			selectionGroup, selectionChoice string
 			selectionRecorder               *statusRecorder
 		)
-		if !ws && h.onSelect != nil && r.Method == http.MethodPut {
+		if !ws && r.Method == http.MethodPut {
 			if g, ok := selectorPath(escaped, path); ok {
-				if choice := readSelectorChoice(r); choice != "" {
-					selectionGroup, selectionChoice = g, choice
-					selectionRecorder = &statusRecorder{ResponseWriter: w}
-					w = selectionRecorder
+				// 内部保留出站在解析前就拦:__fo: / __uf: / __ob: 只放行故障转移的手动选择页签子组,
+				// 拒绝时直接 403,不转发给内核、不触发任何持久化 / 热更新 / 轮次回调。
+				if h.forbidden != nil && h.forbidden(http.MethodPut, g) {
+					writeJSONMessage(w, http.StatusForbidden, "不允许直接切换内部保留出站")
+					return
+				}
+				if h.onBefore != nil || h.onSelect != nil {
+					if choice := readSelectorChoice(r); choice != "" {
+						selectionGroup, selectionChoice = g, choice
+						if h.onBefore != nil {
+							h.onBefore(r.Context(), g, choice)
+						}
+						if h.onSelect != nil {
+							selectionRecorder = &statusRecorder{ResponseWriter: w}
+							w = selectionRecorder
+						}
+					}
 				}
 			}
+		}
+		t, err := h.resolve()
+		if err != nil {
+			badGateway(w, "内核控制接口不可用:"+err.Error())
+			return
 		}
 		p := &httputil.ReverseProxy{
 			Transport:     h.transport,

@@ -206,7 +206,7 @@ func BuildStatusWith(ctx context.Context, plan Plan, kernel KernelFunc, rt Runti
 			}
 			gs.Lanes = append(gs.Lanes, ls)
 		}
-		if cur != "" && cur == g.RejectTag {
+		if cur != "" && (cur == g.RejectTag || (g.RejectTag != "" && (cur == "REJECT" || cur == FailoverRejectTag))) {
 			gs.Status = "reject"
 		}
 		if r, ok := runtime[g.ID]; ok {

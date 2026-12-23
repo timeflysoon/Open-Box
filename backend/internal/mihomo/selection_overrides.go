@@ -270,6 +270,38 @@ func (s SelectionsStore) SetChoice(group, choice string) error {
 	})
 }
 
+// MergeSnapshot 把 updates 合并进 selections 快照(只改快照,不动待生效区);值没有变化时不落库。
+// 故障转移在 mihomo 内核下切换成功后,把 mihomo.yaml 里各 select 组的第一选择合并进快照时用。
+func (s SelectionsStore) MergeSnapshot(updates map[string]any) error {
+	up := normalizeSelections(updates)
+	if len(up) == 0 {
+		return nil
+	}
+	return s.withTx(func(tx selectionTx) error {
+		cur, exists, err := loadSelectionMap(tx, SelectionsKey, true)
+		if err != nil {
+			return err
+		}
+		changed := false
+		for k, v := range up {
+			if old, ok := cur[k]; !ok || old != v {
+				cur[k] = v
+				changed = true
+			}
+		}
+		if !changed {
+			return nil
+		}
+		if len(cur) == 0 {
+			if exists {
+				return tx.Delete(SelectionsKey)
+			}
+			return nil
+		}
+		return tx.Save(SelectionsKey, cur)
+	})
+}
+
 // SnapshotSelectionsForHotApply 在同一个事务里读出快照与待生效选择。
 // 两者 JSON 损坏时返回错误(调用方应拒绝热更新,不能拿半份状态去覆盖)。
 func (s SelectionsStore) SnapshotForHotApply() (snapshot, pending map[string]any, err error) {

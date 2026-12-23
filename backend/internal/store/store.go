@@ -227,6 +227,41 @@ func (s *Store) Update(name string, v any, fn func() error) error {
 	return werr
 }
 
+// UpdateIfChanged 在持有锁的情况下完成「读 → 改 → 写」;fn 返回 changed=false 时一个字节都不写、
+// 也不触发 OnChange。用于「无变化不落库」的档案写回(避免写回原样内容又触发在线热更新形成循环)。
+func (s *Store) UpdateIfChanged(name string, v any, fn func() (changed bool, err error)) (bool, error) {
+	if err := ValidName(name); err != nil {
+		return false, err
+	}
+	s.gate.RLock()
+	l, err := s.lock(name)
+	if err != nil {
+		s.gate.RUnlock()
+		return false, err
+	}
+	var (
+		outcome bool
+		werr    error
+	)
+	if _, err := s.load(name, v); err != nil {
+		werr = err
+	} else {
+		changed, err := fn()
+		if err != nil {
+			werr = err
+		} else if changed {
+			werr = s.save(name, v)
+			outcome = werr == nil
+		}
+	}
+	l.Unlock()
+	s.gate.RUnlock()
+	if werr == nil && outcome {
+		s.notify(name)
+	}
+	return outcome, werr
+}
+
 // RawList 只读地列出库里 key 以 prefix 开头的全部行(原样的 key 和 value)。
 // 用于官方不带 openbox/ 前缀、main 没有对应 name 的数据(例如面板设置的 config/*)。
 func (s *Store) RawList(prefix string) (map[string]string, error) {

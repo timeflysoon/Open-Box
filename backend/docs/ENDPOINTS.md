@@ -655,3 +655,11 @@
 - `PUT /api/controller/proxies/{group}`（经 `/api/controller` 反向代理）返回 2xx 且请求体 `{"name":"..."}` 合法时，后端用 `SetChoice` 在同一事务写入 `selections` 快照并保留同值 `selections-pending` 保护、立即把选择写回档案 `routing.policies[].default` / `routing.fallbackDefault`，再排一次在线热更新；热更新/部署成功后会按当前配置 selector 成员表迁移并消费待生效项，默认出口变化不计入分流待重启指纹（忽略 `default/fallbackDefault/notes`）。
 - 组改名会同一事务迁移 `selections` 与 `selections-pending` 的旧组名（新名已有值不覆盖，支持链式改名），并同一存储写事务更新档案 `routing.policies[].default`、`routing.fallbackDefault`、`clientRoutes[].outbound`。
 - 热更新/部署/内核切换失败或取消不提交选择；热更新在写配置、迁移选择、写直连规则集或提交选择失败时会回滚已应用的内核出站与盘上配置（`RollbackFailed` 表示回滚本身失败）。
+
+## 故障转移与内部保留出站（v0.1.516～517）
+
+- `PUT /api/controller/proxies/{tag}`（经 `/api/controller` 反向代理）在解析 body 前检查内部保留出站：`__fo:` / `__uf:` / `__ob:` 前缀的 PUT 默认返回 403 `{"message":"不允许直接切换内部保留出站"}`（`Cache-Control: no-store`），不转发内核、不触发选择持久化/热更新/failover 回调；仅计划中 `mode=selector` 且 `subTag` 匹配的手动故障转移页签由 `failover.IsManualLane` 放行（`__fo:reject`、自动 urltest 子组、`__uf:`、`__ob:` 一律拒绝）。
+- 合法 selector PUT 在转发前通知 failover `CancelForTags(group, choice)`（等待进行中的切换收尾后作废旧轮次），2xx 后执行选择快照/默认出口持久化并按同一 tags `RefreshForTags`（取消旧轮次、设 `manualRecheckAt=now`、`nextRoundAt=0` 立即强制复查）。
+- 运行状态存于 app_storage 原样 key `openbox/failover-state`，JSON `{ "groups": { "<groupId>": { "laneId": string|null, "at": ms|null, "lastSwitch": Switch|null, "laneOrder": string[], "reorder": Reorder|null } } }`；派生组（`derived:true`/`id` 前缀 `uf:`）不落盘，移除的组/页签状态随下一次落盘清理，内容未变不重复写。
+- 自动切换成功后：mihomo 内核且目标非 `__fo:`/`__uf:` 时重排 `mihomo.yaml` 对应 select 组 members（目标置首位）并合并 selections 快照，再异步 POST 控制接口 `/openbox/failover/connections`（body `{group,previous,selected,url,expected,maxAgeMS,reason?}`，`lane-failed`/空 reason 省略，3 次重试、间隔 1s、每次 10s/总 30s，失败只记日志）；其它内核非内部目标直接将 `[group]=target` 合并进 selections 快照。
+- `GET /api/openbox/failover/status`：`paused` 可出现 `kernel-mismatch`/`parent-missing`（缺 ref/subTag/rejectTag/proxy 或内核成员与计划不符）；mihomo 下计划拒绝目标「拒绝」会解析到内核实际成员 `REJECT`。热更新/部署在配置无变化且无 `selections-pending` 时不迁移/写选择，有待生效选择仍提交消费；迁移选择优先级为快照 < 实时/本次 applied < pending。

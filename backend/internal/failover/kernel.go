@@ -63,27 +63,42 @@ type Kernel interface {
 // 内核没在运行 / 没开控制接口时,动作都失败,管理器据此「不测不切」。
 type ClashKernel struct {
 	// ConfigFile 是已部署的正式配置(从里面取控制接口的地址和 secret)。
+	// 单内核旧调用点 / 单测用;Control 非空时以 Control 为准。
 	ConfigFile string
+	// Control 每次按当前内核返回控制接口地址与 secret(双内核:sing-box 读 config.json,
+	// mihomo 读 mihomo.yaml,由 controllerproxy.KernelResolver 选择)。nil 时从 ConfigFile 读。
+	Control func() (addr, secret string, err error)
 }
 
 var _ Kernel = ClashKernel{}
 
+func (c ClashKernel) controller() (string, string, error) {
+	if c.Control != nil {
+		return c.Control()
+	}
+	return singbox.ControllerFromFile(c.ConfigFile)
+}
+
 // Selected 读各代理当前选中的出站(只有节点组有「当前选中」,别的代理对应空串)。
 func (c ClashKernel) Selected(ctx context.Context) (map[string]string, error) {
-	ps, err := singbox.KernelProxies(ctx, c.ConfigFile)
+	ps, err := c.Proxies(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[string]string, len(ps))
-	for _, p := range ps {
-		out[p.Name] = p.Now
+	for name, p := range ps {
+		out[name] = p.Now
 	}
 	return out, nil
 }
 
 // Proxies 读全部代理的选择、成员和最新测速记录。
 func (c ClashKernel) Proxies(ctx context.Context) (map[string]ProxyState, error) {
-	ps, err := singbox.KernelProxies(ctx, c.ConfigFile)
+	addr, secret, err := c.controller()
+	if err != nil {
+		return nil, err
+	}
+	ps, err := singbox.KernelProxiesAt(ctx, addr, secret)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +123,12 @@ func (c ClashKernel) Delay(ctx context.Context, name string, o DelayOptions) Del
 		URL: o.URL, Timeout: o.Timeout, Force: o.Force, Since: o.Since,
 		Interval: o.Interval, Priority: o.Priority, Expected: o.Expected,
 	}
-	out, err := singbox.KernelDelayEx(ctx, c.ConfigFile, name, so)
+	addr, secret, cerr := c.controller()
+	if cerr != nil {
+		reason := clip(cerr.Error())
+		return DelayResult{At: at.UnixMilli(), Reason: &reason, When: at}
+	}
+	out, err := singbox.KernelDelayAt(ctx, addr, secret, name, so)
 	if err != nil {
 		reason := clip(err.Error())
 		return DelayResult{At: at.UnixMilli(), Reason: &reason, When: at}
@@ -154,11 +174,19 @@ func classifyKind(msg string) string {
 
 // Reselect 让节点组只按已有结果重选。
 func (c ClashKernel) Reselect(ctx context.Context, group, testURL string, timeout time.Duration, expected string) bool {
-	ok, err := singbox.KernelReselect(ctx, c.ConfigFile, group, testURL, timeout, expected)
+	addr, secret, err := c.controller()
+	if err != nil {
+		return false
+	}
+	ok, err := singbox.KernelReselectAt(ctx, addr, secret, group, testURL, timeout, expected)
 	return err == nil && ok
 }
 
 // Select 把 selector 组的当前选择改成 choice。
 func (c ClashKernel) Select(ctx context.Context, group, choice string) error {
-	return singbox.KernelSelect(ctx, c.ConfigFile, group, choice)
+	addr, secret, err := c.controller()
+	if err != nil {
+		return err
+	}
+	return singbox.KernelSelectAt(ctx, addr, secret, group, choice)
 }

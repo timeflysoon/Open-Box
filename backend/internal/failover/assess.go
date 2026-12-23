@@ -91,7 +91,7 @@ func (gr *groupRT) assessLanes(ctx context.Context, m *Manager, proxies map[stri
 				out = append(out, a)
 				continue
 			}
-			a.kernelNow = proxies[*l.SubTag].Now
+			a.kernelNow = laneNow(l, proxies)
 			confirmed := a.kernelNow != ""
 			a.confirmed = &confirmed
 			r, has := nodes[a.kernelNow]
@@ -119,7 +119,7 @@ func (gr *groupRT) assessLanes(ctx context.Context, m *Manager, proxies map[stri
 				out = append(out, a)
 				continue
 			}
-			a.kernelNow = proxies[*l.SubTag].Now
+			a.kernelNow = laneNow(l, proxies)
 			confirmed := false
 			for _, t := range p.okNodes {
 				if t == a.kernelNow {

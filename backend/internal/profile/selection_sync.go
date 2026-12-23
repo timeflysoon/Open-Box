@@ -29,13 +29,12 @@ func (s *Service) PersistSelectionDefaults(ctx context.Context, selections map[s
 		return false, nil
 	}
 	stored := map[string]any{}
-	changed := false
-	err := s.updateProfileStorage(&stored, func() error {
+	return s.updateProfileStorageIfChanged(&stored, func() (bool, error) {
 		cur := effective(stored)
 		s.migrate(ctx, cur)
 		routing, ok := cur["routing"].(map[string]any)
 		if !ok || routing == nil {
-			return nil
+			return false, nil
 		}
 		rpatch := map[string]any{}
 		if list, ok := routing["policies"].([]any); ok && len(list) > 0 {
@@ -82,23 +81,18 @@ func (s *Service) PersistSelectionDefaults(ctx context.Context, selections map[s
 			}
 		}
 		if len(rpatch) == 0 {
-			return nil
+			return false, nil
 		}
 		clean := prepare(cur, map[string]any{"routing": rpatch})
 		merged := Merge(cur, clean)
 		s.migrate(ctx, merged)
 		dropRemovedKeys(merged)
 		if err := CheckWithReserved(merged, s.reservedFor(ctx)); err != nil {
-			return &ValidationError{Msg: err.Error()}
+			return false, &ValidationError{Msg: err.Error()}
 		}
 		stored = merged
-		changed = true
-		return nil
+		return true, nil
 	})
-	if err != nil {
-		return false, err
-	}
-	return changed, nil
 }
 
 // RenameGroupReferences 在同一个存储写事务里把档案中按组名引用的地方迁到新组名:
@@ -109,8 +103,7 @@ func (s *Service) RenameGroupReferences(ctx context.Context, renames map[string]
 		return false, nil
 	}
 	stored := map[string]any{}
-	changed := false
-	err := s.updateProfileStorage(&stored, func() error {
+	return s.updateProfileStorageIfChanged(&stored, func() (bool, error) {
 		cur := effective(stored)
 		s.migrate(ctx, cur)
 		patch := map[string]any{}
@@ -180,21 +173,16 @@ func (s *Service) RenameGroupReferences(ctx context.Context, renames map[string]
 			}
 		}
 		if len(patch) == 0 {
-			return nil
+			return false, nil
 		}
 		clean := prepare(cur, patch)
 		merged := Merge(cur, clean)
 		s.migrate(ctx, merged)
 		dropRemovedKeys(merged)
 		if err := CheckWithReserved(merged, s.reservedFor(ctx)); err != nil {
-			return &ValidationError{Msg: err.Error()}
+			return false, &ValidationError{Msg: err.Error()}
 		}
 		stored = merged
-		changed = true
-		return nil
+		return true, nil
 	})
-	if err != nil {
-		return false, err
-	}
-	return changed, nil
 }

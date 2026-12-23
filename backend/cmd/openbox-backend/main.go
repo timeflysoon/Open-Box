@@ -1717,7 +1717,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			if err != nil {
 				return nil, err
 			}
-			desired := mihomo.MergeSelections(applied, snap, pend)
+			// 实时 / 本次生成的实际选择(applied)优先于旧快照,待生效选择(pend)优先级最高:
+			// 这样故障转移或外部控制器刚切换的选择不会在部署迁移时被旧快照改回去。
+			desired := mihomo.MergeSelections(snap, applied, pend)
 			builtin := builtinTagsNow(ctx)
 			var groups map[string][]string
 			if kind == "mihomo" {
@@ -2075,7 +2077,35 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	failoverPlanPath := filepath.Join(cfg.ConfigDir, failover.PlanFileName)
 	// 故障转移检测管理器:按已部署的计划定时测各页签、确认后切换主备。对内核的动作经控制接口(内核没在运行就读不到,
 	// 管理器据此不测不切、稍后重试);启动时先载入已存的计划,每次部署成功后换上新计划
-	failoverMgr := failover.NewManager(failover.Options{Kernel: failover.ClashKernel{ConfigFile: filepath.Join(cfg.ConfigDir, "config.json")}})
+	failoverMgr := failover.NewManager(failover.Options{
+		Kernel: failover.ClashKernel{Control: func() (string, string, error) {
+			t, err := selectionResolver()
+			return t.Addr, t.Secret, err
+		}},
+		Store: st,
+		Logf:  func(format string, args ...any) { log.Info(fmt.Sprintf(format, args...)) },
+		IsMihomo: func() bool {
+			k, err := kernelOf()
+			return err == nil && k == system.KernelMihomo
+		},
+		PersistMihomo: func(ctx context.Context, group, target string) error {
+			updates, err := mihomo.PersistFailoverSelection(cfg.MihomoConfigFile(), group, target)
+			if err != nil {
+				return err
+			}
+			return selectionsStore.MergeSnapshot(updates)
+		},
+		PersistSelection: func(ctx context.Context, group, target string) error {
+			return selectionsStore.MergeSnapshot(map[string]any{group: target})
+		},
+		CloseFailedConnections: func(ctx context.Context, req failover.FailedConnectionsRequest) error {
+			t, err := selectionResolver()
+			if err != nil {
+				return err
+			}
+			return failover.CloseFailedConnectionsHTTP(ctx, t.Addr, t.Secret, req)
+		},
+	})
 	if p, err := failover.LoadPlan(failoverPlanPath); err != nil {
 		log.Warn("读不到故障转移计划,检测管理器先不管任何组", "error", err)
 	} else {
@@ -3093,7 +3123,25 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 按当前内核选配置文件:设备跑 mihomo 时读 mihomo.yaml(否则代理页 / 连接页 / 实时流量整片 502)
 	controllerHandler := controllerproxy.New(controllerproxy.KernelResolver(cfg.ConfigDir,
 		func() (string, error) { return system.ReadRouterKernel(cfg.RouterKernelFile()) }))
-	controllerHandler.OnSelectorSwitch(func(ctx context.Context, group, choice string) {
+	controllerHandler.OnForbiddenSelectorSwitch(func(method, tag string) bool {
+		return failover.InternalSwitchForbidden(method, tag, failoverMgr.IsManualLane)
+	}).OnSelectorSwitchBefore(func(_ context.Context, group, choice string) {
+		// 用户手动切换出站之前先取消命中的故障转移轮次(并等待进行中的 Select 收尾),
+		// 这样旧轮次的自动切换不会在用户 PUT 之后把选择改回去。
+		tags := []string{group}
+		if choice != "" {
+			tags = append(tags, choice)
+		}
+		failoverMgr.CancelForTags(tags)
+	}).OnSelectorSwitch(func(ctx context.Context, group, choice string) {
+		defer func() {
+			// 手动切换成功:命中的故障转移组取消旧轮次并按新选择立刻安排一轮强制复查。
+			tags := []string{group}
+			if choice != "" {
+				tags = append(tags, choice)
+			}
+			failoverMgr.RefreshForTags(tags)
+		}()
 		// 内核已经切换成功:立即把选择写入快照并保留同值待生效保护(进行中的热更新旧结果不能覆盖),
 		// 同时写回档案默认出口;2026-526 实测 .5 在 PUT 成功后快照 / 默认出口立刻生效。
 		if err := selectionsStore.SetChoice(group, choice); err != nil {

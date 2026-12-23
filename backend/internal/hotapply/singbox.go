@@ -95,14 +95,18 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		return Result{OK: true, Skipped: "not-deployed"}
 	}
 	baseSnapshot := map[string]any{}
+	pendingSelections := map[string]any{}
+	hasPendingInfo := false
 	if s.CommitSelections != nil && s.SnapshotSelections != nil {
-		base, _, serr := s.SnapshotSelections()
+		base, pending, serr := s.SnapshotSelections()
 		if serr != nil {
 			return Result{OK: false, Reason: "error", Message: "读取选中项失败:" + serr.Error()}
 		}
+		hasPendingInfo = true
 		if base != nil {
 			baseSnapshot = base
 		}
+		pendingSelections = pending
 	}
 	built, err := s.Build(ctx)
 	if err != nil {
@@ -196,7 +200,11 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		return Result{OK: false, Reason: "error", RolledBack: true, Message: reason}
 	}
 
-	if s.MigrateSelections != nil {
+	// 只在出站配置确实变化时迁移选择:配置没变(total == 0)时选择器结构没变,再去 PUT 选择既没必要,
+	// 也会在面板重启重用旧快照时把用户 / 故障转移刚切换的选择改回去。没有待生效信息(旧调用方 / 测试)
+	// 或无待生效选择时,未变化的配置不再写选择快照。有待生效选择时仍要提交以消费它。
+	selectionWork := total > 0 || !hasPendingInfo || len(pendingSelections) > 0
+	if total > 0 && s.MigrateSelections != nil {
 		migrated, merr := s.MigrateSelections(ctx, next, baseSnapshot, applied)
 		if merr != nil {
 			return rollback("恢复节点选择失败:" + merr.Error())
@@ -216,7 +224,7 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		nodeDirect = written
 	}
 
-	if s.CommitSelections != nil {
+	if selectionWork && s.CommitSelections != nil {
 		if err := s.CommitSelections(ctx, baseSnapshot, applied); err != nil {
 			return rollback("保存选中项失败:" + err.Error())
 		}
