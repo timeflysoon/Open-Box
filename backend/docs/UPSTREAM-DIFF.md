@@ -1135,3 +1135,10 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 差异：main 备份导入逐服务顺序写，`PartialError` 明确「已写不撤销」，中途失败留下档案/订阅/节点组/设置半截状态；多处落库错误被 `_ =` 静默丢弃（密码、配置、DNS 过滤、带宽历史、DNS 接管记账、订阅登录凭据、节点组默认组、旧档案修复标记等）。
 - 对齐：新增 `store.Backend` + `store.Tx`（SQLite 单事务、`BEGIN IMMEDIATE`、提交后按 key 通知、读优先 `writeGate` 串行隔离），备份导入通过 `profiles.ReplaceTx / subs.RestoreTx+CatalogTx / groups.RestoreTx / shares.ReplaceTx / panel.ReplaceSettingsTx+SetBackgroundImageTx / contentFilter.RestoreBackupTx` 把档案、订阅节点、订阅分享、节点组、面板设置（含聚合行迁移与密码保留）、内容过滤、背景图放进同一事务，任一步失败整份回滚且不触发 `OnChange`；面板设置事务写入在真机 `.5/.6` 与 526 成功导入/非法 400/恢复导入行为一致。
 - 错误治理：认证密码哈希与官方两行原子写（`加密保存登录密码失败`/`保存登录密码失败`）；`subs.Delete` 订阅与登录凭据同事务；DNS 过滤 `MarkApplied`/统计落盘、客户端配置轮换清除设备与同步时间、带宽历史、DNS 接管查询日志状态、流量直连出站名保存失败均显式返回/记录；`nodegroups` 默认组、profile 旧默认值修复标记失败记录日志；`panelseed.Repair` 读取失败返回错误。真机 `.5/.6` 导入对比并恢复两机 SQLite 基线与 `pendingRestart=false`。
+
+
+## 2026-12-23 v0.1.517 API 密钥与权限组管理（追加）
+
+- 差异:main 无 API 管理页/API Key 鉴权(只有 Cookie 会话);v0.1.462 `.7` 的 `/api/openbox/api-keys*` 等均为 404 且无 ApiKeysPage 资源;v0.1.526 `.5` 提供 `/api/openbox/api-key-groups*`、`/api/openbox/api-keys*`、`reveal/rotate/disable-all/audit`、Bearer `obk_` 密钥鉴权、16 模块权限矩阵、持久化审计(300条)与拒绝遥测、`.api-key-seal` 本机封存、CLI `api-key disable-all`、client-config API Key 脱敏及改密同时停用全部密钥。
+- 对齐:按 `.5` 实测字段/状态码/错误码实现全部接口与中间件 scope 规则(共享 profile 的任选 scopes、管理/认证/凭据/分享码硬禁止、未知路由默认拒绝、越权 `SCOPE_DENIED`/`ROUTE_HARD_BLOCKED`、失效/停用/过期 401 码);审计事件与 CLI 输出契约一致;前端新增「设置 → API」页签与权限组/密钥/操作审计三块及 129 个上游 526 三语键,改密弹窗增加活跃密钥/停用选项。
+- 真机:`.5/.6` 接口矩阵(建组/建密钥/列表/明文/编辑/启停/轮换/全停/删除/审计筛选/拒绝遥测/CLI/改密停用/健壮性错误码)逐项对照一致;Edge 无头浏览器实测 API 页签全部交互与响应式布局,无控制台错误;测后恢复两机 SQLite 基线,导出备份/profile/`pendingRestart=false` 与基线一致。

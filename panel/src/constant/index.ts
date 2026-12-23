@@ -366,6 +366,7 @@ export enum SETTINGS_TAB {
   clients = 'clients',
   chain = 'chain',
   dns = 'dns',
+  api = 'api',
   kernel = 'kernel',
   share = 'share',
   // 上游这个页签的 data-key / ?tab= 取值是 `apps`(不是 clientApp),深链和缓存状态都按它走

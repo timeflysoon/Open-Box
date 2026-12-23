@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net"
@@ -67,6 +68,7 @@ import (
 	timezoneapi "github.com/timeflysoon/Open-Box/backend/internal/api/timezone"
 	trafficapi "github.com/timeflysoon/Open-Box/backend/internal/api/traffic"
 	updateapi "github.com/timeflysoon/Open-Box/backend/internal/api/update"
+	"github.com/timeflysoon/Open-Box/backend/internal/apikeys"
 	"github.com/timeflysoon/Open-Box/backend/internal/auth"
 	"github.com/timeflysoon/Open-Box/backend/internal/backup"
 	"github.com/timeflysoon/Open-Box/backend/internal/bandwidth"
@@ -190,6 +192,10 @@ func run(args []string) int {
 	// 有意例外(ALIGNMENT.md 的例外 F):上游没有虚拟终端网络,netns/veth 只能靠这一步拆。
 	if len(args) >= 1 && args[0] == "cleanup" {
 		return runCleanup(args[1:])
+	}
+	// CLI 紧急控制:停用全部 API Key(上游 `open-box api-key disable-all` 同一契约)。
+	if len(args) >= 2 && args[0] == "api-key" && args[1] == "disable-all" {
+		return runAPIKeyDisableAll(args[2:])
 	}
 	// serve:与上游面板同一个启动契约(/etc/init.d/openbox-panel 里是 `openbox-panel serve`)。
 	// 上游那份脚本用 PORT / HOST / OPENBOX_ROOT 三个环境变量传参,这里把它们翻成本程序自己的参数,
@@ -631,6 +637,37 @@ func serveArgs(getenv func(string) string) []string {
 	return out
 }
 
+// runAPIKeyDisableAll 是 `openbox-panel api-key disable-all` 的实现:停用库里全部 API Key。
+// 成功时 stdout 输出 disabled=N signaled=0(退出码 0),失败原因写 stderr(退出码 1)。
+func runAPIKeyDisableAll(args []string) int {
+	// 上游 CLI 由 `open-box api-key disable-all` 调起,环境里只有 OPENBOX_ROOT(与 serve 一致);
+	// 没显式给 -data-dir / OPENBOX_DATA_DIR 时按 <OPENBOX_ROOT>/data 找库。
+	hasDataFlag := false
+	for _, a := range args {
+		if a == "-data-dir" || a == "--data-dir" || strings.HasPrefix(a, "-data-dir=") || strings.HasPrefix(a, "--data-dir=") {
+			hasDataFlag = true
+			break
+		}
+	}
+	if !hasDataFlag && strings.TrimSpace(os.Getenv(system.EnvDataDir)) == "" {
+		if root := strings.TrimSpace(os.Getenv("OPENBOX_ROOT")); root != "" {
+			args = append(append([]string{}, args...), "-data-dir", filepath.Join(root, "data"))
+		}
+	}
+	cfg, err := system.LoadConfig(args, os.Getenv, io.Discard)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "openbox-panel api-key disable-all: %v\n", err)
+		return 1
+	}
+	disabled, err := apikeys.DisableAllInDataDir(cfg.DataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "openbox-panel api-key disable-all: %v\n", err)
+		return 1
+	}
+	fmt.Printf("disabled=%d signaled=%d\n", disabled, apikeys.NotifyRunningPanel())
+	return 0
+}
+
 // runCleanup 是 `openbox-panel cleanup` 的实现。成功时往 stdout 打一行结果,失败时原因在 stderr 与日志里。
 //
 // ctx 跟着 SIGTERM / SIGINT 取消:卸载脚本是 `timeout 90`,面板退出时 procd 也发 SIGTERM。
@@ -758,13 +795,25 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		log.Warn("尚未设置访问密码:任何能访问本端口的人都可以设置,请尽快在面板里设置")
 	}
 
+	apiKeySvc := apikeys.New(st, cfg.DataDir)
+	apiKeySvc.PasswordEnabled = authMgr.PasswordSet
+	apikeys.InstallRevokeSignal(apiKeySvc)
+
 	srv := server.New(server.Options{
 		Logger:     log,
 		Version:    appVersion,
 		DBPath:     filepath.Join(cfg.DataDir, "openbox.sqlite"),
-		Middleware: []server.Middleware{authapi.Require(authMgr)},
+		Middleware: []server.Middleware{apikeys.Require(apiKeySvc), authapi.Require(authMgr)},
 	})
-	authapi.Register(srv.Mux(), authapi.Deps{Auth: authMgr, Log: log})
+	authapi.Register(srv.Mux(), authapi.Deps{Auth: authMgr, Log: log, DisableAPIKeys: func() (int, int, error) {
+		disabled, revoked, err := apiKeySvc.DisableAll()
+		if err == nil && disabled > 0 {
+			apiKeySvc.RecordAudit(apikeys.AuditEntry{Event: "key_disable_all", Method: "POST", Path: "/api/auth/change-password",
+				Status: 200, Detail: fmt.Sprintf("disabled=%d revokedStreams=%d", disabled, revoked)})
+		}
+		return disabled, revoked, err
+	}})
+	apikeys.Register(srv.Mux(), apiKeySvc)
 	storageapi.Register(srv.Mux(), storageapi.Deps{Store: st})
 	// 图标库(igoutu / iconify 搜索、下载到本地、本地图标增删查):对齐上游 v0.1.509
 	iconsapi.Register(srv.Mux(), iconsapi.Deps{Store: st, Log: log})
@@ -3007,6 +3056,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			return m, nil
 		},
 		DNSHolders: svcCtl.DetectDNSHolders,
+		APIKeys:    apiKeySvc.Stats,
 		KernelFlip: func(ctx context.Context) map[string]any {
 			raw, err := os.ReadFile(filepath.Join(cfg.ConfigDir, "config.meta.json"))
 			if err != nil {

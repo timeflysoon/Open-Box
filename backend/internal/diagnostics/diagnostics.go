@@ -57,7 +57,9 @@ type Service struct {
 	Subscriptions func() []any
 	Measurements  func() map[string]any
 	LastDeploy    func() any
-	Now           func() time.Time
+	// APIKeys 返回 API Key 摘要(activeStreams/enabledCount/groupCount/keyCount);nil = 诊断包不带这一节。
+	APIKeys func() map[string]any
+	Now     func() time.Time
 }
 
 func (s *Service) now() time.Time {
@@ -108,6 +110,11 @@ func (s *Service) Collect(ctx context.Context) map[string]any {
 	out["kernel"] = kernel
 	// 谁占着 53 端口:只如实记录(AdGuard Home、固件的「覆盖所有客户端 DNS」这类东西抢了 53,
 	// 终端的查询就不经内核,现象是「域名分流不生效」)。放进诊断包,排查时一眼能看见。
+	if s.APIKeys != nil {
+		if st := s.APIKeys(); st != nil {
+			out["apiKeys"] = st
+		}
+	}
 	if s.DNSHolders != nil {
 		holders := s.DNSHolders(ctx)
 		if holders == nil {

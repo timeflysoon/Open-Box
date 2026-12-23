@@ -338,14 +338,22 @@ export const setupPassword = async (password: string) => {
 
 // Requires the current password; re-issues the session cookie on success so
 // the caller's own session survives the change without a re-login.
-export const changePassword = async (currentPassword: string, newPassword: string) => {
+export const changePassword = async (
+  currentPassword: string,
+  newPassword: string,
+  options?: { disableAllApiKeys?: boolean },
+) => {
   const response = await fetch(AUTH_CHANGE_PASSWORD_API_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
     },
-    body: JSON.stringify({ currentPassword, newPassword }),
+    body: JSON.stringify({
+      currentPassword,
+      newPassword,
+      ...(options?.disableAllApiKeys ? { disableAllApiKeys: true } : {}),
+    }),
     credentials: 'same-origin',
   })
 
@@ -376,5 +384,6 @@ export const changePassword = async (currentPassword: string, newPassword: strin
 
   return {
     ok: true as const,
+    disabledApiKeys: Number((data as (ServerAuthResponse & { disabledApiKeys?: number }) | null)?.disabledApiKeys) || 0,
   }
 }

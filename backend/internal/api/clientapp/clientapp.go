@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/apikeys"
 	"github.com/timeflysoon/Open-Box/backend/internal/clientapp"
 	"github.com/timeflysoon/Open-Box/backend/internal/httpx"
 )
@@ -173,6 +174,14 @@ func (d Deps) configGet(w http.ResponseWriter, r *http.Request) {
 	is, err := d.Config.Issued(r.Context())
 	if err != nil {
 		httpx.Error(w, http.StatusInternalServerError, "读取客户端配置失败: "+err.Error())
+		return
+	}
+	if apikeys.IsAPIKeyRequest(r.Context()) {
+		// 配对码/nonce 是凭据,API Key 访问时脱敏(与上游 v0.1.526 实测一致)。
+		httpx.JSONSorted(w, http.StatusOK, map[string]any{
+			"enabled": is.Enabled, "lastSyncAt": is.LastSyncAt, "routerId": is.RouterID,
+			"routerName": is.RouterName, "lanAddresses": is.LanAddresses, "panelPort": is.PanelPort,
+		})
 		return
 	}
 	httpx.JSONSorted(w, http.StatusOK, is)

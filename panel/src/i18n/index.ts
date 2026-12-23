@@ -2,8 +2,8 @@ import { LANG } from '@/constant'
 import { language } from '@/store/settings'
 import { createI18n } from 'vue-i18n'
 
-// 语言包允许一层嵌套(如 routerKernelChecks.target,对齐上游),其余都是字符串
-type Messages = { [key: string]: string | { [key: string]: string } }
+// 语言包允许两层嵌套(如 routerKernelChecks.target、apiKeysModules.overview.name,对齐上游),其余都是字符串
+type Messages = { [key: string]: string | { [key: string]: string | { [key: string]: string } } }
 
 const LOADERS: Record<LANG, () => Promise<{ default: Messages }>> = {
   [LANG.EN_US]: () => import('./en'),

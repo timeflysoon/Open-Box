@@ -11,6 +11,7 @@
 #   open-box uninstall    卸载(等同于 sh /opt/open-box/uninstall.sh;默认保留 data/,脚本会当场问)
 #   open-box port         打印面板当前端口
 #   open-box port <端口>   改面板端口:先查冲突,过了才写;面板在跑就自动重启(LuCI 页面的「修改端口」调的就是它)
+#   open-box api-key disable-all  紧急停用全部 API Key 并断开活跃长连接
 #
 # 装在 /opt/open-box/openwrt/bin/open-box,/usr/bin/open-box 是指向它的软链接:安装 / 升级脚本会建,面板服务每次
 # 启动也补一次(openwrt/initd/openbox-panel)——老版本的升级脚本不认识这个文件,靠后者兜住。
@@ -548,6 +549,7 @@ case "${1:-}" in
   start) shift; cmd_start "$@" ;;
   kernel-info) cmd_kernel_info ;;
   port) shift; cmd_port "$@" ;;
+  api-key) shift; OPENBOX_ROOT="$ROOT" exec "$PANEL_BIN" api-key "$@" ;;
   check) cmd_check ;;
   update) shift; cmd_update "$@" ;;
   uninstall) shift; cmd_uninstall "$@" ;;

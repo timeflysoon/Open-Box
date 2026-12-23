@@ -62,6 +62,7 @@ import { SETTINGS_MENU_KEY, SETTINGS_TAB } from '@/constant'
 import { settingsMenuOrder } from '@/store/settings'
 import {
   CpuChipIcon,
+  KeyIcon,
   ServerStackIcon,
   DevicePhoneMobileIcon,
   HomeIcon,
@@ -97,6 +98,7 @@ const tabItems: { key: SETTINGS_TAB; label: string; icon: Component }[] = [
   { key: SETTINGS_TAB.share, label: 'shareNetworkTab', icon: ShareIcon },
   { key: SETTINGS_TAB.apps, label: 'clientAppsTab', icon: Squares2X2Icon },
   { key: SETTINGS_TAB.dns, label: 'dnsSettingsTab', icon: ServerStackIcon },
+  { key: SETTINGS_TAB.api, label: 'apiSettingsTab', icon: KeyIcon },
   { key: SETTINGS_TAB.panel, label: 'zashboardSettings', icon: HomeIcon },
   { key: SETTINGS_TAB.kernel, label: 'kernelSettings', icon: CpuChipIcon },
 ]
@@ -121,6 +123,7 @@ const ClientAppPage = lazyTab(() => import('@/views/ClientAppPage.vue'))
 const KernelPage = lazyTab(() => import('@/views/KernelPage.vue'))
 const DnsPage = lazyTab(() => import('@/views/DnsPage.vue'))
 const ShareNetworkPage = lazyTab(() => import('@/views/ShareNetworkPage.vue'))
+const ApiKeysPage = lazyTab(() => import('@/views/ApiKeysPage.vue'))
 
 const TAB_COMPONENTS: Partial<Record<SETTINGS_TAB, Component>> = {
   [SETTINGS_TAB.subscriptions]: SubscriptionsPage,
@@ -132,6 +135,7 @@ const TAB_COMPONENTS: Partial<Record<SETTINGS_TAB, Component>> = {
   [SETTINGS_TAB.kernel]: KernelPage,
   [SETTINGS_TAB.dns]: DnsPage,
   [SETTINGS_TAB.share]: ShareNetworkPage,
+  [SETTINGS_TAB.api]: ApiKeysPage,
 }
 
 const activeTab = useStorage<SETTINGS_TAB>('cache/settings-active-tab', SETTINGS_TAB.panel)

@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/apikeys"
 	"github.com/timeflysoon/Open-Box/backend/internal/auth"
 	"github.com/timeflysoon/Open-Box/backend/internal/httpx"
 )
@@ -45,16 +46,19 @@ const maxBody = 4 << 10 // 登录 / 设置密码的请求体很小
 type Deps struct {
 	Auth *auth.Manager
 	Log  *slog.Logger
+	// DisableAPIKeys 在改密码勾选「同时停用全部 API Key」时调用,返回 (disabled, revokedStreams, err)。
+	DisableAPIKeys func() (int, int, error)
 }
 
 type handlers struct {
-	auth *auth.Manager
-	log  *slog.Logger
+	auth           *auth.Manager
+	log            *slog.Logger
+	disableAPIKeys func() (int, int, error)
 }
 
 // Register 把 /api/auth/* 挂到 mux 上。
 func Register(mux *http.ServeMux, d Deps) {
-	h := &handlers{auth: d.Auth, log: d.Log}
+	h := &handlers{auth: d.Auth, log: d.Log, disableAPIKeys: d.DisableAPIKeys}
 	if h.log == nil {
 		h.log = slog.Default()
 	}
@@ -181,6 +185,7 @@ func (h *handlers) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	current, _ := raw["currentPassword"].(string)
 	newPassword, _ := raw["newPassword"].(string)
+	disableAll, hasDisableAll := raw["disableAllApiKeys"].(bool)
 	if !h.auth.PasswordSet() {
 		h.writeError(w, auth.ErrNotSetup)
 		return
@@ -196,10 +201,23 @@ func (h *handlers) changePassword(w http.ResponseWriter, r *http.Request) {
 		h.writeErrorPrefix(w, err, "New ")
 		return
 	}
+	disabledKeys := 0
+	if hasDisableAll && disableAll && h.disableAPIKeys != nil {
+		disabled, _, derr := h.disableAPIKeys()
+		if derr != nil {
+			h.log.Warn("修改密码后停用 API Key 失败", "err", derr)
+		} else {
+			disabledKeys = disabled
+		}
+	}
 	h.log.Info("已修改访问密码", "client", clientKey(r))
 	setSession(w, r, token)
 	// 上游改密码成功是 {ok, enabled, authenticated}(没有 passwordSet)
-	httpx.JSON(w, http.StatusOK, map[string]bool{"ok": true, "enabled": true, "authenticated": true})
+	resp := map[string]any{"ok": true, "enabled": true, "authenticated": true}
+	if hasDisableAll && disableAll {
+		resp["disabledApiKeys"] = disabledKeys
+	}
+	httpx.JSON(w, http.StatusOK, resp)
 }
 
 // writeError 把鉴权错误写成与上游 v0.1.462 / v0.1.509 一致的响应体。
@@ -268,6 +286,11 @@ func Require(m *auth.Manager) func(http.Handler) http.Handler {
 			// 511 实测:守卫用清理并忽略大小写的路径判断(/API/openbox/... → 401、
 			// /api//health 归一成 /api/health 后豁免、/API/health 放行后落 404)；
 			// 路由本身仍然大小写敏感,所以这里 p 只用于守卫分类,不用于转发。
+			if apikeys.IsAPIKeyRequest(r.Context()) {
+				// 已由外层 API Key 中间件完成认证与授权,不再要求面板会话 Cookie。
+				next.ServeHTTP(w, r)
+				return
+			}
 			p := guardPath(r.URL.Path)
 			if !strings.HasPrefix(p, "/api/") {
 				next.ServeHTTP(w, r)

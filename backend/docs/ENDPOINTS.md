@@ -93,6 +93,21 @@
 
 响应 `{ok:true, imported:{profile:true, groups:N, subscriptions:N, nodes:N, subscriptionsMode:"replace"|"append"|null, panelSettings?:N, backgroundImage?:true, renamedNodes?:N}, warnings?:[中文]}`:`groups` 是写入后的节点组数(含内置的直连 / 拒绝);`append` 时 `subscriptions` / `nodes` 只算新加的;`renamedNodes` 和 `warnings` 是前端不读的额外字段——`warnings` 列出导入成功但需要留意的地方(追加时有节点改了名、节点组里有成员现在找不到、有节点组会因成环被丢弃)。节点组整份写入,**不做**保存接口里的「按 id 对旧档改名迁移」(备份里的引用本来就是自洽的)。
 
+## `/api/openbox/api-keys` / `/api/openbox/api-key-groups`
+
+| 方法 | 路径 | 前端函数(文件:行) | 响应类型 | 参数 |
+|---|---|---|---|---|
+| GET/POST | `/api/openbox/api-key-groups` | `fetchApiKeyGroups` / `createApiKeyGroup` (api/apiKeys.ts) | `{list, maxGroups, modules, passwordAuthEnabled}` / `{item}` | POST `{name, description?, accessMode, modules}` |
+| PATCH/DELETE | `/api/openbox/api-key-groups/{id}` | `updateApiKeyGroup` / `deleteApiKeyGroup` | `{item, revokedStreams}` / `{ok}` | 仍有密钥绑定时删除 409 `GROUP_IN_USE` |
+| GET/POST | `/api/openbox/api-keys` | `fetchApiKeys` / `createApiKey` | `{list, maxKeys, passwordAuthEnabled}` / `{item, secret}` | POST `{name, groupId} | {name, accessMode, modules}, expiresInDays?` |
+| PATCH/DELETE | `/api/openbox/api-keys/{id}` | `updateApiKey` / `deleteApiKey` | `{item, revokedStreams}` / `{ok, revokedStreams}` | 可改 name/enabled/groupId/accessMode/modules/expiresInDays(编辑时不传=保持) |
+| POST | `/api/openbox/api-keys/{id}/reveal` | `revealApiKey` | `{id, secret}` | 无请求体字段;响应 `Cache-Control: no-store` |
+| POST | `/api/openbox/api-keys/{id}/rotate` | `rotateApiKey` | `{item, revokedStreams, secret}` | 旧密钥立即失效 |
+| POST | `/api/openbox/api-keys/disable-all` | `disableAllApiKeys` | `{disabledCount, ok, revokedStreams}` | CLI 同契约:`open-box api-key disable-all` → `openbox-panel api-key disable-all` |
+| GET | `/api/openbox/api-keys/audit` | `fetchApiKeyAudit` | persistent:`{source,page,pageSize,total,items?}`;rejections:`{source,page,pageSize,total,rejections?}` | `source=persistent|rejections&keyId&groupId&event&q&page&pageSize` |
+
+实现约定(v0.1.517/526 对齐):16 个权限模块固定顺序 overview/proxies/routes/connections/logs/subscriptions/groups/routing/clients/chain/share/client_apps/dns/panel/kernel/backup,模块元数据含 category/supportsWrite/sensitive/highRisk/defaultNonSensitiveRead;modules 值为 `["read"]` 或 `["read","write"]`,写权限隐含读权限,仅读组/密钥不允许含 write。最多 32 个密钥、32 个权限组;密钥明文格式 `obk_<base64url 32 字节随机>`,列表只回 `obk_XXXX••••••••XXXX` 前缀;密文用数据目录 `.api-key-seal`(32 字节、0600)的 AES-256-GCM 封存,DB key `openbox/api-keys`/`api-key-groups`/`api-keys-usage`/`api-keys-audit`;审计持久化最多 300 条且不含完整密钥,拒绝遥测按 /24 网段仅存内存。API Key 认证头 `Authorization: Bearer <obk_...>`(不退回 Cookie 会话);始终拒绝 API Key 访问 `/api/auth/*`、激活/概览推广、API Key 管理、`/api/openbox/client-app/share-codes*`、`/api/openbox/client-config/file|rotate`、`/api/private` 等;/api/health 放行;/api/openbox/profile 等共享档案接口按 upstream 的任选 scope 规则校验;越权返回 403 `{code:"SCOPE_DENIED",message,requiredScopes}`,禁止路由返回 403 `{code:"ROUTE_HARD_BLOCKED",message,hardBlocked:true}`,失效/停用/过期返回 401 `API_KEY_INVALID`/`API_KEY_DISABLED`/`API_KEY_EXPIRED`,均 no-store。API Key 访问 client-config 时响应省略 pairCode/nonce;敏感接口不返回给 API Key。修改密码请求可带 `disableAllApiKeys:true`,成功响应带 `disabledApiKeys` 并停用全部密钥、断开活跃流。`/api/openbox/diagnostics` 的 `apiKeys` 段回 `{activeStreams,enabledCount,groupCount,keyCount}`。
+
 ## `/api/openbox/chain-proxies`
 
 | 方法 | 路径 | 前端函数(文件:行) | 响应类型 | 参数 |
