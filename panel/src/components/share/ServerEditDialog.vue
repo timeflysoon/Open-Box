@@ -123,8 +123,10 @@
             <PasswordInput
               v-model="form.password"
               class="join-item w-full font-mono"
-              :placeholder="form.protocol === 'mixed' ? $t('serverAuthOptional') : ''"
+              :masked="passwordMasked"
+              :placeholder="passwordMasked ? passwordMask : form.protocol === 'mixed' ? $t('serverAuthOptional') : ''"
               autocomplete="off"
+              @reveal="revealPassword"
             />
             <button
               type="button"
@@ -146,8 +148,10 @@
             <PasswordInput
               v-model="form.obfs"
               class="join-item w-full font-mono"
-              :placeholder="$t('serverObfsPlaceholder')"
+              :masked="obfsMasked"
+              :placeholder="obfsMasked ? obfsMask : $t('serverObfsPlaceholder')"
               autocomplete="off"
+              @reveal="revealObfs"
             />
             <button
               type="button"
@@ -196,7 +200,7 @@
         <label class="text-xs font-medium">{{ $t('serverShareLinkLabel') }}</label>
         <div class="join w-full">
           <input
-            :value="shareLink || $t('serverShareLinkNeedAddress')"
+            :value="shareLinkPlaceholder"
             type="text"
             readonly
             class="input input-sm join-item w-full font-mono text-xs"
@@ -204,11 +208,18 @@
           <button
             type="button"
             class="btn btn-sm join-item"
-            :disabled="!shareLink"
+            :disabled="!canShareLink(form) || revealing"
             v-tip="$t('copyLink')"
-            @click="copyText(shareLink)"
+            @click="copyShareLink"
           >
-            <ClipboardDocumentIcon class="h-4 w-4" />
+            <span
+              v-if="revealing"
+              class="loading loading-spinner loading-xs"
+            />
+            <ClipboardDocumentIcon
+              v-else
+              class="h-4 w-4"
+            />
           </button>
         </div>
       </div>
@@ -248,7 +259,7 @@
 </template>
 
 <script setup lang="ts">
-import { checkServerPort, type OpenboxServer, type OpenboxServerProtocol } from '@/api/openbox'
+import { checkServerPort, revealServer, type OpenboxServer, type OpenboxServerProtocol } from '@/api/openbox'
 import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import OutboundPicker, { type OutboundPickerOptions } from '@/components/common/OutboundPicker.vue'
 import PasswordInput from '@/components/common/PasswordInput.vue'
@@ -256,7 +267,9 @@ import { copyText as copyToClipboard } from '@/helper/clipboard'
 import { showNotification } from '@/helper/notification'
 import {
   buildShareLink,
+  canShareLink,
   defaultHost,
+  hasPlainShareSecret,
   randomPassword,
   randomServerId,
   randomSs2022Key,
@@ -265,6 +278,7 @@ import {
 import { ArrowPathIcon, ClipboardDocumentIcon } from '@heroicons/vue/24/outline'
 import QRCode from 'qrcode'
 import { computed, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
   modelValue: boolean
@@ -292,6 +306,7 @@ const SS_METHODS = ['aes-256-gcm', 'aes-128-gcm', 'chacha20-ietf-poly1305', '202
 // mixed 用 7080:Nikki / OpenClash 用户习惯的那个口(GitHub #7)
 const DEFAULT_PORT: Record<OpenboxServerProtocol, number> = { shadowsocks: 8388, vless: 8443, tuic: 8444, hysteria2: 8445, mixed: 7080 }
 
+const { t } = useI18n()
 const isOpen = computed({
   get: () => props.modelValue,
   set: (v: boolean) => emit('update:modelValue', v),
@@ -314,6 +329,12 @@ const blank = (): OpenboxServer => ({
 })
 
 const form = reactive<OpenboxServer>(blank())
+const passwordMasked = ref(false)
+const passwordMask = ref('')
+const obfsMasked = ref(false)
+const obfsMask = ref('')
+const revealing = ref(false)
+const revealEpoch = ref(0)
 // OutboundPicker 的 v-model 要求是 string;没指定出口时存的是 undefined / 空串
 const outboundModel = computed({
   get: () => form.outbound || '',
@@ -327,16 +348,85 @@ watch(
   () => props.modelValue,
   (open) => {
     if (!open) return
-    Object.assign(form, blank(), props.server ? { ...props.server } : {})
+    revealEpoch.value += 1
+    revealing.value = false
+    checking.value = false
+    const s = props.server
+    if (s) {
+      Object.assign(form, blank(), { ...s, password: s.password || '', obfs: s.obfs || '', username: s.username || '', outbound: s.outbound || '' })
+      passwordMasked.value = !!(s.hasPassword && !s.password)
+      passwordMask.value = s.passwordMask || (s.hasPassword ? '****' : '')
+      obfsMasked.value = !!(s.hasObfs && !s.obfs)
+      obfsMask.value = s.obfsMask || (s.hasObfs ? '****' : '')
+    } else {
+      Object.assign(form, blank())
+      passwordMasked.value = false
+      passwordMask.value = ''
+      obfsMasked.value = false
+      obfsMask.value = ''
+    }
     // 老记录没填过地址的,也按当前页面补上默认值
     if (!form.address) form.address = defaultHost()
-    // mixed 的认证默认留空(不认证),不要把 blank() 里随机生成的密码带进去
-    if (form.protocol === 'mixed') {
-      form.username = props.server?.username || ''
-      form.password = props.server?.password || ''
-    }
   },
 )
+
+watch(
+  () => form.password,
+  (v) => {
+    if (v) passwordMasked.value = false
+  },
+)
+watch(
+  () => form.obfs,
+  (v) => {
+    if (v) obfsMasked.value = false
+  },
+)
+
+type RevealError = { code?: string }
+const notifyRevealError = (error: unknown) => {
+  const code = (error as RevealError | null)?.code
+  if (code === 'SEAL_KEY_MISSING' || code === 'SEAL_KEY_MISMATCH') {
+    showNotification({ content: 'serverSecretSealUnavailable', type: 'alert-warning', key: 'server-secret-reveal' })
+    return
+  }
+  showNotification({ content: error instanceof Error ? error.message : String(error), raw: true, type: 'alert-error', key: 'server-secret-reveal' })
+}
+
+// 按需调后端 reveal 接口取回明文;失败时提示并保持占位状态
+const ensureRevealed = async (wantPassword: boolean, wantObfs: boolean): Promise<boolean> => {
+  const s = props.server
+  if (!s?.id) return true
+  const needPw = wantPassword && passwordMasked.value
+  const needOb = wantObfs && obfsMasked.value
+  if (!needPw && !needOb) return true
+  const epoch = revealEpoch.value
+  revealing.value = true
+  try {
+    const r = await revealServer(s.id)
+    if (epoch !== revealEpoch.value) return false
+    if (needPw) {
+      form.password = r.password || ''
+      passwordMasked.value = false
+    }
+    if (needOb) {
+      form.obfs = r.obfs || ''
+      obfsMasked.value = false
+    }
+    return true
+  } catch (error) {
+    if (epoch === revealEpoch.value) notifyRevealError(error)
+    return false
+  } finally {
+    if (epoch === revealEpoch.value) revealing.value = false
+  }
+}
+const revealPassword = async () => {
+  await ensureRevealed(true, false)
+}
+const revealObfs = async () => {
+  await ensureRevealed(false, true)
+}
 
 const needsUuid = computed(() => form.protocol === 'vless' || form.protocol === 'tuic')
 const needsPassword = computed(() => form.protocol !== 'vless')
@@ -349,6 +439,8 @@ const onMethodChange = () => {
 const onProtocolChange = () => {
   // 换协议时端口按协议给个默认值(编辑已有的也一样),凭据保留
   form.port = DEFAULT_PORT[form.protocol]
+  passwordMasked.value = false
+  obfsMasked.value = false
   if (form.protocol === 'mixed') {
     // 切到 SOCKS5 / HTTP:认证默认关(密码留空),要认证再自己填
     form.username = ''
@@ -360,12 +452,38 @@ const onProtocolChange = () => {
   if (!form.uuid) form.uuid = randomUuid()
 }
 
-const shareLink = computed(() => buildShareLink(form))
+const shareLinkMasked = computed(() => {
+  if (!props.server) return false
+  const needPassword = passwordMasked.value && (form.protocol !== 'mixed' || !!(form.username || '').trim())
+  const needObfs = form.protocol === 'hysteria2' && obfsMasked.value
+  return needPassword || needObfs
+})
+const shareLink = computed(() => {
+  if (shareLinkMasked.value) return ''
+  return hasPlainShareSecret(form) ? buildShareLink(form) : ''
+})
+const shareLinkPlaceholder = computed(() => {
+  if (!(form.address || '').trim()) return t('serverShareLinkNeedAddress')
+  if (shareLinkMasked.value) return t('serverShareLinkMasked')
+  return shareLink.value || t('serverShareLinkNeedAddress')
+})
 
 const copyText = async (text: string) => {
   if (!text) return
   const ok = await copyToClipboard(text)
   showNotification(ok ? { content: 'copySuccess', type: 'alert-success' } : { content: 'copyFailed', type: 'alert-error' })
+}
+
+const copyShareLink = async () => {
+  if (!(form.address || '').trim()) return
+  let link = shareLink.value
+  if (!link && shareLinkMasked.value) {
+    const ok = await ensureRevealed(true, form.protocol === 'hysteria2')
+    if (!ok) return
+    link = buildShareLink(form)
+  }
+  if (!link) return
+  await copyText(link)
 }
 
 // 节点链接的二维码
@@ -407,9 +525,15 @@ const submit = async () => {
     address: (form.address || '').trim(),
   }
   if ((form.outbound || '').trim()) out.outbound = (form.outbound || '').trim()
+  const saved = props.server
   if (form.protocol === 'shadowsocks') {
     out.method = form.method || 'aes-256-gcm'
-    out.password = (form.password || '').trim()
+    const pw = (form.password || '').trim()
+    if (pw) out.password = pw
+    else if (saved?.hasPassword) {
+      out.hasPassword = true
+      out.passwordMask = passwordMask.value || saved.passwordMask || '****'
+    } else return fail('serverErrCredential')
   }
   if (form.protocol === 'vless') {
     out.uuid = (form.uuid || '').trim()
@@ -417,19 +541,43 @@ const submit = async () => {
   }
   if (form.protocol === 'tuic') {
     out.uuid = (form.uuid || '').trim()
-    out.password = (form.password || '').trim()
+    const pw = (form.password || '').trim()
+    if (pw) out.password = pw
+    else if (saved?.hasPassword) {
+      out.hasPassword = true
+      out.passwordMask = passwordMask.value || saved.passwordMask || '****'
+    } else return fail('serverErrCredential')
   }
   if (form.protocol === 'hysteria2') {
-    out.password = (form.password || '').trim()
-    if ((form.obfs || '').trim()) out.obfs = (form.obfs || '').trim()
+    const pw = (form.password || '').trim()
+    if (pw) out.password = pw
+    else if (saved?.hasPassword) {
+      out.hasPassword = true
+      out.passwordMask = passwordMask.value || saved.passwordMask || '****'
+    } else return fail('serverErrCredential')
+    const ob = (form.obfs || '').trim()
+    if (ob) out.obfs = ob
+    else if (obfsMasked.value || (saved?.hasObfs && obfsMask.value)) {
+      out.hasObfs = true
+      out.obfsMask = obfsMask.value || saved?.obfsMask || '****'
+    } else if (saved?.hasObfs) {
+      out.clearObfs = true
+    }
   }
   if (form.protocol === 'mixed') {
     const username = (form.username || '').trim()
     const password = (form.password || '').trim()
-    if (Boolean(username) !== Boolean(password)) return fail('serverErrMixedAuth')
     if (username) {
       out.username = username
-      out.password = password
+      if (password) out.password = password
+      else if (saved?.hasPassword) {
+        out.hasPassword = true
+        out.passwordMask = passwordMask.value || saved.passwordMask || '****'
+      } else return fail('serverErrMixedAuth')
+    } else if (password) {
+      return fail('serverErrMixedAuth')
+    } else if (saved?.hasPassword) {
+      out.clearPassword = true
     }
   }
   if ((out.password !== undefined && !out.password) || (out.uuid !== undefined && !out.uuid)) return fail('serverErrCredential')

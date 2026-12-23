@@ -80,6 +80,9 @@ func (h *handlers) currentStatus(r *http.Request) statusBody {
 	if !h.auth.PasswordSet() {
 		return statusBody{Enabled: false, Authenticated: true, PasswordSet: false}
 	}
+	if !h.auth.AccessPasswordEnabled() {
+		return statusBody{Enabled: false, Authenticated: true, PasswordSet: true}
+	}
 	return statusBody{Enabled: true, Authenticated: h.authenticated(r), PasswordSet: true}
 }
 
@@ -120,6 +123,10 @@ func (h *handlers) setup(w http.ResponseWriter, r *http.Request) {
 
 func (h *handlers) login(w http.ResponseWriter, r *http.Request) {
 	httpx.NoStore(w)
+	if h.auth.PasswordSet() && !h.auth.AccessPasswordEnabled() {
+		httpx.JSON(w, http.StatusOK, map[string]bool{"enabled": false, "authenticated": true})
+		return
+	}
 	// 511(v0.1.511)实测:请求体按 Go json.Unmarshal 解析成 map;
 	//   - 坏 JSON(含 "{"/"[]") → 400 {"error":"INVALID_JSON","message":"<Go 原文案>"};
 	//   - 空体 / 非对象 password / 错密码 → 401 带 authenticated:false, enabled:true。
@@ -305,6 +312,10 @@ func Require(m *auth.Manager) func(http.Handler) http.Handler {
 			if !m.PasswordSet() {
 				httpx.NoStore(w)
 				httpx.ErrorCode(w, http.StatusForbidden, CodeSetupRequired, "尚未设置访问密码,请先设置")
+				return
+			}
+			if !m.AccessPasswordEnabled() {
+				next.ServeHTTP(w, r)
 				return
 			}
 			if p == "/api/auth/login" || p == "/api/auth/logout" {

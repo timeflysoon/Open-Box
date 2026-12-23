@@ -22,6 +22,7 @@
         />
         <!-- 弹层内容，阻止点击穿透 -->
         <div
+          ref="modalBoxRef"
           class="modal-box bg-base-100 relative flex max-h-[90dvh] flex-col overflow-hidden p-0 max-md:max-h-[70dvh]"
           :class="[
             blurIntensity < 5 && 'backdrop-blur-sm!',
@@ -92,10 +93,15 @@
   </Teleport>
 </template>
 
+<script lang="ts">
+// 当前打开的弹窗栈:Esc 只关最上层,Tab 在弹窗内循环
+const dialogStack: Array<() => void> = []
+</script>
+
 <script setup lang="ts">
 import { blurIntensity } from '@/store/settings'
 import { XMarkIcon } from '@heroicons/vue/24/outline'
-import { defineComponent, ref, useId, useSlots, watch } from 'vue'
+import { defineComponent, nextTick, onBeforeUnmount, ref, useId, useSlots, watch } from 'vue'
 
 const isOpen = defineModel<boolean>()
 defineProps<{
@@ -114,8 +120,68 @@ const titleId = useId()
 // 关闭动画期间继续保留最后一次打开时的插槽内容(与 511 的 FrozenSlot 等价):
 // 打开时随 isOpen 更新,开始关闭(!isOpen)后冻结到离场过渡结束渲染标记清零。
 const rendered = ref(!!isOpen.value)
-watch(isOpen, (value) => {
-  if (value) rendered.value = true
+const modalBoxRef = ref<HTMLElement | null>(null)
+let previouslyFocused: HTMLElement | null = null
+
+const focusFirst = () => {
+  const box = modalBoxRef.value
+  if (!box) return
+  const preferred = box.querySelector<HTMLElement>(
+    'input:not([type="hidden"]):not([disabled]):not([readonly]), select:not([disabled]), textarea:not([disabled])',
+  )
+  const fallback = box.querySelector<HTMLElement>('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')
+  ;(preferred || fallback || box).focus?.()
+}
+
+const onKeydown = (e: KeyboardEvent) => {
+  if (dialogStack[dialogStack.length - 1] !== close) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    close()
+    return
+  }
+  if (e.key !== 'Tab') return
+  const box = modalBoxRef.value
+  if (!box) return
+  const items = Array.from(
+    box.querySelectorAll<HTMLElement>('input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'),
+  ).filter((el) => el.offsetParent !== null || el === document.activeElement)
+  if (!items.length) return
+  const first = items[0]
+  const last = items[items.length - 1]
+  const active = document.activeElement as HTMLElement | null
+  if (e.shiftKey) {
+    if (!active || active === first || !box.contains(active)) {
+      e.preventDefault()
+      last.focus()
+    }
+  } else if (active === last || !box.contains(active)) {
+    e.preventDefault()
+    first.focus()
+  }
+}
+
+watch(isOpen, async (value) => {
+  if (value) {
+    rendered.value = true
+    previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    if (!dialogStack.includes(close)) dialogStack.push(close)
+    window.addEventListener('keydown', onKeydown, true)
+    await nextTick()
+    focusFirst()
+  } else {
+    const i = dialogStack.indexOf(close)
+    if (i >= 0) dialogStack.splice(i, 1)
+    window.removeEventListener('keydown', onKeydown, true)
+    if (previouslyFocused?.isConnected) previouslyFocused.focus?.()
+    previouslyFocused = null
+  }
+})
+onBeforeUnmount(() => {
+  const i = dialogStack.indexOf(close)
+  if (i >= 0) dialogStack.splice(i, 1)
+  window.removeEventListener('keydown', onKeydown, true)
 })
 
 const FrozenSlot = defineComponent({

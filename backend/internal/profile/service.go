@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/bandwidth"
 	"github.com/timeflysoon/Open-Box/backend/internal/clientapp"
 	"github.com/timeflysoon/Open-Box/backend/internal/core"
 	"github.com/timeflysoon/Open-Box/backend/internal/scoreweights"
+	"github.com/timeflysoon/Open-Box/backend/internal/secretseal"
 	"github.com/timeflysoon/Open-Box/backend/internal/shareservers"
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 	"github.com/timeflysoon/Open-Box/backend/internal/sub"
@@ -43,6 +45,7 @@ type Service struct {
 
 	nameGuard    func(ctx context.Context, next map[string]any) error
 	reservedFunc func(ctx context.Context) ([]string, error)
+	serverSealer *secretseal.Sealer
 }
 
 // SetNameGuard 设置保存前的出站名冲突检查。为空时不检查(测试/没有订阅服务的场景)。
@@ -74,7 +77,11 @@ func New(st *store.Store, c Core, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{st: st, core: c, log: log}
+	svc := &Service{st: st, core: c, log: log}
+	if st != nil {
+		svc.serverSealer = secretseal.New(filepath.Join(st.Dir(), serverSealFileName))
+	}
+	return svc
 }
 
 // legacyRoutingKeys 是改版前路由里的老字段,出现任何一个就需要走迁移。
@@ -227,7 +234,7 @@ func (s *Service) repairLegacyDefaults() {
 		return
 	}
 	stored := map[string]any{}
-	if _, err := s.st.Load(storeName, &stored); err != nil {
+	if err := s.loadProfileInto(&stored); err != nil {
 		return
 	}
 	if !repairLegacyProfileDefaults(Clone(stored).(map[string]any)) {
@@ -236,7 +243,7 @@ func (s *Service) repairLegacyDefaults() {
 		}
 		return
 	}
-	if err := s.st.Update(storeName, &stored, func() error {
+	if err := s.updateProfileStorage(&stored, func() error {
 		repairLegacyProfileDefaults(stored)
 		return nil
 	}); err != nil {
@@ -354,7 +361,7 @@ func isLegacyEmptyRewrite(rw map[string]any) bool {
 func (s *Service) Get(ctx context.Context) (map[string]any, error) {
 	s.repairLegacyDefaults()
 	stored := map[string]any{}
-	if _, err := s.st.Load(storeName, &stored); err != nil {
+	if err := s.loadProfileInto(&stored); err != nil {
 		return nil, fmt.Errorf("读取档案失败: %w", err)
 	}
 	eff := effective(stored)
@@ -372,7 +379,7 @@ func (s *Service) Patch(ctx context.Context, patch map[string]any) (map[string]a
 	s.repairLegacyDefaults()
 	var result map[string]any
 	stored := map[string]any{}
-	err := s.st.Update(storeName, &stored, func() error {
+	err := s.updateProfileStorage(&stored, func() error {
 		cur := effective(stored)
 		s.migrate(ctx, cur)
 		// 旧版 https 默认值改回上游现用的 HTTP 默认;用户这次显式写了测速地址就不动它。
@@ -400,6 +407,7 @@ func (s *Service) Patch(ctx context.Context, patch map[string]any) (map[string]a
 		if err := normalizeNodeScoreWeights(clean); err != nil {
 			return &ValidationError{Msg: err.Error()}
 		}
+		resolveServerPlaceholders(cur, clean)
 		if err := normalizeServers(clean); err != nil {
 			return &ValidationError{Msg: err.Error()}
 		}
@@ -465,7 +473,7 @@ var ErrServerNotFound = errors.New("档案里没有这台共享服务器")
 func (s *Service) UpdateServer(ctx context.Context, id string, change func(server map[string]any) error) (map[string]any, error) {
 	var out map[string]any
 	stored := map[string]any{}
-	err := s.st.Update(storeName, &stored, func() error {
+	err := s.updateProfileStorage(&stored, func() error {
 		cur := effective(stored)
 		s.migrate(ctx, cur)
 		list, _ := cur["servers"].([]any)
@@ -511,7 +519,7 @@ func (s *Service) UpdateServer(ctx context.Context, id string, change func(serve
 func (s *Service) UpdateTargetOverrides(ctx context.Context, change func(list []any) ([]any, error)) ([]any, error) {
 	var out []any
 	stored := map[string]any{}
-	err := s.st.Update(storeName, &stored, func() error {
+	err := s.updateProfileStorage(&stored, func() error {
 		cur := effective(stored)
 		s.migrate(ctx, cur)
 		routing, _ := cur["routing"].(map[string]any)
@@ -553,7 +561,7 @@ func (s *Service) UpdateTargetOverrides(ctx context.Context, change func(list []
 func (s *Service) UpdatePolicies(ctx context.Context, change func(list []any) ([]any, error)) ([]any, error) {
 	var out []any
 	stored := map[string]any{}
-	err := s.st.Update(storeName, &stored, func() error {
+	err := s.updateProfileStorage(&stored, func() error {
 		cur := effective(stored)
 		s.migrate(ctx, cur)
 		routing, _ := cur["routing"].(map[string]any)
@@ -602,6 +610,63 @@ func normalizeClientApp(cur, clean map[string]any) error {
 		clean["serverInfo"] = norm
 	}
 	return nil
+}
+
+// resolveServerPlaceholders 把面板提交的脱敏占位(hasPassword/passwordMask/clearPassword 等)
+// 按档案里已有的服务器还原成真实凭据或清空标记,避免脱敏后的档案写回把密码冲掉。
+func resolveServerPlaceholders(cur, clean map[string]any) {
+	raw, ok := clean["servers"].([]any)
+	if !ok {
+		return
+	}
+	oldByID := map[string]map[string]any{}
+	if oldList, ok := cur["servers"].([]any); ok {
+		for _, e := range oldList {
+			if m, ok := e.(map[string]any); ok {
+				if id, _ := m["id"].(string); id != "" {
+					oldByID[id] = m
+				}
+			}
+		}
+	}
+	for _, e := range raw {
+		m, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := m["id"].(string)
+		old := oldByID[id]
+		// 客户端不能自带 sealed 字段,只允许沿用旧档案里的本机封存密文。
+		delete(m, "passwordSealed")
+		delete(m, "obfsSealed")
+		_, hasPlainPw := m["password"]
+		if truthyAny(m["clearPassword"]) {
+			delete(m, "password")
+		} else if !hasPlainPw && truthyAny(m["hasPassword"]) && old != nil {
+			if pw, ok := old["password"].(string); ok && pw != "" {
+				m["password"] = pw
+			} else if sealed, ok := old["passwordSealed"].(string); ok && sealed != "" {
+				m["passwordSealed"] = sealed
+			}
+		}
+		if truthyAny(m["clearObfs"]) {
+			delete(m, "obfs")
+		} else if _, hasPlainObfs := m["obfs"]; !hasPlainObfs && truthyAny(m["hasObfs"]) && old != nil {
+			if ob, ok := old["obfs"].(string); ok && ob != "" {
+				m["obfs"] = ob
+			} else if sealed, ok := old["obfsSealed"].(string); ok && sealed != "" {
+				m["obfsSealed"] = sealed
+			}
+		}
+		for _, k := range []string{"hasPassword", "passwordMask", "clearPassword", "hasObfs", "obfsMask", "clearObfs"} {
+			delete(m, k)
+		}
+	}
+}
+
+func truthyAny(v any) bool {
+	b, ok := v.(bool)
+	return ok && b
 }
 
 // normalizeServers 校验并规整补丁里的 servers(共享网络的服务器,规则见 shareservers.Normalize)。

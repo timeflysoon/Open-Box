@@ -120,6 +120,7 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     throw Object.assign(new Error(extractErrorMessage(data) || `request failed: ${response.status}`), {
       status: response.status,
+      code: data && typeof data === 'object' && 'code' in data ? (data as { code?: string }).code : undefined,
     })
   }
   return data as T

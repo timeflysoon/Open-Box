@@ -5,29 +5,25 @@
     v-model="confirmState.open"
     :title="confirmState.title || $t('confirm')"
     modal-class="z-[1000]"
-    box-class="w-full max-w-lg"
+    :box-class="confirmState.boxClass || 'w-full max-w-md'"
   >
-    <div class="flex flex-col gap-4">
-      <p class="text-sm whitespace-pre-wrap">{{ confirmState.message }}</p>
-    </div>
+    <p class="text-sm leading-relaxed">{{ confirmState.message }}</p>
     <template #footer>
-      <div class="flex justify-end gap-2">
-        <button
-          type="button"
-          class="btn btn-sm"
-          @click="resolveConfirm(false)"
-        >
-          {{ $t('cancel') }}
-        </button>
-        <button
-          type="button"
-          class="btn btn-sm"
-          :class="confirmState.danger ? 'btn-error' : 'btn-primary'"
-          @click="resolveConfirm(true)"
-        >
-          {{ $t('confirm') }}
-        </button>
-      </div>
+      <button
+        type="button"
+        class="btn btn-sm"
+        @click="resolveConfirm(false)"
+      >
+        {{ $t('cancel') }}
+      </button>
+      <button
+        type="button"
+        class="btn btn-sm"
+        :class="confirmState.confirmClass || (confirmState.danger ? 'btn-error' : 'btn-primary')"
+        @click="resolveConfirm(true)"
+      >
+        {{ confirmState.confirmText || $t('confirm') }}
+      </button>
     </template>
   </DialogWrapper>
 </template>

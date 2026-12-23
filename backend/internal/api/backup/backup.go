@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/apikeys"
 	"github.com/timeflysoon/Open-Box/backend/internal/backup"
 	"github.com/timeflysoon/Open-Box/backend/internal/httpx"
 	"github.com/timeflysoon/Open-Box/backend/internal/nodegroups"
@@ -63,7 +64,87 @@ func (h *handlers) export(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// API Key 不能导出包含明文凭据的备份:共享服务器密码必须在查询里排除 servers=0。
+	if apikeys.IsAPIKeyRequest(r.Context()) {
+		if opts.Servers && backupHasServerSecret(b) {
+			httpx.JSON(w, http.StatusForbidden, map[string]string{
+				"code": "SCOPE_DENIED", "message": "禁止通过 API Key 导出包含共享服务器明文凭据的备份，请传 servers=0 或使用面板 Web 会话导出",
+			})
+			return
+		}
+		if opts.Subscriptions && backupHasSubscriptionLoginSecret(b) {
+			httpx.JSON(w, http.StatusForbidden, map[string]string{
+				"code": "SCOPE_DENIED", "message": "禁止通过 API Key 导出包含订阅登录明文凭据的备份，请传 subscriptions=0 或使用面板 Web 会话导出",
+			})
+			return
+		}
+	}
 	httpx.JSON(w, http.StatusOK, b)
+}
+
+func backupHasServerSecret(b *backup.Backup) bool {
+	if b == nil || b.Profile == nil {
+		return false
+	}
+	list, _ := b.Profile["servers"].([]any)
+	for _, e := range list {
+		m, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		if v, _ := m["password"].(string); v != "" {
+			return true
+		}
+		if v, _ := m["obfs"].(string); v != "" {
+			return true
+		}
+		if v, _ := m["passwordSealed"].(string); v != "" {
+			return true
+		}
+		if v, _ := m["obfsSealed"].(string); v != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func backupHasSubscriptionLoginSecret(b *backup.Backup) bool {
+	if b == nil {
+		return false
+	}
+	for _, v := range []any{b.Subscriptions, b.Shares} {
+		if v == nil {
+			continue
+		}
+		if hasSecretField(v) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSecretField(v any) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			lk := strings.ToLower(k)
+			if lk == "password" || lk == "loginpassword" || lk == "sealedpassword" || lk == "authorization" {
+				if s, ok := val.(string); ok && s != "" {
+					return true
+				}
+			}
+			if hasSecretField(val) {
+				return true
+			}
+		}
+	case []any:
+		for _, e := range x {
+			if hasSecretField(e) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // importBackup:POST ?subscriptions=replace|append,请求体是备份文件(OpenboxBackup)。

@@ -8,11 +8,22 @@ export const confirmState = reactive({
   title: '',
   message: '',
   danger: true,
+  confirmText: '',
+  confirmClass: '',
+  boxClass: '',
 })
 
 let resolver: ((ok: boolean) => void) | undefined
 
-export const confirm = (opts: { title?: string; message: string; danger?: boolean; required?: boolean }) => {
+export const confirm = (opts: {
+  title?: string
+  message: string
+  danger?: boolean
+  required?: boolean
+  confirmText?: string
+  confirmClass?: string
+  boxClass?: string
+}) => {
   // required: false 表示「不需要确认」,直接放行(上游同款:卸载/输入框场景可以传)
   if (opts.required === false) return Promise.resolve(true)
   // 上一句还没答又来了下一句:旧的那句按「取消」收口,不能让它永远挂着
@@ -20,6 +31,9 @@ export const confirm = (opts: { title?: string; message: string; danger?: boolea
   confirmState.title = opts.title || ''
   confirmState.message = opts.message
   confirmState.danger = opts.danger !== false
+  confirmState.confirmText = opts.confirmText || ''
+  confirmState.confirmClass = opts.confirmClass || ''
+  confirmState.boxClass = opts.boxClass || ''
   confirmState.open = true
   return new Promise<boolean>((resolve) => {
     resolver = resolve

@@ -15,7 +15,7 @@
       :aria-label="$t(visible ? 'hidePassword' : 'showPassword')"
       :aria-pressed="visible"
       :disabled="disabled"
-      @click.prevent.stop="visible = !visible"
+      @click.prevent.stop="onToggle"
       @keydown.enter.stop
     >
       <EyeSlashIcon
@@ -36,9 +36,20 @@ import { computed, ref, useAttrs, watch } from 'vue'
 
 defineOptions({ inheritAttrs: false })
 
-defineProps<{
+const props = defineProps<{
   disabled?: boolean
+  // 档案接口脱敏后的凭据占位:点眼睛触发 reveal 事件,由父组件调后端取明文
+  masked?: boolean
 }>()
+const emit = defineEmits<{ (e: 'reveal'): void }>()
+
+const onToggle = () => {
+  if (props.masked) {
+    emit('reveal')
+    return
+  }
+  visible.value = !visible.value
+}
 
 const value = defineModel<string>({ default: '' })
 const attrs = useAttrs()

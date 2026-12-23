@@ -1069,6 +1069,7 @@ const zh: LANG_MESSAGE = {
   ruleLookupFallbackMatched: '未命中规则缓存，将落到兜底规则',
   ruleSearchPlaceholder: '搜索 域名 / IP / 关键字',
   ruleQuickOpen: '查询 {site} 的分流规则和真实路由',
+  copy: '复制',
   copyLink: '复制链接',
   category: '类别',
   domainPenetration: '域名穿透',
@@ -2389,6 +2390,8 @@ const zh: LANG_MESSAGE = {
   serverOutboundHint: '不指定时按现有分流规则；指定后，此共享入口的连接使用所选出口。',
   serverShareLinkLabel: '分享链接',
   serverShareLinkNeedAddress: '填了连接地址才会生成分享链接',
+  serverShareLinkMasked: '点击右侧眼睛查看或直接复制分享链接',
+  serverSecretSealUnavailable: '本机凭据封存密钥缺失或已变更，无法解密原密码，请重新设置服务器密码',
   serverNoAddress: '没填连接地址,无法生成分享链接',
   serverSaved: '已保存。',
   serverErrName: '备注不能为空',
@@ -2890,7 +2893,7 @@ const zh: LANG_MESSAGE = {
   apiKeysRejectionsColSamplePath: "最近请求路径",
   apiKeysRejectionsColLastAt: "最近触发时间",
   apiKeysAuditFooterNote: "持久化审计保留最近 300 条记录且不含完整密钥明文；未认证扫描拦截仅在「拒绝遥测」内存视图按网段聚合，不写入闪存。",
-  apiKeysModules: {"overview":{"name":"概览","desc":"系统资源（CPU/内存/网络）、服务状态、流量统计与实时速率流"},"proxies":{"name":"代理","desc":"策略组与节点状态、解锁信息、单节点测速与实时切换出站"},"routes":{"name":"路由与排障","desc":"路由预测、网址一键诊断、跨出口对比实测与终端链路测试"},"connections":{"name":"连接","desc":"实时活跃连接查询、连接流订阅与关闭陈旧连接"},"logs":{"name":"日志","desc":"实时日志流与脱敏后的近期内核/面板日志查询（仅读）"},"subscriptions":{"name":"订阅管理","desc":"机场订阅链接、账号登录凭据、节点拉取与多 WAN 出口配置"},"groups":{"name":"出站节点","desc":"策略组编排、节点排序、自动测速与故障转移配置"},"routing":{"name":"目标分流","desc":"分流策略、前置自定义规则、快速分流与规则集刷新"},"clients":{"name":"终端分流","desc":"局域网终端设备识别与按设备指定分流策略"},"chain":{"name":"链式代理","desc":"多跳代理链配置、节点凭据与链路测速"},"share":{"name":"共享网络","desc":"对外代理共享服务、节点密码、区域策略与共享连接码"},"client_apps":{"name":"客户端","desc":"多端配对码、客户端下发配置包与订阅分发"},"dns":{"name":"DNS","desc":"国内外 DNS 上游、DNS 过滤规则、重写与缓存清理"},"panel":{"name":"前端面板","desc":"面板主题、语言、布局与自定义图标等界面偏好"},"kernel":{"name":"后端设置 · 内核与网络","desc":"启停/重启/切换内核、部署应用、网卡与内核运行参数及系统诊断包"},"backup":{"name":"后端设置 · 备份与重置","desc":"全机配置导出、导入覆盖与恢复出厂设置"}},
+  apiKeysModules: {"overview":{"name":"概览","desc":"系统资源（CPU/内存/网络）、服务状态、流量统计与实时速率流"},"proxies":{"name":"代理","desc":"策略组与节点状态、解锁信息、单节点测速与实时切换出站"},"routes":{"name":"路由与排障","desc":"路由预测、网址一键诊断、跨出口对比实测与终端链路测试"},"connections":{"name":"连接","desc":"实时活跃连接查询、连接流订阅与关闭陈旧连接"},"logs":{"name":"日志","desc":"实时日志流与脱敏后的近期内核/面板日志查询（仅读）"},"subscriptions":{"name":"订阅管理","desc":"机场订阅链接、账号登录凭据与节点拉取"},"groups":{"name":"出站节点","desc":"策略组编排、节点排序、自动测速与故障转移配置"},"routing":{"name":"目标分流","desc":"分流策略、前置自定义规则、快速分流与规则集刷新"},"clients":{"name":"终端分流","desc":"局域网终端设备识别与按设备指定分流策略"},"chain":{"name":"链式代理","desc":"多跳代理链配置、节点凭据与链路测速"},"share":{"name":"共享网络","desc":"对外代理共享服务、节点密码、区域策略与共享连接码"},"client_apps":{"name":"客户端","desc":"多端配对码、客户端下发配置包与订阅分发"},"dns":{"name":"DNS","desc":"国内外 DNS 上游、DNS 过滤规则、重写与缓存清理"},"panel":{"name":"前端面板","desc":"面板主题、语言、布局与自定义图标等界面偏好"},"kernel":{"name":"后端设置 · 内核与网络","desc":"启停/重启/切换内核、部署应用、网卡与内核运行参数及系统诊断包"},"backup":{"name":"后端设置 · 备份与重置","desc":"全机配置导出、导入覆盖与恢复出厂设置"}},
   apiKeysAuditEvents: {"group_created":"新建权限组","group_updated":"权限组变更","group_deleted":"删除权限组","key_created":"密钥创建","key_updated":"密钥变更","key_revealed":"查看明文","server_secret_revealed":"查看共享服务器密码","key_rotated":"密钥轮换","key_deleted":"删除密钥","key_disable_all":"停用全部","api_write":"业务写操作","api_denied":"越权拒绝"},
 }
 

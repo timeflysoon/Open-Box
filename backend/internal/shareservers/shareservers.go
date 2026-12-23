@@ -99,12 +99,13 @@ func Normalize(v any) ([]any, error) {
 				return nil, fmt.Errorf("servers[].username must be a string")
 			}
 		}
-		if proto == "mixed" && truthy(s["username"]) != truthy(s["password"]) {
+		hasPw := truthy(s["password"]) || truthy(s["passwordSealed"])
+		if proto == "mixed" && truthy(s["username"]) != hasPw {
 			return nil, fmt.Errorf("servers[].username and password must be set together for mixed")
 		}
 		needPassword := proto == "shadowsocks" || proto == "tuic" || proto == "hysteria2"
 		if needPassword {
-			if p, ok := s["password"].(string); !ok || p == "" {
+			if !hasPw {
 				return nil, fmt.Errorf("servers[].password is required for %s", proto)
 			}
 		}

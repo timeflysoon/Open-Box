@@ -796,7 +796,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 
 	apiKeySvc := apikeys.New(st, cfg.DataDir)
-	apiKeySvc.PasswordEnabled = authMgr.PasswordSet
+	apiKeySvc.PasswordSet = authMgr.PasswordSet
+	apiKeySvc.PasswordEnabled = authMgr.AccessPasswordEnabled
 	apikeys.InstallRevokeSignal(apiKeySvc)
 
 	srv := server.New(server.Options{
@@ -814,6 +815,15 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		return disabled, revoked, err
 	}})
 	apikeys.Register(srv.Mux(), apiKeySvc)
+	apikeys.RegisterOpen(srv.Mux(), apikeys.OpenDeps{
+		Version: appVersion,
+		RouterKernel: func() string {
+			if k, err := kernelOf(); err == nil && k == system.KernelMihomo {
+				return "mihomo"
+			}
+			return "sing-box"
+		},
+	})
 	storageapi.Register(srv.Mux(), storageapi.Deps{Store: st})
 	// 图标库(igoutu / iconify 搜索、下载到本地、本地图标增删查):对齐上游 v0.1.509
 	iconsapi.Register(srv.Mux(), iconsapi.Deps{Store: st, Log: log})
@@ -3301,7 +3311,13 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		},
 		Reserved:   []int{clientapp.PortOf(cfg.Listen), 7854, 53, 22, 80, 443}, // 与 462/511 的 RESERVED_PORTS 对齐；7854 是面板自己的 DNS 重写服务
 		ConfigPath: filepath.Join(cfg.ConfigDir, "config.json"),
-	}})
+	},
+		Reveal: func(ctx context.Context, id string) (profile.ServerSecret, error) {
+			return profileSvc.RevealServer(ctx, id)
+		},
+		Audit:          func(e apikeys.AuditEntry) { apiKeySvc.RecordAudit(e) },
+		SecretsEnabled: authMgr.AccessPasswordEnabled,
+	})
 
 	clientsapi.Register(srv.Mux(), clientsapi.Deps{
 		List: func() []system.Client { return system.ReadDHCPLeases(system.DHCPLeaseFiles, time.Now()) },

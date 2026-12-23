@@ -57,7 +57,7 @@ func (s *Service) buildReplaceWithReserved(ctx context.Context, cur, in map[stri
 // CheckReplace 只校验、不写盘:in 能不能整体替换进档案。给「先整份校验、再动手」的导入用。
 func (s *Service) CheckReplace(ctx context.Context, in map[string]any) error {
 	stored := map[string]any{}
-	if _, err := s.st.Load(storeName, &stored); err != nil {
+	if err := s.loadProfileInto(&stored); err != nil {
 		return fmt.Errorf("读取档案失败: %w", err)
 	}
 	cur := effective(stored)
@@ -71,7 +71,7 @@ func (s *Service) CheckReplace(ctx context.Context, in map[string]any) error {
 func (s *Service) Replace(ctx context.Context, in map[string]any) (map[string]any, error) {
 	var result map[string]any
 	stored := map[string]any{}
-	err := s.st.Update(storeName, &stored, func() error {
+	err := s.updateProfileStorage(&stored, func() error {
 		cur := effective(stored)
 		s.migrate(ctx, cur)
 		next, err := s.buildReplace(ctx, cur, in)

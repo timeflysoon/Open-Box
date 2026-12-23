@@ -92,9 +92,9 @@
                 <button
                   type="button"
                   class="btn btn-circle btn-sm"
-                  :disabled="!buildShareLink(s)"
+                  :disabled="!canShareLink(s)"
                   v-tip="$t('copyLink')"
-                  @click="copyText(buildShareLink(s))"
+                  @click="copyServerLink(s)"
                 >
                   <ClipboardDocumentIcon class="h-4 w-4" />
                 </button>
@@ -145,6 +145,7 @@
 import {
   fetchNodeGroups,
   fetchProfile,
+  revealServer,
   saveProfile,
   type OpenboxServer,
   type OpenboxServerProtocol,
@@ -155,7 +156,7 @@ import ServerEditDialog from '@/components/share/ServerEditDialog.vue'
 import { usePaddingForViews } from '@/composables/paddingViews'
 import { copyText as copyToClipboard } from '@/helper/clipboard'
 import { showNotification } from '@/helper/notification'
-import { buildShareLink } from '@/helper/shareLink'
+import { buildShareLink, canShareLink } from '@/helper/shareLink'
 import {
   Bars3Icon,
   ClipboardDocumentIcon,
@@ -269,6 +270,39 @@ const remove = (s: OpenboxServer) => {
   if (!window.confirm(t('serverDeleteConfirm', { name: s.name }))) return
   void persist(servers.value.filter((x) => x.id !== s.id))
 }
+// 分享链接按钮:档案里的密码已脱敏时先 reveal 再复制;拿不到明文时给出提示
+const copyServerLink = async (s: OpenboxServer) => {
+  let link = ''
+  const needReveal = !!(s.hasPassword && !s.password) || !!(s.hasObfs && !s.obfs)
+  if (needReveal) {
+    try {
+      const r = await revealServer(s.id)
+      const merged: OpenboxServer = { ...s, password: r.password || s.password, obfs: r.obfs || s.obfs }
+      link = r.shareLink || buildShareLink(merged)
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code
+      if (code === 'SEAL_KEY_MISSING' || code === 'SEAL_KEY_MISMATCH') {
+        showNotification({ content: 'serverSecretSealUnavailable', type: 'alert-warning', key: 'server-secret-reveal' })
+      } else {
+        showNotification({
+          content: error instanceof Error ? error.message : String(error),
+          raw: true,
+          type: 'alert-error',
+          key: 'server-secret-reveal',
+        })
+      }
+      return
+    }
+  } else {
+    link = buildShareLink(s)
+  }
+  if (!link) {
+    showNotification({ content: 'copyFailed', type: 'alert-error' })
+    return
+  }
+  await copyText(link)
+}
+
 const copyText = async (text: string) => {
   if (!text) return
   const ok = await copyToClipboard(text)

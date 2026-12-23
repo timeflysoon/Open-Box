@@ -237,12 +237,19 @@ export interface OpenboxServer {
   // 指定出口:从这个共享入口进来的连接都走它(节点 / 节点组 / 直连等);不填就按现有分流规则
   outbound?: string
   password?: string
+  // 档案接口不再返回明文密码:hasPassword/passwordMask 表示已保存但脱敏;写回时带占位表示保持原值
+  hasPassword?: boolean
+  passwordMask?: string
+  clearPassword?: boolean
   method?: string
   uuid?: string
   // 仅 VLESS:是否套自签 TLS
   tls?: boolean
   // 仅 Hysteria2:salamander 混淆密码
   obfs?: string
+  hasObfs?: boolean
+  obfsMask?: string
+  clearObfs?: boolean
   // 仅 mixed:可选的认证用户名(和 password 成对)
   username?: string
 }
@@ -620,6 +627,7 @@ const requestJson = async <T>(input: string, init?: RequestInit): Promise<T> => 
   if (!response.ok) {
     throw Object.assign(new Error(extractErrorMessage(data) || `request failed: ${response.status}`), {
       status: response.status,
+      code: data && typeof data === 'object' && 'code' in data ? (data as { code?: string }).code : undefined,
     })
   }
 
@@ -2277,6 +2285,16 @@ export interface OpenboxPortCheck {
 }
 export const checkServerPort = (port: number, id: string) =>
   requestJson<OpenboxPortCheck>(`/api/openbox/servers/port-check?port=${port}&id=${encodeURIComponent(id)}`)
+
+// 共享网络 · 查看某台服务器的明文密码/混淆密码与分享链接(仅 Web 会话,同源 CSRF;API Key 禁止)
+export interface OpenboxServerSecret {
+  id: string
+  obfs: string
+  password: string
+  shareLink: string
+}
+export const revealServer = (id: string) =>
+  requestJson<OpenboxServerSecret>(`/api/openbox/servers/${encodeURIComponent(id)}/reveal`, { method: 'POST' })
 
 // 终端分流选来源用:DHCP 租约里的设备 + 今天流量里出现过的来源 IP
 export const fetchKnownClients = () => requestJson<{ clients: Array<{ ip: string; name: string; mac?: string }> }>('/api/openbox/clients')

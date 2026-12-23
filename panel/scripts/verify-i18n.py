@@ -43,13 +43,19 @@ MISSING_PREFIXES = (
     "clientDownload",
     # 例外 G:添加自定义 DNS(备用 DNS)整体不做;上游以后新增同类的备用 DNS 键也不补。
     "customDnsAdd",
+    # 例外 H:多 WAN 出口管理整体不做;上游同类三语键也不补。
+    "multiWan",
+    "wanExit",
+    "wanExits",
+    "preferredWan",
 )
 # 例外 B:键保留但上游 en 就是空串(main 也不引用它);空值检查对它放行,别的键仍不许空。
 EMPTY_OK = {"chainProxyEmptyHintSuffix"}
 # 例外 E:main 独有,上游没有。
 EXTRA_PREFIXES = ("dnsFakeIpFilter", "nodePort")
 # 例外 B:值有意不同——两处「不显示安格超市」把句子改短了,见 ALIGNMENT 第 3 节 B。
-VALUE_DIFF_OK = {"chainProxyEmptyHint", "subscriptionEmptyHint"}
+# 例外 H:apiKeysModules.subscriptions.desc 去掉「多 WAN 出口配置」,见 ALIGNMENT 第 3 节 H。
+VALUE_DIFF_OK = {"chainProxyEmptyHint", "subscriptionEmptyHint", "apiKeysModules.subscriptions.desc"}
 
 # 语言特征字:用来抓「简中包被繁体覆盖」这类事故。
 TRAD_ONLY = "網路訂閱節點設定連線失敗傳輸這兩個時間說為開關閉檔案"
@@ -164,20 +170,30 @@ def check_upstream(main: dict, up: dict, update_pending: bool) -> list:
     if extra:
         errs.append(f"多出 {len(extra)} 个上游没有的键(例外 E 之外):{extra[:10]}")
 
+    def flatten(obj, prefix=""):
+        out = {}
+        for k, v in obj.items():
+            if isinstance(v, dict):
+                out.update(flatten(v, prefix + k + "."))
+            else:
+                out[prefix + k] = v
+        return out
+
     for l in ("en", "zh", "zh-tw"):
+        flat_main, flat_up = flatten(main[l]), flatten(up[l])
         diff = sorted(
             k
-            for k in set(main[l]) & set(up[l])
-            if main[l][k] != up[l][k] and k not in VALUE_DIFF_OK
+            for k in set(flat_main) & set(flat_up)
+            if flat_main[k] != flat_up[k] and k not in VALUE_DIFF_OK
         )
         if diff:
             errs.append(f"{l} 有 {len(diff)} 个键的文案与上游不同(例外 B 之外):{diff[:10]}")
         # 占位符按语言逐一对照上游:这里能抓到 {mm} 写成 {m} 这类错,离线检查抓不到。
         bad_ph = [
             k
-            for k in set(main[l]) & set(up[l])
-            if isinstance(main[l][k], str) and isinstance(up[l][k], str)
-            and placeholders(main[l][k]) != placeholders(up[l][k])
+            for k in set(flat_main) & set(flat_up)
+            if isinstance(flat_main[k], str) and isinstance(flat_up[k], str)
+            and placeholders(flat_main[k]) != placeholders(flat_up[k])
         ]
         if bad_ph:
             errs.append(f"{l} 有 {len(bad_ph)} 个键的占位符与上游不同:{bad_ph[:10]}")

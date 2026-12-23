@@ -108,7 +108,7 @@ func (h *handlers) get(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"profile": withLegacyTopLevel(p)})
+	httpx.JSON(w, http.StatusOK, map[string]any{"profile": withLegacyTopLevel(profile.MaskedProfile(p))})
 }
 
 // patchTouchesConfig:patch 里有没有会影响配置的顶层键。511 对只改 updates 之类被忽略键的 PUT 不回 applied。
@@ -211,7 +211,7 @@ func (h *handlers) put(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusInternalServerError, "保存档案失败: "+err.Error())
 		return
 	}
-	resp := map[string]any{"profile": withLegacyTopLevel(p)}
+	resp := map[string]any{"profile": withLegacyTopLevel(profile.MaskedProfile(p))}
 	// 511:patch 非空且触及会影响配置的档案键时,保存后统一算一份 applied 带回。
 	// 基础设施类改动(DNS 接管方式 / DNS 基础设置 / TUN、监听或系统入口)不做在线热更新,
 	// 回 ok:false + reason + message;其余键同步跑一轮在线热更新(见 appliedAfterPatch)。

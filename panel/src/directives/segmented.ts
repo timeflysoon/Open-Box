@@ -92,7 +92,7 @@ const cloneForCopy = (el: HTMLElement) => {
   for (const n of all) if (n.id) ids.set(n.id, `seg-copy-${++copyId}`)
   for (const n of all) {
     if (n.id) n.id = ids.get(n.id) as string
-    n.classList.remove('seg-on')
+    n.classList.remove('seg-on', 'seg-clipped')
     for (const attr of Array.from(n.attributes)) {
       let v = attr.value.replace(/url\((['"]?)#([^)'"\s]+)\1\)/g, (m, q, id) =>
         ids.has(id) ? `url(${q}#${ids.get(id)}${q})` : m,

@@ -40,6 +40,23 @@ func Register(mux *http.ServeMux, s *Service) {
 
 type handlers struct{ s *Service }
 
+func setAPIKeySecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+}
+
+func (h *handlers) guardMutation(w http.ResponseWriter, r *http.Request) bool {
+	if !h.s.passwordEnabled() {
+		h.writeErr(w, errAccessPasswordDisabled())
+		return false
+	}
+	if !httpx.RequireSameOrigin(w, r) {
+		return false
+	}
+	return true
+}
+
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -49,18 +66,17 @@ func clientIP(r *http.Request) string {
 }
 
 func (h *handlers) writeErr(w http.ResponseWriter, err error) {
+	setAPIKeySecurityHeaders(w)
 	var ae *Error
 	if errors.As(err, &ae) {
-		httpx.NoStore(w)
 		httpx.JSON(w, ae.Status, map[string]any{"code": ae.Code, "message": ae.Message})
 		return
 	}
-	httpx.NoStore(w)
 	httpx.Error(w, http.StatusInternalServerError, err.Error())
 }
 
 func (h *handlers) listGroups(w http.ResponseWriter, r *http.Request) {
-	httpx.NoStore(w)
+	setAPIKeySecurityHeaders(w)
 	list, mods, err := h.s.ListGroups()
 	if err != nil {
 		h.writeErr(w, internalError(err))
@@ -82,7 +98,10 @@ type groupBody struct {
 }
 
 func (h *handlers) createGroup(w http.ResponseWriter, r *http.Request) {
-	httpx.NoStore(w)
+	setAPIKeySecurityHeaders(w)
+	if !h.guardMutation(w, r) {
+		return
+	}
 	var b groupBody
 	if !httpx.DecodeJSON(w, r, &b, 256<<10) {
 		return
@@ -99,7 +118,10 @@ func (h *handlers) createGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) updateGroup(w http.ResponseWriter, r *http.Request) {
-	httpx.NoStore(w)
+	setAPIKeySecurityHeaders(w)
+	if !h.guardMutation(w, r) {
+		return
+	}
 	var b groupBody
 	if !httpx.DecodeJSON(w, r, &b, 256<<10) {
 		return
@@ -120,7 +142,10 @@ func (h *handlers) updateGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) deleteGroup(w http.ResponseWriter, r *http.Request) {
-	httpx.NoStore(w)
+	setAPIKeySecurityHeaders(w)
+	if !h.guardMutation(w, r) {
+		return
+	}
 	item, err := h.s.DeleteGroup(r.PathValue("id"))
 	if err != nil {
 		h.writeErr(w, err)
@@ -132,7 +157,7 @@ func (h *handlers) deleteGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) listKeys(w http.ResponseWriter, r *http.Request) {
-	httpx.NoStore(w)
+	setAPIKeySecurityHeaders(w)
 	list, err := h.s.ListKeys()
 	if err != nil {
 		h.writeErr(w, internalError(err))
@@ -154,7 +179,10 @@ type keyBody struct {
 }
 
 func (h *handlers) createKey(w http.ResponseWriter, r *http.Request) {
-	httpx.NoStore(w)
+	setAPIKeySecurityHeaders(w)
+	if !h.guardMutation(w, r) {
+		return
+	}
 	var b keyBody
 	if !httpx.DecodeJSON(w, r, &b, 512<<10) {
 		return
@@ -178,7 +206,10 @@ func (h *handlers) createKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) updateKey(w http.ResponseWriter, r *http.Request) {
-	httpx.NoStore(w)
+	setAPIKeySecurityHeaders(w)
+	if !h.guardMutation(w, r) {
+		return
+	}
 	var b struct {
 		Name          *string             `json:"name"`
 		Enabled       *bool               `json:"enabled"`
@@ -198,12 +229,7 @@ func (h *handlers) updateKey(w http.ResponseWriter, r *http.Request) {
 		h.writeErr(w, err)
 		return
 	}
-	detail := "revokedStreams=" + strconv.Itoa(revoked)
-	if b.Enabled != nil {
-		detail = "enabled=" + strconv.FormatBool(*b.Enabled) + " " + detail
-	} else if b.Modules != nil || b.GroupID != nil {
-		detail = "accessMode=" + item.AccessMode + " scopes=" + strconv.Itoa(len(scopesOf(item.Modules))) + " " + detail
-	}
+	detail := "enabled=" + strconv.FormatBool(item.Enabled) + " revokedStreams=" + strconv.Itoa(revoked)
 	h.s.RecordAudit(AuditEntry{Event: "key_updated", KeyID: item.ID, KeyName: item.Name, GroupID: item.GroupID,
 		GroupName: item.GroupName, Method: r.Method, Path: r.URL.Path, Status: http.StatusOK, ClientIP: clientIP(r), Detail: detail})
 	httpx.JSON(w, http.StatusOK, struct {
@@ -213,7 +239,10 @@ func (h *handlers) updateKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) revealKey(w http.ResponseWriter, r *http.Request) {
-	httpx.NoStore(w)
+	setAPIKeySecurityHeaders(w)
+	if !h.guardMutation(w, r) {
+		return
+	}
 	id := r.PathValue("id")
 	secret, err := h.s.RevealKey(id)
 	if err != nil {
@@ -234,7 +263,10 @@ func (h *handlers) revealKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) rotateKey(w http.ResponseWriter, r *http.Request) {
-	httpx.NoStore(w)
+	setAPIKeySecurityHeaders(w)
+	if !h.guardMutation(w, r) {
+		return
+	}
 	id := r.PathValue("id")
 	item, secret, revoked, err := h.s.RotateKey(id)
 	if err != nil {
@@ -252,14 +284,17 @@ func (h *handlers) rotateKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) deleteKey(w http.ResponseWriter, r *http.Request) {
-	httpx.NoStore(w)
+	setAPIKeySecurityHeaders(w)
+	if !h.guardMutation(w, r) {
+		return
+	}
 	item, revoked, err := h.s.DeleteKey(r.PathValue("id"))
 	if err != nil {
 		h.writeErr(w, err)
 		return
 	}
 	h.s.RecordAudit(AuditEntry{Event: "key_deleted", KeyID: item.ID, KeyName: item.Name, GroupID: item.GroupID,
-		GroupName: item.GroupName, Method: r.Method, Path: r.URL.Path, Status: http.StatusOK, ClientIP: clientIP(r),
+		Method: r.Method, Path: r.URL.Path, Status: http.StatusOK, ClientIP: clientIP(r),
 		Detail: "revokedStreams=" + strconv.Itoa(revoked)})
 	httpx.JSON(w, http.StatusOK, struct {
 		OK             bool `json:"ok"`
@@ -268,7 +303,10 @@ func (h *handlers) deleteKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) disableAll(w http.ResponseWriter, r *http.Request) {
-	httpx.NoStore(w)
+	setAPIKeySecurityHeaders(w)
+	if !h.guardMutation(w, r) {
+		return
+	}
 	disabled, revoked, err := h.s.DisableAll()
 	if err != nil {
 		h.writeErr(w, err)
@@ -284,7 +322,7 @@ func (h *handlers) disableAll(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) audit(w http.ResponseWriter, r *http.Request) {
-	httpx.NoStore(w)
+	setAPIKeySecurityHeaders(w)
 	q := r.URL.Query()
 	page, _ := strconv.Atoi(q.Get("page"))
 	pageSize, _ := strconv.Atoi(q.Get("pageSize"))
@@ -293,7 +331,7 @@ func (h *handlers) audit(w http.ResponseWriter, r *http.Request) {
 		Event: q.Get("event"), Q: q.Get("q"), Page: page, PageSize: pageSize,
 	})
 	if err != nil {
-		h.writeErr(w, internalError(err))
+		h.writeErr(w, err)
 		return
 	}
 	if res.Source == "rejections" {

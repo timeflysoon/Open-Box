@@ -1070,6 +1070,7 @@ const zhTW: LANG_MESSAGE = {
   ruleLookupFallbackMatched: '未命中規則快取，將落到兜底規則',
   ruleSearchPlaceholder: '搜尋 域名 / IP / 關鍵字',
   ruleQuickOpen: '查詢 {site} 的分流規則和真實路由',
+  copy: '複製',
   copyLink: '複製連結',
   category: '類別',
   domainPenetration: '域名穿透',
@@ -2390,6 +2391,8 @@ const zhTW: LANG_MESSAGE = {
   serverOutboundHint: '不指定時依現有分流規則；指定後，此共享入口的連線使用所選出口。',
   serverShareLinkLabel: '分享連結',
   serverShareLinkNeedAddress: '填了連線位址才會產生分享連結',
+  serverShareLinkMasked: '點擊右側眼睛檢視或直接複製分享連結',
+  serverSecretSealUnavailable: '本機憑證封存金鑰遺失或已變更，無法解密原密碼，請重新設定伺服器密碼',
   serverNoAddress: '沒填連線位址,無法產生分享連結',
   serverSaved: '已儲存。',
   serverErrName: '備註不能為空',
@@ -2891,7 +2894,7 @@ const zhTW: LANG_MESSAGE = {
   apiKeysRejectionsColSamplePath: "最近請求路徑",
   apiKeysRejectionsColLastAt: "最近觸發時間",
   apiKeysAuditFooterNote: "持久化稽核保留最近 300 筆記錄且不含完整金鑰明文；未驗證掃描攔截僅在「拒絕遙測」記憶體檢視依網段彙總，不寫入快閃記憶體。",
-  apiKeysModules: {"overview":{"name":"概覽","desc":"系統資源（CPU/記憶體/網路）、服務狀態、流量統計與即時速率流"},"proxies":{"name":"代理","desc":"策略組與節點狀態、解鎖資訊、單節點測速與即時切換出站"},"routes":{"name":"路由與排障","desc":"路由預測、網址一鍵診斷、跨出口對比實測與終端鏈路測試"},"connections":{"name":"連線","desc":"即時活躍連線查詢、連線流訂閱與關閉陳舊連線"},"logs":{"name":"日誌","desc":"即時日誌流與脫敏後的近期核心/面板日誌查詢（唯讀）"},"subscriptions":{"name":"訂閱管理","desc":"機場訂閱連結、帳號登入憑證、節點拉取與多 WAN 出口設定"},"groups":{"name":"出站節點","desc":"策略組編排、節點排序、自動測速與故障轉移設定"},"routing":{"name":"目標分流","desc":"分流策略、前置自訂規則、快速分流與規則集重新整理"},"clients":{"name":"終端分流","desc":"區網終端裝置識別與依裝置指定分流策略"},"chain":{"name":"鏈式代理","desc":"多跳代理鏈設定、節點憑證與鏈路測速"},"share":{"name":"共享網路","desc":"對外代理共享服務、節點密碼、區域策略與共享連線碼"},"client_apps":{"name":"用戶端","desc":"多端配對碼、用戶端下發設定包與訂閱分發"},"dns":{"name":"DNS","desc":"國內外 DNS 上游、DNS 過濾規則、重寫與快取清理"},"panel":{"name":"前端面板","desc":"面板主題、語言、版面與自訂圖示等介面偏好"},"kernel":{"name":"後端設定 · 核心與網路","desc":"啟停/重啟/切換核心、部署套用、網卡與核心執行參數及系統診斷包"},"backup":{"name":"後端設定 · 備份與重設","desc":"全機設定匯出、匯入覆蓋與恢復原廠設定"}},
+  apiKeysModules: {"overview":{"name":"概覽","desc":"系統資源（CPU/記憶體/網路）、服務狀態、流量統計與即時速率流"},"proxies":{"name":"代理","desc":"策略組與節點狀態、解鎖資訊、單節點測速與即時切換出站"},"routes":{"name":"路由與排障","desc":"路由預測、網址一鍵診斷、跨出口對比實測與終端鏈路測試"},"connections":{"name":"連線","desc":"即時活躍連線查詢、連線流訂閱與關閉陳舊連線"},"logs":{"name":"日誌","desc":"即時日誌流與脫敏後的近期核心/面板日誌查詢（唯讀）"},"subscriptions":{"name":"訂閱管理","desc":"機場訂閱連結、帳號登入憑證與節點拉取"},"groups":{"name":"出站節點","desc":"策略組編排、節點排序、自動測速與故障轉移設定"},"routing":{"name":"目標分流","desc":"分流策略、前置自訂規則、快速分流與規則集重新整理"},"clients":{"name":"終端分流","desc":"區網終端裝置識別與依裝置指定分流策略"},"chain":{"name":"鏈式代理","desc":"多跳代理鏈設定、節點憑證與鏈路測速"},"share":{"name":"共享網路","desc":"對外代理共享服務、節點密碼、區域策略與共享連線碼"},"client_apps":{"name":"用戶端","desc":"多端配對碼、用戶端下發設定包與訂閱分發"},"dns":{"name":"DNS","desc":"國內外 DNS 上游、DNS 過濾規則、重寫與快取清理"},"panel":{"name":"前端面板","desc":"面板主題、語言、版面與自訂圖示等介面偏好"},"kernel":{"name":"後端設定 · 核心與網路","desc":"啟停/重啟/切換核心、部署套用、網卡與核心執行參數及系統診斷包"},"backup":{"name":"後端設定 · 備份與重設","desc":"全機設定匯出、匯入覆蓋與恢復原廠設定"}},
   apiKeysAuditEvents: {"group_created":"新建權限組","group_updated":"權限組變更","group_deleted":"刪除權限組","key_created":"金鑰建立","key_updated":"金鑰變更","key_revealed":"檢視明文","server_secret_revealed":"檢視共享伺服器密碼","key_rotated":"金鑰輪換","key_deleted":"刪除金鑰","key_disable_all":"停用全部","api_write":"業務寫操作","api_denied":"越權拒絕"},
 }
 

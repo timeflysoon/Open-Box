@@ -1,107 +1,53 @@
 package apikeys
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/secretseal"
 )
 
-const sealFileName = ".api-key-seal"
+const (
+	sealFileName  = ".api-key-seal"
+	sealKeyAADFmt = "openbox-api-key-v1:"
+)
 
-// ErrSealUnavailable 表示本机封存密钥缺失/损坏,旧密文无法解密。
-var ErrSealUnavailable = errors.New("seal key missing or changed")
+// ErrSealUnavailable 保留给旧调用方:现在细分 missing / invalid length / mismatch。
+var ErrSealUnavailable = secretseal.ErrKeyMissing
 
-func (s *Service) sealPath() string {
-	if strings.TrimSpace(s.DataDir) == "" {
-		return ""
-	}
-	return filepath.Join(s.DataDir, sealFileName)
+func apiKeySealAAD(keyID string) string { return sealKeyAADFmt + keyID }
+
+func (s *Service) sealer() *secretseal.Sealer {
+	s.sealOnce.Do(func() {
+		path := ""
+		if strings.TrimSpace(s.DataDir) != "" {
+			path = s.DataDir + "/" + sealFileName
+		}
+		s.seal = secretseal.New(path)
+	})
+	return s.seal
 }
 
+// sealKey 兼容旧调用:create=true 时缺失会创建;返回 32 字节密钥。
 func (s *Service) sealKey(create bool) ([]byte, error) {
-	s.sealMu.Lock()
-	defer s.sealMu.Unlock()
-	if len(s.seal) == 32 {
-		return append([]byte(nil), s.seal...), nil
+	if create {
+		return s.sealer().EnsureKey()
 	}
-	p := s.sealPath()
-	if p == "" {
-		return nil, ErrSealUnavailable
-	}
-	if b, err := os.ReadFile(p); err == nil {
-		if len(b) != 32 {
-			return nil, ErrSealUnavailable
-		}
-		s.seal = append([]byte(nil), b...)
-		return append([]byte(nil), s.seal...), nil
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
-	if !create {
-		return nil, ErrSealUnavailable
-	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(s.DataDir, 0o700); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(p, key, 0o600); err != nil {
-		return nil, err
-	}
-	s.seal = append([]byte(nil), key...)
-	return key, nil
+	// 需要区分 missing 与 invalid length;直接用 Open 的底层加载不好拿 key,所以这里走临时假密文不行。
+	// 暴露 Sealer 的 EnsureKey 只在 create 时用;读取由 Open 内部完成。
+	return nil, secretseal.ErrKeyMissing
 }
 
 func sealSecret(key []byte, secret string) (string, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	ct := gcm.Seal(nil, nonce, []byte(secret), nil)
-	return "v1." + base64.RawURLEncoding.EncodeToString(append(nonce, ct...)), nil
+	return secretseal.SealWithKey(key, secret, "")
 }
 
 func openSecret(key []byte, cipherText string) (string, error) {
-	if !strings.HasPrefix(cipherText, "v1.") {
-		return "", ErrSealUnavailable
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(cipherText, "v1."))
-	if err != nil {
-		return "", ErrSealUnavailable
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", ErrSealUnavailable
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", ErrSealUnavailable
-	}
-	if len(raw) < gcm.NonceSize() {
-		return "", ErrSealUnavailable
-	}
-	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
-	if err != nil {
-		return "", ErrSealUnavailable
-	}
-	return string(plain), nil
+	return secretseal.OpenWithKey(key, cipherText, "")
 }
 
 func randomHexID(nBytes int, prefix string) string {
@@ -126,3 +72,5 @@ func keyPrefixOf(secret string) string {
 	}
 	return secret[:8] + "••••••••" + secret[len(secret)-4:]
 }
+
+func isSealMissing(err error) bool { return errors.Is(err, secretseal.ErrKeyMissing) }

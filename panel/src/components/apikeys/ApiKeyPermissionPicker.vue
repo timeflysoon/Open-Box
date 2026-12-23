@@ -1,76 +1,191 @@
 <template>
-  <div class="flex flex-col gap-3">
-    <div class="flex items-center justify-between gap-2">
-      <div class="text-xs text-base-content/60">
-        {{ $t('apiKeysWriteImpliesReadNote') }}
+  <div class="border-base-content/10 flex min-h-0 flex-col overflow-hidden rounded-lg border">
+    <div class="border-base-content/10 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b px-3 py-2">
+      <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+        <span class="text-xs font-medium whitespace-nowrap tabular-nums">{{ $t('apiKeysReadColumnTitle') }} ({{ readCount }}/{{ modules.length }}) </span>
+        <div class="flex items-center app-inline-gap">
+          <button
+            type="button"
+            class="btn btn-ghost btn-xs"
+            :disabled="disabled"
+            @click="selectAllRead"
+          >
+            {{ $t('groupSelectAll') }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-xs"
+            :disabled="disabled"
+            @click="invertRead"
+          >
+            {{ $t('groupInvert') }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-xs"
+            :disabled="disabled"
+            @click="clearAll"
+          >
+            {{ $t('apiKeysSelectNone') }}
+          </button>
+        </div>
       </div>
-      <button
-        type="button"
-        class="btn btn-ghost btn-xs shrink-0"
-        @click="clearAll"
-      >
-        {{ $t('apiKeysSelectNone') }}
-      </button>
+      <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+        <span class="text-xs font-medium whitespace-nowrap tabular-nums">{{ $t('apiKeysWriteColumnTitle') }} ({{ writeCount }}/{{ writableCount }}) </span>
+        <div class="flex items-center app-inline-gap">
+          <button
+            type="button"
+            class="btn btn-ghost btn-xs"
+            :disabled="disabled"
+            @click="selectAllWrite"
+          >
+            {{ $t('groupSelectAll') }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-xs"
+            :disabled="disabled"
+            @click="invertWrite"
+          >
+            {{ $t('groupInvert') }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-xs"
+            :disabled="disabled"
+            @click="clearWrite"
+          >
+            {{ $t('apiKeysSelectNone') }}
+          </button>
+        </div>
+      </div>
     </div>
     <div
-      v-for="section in sections"
-      :key="section.id"
-      class="flex flex-col gap-2"
+      role="table"
+      :aria-label="`${$t('apiKeysReadColumnTitle')} / ${$t('apiKeysWriteColumnTitle')}`"
+      class="flex min-h-0 flex-col"
     >
-      <div class="text-sm font-semibold">
-        {{ $t(section.label) }}
-      </div>
-      <div class="overflow-hidden rounded-box border border-base-content/10">
+      <div
+        role="rowgroup"
+        class="border-base-content/10 shrink-0 border-b"
+        style="padding-inline-end: 15px;"
+      >
         <div
-          v-for="m in section.modules"
-          :key="m.id"
-          class="grid grid-cols-[minmax(0,1fr)_4rem_4rem] items-center gap-2 border-b border-base-content/10 px-3 py-2 last:border-b-0"
-          :class="isModuleDisabled(m.id) ? 'opacity-50' : ''"
+          role="row"
+          class="text-base-content/60 grid grid-cols-[minmax(0,1fr)_2.75rem_2.75rem] items-center text-xs font-medium sm:grid-cols-[minmax(0,1fr)_3.5rem_3.5rem]"
         >
-          <div class="min-w-0">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span class="text-sm font-medium">{{ $t(`apiKeysModules.${m.id}.name`) }}</span>
+          <div
+            role="columnheader"
+            class="py-1.5 pl-3 pr-2"
+          >
+            {{ $t('apiKeysColModule') }}
+          </div>
+          <div
+            role="columnheader"
+            class="py-1.5 text-center"
+          >
+            {{ $t('apiKeysColRead') }}
+          </div>
+          <div
+            role="columnheader"
+            class="py-1.5 text-center"
+          >
+            {{ $t('apiKeysColWrite') }}
+          </div>
+        </div>
+      </div>
+      <div class="divide-base-content/10 max-h-80 min-h-0 divide-y overflow-y-auto overscroll-contain [@media(min-width:640px)_and_(max-height:559px)]:min-h-36 [@media(max-width:639px)_and_(max-height:739px)]:min-h-36">
+        <div
+          v-for="section in sections"
+          :key="section.id"
+          role="rowgroup"
+          :aria-labelledby="`${uid}-section-${section.id}`"
+          class="divide-base-content/10 divide-y"
+        >
+          <div
+            role="row"
+            class="bg-base-200/80 text-base-content/80 grid grid-cols-[minmax(0,1fr)_2.75rem_2.75rem] items-center text-xs font-medium sm:grid-cols-[minmax(0,1fr)_3.5rem_3.5rem]"
+          >
+            <div
+              :id="`${uid}-section-${section.id}`"
+              role="cell"
+              aria-colspan="3"
+              class="col-span-3 py-1 pl-3 pr-2"
+            >
+              {{ $t(section.label) }}
+            </div>
+          </div>
+          <div
+            v-for="m in section.modules"
+            :key="m.id"
+            role="row"
+            class="grid grid-cols-[minmax(0,1fr)_2.75rem_2.75rem] items-center text-sm sm:grid-cols-[minmax(0,1fr)_3.5rem_3.5rem] hover:bg-base-200/60"
+          >
+            <div
+              role="rowheader"
+              class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 py-1.5 pl-3 pr-2 sm:flex-nowrap"
+            >
+              <span class="font-medium sm:shrink-0">{{ $t(`apiKeysModules.${m.id}.name`) }}</span>
+              <span
+                v-if="!m.supportsWrite"
+                class="text-base-content/60 shrink-0 text-xs"
+              >{{ $t('apiKeysAccessModeReadOnly') }}</span>
               <span
                 v-if="m.sensitive"
-                class="badge badge-warning badge-xs"
+                class="system-alert-icon-warning shrink-0 text-xs"
               >{{ $t('apiKeysBadgeSensitive') }}</span>
               <span
                 v-if="m.highRisk"
-                class="badge badge-error badge-xs"
+                class="system-alert-icon-error shrink-0 text-xs"
               >{{ $t('apiKeysBadgeHighRisk') }}</span>
-            </div>
-            <div class="mt-0.5 text-xs text-base-content/60 break-words">
-              {{ $t(`apiKeysModules.${m.id}.desc`) }}
+              <span
+                :id="`${uid}-desc-${m.id}`"
+                class="sr-only text-base-content/60 text-xs sm:not-sr-only sm:min-w-0 sm:flex-1 sm:truncate"
+              >{{ $t(`apiKeysModules.${m.id}.desc`) }}</span>
             </div>
             <div
-              v-if="m.id === 'backup' && hasWrite"
-              class="mt-1 text-xs text-warning"
+              role="cell"
+              class="h-full"
             >
-              {{ $t('apiKeysBackupWriteStaticNote') }}
+              <label class="flex h-full w-full items-center justify-center py-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  class="checkbox checkbox-xs"
+                  :checked="hasRead(m.id)"
+                  :disabled="disabled"
+                  :aria-label="`${$t(`apiKeysModules.${m.id}.name`)} - ${$t('apiKeysColRead')}`"
+                  :aria-describedby="`${uid}-desc-${m.id}`"
+                  @change="toggleRead(m.id, ($event.target as HTMLInputElement).checked)"
+                />
+              </label>
+            </div>
+            <div
+              role="cell"
+              class="h-full"
+            >
+              <label
+                v-if="m.supportsWrite"
+                class="flex h-full w-full items-center justify-center py-1.5 cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  class="checkbox checkbox-xs"
+                  :checked="hasWrite(m.id)"
+                  :disabled="disabled"
+                  :aria-label="`${$t(`apiKeysModules.${m.id}.name`)} - ${$t('apiKeysColWrite')}`"
+                  :aria-describedby="`${uid}-desc-${m.id}`"
+                  @change="toggleWrite(m.id, ($event.target as HTMLInputElement).checked)"
+                />
+              </label>
+              <div
+                v-else
+                class="text-base-content/40 flex h-full w-full items-center justify-center py-1.5 text-xs select-none"
+              >
+                <span aria-hidden="true">—</span>
+                <span class="sr-only">{{ $t('apiKeysAccessModeReadOnly') }}</span>
+              </div>
             </div>
           </div>
-          <label class="flex cursor-pointer items-center justify-center gap-1">
-            <input
-              type="checkbox"
-              class="checkbox checkbox-xs"
-              :checked="hasRead(m.id)"
-              :disabled="isModuleDisabled(m.id)"
-              :aria-label="`${$t(`apiKeysModules.${m.id}.name`)} - ${$t('apiKeysColRead')}`"
-              @change="toggleRead(m.id, ($event.target as HTMLInputElement).checked)"
-            />
-            <span class="text-xs">{{ $t('apiKeysColRead') }}</span>
-          </label>
-          <label class="flex cursor-pointer items-center justify-center gap-1" :class="!m.supportsWrite && 'cursor-not-allowed'">
-            <input
-              type="checkbox"
-              class="checkbox checkbox-xs"
-              :checked="hasWriteFor(m.id)"
-              :disabled="!m.supportsWrite || isModuleDisabled(m.id)"
-              :aria-label="`${$t(`apiKeysModules.${m.id}.name`)} - ${$t('apiKeysColWrite')}`"
-              @change="toggleWrite(m.id, ($event.target as HTMLInputElement).checked)"
-            />
-            <span class="text-xs">{{ $t('apiKeysColWrite') }}</span>
-          </label>
         </div>
       </div>
     </div>
@@ -79,14 +194,18 @@
 
 <script setup lang="ts">
 import type { ApiKeyModuleDef, ApiKeyModulePermissions } from '@/api/apiKeys'
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 
-const props = defineProps<{
-  modules: ApiKeyModuleDef[]
-  modelValue: ApiKeyModulePermissions
-  disabledIds?: string[]
-}>()
+const props = withDefaults(
+  defineProps<{
+    modules: ApiKeyModuleDef[]
+    modelValue: ApiKeyModulePermissions
+    disabled?: boolean
+  }>(),
+  { disabled: false },
+)
 const emit = defineEmits<{ 'update:modelValue': [value: ApiKeyModulePermissions] }>()
+const uid = useId()
 
 const sections = computed(() => [
   {
@@ -100,18 +219,19 @@ const sections = computed(() => [
     modules: props.modules.filter((m) => m.category !== 'workspace'),
   },
 ])
+const writableCount = computed(() => props.modules.filter((m) => m.supportsWrite).length)
 
-const isModuleDisabled = (id: string) => Boolean(props.disabledIds?.includes(id))
 const perms = (id: string) => props.modelValue?.[id] ?? []
 const hasRead = (id: string) => perms(id).includes('read') || perms(id).includes('write')
-const hasWriteFor = (id: string) => perms(id).includes('write')
-const hasWrite = computed(() => Object.values(props.modelValue ?? {}).some((ps) => ps.includes('write')))
+const hasWrite = (id: string) => perms(id).includes('write')
+const readCount = computed(() => props.modules.filter((m) => hasRead(m.id)).length)
+const writeCount = computed(() => props.modules.filter((m) => hasWrite(m.id)).length)
 
-const update = (next: ApiKeyModulePermissions) => emit('update:modelValue', next)
 const copy = () => JSON.parse(JSON.stringify(props.modelValue ?? {})) as ApiKeyModulePermissions
+const update = (next: ApiKeyModulePermissions) => emit('update:modelValue', next)
 
 const toggleRead = (id: string, checked: boolean) => {
-  if (isModuleDisabled(id)) return
+  if (props.disabled) return
   const next = copy()
   if (checked) {
     const cur = new Set(perms(id))
@@ -123,7 +243,7 @@ const toggleRead = (id: string, checked: boolean) => {
   update(next)
 }
 const toggleWrite = (id: string, checked: boolean) => {
-  if (isModuleDisabled(id)) return
+  if (props.disabled) return
   const def = props.modules.find((m) => m.id === id)
   if (checked && !def?.supportsWrite) return
   const next = copy()
@@ -132,5 +252,53 @@ const toggleWrite = (id: string, checked: boolean) => {
   else delete next[id]
   update(next)
 }
-const clearAll = () => update({})
+
+const selectAllRead = () => {
+  if (props.disabled) return
+  const next = copy()
+  for (const m of props.modules) {
+    if (!m.supportsWrite) next[m.id] = ['read']
+    else next[m.id] = hasWrite(m.id) ? ['read', 'write'] : ['read']
+  }
+  update(next)
+}
+const invertRead = () => {
+  if (props.disabled) return
+  const next: ApiKeyModulePermissions = {}
+  for (const m of props.modules) {
+    if (hasRead(m.id)) continue
+    next[m.id] = ['read']
+  }
+  update(next)
+}
+const clearAll = () => {
+  if (props.disabled) return
+  update({})
+}
+const selectAllWrite = () => {
+  if (props.disabled) return
+  const next = copy()
+  for (const m of props.modules) {
+    if (m.supportsWrite) next[m.id] = ['read', 'write']
+  }
+  update(next)
+}
+const invertWrite = () => {
+  if (props.disabled) return
+  const next = copy()
+  for (const m of props.modules) {
+    if (!m.supportsWrite) continue
+    if (hasWrite(m.id)) next[m.id] = ['read']
+    else next[m.id] = ['read', 'write']
+  }
+  update(next)
+}
+const clearWrite = () => {
+  if (props.disabled) return
+  const next = copy()
+  for (const m of props.modules) {
+    if (hasWrite(m.id)) next[m.id] = ['read']
+  }
+  update(next)
+}
 </script>

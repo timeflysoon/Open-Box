@@ -4,40 +4,105 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
+	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/secretseal"
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
 
 const (
-	CodeInvalidKey       = "API_KEY_INVALID"
-	CodeKeyDisabled      = "API_KEY_DISABLED"
-	CodeKeyExpired       = "API_KEY_EXPIRED"
-	CodeScopeDenied      = "SCOPE_DENIED"
-	CodeRouteHardBlocked = "ROUTE_HARD_BLOCKED"
-	CodeSealMissing      = "SEAL_KEY_MISSING"
+	CodeInvalidKey             = "API_KEY_INVALID"
+	CodeKeyDisabled            = "API_KEY_DISABLED"
+	CodeKeyExpired             = "API_KEY_EXPIRED"
+	CodeScopeDenied            = "SCOPE_DENIED"
+	CodeRouteHardBlocked       = "ROUTE_HARD_BLOCKED"
+	CodeSealMissing            = "SEAL_KEY_MISSING"
+	CodeSealMismatch           = "SEAL_KEY_MISMATCH"
+	CodeRateLimited            = "API_KEY_RATE_LIMITED"
+	CodeQueryForbidden         = "API_KEY_QUERY_FORBIDDEN"
+	CodeAccessPasswordDisabled = "ACCESS_PASSWORD_DISABLED"
+	CodePasswordSetupRequired  = "PASSWORD_SETUP_REQUIRED"
+)
+
+const (
+	keyBucketCapacity  = 30
+	keyBucketRate      = 2.0 // token/秒
+	heavyWindow        = 10 * time.Second
+	heavyCapacity      = 2
+	updatesStreamCap   = 4
+	updatesStreamRetry = 5
+	invalidWindow      = 15 * time.Minute
+	invalidThreshold   = 20
 )
 
 // Service 管理 API Key、权限组、调用计数、审计与拒绝遥测。
 type Service struct {
-	Store           *store.Store
-	DataDir         string
+	Store   *store.Store
+	DataDir string
+	// PasswordEnabled 对应 passwordAuthEnabled:访问密码保护是否开启。
 	PasswordEnabled func() bool
-	Now             func() time.Time
+	// PasswordSet 表示管理员是否已设置过访问密码;nil 时按已设置处理。
+	PasswordSet func() bool
+	Now         func() time.Time
 
 	mu       sync.Mutex
-	sealMu   sync.Mutex
-	seal     []byte
+	sealOnce sync.Once
+	seal     *secretseal.Sealer
 	activeMu sync.Mutex
-	active   map[string]map[uint64]context.CancelFunc
+	active   map[string]map[uint64]*streamEntry
 	seq      uint64
+
+	limMu     sync.Mutex
+	buckets   map[string]*tokenBucket
+	heavy     map[string][]time.Time
+	invalidIP map[string][]time.Time
 
 	rejectMu   sync.Mutex
 	rejections map[string]*Rejection
+}
+
+type tokenBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+type streamRevocation struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+type streamEntry struct {
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	rev    *streamRevocation
+}
+
+func (e *streamEntry) revoke(r streamRevocation) {
+	e.mu.Lock()
+	if e.rev == nil {
+		c := r
+		e.rev = &c
+	}
+	e.mu.Unlock()
+	e.cancel()
+}
+
+func (e *streamEntry) reason() *streamRevocation {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.rev == nil {
+		return nil
+	}
+	c := *e.rev
+	return &c
 }
 
 // New 创建服务。
@@ -45,8 +110,11 @@ func New(st *store.Store, dataDir string) *Service {
 	return &Service{
 		Store:      st,
 		DataDir:    dataDir,
-		active:     map[string]map[uint64]context.CancelFunc{},
+		active:     map[string]map[uint64]*streamEntry{},
 		rejections: map[string]*Rejection{},
+		buckets:    map[string]*tokenBucket{},
+		heavy:      map[string][]time.Time{},
+		invalidIP:  map[string][]time.Time{},
 	}
 }
 
@@ -64,6 +132,25 @@ func (s *Service) passwordEnabled() bool {
 		return true
 	}
 	return s.PasswordEnabled()
+}
+
+func (s *Service) passwordSet() bool {
+	if s.PasswordSet == nil {
+		return true
+	}
+	return s.PasswordSet()
+}
+
+func errAccessPasswordDisabled() error {
+	return &Error{Status: 403, Code: CodeAccessPasswordDisabled,
+		Message: "面板未开启访问密码保护，请先开启访问密码后再管理 API Key 或查看明文"}
+}
+
+func (s *Service) requirePasswordEnabled() error {
+	if !s.passwordEnabled() {
+		return errAccessPasswordDisabled()
+	}
+	return nil
 }
 
 func (s *Service) loadGroupsLocked() (*groupsFile, error) {
@@ -268,14 +355,20 @@ func (s *Service) ListGroups() ([]GroupItem, []ModuleDef, error) {
 func validateGroup(name, desc, accessMode string, modules map[string][]string) (string, string, map[string][]string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "", "", nil, invalidPermissions("请输入权限组名称")
+		return "", "", nil, invalidPermissions("名称不能为空")
 	}
-	if len([]rune(name)) > 80 {
-		return "", "", nil, invalidPermissions("权限组名称过长")
+	if len([]rune(name)) > 64 {
+		return "", "", nil, invalidPermissions("名称长度不能超过 64 个字符")
+	}
+	if !validAccessMode(accessMode) {
+		return "", "", nil, invalidPermissions("无效的访问模式，仅支持 read_only 或 read_write")
 	}
 	desc = strings.TrimSpace(desc)
-	if len([]rune(desc)) > 200 {
-		return "", "", nil, invalidPermissions("说明过长")
+	if len([]rune(desc)) > 256 {
+		return "", "", nil, invalidPermissions("权限组说明不能超过 256 个字符")
+	}
+	if len(modules) == 0 {
+		return "", "", nil, invalidPermissions("权限组至少需要勾选一项模块权限")
 	}
 	norm, err := normalizedModules(modules)
 	if err != nil {
@@ -289,6 +382,9 @@ func validateGroup(name, desc, accessMode string, modules map[string][]string) (
 
 // CreateGroup 新建权限组。
 func (s *Service) CreateGroup(name, desc, accessMode string, modules map[string][]string) (GroupItem, error) {
+	if err := s.requirePasswordEnabled(); err != nil {
+		return GroupItem{}, err
+	}
 	name, desc, norm, err := validateGroup(name, desc, accessMode, modules)
 	if err != nil {
 		return GroupItem{}, err
@@ -300,11 +396,11 @@ func (s *Service) CreateGroup(name, desc, accessMode string, modules map[string]
 		return GroupItem{}, err
 	}
 	if len(gf.Items) >= MaxGroups {
-		return GroupItem{}, &Error{Status: 400, Code: "GROUPS_LIMIT", Message: fmt.Sprintf("权限组数量已达上限（%d 个）", MaxGroups)}
+		return GroupItem{}, invalidRequest(fmt.Sprintf("权限组数量已达上限（最多 %d 个）", MaxGroups))
 	}
 	for _, g := range gf.Items {
 		if strings.EqualFold(g.Name, name) {
-			return GroupItem{}, conflict("GROUP_NAME_EXISTS", "权限组名称已存在")
+			return GroupItem{}, conflict("NAME_CONFLICT", "已存在同名权限组："+name)
 		}
 	}
 	now := s.nowStr()
@@ -320,6 +416,9 @@ func (s *Service) CreateGroup(name, desc, accessMode string, modules map[string]
 
 // UpdateGroup 修改权限组;绑定的密钥将随组权限变化生效。
 func (s *Service) UpdateGroup(id, name, desc, accessMode string, modules map[string][]string) (GroupItem, int, error) {
+	if err := s.requirePasswordEnabled(); err != nil {
+		return GroupItem{}, 0, err
+	}
 	name, desc, norm, err := validateGroup(name, desc, accessMode, modules)
 	if err != nil {
 		return GroupItem{}, 0, err
@@ -342,7 +441,7 @@ func (s *Service) UpdateGroup(id, name, desc, accessMode string, modules map[str
 	}
 	for i, g := range gf.Items {
 		if i != idx && strings.EqualFold(g.Name, name) {
-			return GroupItem{}, 0, conflict("GROUP_NAME_EXISTS", "权限组名称已存在")
+			return GroupItem{}, 0, conflict("NAME_CONFLICT", "已存在同名权限组："+name)
 		}
 	}
 	old := gf.Items[idx]
@@ -359,9 +458,11 @@ func (s *Service) UpdateGroup(id, name, desc, accessMode string, modules map[str
 	}
 	kf, _ := s.loadKeysLocked()
 	revoked := 0
-	for _, k := range kf.Items {
-		if k.GroupID == id {
-			revoked += s.revokeKeyStreams(k.ID)
+	if !modulesEqual(old.Modules, norm) {
+		for _, k := range kf.Items {
+			if k.GroupID == id {
+				revoked += s.revokeKeyStreams(k.ID, streamRevocation{Status: http.StatusForbidden, Code: CodeScopeDenied, Message: "API Key 权限已变更，订阅更新连接已中断"})
+			}
 		}
 	}
 	return s.groupItem(updated, kf.Items), revoked, nil
@@ -369,6 +470,9 @@ func (s *Service) UpdateGroup(id, name, desc, accessMode string, modules map[str
 
 // DeleteGroup 删除权限组;仍有密钥绑定时拒绝。
 func (s *Service) DeleteGroup(id string) (GroupItem, error) {
+	if err := s.requirePasswordEnabled(); err != nil {
+		return GroupItem{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	gf, err := s.loadGroupsLocked()
@@ -391,7 +495,7 @@ func (s *Service) DeleteGroup(id string) (GroupItem, error) {
 	}
 	item := s.groupItem(gf.Items[idx], kf.Items)
 	if item.BoundKeyCount > 0 {
-		return GroupItem{}, conflict("GROUP_IN_USE", "仍有 API Key 绑定此权限组，请先换绑或删除相关密钥")
+		return GroupItem{}, conflict("GROUP_IN_USE", fmt.Sprintf("该权限组仍绑定了 %d 个 API Key，请先解绑或删除后再移除", item.BoundKeyCount))
 	}
 	gf.Items = append(gf.Items[:idx], gf.Items[idx+1:]...)
 	if err := s.saveGroupsLocked(gf); err != nil {
@@ -456,12 +560,15 @@ func parseExpiry(days int, now time.Time) (string, error) {
 		return "", nil
 	}
 	if days < 0 || days > 3650 {
-		return "", invalidPermissions("有效期天数不合法")
+		return "", invalidRequest("有效期天数必须在 0 到 3650 之间")
 	}
 	return now.Add(time.Duration(days) * 24 * time.Hour).UTC().Format(time.RFC3339), nil
 }
 
 func validateCustomPermissions(accessMode string, modules map[string][]string) (map[string][]string, string, error) {
+	if !validAccessMode(accessMode) {
+		return nil, "", invalidPermissions("无效的访问模式，仅支持 read_only 或 read_write")
+	}
 	norm, err := normalizedModules(modules)
 	if err != nil {
 		return nil, "", err
@@ -474,15 +581,15 @@ func validateCustomPermissions(accessMode string, modules map[string][]string) (
 
 // CreateKey 创建 API Key,返回一次性明文密钥。
 func (s *Service) CreateKey(in KeyInput) (KeyItem, string, error) {
-	if !s.passwordEnabled() {
-		return KeyItem{}, "", &Error{Status: 403, Code: "PASSWORD_DISABLED", Message: "面板访问密码未开启，无法管理 API Key"}
+	if err := s.requirePasswordEnabled(); err != nil {
+		return KeyItem{}, "", err
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return KeyItem{}, "", invalidPermissions("名称不能为空")
 	}
-	if len([]rune(name)) > 80 {
-		return KeyItem{}, "", invalidPermissions("名称过长")
+	if len([]rune(name)) > 64 {
+		return KeyItem{}, "", invalidPermissions("名称长度不能超过 64 个字符")
 	}
 	groupID := strings.TrimSpace(in.GroupID)
 	hasCustom := len(in.Modules) > 0 || strings.TrimSpace(in.AccessMode) != ""
@@ -503,16 +610,21 @@ func (s *Service) CreateKey(in KeyInput) (KeyItem, string, error) {
 		return KeyItem{}, "", err
 	}
 	if len(kf.Items) >= MaxKeys {
-		return KeyItem{}, "", &Error{Status: 400, Code: "KEYS_LIMIT", Message: fmt.Sprintf("API Key 数量已达上限（%d 个）", MaxKeys)}
+		return KeyItem{}, "", invalidRequest(fmt.Sprintf("API Key 数量已达上限（最多 %d 个）", MaxKeys))
 	}
 	groups := make(map[string]groupRecord, len(gf.Items))
 	for _, g := range gf.Items {
 		groups[g.ID] = g
 	}
+	for _, k := range kf.Items {
+		if strings.EqualFold(k.Name, name) {
+			return KeyItem{}, "", conflict("NAME_CONFLICT", "已存在同名 API Key："+name)
+		}
+	}
 	rec := keyRecord{ID: randomHexID(8, "key_"), Name: name, Enabled: true}
 	if groupID != "" {
 		if _, ok := groups[groupID]; !ok {
-			return KeyItem{}, "", invalidPermissions("权限组不存在")
+			return KeyItem{}, "", invalidRequest("所选权限组不存在")
 		}
 		rec.GroupID = groupID
 	} else {
@@ -534,11 +646,7 @@ func (s *Service) CreateKey(in KeyInput) (KeyItem, string, error) {
 	if err != nil {
 		return KeyItem{}, "", internalError(err)
 	}
-	key, err := s.sealKey(true)
-	if err != nil {
-		return KeyItem{}, "", internalError(err)
-	}
-	cipherText, err := sealSecret(key, secret)
+	cipherText, err := s.sealer().Seal(secret, apiKeySealAAD(rec.ID))
 	if err != nil {
 		return KeyItem{}, "", internalError(err)
 	}
@@ -557,6 +665,9 @@ func (s *Service) CreateKey(in KeyInput) (KeyItem, string, error) {
 
 // UpdateKey 修改 API Key(名称/启停/权限/权限组/有效期)。
 func (s *Service) UpdateKey(id string, p KeyPatch) (KeyItem, int, error) {
+	if err := s.requirePasswordEnabled(); err != nil {
+		return KeyItem{}, 0, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	kf, err := s.loadKeysLocked()
@@ -581,54 +692,44 @@ func (s *Service) UpdateKey(id string, p KeyPatch) (KeyItem, int, error) {
 	for _, g := range gf.Items {
 		groups[g.ID] = g
 	}
-	rec := kf.Items[idx]
+	oldRec := kf.Items[idx]
+	rec := oldRec
 	now := s.now()
-	revoke := false
 	if p.Name != nil {
 		name := strings.TrimSpace(*p.Name)
 		if name == "" {
 			return KeyItem{}, 0, invalidPermissions("名称不能为空")
 		}
-		if len([]rune(name)) > 80 {
-			return KeyItem{}, 0, invalidPermissions("名称过长")
+		if len([]rune(name)) > 64 {
+			return KeyItem{}, 0, invalidPermissions("名称长度不能超过 64 个字符")
 		}
 		rec.Name = name
 	}
 	if p.Enabled != nil {
-		if rec.Enabled != *p.Enabled {
-			revoke = true
-		}
 		rec.Enabled = *p.Enabled
 	}
 	groupProvided := p.GroupID != nil
+	accessProvided := p.AccessMode != nil && strings.TrimSpace(*p.AccessMode) != ""
 	if groupProvided {
 		gid := strings.TrimSpace(*p.GroupID)
 		if gid != "" {
-			if p.HasModules || (p.AccessMode != nil && strings.TrimSpace(*p.AccessMode) != "") {
+			if p.HasModules || accessProvided {
 				return KeyItem{}, 0, invalidRequest("不能同时指定权限组和自定义模块权限")
 			}
 			if _, ok := groups[gid]; !ok {
-				return KeyItem{}, 0, invalidPermissions("权限组不存在")
-			}
-			if rec.GroupID != gid {
-				revoke = true
+				return KeyItem{}, 0, invalidRequest("所选权限组不存在")
 			}
 			rec.GroupID = gid
 			rec.AccessMode, rec.Modules = "", nil
 		} else {
-			// 解绑权限组:必须同时给自定义权限(或原本就是自定义)
-			if !p.HasModules && (p.AccessMode == nil || rec.GroupID == "" && len(rec.Modules) == 0) {
-				return KeyItem{}, 0, invalidRequest("请选择权限组或至少勾选一项模块权限")
-			}
 			if p.HasModules {
 				mods, mode, err := validateCustomPermissions(deref(p.AccessMode), p.Modules)
 				if err != nil {
 					return KeyItem{}, 0, err
 				}
-				if rec.GroupID != "" {
-					revoke = true
-				}
 				rec.GroupID, rec.AccessMode, rec.Modules = "", mode, mods
+			} else if rec.GroupID != "" || len(rec.Modules) == 0 {
+				return KeyItem{}, 0, invalidRequest("请选择权限组或至少勾选一项模块权限")
 			}
 		}
 	} else if p.HasModules {
@@ -636,10 +737,9 @@ func (s *Service) UpdateKey(id string, p KeyPatch) (KeyItem, int, error) {
 		if err != nil {
 			return KeyItem{}, 0, err
 		}
-		if rec.GroupID != "" {
-			revoke = true
-		}
 		rec.GroupID, rec.AccessMode, rec.Modules = "", mode, mods
+	} else if accessProvided && rec.GroupID != "" {
+		return KeyItem{}, 0, invalidRequest("已绑定权限组的密钥不支持单独修改访问模式")
 	}
 	if p.ExpiresInDays != nil {
 		exp, err := parseExpiry(*p.ExpiresInDays, now)
@@ -648,20 +748,26 @@ func (s *Service) UpdateKey(id string, p KeyPatch) (KeyItem, int, error) {
 		}
 		rec.ExpiresAt = exp
 	}
+	oldMods, oldMode, oldGroupName, _ := s.keyModules(oldRec, groups)
+	newMods, newMode, newGroupName, ok := s.keyModules(rec, groups)
+	if !ok {
+		return KeyItem{}, 0, invalidPermissions("API Key 权限无效")
+	}
 	rec.UpdatedAt = now.UTC().Format(time.RFC3339)
 	kf.Items[idx] = rec
 	if err := s.saveKeysLocked(kf); err != nil {
 		return KeyItem{}, 0, internalError(err)
 	}
 	revoked := 0
-	if revoke {
-		revoked = s.revokeKeyStreams(rec.ID)
+	if oldRec.Enabled && !rec.Enabled {
+		revoked = s.revokeKeyStreams(rec.ID, streamRevocation{Status: http.StatusUnauthorized, Code: CodeKeyDisabled, Message: "API Key 已被停用或吊销"})
+	} else if oldRec.ExpiresAt != rec.ExpiresAt {
+		revoked = s.revokeKeyStreams(rec.ID, streamRevocation{Status: http.StatusUnauthorized, Code: CodeKeyDisabled, Message: "API Key 已被停用或吊销"})
+	} else if rec.GroupID != oldRec.GroupID || !modulesEqual(oldMods, newMods) || oldMode != newMode || oldGroupName != newGroupName {
+		revoked = s.revokeKeyStreams(rec.ID, streamRevocation{Status: http.StatusForbidden, Code: CodeScopeDenied, Message: "API Key 权限已变更，订阅更新连接已中断"})
 	}
 	uf, _ := s.loadUsageLocked()
-	item, ok := s.itemFor(rec, groups, uf.Items, now)
-	if !ok {
-		return KeyItem{}, revoked, invalidPermissions("API Key 权限无效")
-	}
+	item, _ := s.itemFor(rec, groups, uf.Items, now)
 	return item, revoked, nil
 }
 
@@ -674,8 +780,8 @@ func deref(p *string) string {
 
 // RevealKey 解密并返回明文密钥。
 func (s *Service) RevealKey(id string) (string, error) {
-	if !s.passwordEnabled() {
-		return "", &Error{Status: 403, Code: "PASSWORD_DISABLED", Message: "面板访问密码未开启，无法查看明文 API Key"}
+	if err := s.requirePasswordEnabled(); err != nil {
+		return "", err
 	}
 	s.mu.Lock()
 	kf, err := s.loadKeysLocked()
@@ -695,22 +801,24 @@ func (s *Service) RevealKey(id string) (string, error) {
 	if rec == nil {
 		return "", notFound("API Key 不存在")
 	}
-	key, err := s.sealKey(false)
-	if err != nil {
-		if errors.Is(err, ErrSealUnavailable) {
-			return "", &Error{Status: 409, Code: CodeSealMissing, Message: "本机封存密钥缺失或已变更，无法解密旧密文；请轮换密钥"}
-		}
-		return "", internalError(err)
+	secret, err := s.sealer().Open(rec.KeyCipher, apiKeySealAAD(rec.ID))
+	if err == nil {
+		return secret, nil
 	}
-	secret, err := openSecret(key, rec.KeyCipher)
-	if err != nil {
-		return "", &Error{Status: 409, Code: CodeSealMissing, Message: "本机封存密钥缺失或已变更，无法解密旧密文；请轮换密钥"}
+	if errors.Is(err, secretseal.ErrKeyMissing) {
+		return "", &Error{Status: 409, Code: CodeSealMissing, Message: "本机缺少密钥封存文件，无法解密旧明文，请点击「轮换密钥」重新生成"}
 	}
-	return secret, nil
+	if errors.Is(err, secretseal.ErrKeyMismatch) || errors.Is(err, secretseal.ErrInvalidKeyLength) {
+		return "", &Error{Status: 409, Code: CodeSealMismatch, Message: "本机封存密钥已变更，旧密文无法解密，请点击「轮换密钥」重新生成"}
+	}
+	return "", internalError(err)
 }
 
 // RotateKey 重新生成密钥明文,旧密钥立即失效。
 func (s *Service) RotateKey(id string) (KeyItem, string, int, error) {
+	if err := s.requirePasswordEnabled(); err != nil {
+		return KeyItem{}, "", 0, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	kf, err := s.loadKeysLocked()
@@ -731,15 +839,11 @@ func (s *Service) RotateKey(id string) (KeyItem, string, int, error) {
 	if err != nil {
 		return KeyItem{}, "", 0, internalError(err)
 	}
-	key, err := s.sealKey(true)
-	if err != nil {
-		return KeyItem{}, "", 0, internalError(err)
-	}
-	cipherText, err := sealSecret(key, secret)
-	if err != nil {
-		return KeyItem{}, "", 0, internalError(err)
-	}
 	rec := kf.Items[idx]
+	cipherText, err := s.sealer().Seal(secret, apiKeySealAAD(rec.ID))
+	if err != nil {
+		return KeyItem{}, "", 0, internalError(err)
+	}
 	rec.KeyPrefix = keyPrefixOf(secret)
 	rec.KeyHash = hashSecret(secret)
 	rec.KeyCipher = cipherText
@@ -748,7 +852,7 @@ func (s *Service) RotateKey(id string) (KeyItem, string, int, error) {
 	if err := s.saveKeysLocked(kf); err != nil {
 		return KeyItem{}, "", 0, internalError(err)
 	}
-	revoked := s.revokeKeyStreams(rec.ID)
+	revoked := s.revokeKeyStreams(rec.ID, streamRevocation{Status: http.StatusUnauthorized, Code: CodeKeyDisabled, Message: "API Key 已被停用或吊销"})
 	gf, _ := s.loadGroupsLocked()
 	groups := map[string]groupRecord{}
 	for _, g := range gf.Items {
@@ -761,6 +865,9 @@ func (s *Service) RotateKey(id string) (KeyItem, string, int, error) {
 
 // DeleteKey 永久删除 API Key。
 func (s *Service) DeleteKey(id string) (KeyItem, int, error) {
+	if err := s.requirePasswordEnabled(); err != nil {
+		return KeyItem{}, 0, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	kf, err := s.loadKeysLocked()
@@ -798,12 +905,16 @@ func (s *Service) DeleteKey(id string) (KeyItem, int, error) {
 			_ = s.saveUsageLocked(uf)
 		}
 	}
-	revoked := s.revokeKeyStreams(rec.ID)
+	revoked := s.revokeKeyStreams(rec.ID, streamRevocation{Status: http.StatusUnauthorized, Code: CodeKeyDisabled, Message: "API Key 已被停用或吊销"})
+	s.dropKeyLimiters(rec.ID)
 	return item, revoked, nil
 }
 
 // DisableAll 停用全部启用的 API Key。
 func (s *Service) DisableAll() (disabled int, revoked int, err error) {
+	if err := s.requirePasswordEnabled(); err != nil {
+		return 0, 0, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	kf, err := s.loadKeysLocked()
@@ -828,7 +939,7 @@ func (s *Service) DisableAll() (disabled int, revoked int, err error) {
 		}
 	}
 	for _, id := range ids {
-		revoked += s.revokeKeyStreams(id)
+		revoked += s.revokeKeyStreams(id, streamRevocation{Status: http.StatusUnauthorized, Code: CodeKeyDisabled, Message: "API Key 已被停用或吊销"})
 	}
 	return disabled, revoked, nil
 }
@@ -837,10 +948,12 @@ func (s *Service) DisableAll() (disabled int, revoked int, err error) {
 type AuthResult struct {
 	KeyID     string
 	KeyName   string
+	KeyPrefix string
 	GroupID   string
 	GroupName string
 	Modules   map[string][]string
 	Scopes    []string
+	ExpiresAt string
 }
 
 // AuthError 是 API Key 认证失败(含可计数的 key id)。
@@ -895,8 +1008,8 @@ func (s *Service) AuthenticateToken(token string) (AuthResult, error) {
 		return AuthResult{}, &AuthError{Status: 401, Code: CodeKeyDisabled, Message: "该 API Key 已停用或所属权限组失效", KeyID: rec.ID}
 	}
 	return AuthResult{
-		KeyID: rec.ID, KeyName: rec.Name, GroupID: rec.GroupID, GroupName: groupName,
-		Modules: mods, Scopes: scopesOf(mods),
+		KeyID: rec.ID, KeyName: rec.Name, KeyPrefix: rec.KeyPrefix, GroupID: rec.GroupID, GroupName: groupName,
+		Modules: mods, Scopes: scopesOf(mods), ExpiresAt: rec.ExpiresAt,
 	}, nil
 }
 
@@ -925,25 +1038,26 @@ func (s *Service) TouchUsage(keyID, ip string, allowed bool) error {
 	return s.saveUsageLocked(uf)
 }
 
-// ActiveCount 返回某个 key 当前活跃请求数。
+// activeCount 返回某个 key 当前活跃流数量(仅长轮询/流式连接登记)。
 func (s *Service) activeCount(keyID string) int {
 	s.activeMu.Lock()
 	defer s.activeMu.Unlock()
 	return len(s.active[keyID])
 }
 
-// TrackStream 登记一条使用 API Key 的活跃请求,返回注销函数。
-func (s *Service) TrackStream(keyID string, cancel context.CancelFunc) func() {
+// RegisterStream 登记一条使用 API Key 的活跃流,返回注销函数与可撤销句柄。
+func (s *Service) RegisterStream(keyID string, cancel context.CancelFunc) (func(), *streamEntry) {
+	entry := &streamEntry{cancel: cancel}
 	if keyID == "" {
-		return func() {}
+		return func() {}, entry
 	}
 	s.activeMu.Lock()
 	s.seq++
 	id := s.seq
 	if s.active[keyID] == nil {
-		s.active[keyID] = map[uint64]context.CancelFunc{}
+		s.active[keyID] = map[uint64]*streamEntry{}
 	}
-	s.active[keyID][id] = cancel
+	s.active[keyID][id] = entry
 	s.activeMu.Unlock()
 	return func() {
 		s.activeMu.Lock()
@@ -954,38 +1068,134 @@ func (s *Service) TrackStream(keyID string, cancel context.CancelFunc) func() {
 			}
 		}
 		s.activeMu.Unlock()
-	}
+	}, entry
 }
 
-func (s *Service) revokeKeyStreams(keyID string) int {
+func (s *Service) revokeKeyStreams(keyID string, reason streamRevocation) int {
 	s.activeMu.Lock()
 	m := s.active[keyID]
-	n := len(m)
-	cancels := make([]context.CancelFunc, 0, n)
-	for _, c := range m {
-		cancels = append(cancels, c)
+	entries := make([]*streamEntry, 0, len(m))
+	for _, e := range m {
+		entries = append(entries, e)
 	}
 	s.activeMu.Unlock()
-	for _, c := range cancels {
-		c()
+	for _, e := range entries {
+		e.revoke(reason)
 	}
-	return n
+	return len(entries)
 }
 
-// RevokeAllStreams 取消全部 API Key 活跃请求。
+// RevokeAllStreams 取消全部 API Key 活跃流。
 func (s *Service) RevokeAllStreams() int {
+	return s.RevokeAllStreamsWith(streamRevocation{Status: http.StatusUnauthorized, Code: CodeKeyDisabled, Message: "API Key 已被停用或吊销"})
+}
+
+// RevokeAllStreamsWith 按指定原因撤销全部活跃流。
+func (s *Service) RevokeAllStreamsWith(reason streamRevocation) int {
 	s.activeMu.Lock()
-	cancels := []context.CancelFunc{}
+	entries := []*streamEntry{}
 	for _, m := range s.active {
-		for _, c := range m {
-			cancels = append(cancels, c)
+		for _, e := range m {
+			entries = append(entries, e)
 		}
 	}
 	s.activeMu.Unlock()
-	for _, c := range cancels {
-		c()
+	for _, e := range entries {
+		e.revoke(reason)
 	}
-	return len(cancels)
+	return len(entries)
+}
+
+// allowKeyRequest 是每个 API Key 的令牌桶:容量 30,每秒补 2 个。
+func (s *Service) allowKeyRequest(keyID string) (bool, int) {
+	now := s.now()
+	s.limMu.Lock()
+	defer s.limMu.Unlock()
+	b := s.buckets[keyID]
+	if b == nil {
+		b = &tokenBucket{tokens: keyBucketCapacity, last: now}
+		s.buckets[keyID] = b
+	}
+	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
+		b.tokens += elapsed * keyBucketRate
+		if b.tokens > keyBucketCapacity {
+			b.tokens = keyBucketCapacity
+		}
+		b.last = now
+	}
+	if b.tokens >= 1 {
+		b.tokens--
+		return true, 0
+	}
+	wait := (1 - b.tokens) / keyBucketRate
+	retry := int(math.Ceil(wait))
+	if retry < 1 {
+		retry = 1
+	}
+	return false, retry
+}
+
+// allowHeavy 是重型探测滑动窗口:每个 key 10 秒内最多 2 次。
+func (s *Service) allowHeavy(keyID string) (bool, int) {
+	now := s.now()
+	s.limMu.Lock()
+	defer s.limMu.Unlock()
+	list := s.heavy[keyID]
+	kept := list[:0]
+	for _, t := range list {
+		if now.Sub(t) < heavyWindow {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= heavyCapacity {
+		s.heavy[keyID] = kept
+		retry := int(math.Ceil((heavyWindow - now.Sub(kept[0])).Seconds()))
+		if retry < 1 {
+			retry = 1
+		}
+		return false, retry
+	}
+	s.heavy[keyID] = append(kept, now)
+	return true, 0
+}
+
+// invalidAttempt 记录一次无效凭据尝试(15 分钟内 20 次触发锁定)。
+func (s *Service) invalidAttempt(ip string) (bool, int) {
+	now := s.now()
+	s.limMu.Lock()
+	defer s.limMu.Unlock()
+	list := s.invalidIP[ip]
+	kept := make([]time.Time, 0, len(list)+1)
+	for _, t := range list {
+		if now.Sub(t) < invalidWindow {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= invalidThreshold {
+		s.invalidIP[ip] = kept
+		retry := int(math.Ceil(kept[0].Add(invalidWindow).Sub(now).Seconds()))
+		if retry < 1 {
+			retry = 1
+		}
+		return true, retry
+	}
+	kept = append(kept, now)
+	s.invalidIP[ip] = kept
+	if len(kept) >= invalidThreshold {
+		retry := int(math.Ceil(kept[0].Add(invalidWindow).Sub(now).Seconds()))
+		if retry < 1 {
+			retry = 1
+		}
+		return true, retry
+	}
+	return false, 0
+}
+
+func (s *Service) dropKeyLimiters(keyID string) {
+	s.limMu.Lock()
+	delete(s.buckets, keyID)
+	delete(s.heavy, keyID)
+	s.limMu.Unlock()
 }
 
 // RecordAudit 追加一条持久化操作审计(最多保留最近 300 条)。
@@ -1005,6 +1215,16 @@ func (s *Service) appendAuditLocked(e AuditEntry) {
 	}
 	if e.At == "" {
 		e.At = s.nowStr()
+	}
+	// api_denied 与已有记录相同(事件/Key/方法/路径/状态/详情)时去重,避免轮询越权刷满审计。
+	if e.Event == "api_denied" {
+		for i := range f.Entries {
+			o := f.Entries[i]
+			if o.Event == e.Event && o.KeyID == e.KeyID && o.GroupID == e.GroupID && o.Method == e.Method &&
+				o.Path == e.Path && o.Status == e.Status && o.Detail == e.Detail {
+				return
+			}
+		}
 	}
 	f.Entries = append(f.Entries, e)
 	if len(f.Entries) > MaxAudit {
@@ -1039,14 +1259,17 @@ func (s *Service) QueryAudit(q AuditQuery) (AuditResult, error) {
 	if q.Source == "" {
 		q.Source = "persistent"
 	}
+	if q.Source != "persistent" && q.Source != "rejections" {
+		return AuditResult{}, invalidRequest("无效的审计来源参数，仅支持 persistent 或 rejections")
+	}
 	if q.Page <= 0 {
 		q.Page = 1
 	}
 	if q.PageSize <= 0 {
 		q.PageSize = 20
 	}
-	if q.PageSize > 200 {
-		q.PageSize = 200
+	if q.PageSize > 100 {
+		q.PageSize = 100
 	}
 	if q.Source == "rejections" {
 		rej := s.listRejections()
@@ -1059,7 +1282,14 @@ func (s *Service) QueryAudit(q AuditQuery) (AuditResult, error) {
 	if err != nil {
 		return AuditResult{}, err
 	}
-	needle := strings.ToLower(strings.TrimSpace(q.Q))
+	searchRunes := []rune(strings.TrimSpace(q.Q))
+	if len(searchRunes) > 256 {
+		searchRunes = searchRunes[:256]
+	}
+	tokens := strings.Fields(strings.ToLower(string(searchRunes)))
+	if len(tokens) > 8 {
+		tokens = tokens[:8]
+	}
 	out := make([]AuditEntry, 0, len(f.Entries))
 	for i := len(f.Entries) - 1; i >= 0; i-- {
 		e := f.Entries[i]
@@ -1072,9 +1302,19 @@ func (s *Service) QueryAudit(q AuditQuery) (AuditResult, error) {
 		if q.Event != "" && e.Event != q.Event {
 			continue
 		}
-		if needle != "" {
-			hay := strings.ToLower(strings.Join([]string{e.Path, e.KeyName, e.GroupName, e.ClientIP, e.Detail, e.Method, e.Event}, " "))
-			if !strings.Contains(hay, needle) {
+		if len(tokens) > 0 {
+			hay := strings.ToLower(strings.Join([]string{
+				e.Event, e.KeyID, e.KeyName, e.GroupID, e.GroupName, e.Method, e.Path,
+				strconv.Itoa(e.Status), e.ClientIP, e.Detail, strings.Join(e.Fields, " "),
+			}, " "))
+			ok := true
+			for _, tok := range tokens {
+				if !strings.Contains(hay, tok) {
+					ok = false
+					break
+				}
+			}
+			if !ok {
 				continue
 			}
 		}

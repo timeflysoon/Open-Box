@@ -15,6 +15,7 @@ func TestAPIHandlersCRUD(t *testing.T) {
 	do := func(method, p, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, p, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://example.com")
 		req.RemoteAddr = "192.168.2.50:12345"
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)

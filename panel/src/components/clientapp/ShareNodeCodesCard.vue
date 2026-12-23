@@ -179,7 +179,7 @@ import {
   type OpenboxClientAppInfo,
   type OpenboxShareCodeSeal,
 } from '@/api/clientApp'
-import { type OpenboxServer } from '@/api/openbox'
+import { revealServer, type OpenboxServer } from '@/api/openbox'
 import PairCodeRotateConfirm from '@/components/clientapp/PairCodeRotateConfirm.vue'
 import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
@@ -235,9 +235,23 @@ const router = computed(() => ({
   publicBase: publicBase.value,
 }))
 
+// 档案接口里的共享服务器密码已脱敏;生成分享链接前先 reveal 取回明文(按服务器缓存)
+const revealed = ref<Record<string, { password?: string; obfs?: string }>>({})
+const mergedServer = (server: OpenboxServer): OpenboxServer => {
+  const r = revealed.value[server.id]
+  if (!r) return server
+  return {
+    ...server,
+    password: r.password ?? server.password,
+    obfs: r.obfs ?? server.obfs,
+    hasPassword: r.password ? false : server.hasPassword,
+    hasObfs: r.obfs ? false : server.hasObfs,
+  }
+}
+
 const rows = computed<Row[]>(() =>
   props.servers.map((server) => {
-    const link = buildShareLink(server) || ''
+    const link = buildShareLink(mergedServer(server)) || ''
     const seal = seals.value[server.id]
     return {
       server,
@@ -251,10 +265,35 @@ const rows = computed<Row[]>(() =>
 const current = computed(() => rows.value.find((r) => r.server.id === currentId.value) ?? null)
 
 let sealSeq = 0
+let sealWarned = false
 const loadSeals = async () => {
   const mine = ++sealSeq
+  const nextRevealed: Record<string, { password?: string; obfs?: string }> = { ...revealed.value }
+  await Promise.all(
+    props.servers.map(async (s) => {
+      const needPw = !!(s.hasPassword && !s.password)
+      const needOb = !!(s.hasObfs && !s.obfs)
+      if ((!needPw && !needOb) || nextRevealed[s.id]) return
+      try {
+        const r = await revealServer(s.id)
+        nextRevealed[s.id] = { password: r.password, obfs: r.obfs }
+      } catch (error) {
+        const code = (error as { code?: string } | null)?.code
+        if (code === 'SEAL_KEY_MISSING' || code === 'SEAL_KEY_MISMATCH') {
+          if (!sealWarned) {
+            sealWarned = true
+            showNotification({ content: 'serverSecretSealUnavailable', type: 'alert-warning', key: 'server-secret-reveal' })
+          }
+        } else if (mine === sealSeq) {
+          showNotification({ content: 'pairCodeLoadFailed', params: { message: errorMessage(error) }, type: 'alert-error' })
+        }
+      }
+    }),
+  )
+  if (mine !== sealSeq) return
+  revealed.value = nextRevealed
   const links = Object.fromEntries(
-    props.servers.map((s) => [s.id, buildShareLink(s)] as const).filter(([, link]) => link),
+    props.servers.map((s) => [s.id, buildShareLink(mergedServer(s))] as const).filter(([, link]) => link),
   )
   if (!Object.keys(links).length) {
     seals.value = {}

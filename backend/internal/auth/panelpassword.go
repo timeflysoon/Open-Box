@@ -102,3 +102,17 @@ func PasswordFromDB(dbPath string) (string, bool, error) {
 	}
 	return pw, true, nil
 }
+
+// AccessPasswordEnabled 报告访问密码保护是否处于开启状态(passwordAuthEnabled)。
+// 已设置密码但官方 config/access-password-enabled 为 false 时返回 false;
+// 没有该设置行时按已设置密码即开启处理。
+func (m *Manager) AccessPasswordEnabled() bool {
+	if !m.PasswordSet() {
+		return false
+	}
+	enabled, ok, err := m.store.SettingRaw(PanelPasswordEnabledKey)
+	if err != nil || !ok {
+		return true
+	}
+	return !strings.EqualFold(strings.TrimSpace(enabled), "false")
+}

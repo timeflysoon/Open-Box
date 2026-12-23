@@ -25,6 +25,43 @@ export const isLocalAddress = (raw: string): boolean => {
 
 const hostPart = (address: string) => (address.includes(':') && !address.startsWith('[') ? `[${address}]` : address)
 
+// 服务端档案接口把共享服务器密码脱敏后,按钮/展示只需要知道"有凭据可生成链接";
+// 真正拼接分享链接仍要求已拿到明文(hasPassword/hasObfs 占位不算)。
+export const canShareLink = (s: OpenboxServer): boolean => {
+  if (!s || !(s.address || '').trim()) return false
+  switch (s.protocol) {
+    case 'shadowsocks':
+    case 'hysteria2':
+      return !!(s.password || s.hasPassword)
+    case 'vless':
+      return !!s.uuid
+    case 'tuic':
+      return !!(s.uuid && (s.password || s.hasPassword))
+    case 'mixed':
+      return !(s.username || '').trim() || !!(s.password || s.hasPassword)
+    default:
+      return false
+  }
+}
+
+export const hasPlainShareSecret = (s: OpenboxServer): boolean => {
+  if (!s || !(s.address || '').trim()) return false
+  switch (s.protocol) {
+    case 'shadowsocks':
+      return !!s.password
+    case 'hysteria2':
+      return !!s.password && (!s.hasObfs || !!s.obfs)
+    case 'vless':
+      return !!s.uuid
+    case 'tuic':
+      return !!(s.uuid && s.password)
+    case 'mixed':
+      return !(s.username || '').trim() || !!s.password
+    default:
+      return false
+  }
+}
+
 export const buildShareLink = (s: OpenboxServer): string => {
   const address = (s.address || '').trim()
   if (!address) return ''

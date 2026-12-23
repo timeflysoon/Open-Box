@@ -73,7 +73,7 @@ func moduleOrder(id string) int {
 type GroupItem struct {
 	ID            string              `json:"id"`
 	Name          string              `json:"name"`
-	Description   string              `json:"description"`
+	Description   string              `json:"description,omitempty"`
 	AccessMode    string              `json:"accessMode"`
 	Modules       map[string][]string `json:"modules"`
 	Scopes        []string            `json:"scopes"`
@@ -181,14 +181,11 @@ type Rejection struct {
 
 // normalizedModules 校验并规整模块权限:写权限隐含读权限,未知模块/非法取值报错。
 func normalizedModules(in map[string][]string) (map[string][]string, error) {
-	if len(in) == 0 {
-		return nil, invalidPermissions("请至少勾选一个模块的权限")
-	}
 	out := make(map[string][]string, len(in))
 	for id, perms := range in {
 		def, ok := moduleByID(id)
 		if !ok {
-			return nil, invalidPermissions(fmt.Sprintf("未知模块权限:%s", id))
+			return nil, invalidPermissions(fmt.Sprintf("未知权限模块：%s", id))
 		}
 		hasRead, hasWrite := false, false
 		for _, p := range perms {
@@ -198,11 +195,11 @@ func normalizedModules(in map[string][]string) (map[string][]string, error) {
 			case "write":
 				hasWrite = true
 			default:
-				return nil, invalidPermissions(fmt.Sprintf("模块 %s 的权限不合法:%s", id, p))
+				return nil, invalidPermissions(fmt.Sprintf("模块 %s 包含无效动作：%s", id, p))
 			}
 		}
 		if hasWrite && !def.SupportsWrite {
-			return nil, invalidPermissions(fmt.Sprintf("模块 %s 不支持写权限", id))
+			return nil, invalidPermissions(fmt.Sprintf("模块 %s 为纯只读模块，不支持写权限", id))
 		}
 		if hasWrite {
 			hasRead = true
@@ -217,9 +214,31 @@ func normalizedModules(in map[string][]string) (map[string][]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, invalidPermissions("请至少勾选一个模块的权限")
+		return nil, invalidPermissions("权限组至少需要勾选一项模块权限")
 	}
 	return out, nil
+}
+
+func validAccessMode(mode string) bool {
+	return mode == "" || mode == AccessReadOnly || mode == AccessReadWrite
+}
+
+func modulesEqual(a, b map[string][]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id, pa := range a {
+		pb, ok := b[id]
+		if !ok || len(pa) != len(pb) {
+			return false
+		}
+		for i := range pa {
+			if pa[i] != pb[i] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func scopesOf(modules map[string][]string) []string {

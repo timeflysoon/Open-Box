@@ -104,7 +104,7 @@ fi
 
 ### H. 整体不做:多 WAN 出口管理
 - 范围:上游 v0.1.512 起新增的多 WAN 出口管理整体不做。后端不实现候选 WAN 探测、mwan3/ubus/uci 读取、策略路由表/nftables 标记/Netlink 监听、WAN 出口绑定与自动故障切换、WAN 出口状态/摘要/事件、内核出口映射、备份导入后下发 WAN 出口映射;不新增 `/api/openbox/wan-exits*` 等接口或响应字段。
-- 前端与三语:不做多 WAN 管理页面、卡片、候选 WAN 选择、WAN 状态/摘要、WAN 专属提示与三语键 (`multiWan*` / `wanExit*` / `wanExits*` 等);上游以后新增同类键也不补,按缺失项剔除(出现时加入 `panel/scripts/verify-i18n.py` 的 `MISSING_PREFIXES`)。
+- 前端与三语:不做多 WAN 管理页面、卡片、候选 WAN 选择、WAN 状态/摘要、WAN 专属提示与三语键 (`multiWan*` / `wanExit*` / `wanExits*` / `preferredWan*` 等);上游以后新增同类键也不补,按缺失项剔除(已加入 `panel/scripts/verify-i18n.py` 的 `MISSING_PREFIXES`)。API Key 权限模块说明 `apiKeysModules.subscriptions.desc` 去掉「多 WAN 出口配置」(三语同步,已列入 `VALUE_DIFF_OK` 例外 H)。
 - 档案/备份兼容:上游 profile 或备份带 `wanExits`、`wanExitsConfig`、`preferredWan` 等多 WAN 字段时忽略并剥离,不校验报错、不落库、不导出;现有备份导入不因它们失败。
 - 不算多 WAN、仍照做:v0.1.512 订阅代理出口与「无出口」提示胶囊;v0.1.513 通用并发手动测速排队与状态反馈(多 WAN 定时计划/切网除外);v0.1.516 通用连接采集边界修复(多 WAN 出口摘要除外);v0.1.521 其余性能项(多 WAN Netlink/Reconcile 除外);现有 i18n 里关于 mwan3 的兼容说明(bypass 端口/终端分流)保留,不代表实现多 WAN 管理。
 - 核对:`grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 应无多 WAN 管理实现;已有 `mwan3` 兼容帮助文案除外。
