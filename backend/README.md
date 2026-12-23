@@ -4,7 +4,7 @@
 目录名故意不用 `panel/server`:同步脚本会把 `panel/server` 从 main 里剔除,而 `backend/` 在 `sync-main.sh` 的 `KEEP` 里,不会被上游覆盖。
 
 ## 接手前先读(按顺序)
-1. `docs/ALIGNMENT.md`:对齐口径与有意例外 A~G(唯一正本,其他文档只链接它)。
+1. `docs/ALIGNMENT.md`:对齐口径与有意例外 A~H(唯一正本,其他文档只链接它)。
 2. 本文件,再读 `HANDOFF.md`:规则、协作约定、同步与 KEEP 规则、红线。
 3. `STATUS.md`:当前状态、待办、已知限制、推送前后的 CI 门禁(**每批推送前后必做**)。历史在 `git log -- backend`,不在文档里。
 4. 按需:`docs/ENDPOINTS.md`(前端调用的全部接口,是接口契约,改接口时读)、`docs/DESIGN.md`(设计决定与双内核切换)、`docs/UPSTREAM-DIFF.md`(对上游真机比对的结论,写代码前先看相关一节)。
@@ -13,14 +13,14 @@
 1. **先对账,再动手**:`git fetch` 后把 `git log --oneline origin/main -- backend/` 和 `STATUS.md` 的待办对照着看;每次推送前再 `git fetch` 一次,避免和别人重复。
 2. 取 `STATUS.md` 待办里的第一项,**同时写测试**(没有测试的不算完成)。
 3. 完成后更新 `STATUS.md`(待办 / 状态 / 已知限制有变化就改),**与代码放在同一个提交里**;提交说明格式 `backend: <做了什么>`。一次提交只做一件事。
-4. 遇到要决策的事:**不要停,不要问**。先看 `docs/DESIGN.md` 的「已按默认处理的事项」,有默认就按默认做并在提交说明里写明;没有默认就按「对齐最新上游」(例外 A~G 除外)定结论,反推不出就换方法继续反推,直到对齐为止。只有触碰红线(`core/HANDOFF.md` 第五、六节)、或满足 `STATUS.md`「CI 门禁」的停止条件才停。
+4. 遇到要决策的事:**不要停,不要问**。先看 `docs/DESIGN.md` 的「已按默认处理的事项」,有默认就按默认做并在提交说明里写明;没有默认就按「对齐最新上游」(例外 A~H 除外)定结论,反推不出就换方法继续反推,直到对齐为止。只有触碰红线(`core/HANDOFF.md` 第五、六节)、或满足 `STATUS.md`「CI 门禁」的停止条件才停。
 5. 前端的接口调用和 `docs/ENDPOINTS.md` 对不上(漏了、多了、类型变了):先改 `docs/ENDPOINTS.md`,再改实现,同一个提交里完成。
 6. 改 `core/` 的批次:`.github/workflows/backend.yml` 只在 `backend/**` 或它自己变动时才跑,**不覆盖 `core/`**。只改 core 的推送不会有任何检查,这是正常的;推送前必须在 `core/` 下本地跑 `go vet ./...` 和 `go test ./...`(见 `core/HANDOFF.md` 第二节)。同一批如果也改了 `backend/`,仍要按 STATUS「CI 门禁」等 Backend 全绿。
 
 ## 工作约定
-- **对齐**:口径与例外 A~G 见 `docs/ALIGNMENT.md`,这里不重复。
+- **对齐**:口径与例外 A~H 见 `docs/ALIGNMENT.md`,这里不重复。
 - **工作流文件**:`.github/workflows/backend.yml` 和 `release-backend.yml` 不许删、不许改(维护者要求改的除外);同步脚本多次把它们悄悄删掉,发现不在就恢复,步骤见 STATUS 文首「CI 门禁」第 1 条。
-- **产品边界**:有意例外 A~G 见 `docs/ALIGNMENT.md`;后端没有「激活 / 授权」概念,`/api/openbox/activation*` 只返回固定的「无需激活」状态。
+- **产品边界**:有意例外 A~H 见 `docs/ALIGNMENT.md`;后端没有「激活 / 授权」概念,`/api/openbox/activation*` 只返回固定的「无需激活」状态。
 - **变更安全**:见 `docs/DESIGN.md`「变更安全」一节。
 - **目录**:自研只放 `backend/`;`panel/server/` 与上游同步目录(`openwrt/`、`debian/`、`docker/`、`docs/` 等)会被同步覆盖,不要往里放自研改动。上游安装包不必进 `backend/`。
 

@@ -15,15 +15,15 @@
 
 ## 2. 对齐口径
 
-- 除 A~G 外,其余部分均须与上游对齐;main 没有其他自有键,也没有其他有意缺失的键。
+- 除 A~H 外,其余部分均须与上游对齐;main 没有其他自有键,也没有其他有意缺失的键。
 - 涉及前后端依赖的,前、后端分别对齐上游,确保依赖完整、兼容、协同运行正常。
-- A~G 优先于对齐规则:同步上游时不改回、不补回;核对键集和引用时不当作缺失、多余或错误。
+- A~H 优先于对齐规则:同步上游时不改回、不补回;核对键集和引用时不当作缺失、多余或错误。
 - 拿不准的地方不要停:按「对齐最新上游」定结论;反推不出就换方法继续反推(看 dist 的键与结构、跑上游基准面板观察实际行为、真机核对)。只有触碰红线才停。
 - 对账方法:`panel/scripts/cmp-upstream-i18n.py`(键集)、`panel/scripts/cmp-upstream-refs.py`(引用)。注意「main 引用、上游未引用」这个方向**不可采信**:dist 压缩后键名走短名映射,字面量 grep 不到。
 
 ### 2.1 逐项对齐的三条规则（硬规则）
 
-1. 除 A~G 外，所有项都先对齐 462 明文。
+1. 除 A~H 外，所有项都先对齐 462 明文。
 2. 462 与 511 不一致的，按 511 行为做增量调整，验收只认 511。
 3. 462 没有、511 才有的功能，直接看 511 行为，做等效自构。
 
@@ -42,9 +42,9 @@
 - 真机测试每个场景都要附包装脚本的命中记录（调用次数和入参）；零命中的场景无效，需重做。
 - 改动先出 `.patch` 放 `E:\Projects`，维护者验证后才推送；不自行 commit / push。
 
-## 3. 有意例外 A~G
+## 3. 有意例外 A~H
 
-A~G 均为「与上游对齐」的例外,**优先于对齐规则**:同步上游时不要改回,也不要补回;核对键集时不得当作缺失、多余或错误。
+A~H 均为「与上游对齐」的例外,**优先于对齐规则**:同步上游时不要改回,也不要补回;核对键集时不得当作缺失、多余或错误。
 
 ### A. 键保留,main 有意不引用
 - 激活码类、comingSoon 的键。
@@ -102,12 +102,20 @@ fi
 - 原因:涉及 DNS 底层,mihomo 与 sing-box 都要实测;sing-box 的 `domain_resolver` 只能挂一台,**备用没有对应写法**;收益只是备用容灾,不值得。
 - 若以后要做,单独立项:先查清两种内核对备用 DNS 的支持,再在 mihomo 与 sing-box 下分别实测。
 
+### H. 整体不做:多 WAN 出口管理
+- 范围:上游 v0.1.512 起新增的多 WAN 出口管理整体不做。后端不实现候选 WAN 探测、mwan3/ubus/uci 读取、策略路由表/nftables 标记/Netlink 监听、WAN 出口绑定与自动故障切换、WAN 出口状态/摘要/事件、内核出口映射、备份导入后下发 WAN 出口映射;不新增 `/api/openbox/wan-exits*` 等接口或响应字段。
+- 前端与三语:不做多 WAN 管理页面、卡片、候选 WAN 选择、WAN 状态/摘要、WAN 专属提示与三语键 (`multiWan*` / `wanExit*` / `wanExits*` 等);上游以后新增同类键也不补,按缺失项剔除(出现时加入 `panel/scripts/verify-i18n.py` 的 `MISSING_PREFIXES`)。
+- 档案/备份兼容:上游 profile 或备份带 `wanExits`、`wanExitsConfig`、`preferredWan` 等多 WAN 字段时忽略并剥离,不校验报错、不落库、不导出;现有备份导入不因它们失败。
+- 不算多 WAN、仍照做:v0.1.512 订阅代理出口与「无出口」提示胶囊;v0.1.513 通用并发手动测速排队与状态反馈(多 WAN 定时计划/切网除外);v0.1.516 通用连接采集边界修复(多 WAN 出口摘要除外);v0.1.521 其余性能项(多 WAN Netlink/Reconcile 除外);现有 i18n 里关于 mwan3 的兼容说明(bypass 端口/终端分流)保留,不代表实现多 WAN 管理。
+- 核对:`grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 应无多 WAN 管理实现;已有 `mwan3` 兼容帮助文案除外。
+- 原因:没有多 WAN / mwan3 真机可验证;WAN 切换与策略路由由 OpenWrt mwan3 / 系统网络层负责,不属于代理面板核心能力。
+
 ## 4. 跟进上游的流程
 
 1. 在 `catch-up-upstream` 拉取上游最新 release;从 `panel/dist` 提取键集与引用。
-2. 与 main 对比,先按 A~G 剔除例外,再处理差异。
+2. 与 main 对比,先按 A~H 剔除例外,再处理差异。
 3. 前、后端分别对齐;改动以 patch 交付,基于最新 `origin/main`。
-4. 合并后复核:A~G 没被改回(D 的 grep 为空;E 两项功能在,fake-ip-filter 在 sing-box 下仍置灰且没生成规则;F 那一段在 `uninstall.sh` 里;G 的 `customDnsAdd` 三语里没有、`grep -rn "customDnsAdd" panel/src backend core` 为空,别拿 `customDns`(单条 DNS 的 helper,`helper/customDns.ts`)或 `fallbacks`(评分长文案里就有这个词)当关键字)。
+4. 合并后复核:A~H 没被改回(D 的 grep 为空;E 两项功能在,fake-ip-filter 在 sing-box 下仍置灰且没生成规则;F 那一段在 `uninstall.sh` 里;G 的 `customDnsAdd` 三语里没有、`grep -rn "customDnsAdd" panel/src backend core` 为空,别拿 `customDns`(单条 DNS 的 helper,`helper/customDns.ts`)或 `fallbacks`(评分长文案里就有这个词)当关键字;H 的 `grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 为空)。
 5. **三语取值**:简体、繁中、English 都取同一最新版本 `panel/dist` 里的对应语言包,三者互不相同(v0.1.511:`zh` md5 `1253d4ea`(简体)、`zh-tw` `b0c4e520`(繁体)、`en` `ca559c6c`)。解压时按 `zh-tw-` 优先匹配;用 `${f%%-*}` 这类截断会把 `zh-tw-*.js` 写成 `zh.js` 并覆盖简中,曾因此误判「511 的简中被繁体覆盖」,不要再用那种写法。
 6. **改完 i18n 必须跑闸门**:`python panel/scripts/verify-i18n.py --upstream <解压后的目录>`,退出码 0 才算对齐。它查三语键集一致、占位符逐语言对照上游、空值/重复键、繁简特征反串,并把「已知缺键」放在 `panel/scripts/i18n-pending.txt`——补完一个删一行,清空即完全对齐。
    比对上游之前它先验上游那三份本身:zh 若命中繁体特征字、或 zh 与 zh-tw 解析结果完全相同,直接报错——喂错包会把两千多条文案误判成「不一致」,先挡住比事后排查省事。
