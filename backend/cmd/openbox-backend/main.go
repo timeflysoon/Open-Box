@@ -49,6 +49,7 @@ import (
 	nodequalityapi "github.com/timeflysoon/Open-Box/backend/internal/api/nodequality"
 	penetrationapi "github.com/timeflysoon/Open-Box/backend/internal/api/penetration"
 	policiesapi "github.com/timeflysoon/Open-Box/backend/internal/api/policies"
+	probeurlapi "github.com/timeflysoon/Open-Box/backend/internal/api/probeurl"
 	profileapi "github.com/timeflysoon/Open-Box/backend/internal/api/profile"
 	rollbackapi "github.com/timeflysoon/Open-Box/backend/internal/api/rollback"
 	routetestapi "github.com/timeflysoon/Open-Box/backend/internal/api/routetest"
@@ -136,6 +137,7 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/timezone"
 	"github.com/timeflysoon/Open-Box/backend/internal/traffic"
 	"github.com/timeflysoon/Open-Box/backend/internal/update"
+	"github.com/timeflysoon/Open-Box/backend/internal/urlprobe"
 )
 
 // version 由编译时 -ldflags "-X main.version=..." 注入。
@@ -1936,6 +1938,35 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			return targetroutingapi.ApplyResult{OK: r.OK, Changed: r.Changed, Skipped: r.Skipped, Message: r.Message}
 		},
 	})
+	// 连接页「改分流」目标连通性探测(POST /api/open/probe/url,526):
+	// fast 用当前内核 Clash API 延迟接口;full 直连走本进程直连,代理出口走只含解析出叶子的临时 sing-box 代理。
+	probeURLResolver := controllerproxy.KernelResolver(cfg.ConfigDir, kernelOf)
+	probeurlapi.Register(srv.Mux(), probeurlapi.Deps{Service: urlprobe.New(urlprobe.Deps{
+		Controller: func() (string, string, error) {
+			t, err := probeURLResolver()
+			return t.Addr, t.Secret, err
+		},
+		SingBox: cfg.SingBox, TmpDir: probeDir,
+		SingBoxConfig: func(ctx context.Context) (map[string]any, error) {
+			// sing-box 正在跑时直接读已部署的 config.json;mihomo 下优先按当前档案生成一份 sing-box 配置。
+			if k, err := kernelOf(); err == nil && k == system.KernelMihomo {
+				if built, berr := gen.Build(ctx); berr == nil && built != nil && len(built.Config) > 0 {
+					return built.Config, nil
+				}
+			}
+			if raw, err := os.ReadFile(filepath.Join(cfg.ConfigDir, "config.json")); err == nil {
+				var m map[string]any
+				if json.Unmarshal(raw, &m) == nil && len(m) > 0 {
+					return m, nil
+				}
+			}
+			built, err := gen.Build(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return built.Config, nil
+		},
+	})})
 
 	// DNS 域名过滤:设置读写、名单预览、下载名单并应用(应用 = 编规则集 + 走一次完整部署:校验 → 原子替换 → 重启 → 健康检查 → 失败回滚)。
 	// 内核没在运行时只更新名单、不部署,不会为了应用名单把代理启动起来。

@@ -167,7 +167,7 @@
                             v-if="item.group.deviceIP"
                             @rename="emit('renameDevice', item.group.deviceIP)"
                           />
-                          <ConnectionTargetRoutingButton :target="item.group.target" />
+                          <ConnectionTargetRoutingButton :target="item.group.target" :port="item.group.targetPort" />
                         </div>
                         <span class="text-base-content/65 block truncate text-xs">
                           <template v-if="item.group.sourceIP || item.group.fakeIP">
@@ -399,7 +399,7 @@ const columns: ColumnDef<Connection>[] = [
       h(
         LogLabel,
         { label: String(getValue()), address: row.original.metadata.fakeIP },
-        { default: () => h(ConnectionTargetRoutingButton, { target: getConnectionRawHost(row.original) }) },
+        { default: () => h(ConnectionTargetRoutingButton, { target: getConnectionRawHost(row.original), port: row.original.metadata.destinationPort }) },
       ),
   },
   {

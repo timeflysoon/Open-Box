@@ -54,7 +54,7 @@
       </template>
     </VirtualScroller>
     <ConnectionDeviceRenameDialog v-model="renameTarget" />
-    <ConnectionTargetRoutingDialog v-model="routingTarget" />
+    <ConnectionTargetRoutingDialog v-model="routingTarget" :port="routingPort" />
     <LogSettingsDialog />
     <LogDetailDialog v-model="detailRow" />
   </div>
@@ -113,7 +113,9 @@ const onSubgroup = (key: string, mode: LogSubgroupMode) => setSubgroupMode(key, 
 const detailRow = ref<LogRow | null>(null)
 const renameTarget = ref<DeviceRenameTarget | null>(null)
 const routingTarget = ref('')
-provide(OPEN_TARGET_ROUTING, (target: string) => {
+const routingPort = ref<number | string>()
+provide(OPEN_TARGET_ROUTING, (target: string, port?: number) => {
+  routingPort.value = port
   routingTarget.value = target
 })
 const renameDevice = ({

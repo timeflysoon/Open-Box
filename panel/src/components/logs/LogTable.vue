@@ -112,7 +112,7 @@
                       :address="row.targetFakeIp"
                       class="w-0 min-w-full"
                     >
-                      <ConnectionTargetRoutingButton :target="row.routingTarget" />
+                      <ConnectionTargetRoutingButton :target="row.routingTarget" :port="row.routingPort" />
                     </LogLabel>
                   </td>
                   <td class="min-w-40 select-text">

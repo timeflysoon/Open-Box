@@ -32,6 +32,8 @@ export interface LogRow {
   targetFakeIp?: string
   // 目标是域名时,给「改分流」用的域名
   routingTarget?: string
+  // 目标端口(给连通性测试用;526)
+  routingPort?: string | number
   // 按目标分组用的目标(域名 / IP,不带端口);目标是假 IP 时还原出来的域名
   groupTarget?: string
   fakeIpDomain?: string
@@ -206,6 +208,7 @@ export const useLogRows = () => {
           targetAddress,
           targetFakeIp,
           routingTarget,
+          routingPort: target?.port,
           groupTarget,
           fakeIpDomain,
           message,

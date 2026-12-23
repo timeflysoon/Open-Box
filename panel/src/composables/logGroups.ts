@@ -19,6 +19,8 @@ export interface LogHeading {
   sourceAddress?: string
   // 目标分组:这个组的域名(有它才能改分流)
   routingTarget?: string
+  // 目标分组:组内一致的目标端口(526)
+  routingPort?: string | number
   count: number
 }
 
@@ -45,6 +47,7 @@ interface Bucket {
   entries: LogRow[]
   domain?: string | null
   routingTarget?: string | null
+  routingPort?: string | number | null
 }
 
 const keyOf = (row: LogRow, mode: LogSubgroupMode) =>
@@ -71,6 +74,10 @@ const bucketize = (rows: LogRow[], mode: LogSubgroupMode) => {
       if (row.routingTarget) {
         if (bucket.routingTarget === undefined) bucket.routingTarget = row.routingTarget
         else if (bucket.routingTarget !== row.routingTarget) bucket.routingTarget = null
+      }
+      if (row.routingPort) {
+        if (bucket.routingPort === undefined) bucket.routingPort = row.routingPort
+        else if (bucket.routingPort !== row.routingPort) bucket.routingPort = null
       }
     }
     buckets.set(key, bucket)
@@ -186,6 +193,7 @@ export const useLogGroups = (rows: Ref<LogRow[]>) => {
       sourceAddress: m === CONNECTION_GROUP_MODE.DEVICE && key ? key : undefined,
       routingTarget:
         m === CONNECTION_GROUP_MODE.TARGET && key ? (bucket.routingTarget ?? undefined) : undefined,
+      routingPort: m === CONNECTION_GROUP_MODE.TARGET && key ? (bucket.routingPort ?? undefined) : undefined,
       count: bucket.entries.length,
     }
   }

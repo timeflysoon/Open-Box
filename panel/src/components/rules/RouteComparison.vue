@@ -688,7 +688,7 @@
         </RouteStage>
 
   </div>
-  <ConnectionTargetRoutingDialog v-model="routingTarget" />
+  <ConnectionTargetRoutingDialog v-model="routingTarget" :port="port ?? undefined" />
 </template>
 
 <script lang="ts">

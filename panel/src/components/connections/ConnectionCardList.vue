@@ -56,7 +56,7 @@
                   v-if="item.group.deviceIP"
                   @rename="emit('renameDevice', item.group.deviceIP)"
                 />
-                <ConnectionTargetRoutingButton :target="item.group.target" />
+                <ConnectionTargetRoutingButton :target="item.group.target" :port="item.group.targetPort" />
               </div>
               <span class="text-base-content/65 block max-w-full truncate text-xs">
                 <template v-if="item.group.sourceIP || item.group.fakeIP">

@@ -35,6 +35,8 @@ export interface ConnectionGroup {
   deviceIP?: string
   // 目标分组:这个组的目标(域名或 IP)
   target?: string
+  // 目标分组:组里连接的目的端口(一致时才有;不一致或没有为 null/undefined;526 连通性测试用)
+  targetPort?: number | string | null
   // 目标分组:组里连接对应的 FakeIP(组内一致时才有;不一致或没有为 undefined/null)
   fakeIP?: string | null
   connections: Connection[]
@@ -129,6 +131,11 @@ const buildGroups = (conns: Connection[], mode: CONNECTION_SUBGROUP_MODE): Conne
         upload: 0,
       }
       groups.set(key, group)
+    }
+    if (group.target && conn.metadata.destinationPort) {
+      const port = conn.metadata.destinationPort
+      if (group.targetPort === undefined) group.targetPort = port
+      else if (group.targetPort !== port) group.targetPort = null
     }
     if (mode === CONNECTION_GROUP_MODE.TARGET && conn.metadata.fakeIP) {
       if (group.fakeIP === undefined) group.fakeIP = conn.metadata.fakeIP

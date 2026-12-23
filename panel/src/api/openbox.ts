@@ -2657,6 +2657,8 @@ export type OpenboxTargetRoutingType = 'domain' | 'domain_suffix' | 'ip' | 'ip_c
 export interface OpenboxTargetRoutingPolicy {
   id: string
   name: string
+  // 526:策略对应可探测出站(缺省用 name)
+  probeOutbound?: string
 }
 
 export interface OpenboxTargetRoutingMatch {
@@ -2679,6 +2681,8 @@ export interface OpenboxTargetRoutingLookup {
   incomplete: boolean
   // 511 响应里的顶层 policyId 字段（当前为 null）
   policyId?: string | null
+  // 526:连通性测试探测目标(域名或单个 IP;IP 段取不出单个地址时为空串)
+  probeTarget?: string
 }
 
 // 增删之后的应用结果:没应用上(内核没跑 / 待重启)时界面提示「已保存,内核尚未应用」
@@ -2711,3 +2715,41 @@ export const removeTargetRouting = (match: OpenboxTargetRoutingMatch) =>
     method: 'DELETE',
     body: JSON.stringify(match),
   })
+
+// 526:目标连通性测试(POST /api/open/probe/url)。模式 full 才返回状态码/证书/非 TLS 等细节;
+// 方法:https 用 TLS(只握手),http 用 HEAD;expected "*" 接受任意 HTTP 状态。
+export interface OpenboxProbeURLItemResult {
+  outbound: string
+  resolvedLeaf?: string
+  isDirect?: boolean
+  ok?: boolean
+  status?: number
+  delayMs?: number
+  error?: string
+  blocked?: boolean
+  certificateError?: boolean
+  nonTLSResponse?: boolean
+}
+
+export interface OpenboxProbeURLResult {
+  url: string
+  mode: string
+  results: OpenboxProbeURLItemResult[]
+}
+
+export const probeTargetURL = async (url: string, outbound: string, signal?: AbortSignal) => {
+  const { results } = await requestJson<OpenboxProbeURLResult>('/api/open/probe/url', {
+    method: 'POST',
+    body: JSON.stringify({
+      url,
+      outbounds: [outbound],
+      mode: 'full',
+      requireLive: true,
+      method: url.startsWith('https:') ? 'TLS' : 'HEAD',
+      expected: '*',
+      timeoutMs: 6000,
+    }),
+    signal,
+  })
+  return results.find((item) => item.outbound === outbound)
+}

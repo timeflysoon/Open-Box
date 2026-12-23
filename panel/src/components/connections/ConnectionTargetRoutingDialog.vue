@@ -68,6 +68,13 @@
                   {{ typeLabel(match.type) }} · {{ match.value }}
                 </div>
               </div>
+              <ConnectionRoutingTestButton
+                :name="match.outbound ? outboundDisplayName(match.outbound) : match.name"
+                :endpoint="testLabel"
+                :state="stateFor(match)"
+                :disabled="saving"
+                @test="test(match)"
+              />
               <button
                 v-tip="$t(match.removable ? 'connectionTargetRoutingRemove' : 'connectionTargetRoutingReadOnly')"
                 type="button"
@@ -89,106 +96,134 @@
           >
             {{ $t('connectionTargetRoutingNoMatches') }}
           </p>
-          <p
-            v-if="lookup.incomplete"
-            class="text-base-content/65 text-xs"
-          >
-            {{ $t('connectionTargetRoutingIncomplete') }}
-          </p>
         </template>
       </section>
 
       <div class="flex flex-col gap-2">
-        <label :for="pickerId">{{ $t('connectionTargetRoutingPolicy') }}</label>
         <div class="flex items-center gap-2">
-          <button
-            :id="pickerId"
-            ref="triggerRef"
-            type="button"
-            class="input input-sm min-w-0 flex-1 cursor-pointer gap-1.5 disabled:cursor-default"
-            :disabled="pickerDisabled"
-            aria-haspopup="listbox"
-            :aria-expanded="open"
-            :aria-controls="open ? `${pickerId}-options` : undefined"
-            @click="onPickerToggle"
-            @keydown.down.prevent="onOpenByKey"
+          <label
+            class="shrink-0"
+            :for="pickerId"
+            >{{ $t('connectionTargetRoutingPolicy') }}</label
           >
-            <ConnectionRoutingIcon
-              v-if="selected"
-              class="size-4 shrink-0"
-              :policy="selected.name"
-            />
-            <span class="min-w-0 flex-1 truncate text-start">
-              {{ selected?.name ?? $t('connectionTargetRoutingNoSelection') }}
-            </span>
-            <ChevronDownIcon
-              class="text-base-content/40 size-3.5 shrink-0"
-              :class="{ 'rotate-180': open }"
-              aria-hidden="true"
-            />
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm shrink-0"
-            :disabled="!canAdd"
-            @click="addPending"
+          <span
+            v-if="testLabel"
+            v-tip="testLabel"
+            class="text-base-content/60 min-w-0 flex-1 truncate text-end text-xs"
+            >{{ testLabel }}</span
           >
-            {{ $t('connectionTargetRoutingAdd') }}
-          </button>
-          <Teleport to="#app-content">
+        </div>
+        <button
+          :id="pickerId"
+          ref="triggerRef"
+          type="button"
+          class="input input-sm w-full min-w-0 cursor-pointer gap-1.5 disabled:cursor-default"
+          :disabled="pickerDisabled"
+          aria-haspopup="dialog"
+          :aria-expanded="open"
+          :aria-controls="open ? `${pickerId}-options` : undefined"
+          @click="onPickerToggle"
+          @keydown.down.prevent="onOpenByKey"
+        >
+          <span class="min-w-0 flex-1 truncate text-start">
+            {{ $t('connectionTargetRoutingNoSelection') }}
+          </span>
+          <ChevronDownIcon
+            class="text-base-content/40 size-3.5 shrink-0"
+            :class="{ 'rotate-180': open }"
+            aria-hidden="true"
+          />
+        </button>
+        <Teleport to="#app-content">
+          <div
+            v-if="open"
+            :id="`${pickerId}-options`"
+            ref="panelRef"
+            class="app-popover border-base-content/10 z-[1000] flex flex-col rounded-lg border p-1.5 text-sm shadow-lg"
+            :style="style"
+            role="dialog"
+            :aria-label="$t('connectionTargetRoutingPolicy')"
+            tabindex="-1"
+            @keydown.esc.stop.prevent="closeAndFocus"
+            @keydown.tab="moveTab"
+            @keydown.right.prevent="moveSibling(1)"
+            @keydown.left.prevent="moveSibling(-1)"
+            @keydown.down.prevent="moveFocus(1)"
+            @keydown.up.prevent="moveFocus(-1)"
+          >
             <div
-              v-if="open"
-              :id="`${pickerId}-options`"
-              ref="panelRef"
-              class="app-popover border-base-content/10 z-[1000] overflow-y-auto rounded-lg border p-1.5 text-sm shadow-lg"
-              :style="style"
-              role="listbox"
-              :aria-label="$t('connectionTargetRoutingPolicy')"
-              tabindex="-1"
-              @keydown.esc.stop.prevent="closeAndFocus"
-              @keydown.tab="closeAndFocus"
-              @keydown.down.prevent="moveFocus(1)"
-              @keydown.up.prevent="moveFocus(-1)"
+              class="grid min-h-0 grid-cols-[minmax(0,1fr)_auto_auto] scroll-pt-10 gap-x-1 overflow-y-auto pe-1"
             >
               <div
-                role="option"
-                aria-disabled="true"
-                :aria-selected="!policyId"
-                class="text-base-content/40 flex items-center gap-2 px-2 py-1.5"
+                class="app-popover sticky top-0 z-10 col-span-full grid h-10 grid-cols-subgrid items-center"
               >
-                <CheckIcon
-                  class="size-4 shrink-0"
-                  :class="{ invisible: policyId }"
-                  aria-hidden="true"
+                <span class="text-base-content/60 min-w-0 truncate px-2">
+                  {{ $t('connectionTargetRoutingNoSelection') }}
+                </span>
+                <LatencyPill
+                  v-tip="$t('connectionTargetRoutingTestAll')"
+                  class="justify-self-center"
+                  data-action="all"
+                  tabindex="-1"
+                  :loading="testingAll"
+                  :disabled="!testLabel || saving"
+                  :test-label="$t('connectionTargetRoutingTestAll')"
+                  @click="testAll(policies)"
                 />
-                {{ ' ' + $t('connectionTargetRoutingNoSelection') }}
               </div>
-              <button
-                v-for="policy in policies"
-                :key="policy.id"
-                type="button"
-                role="option"
-                tabindex="-1"
-                class="enabled:hover:bg-base-200 focus-visible:bg-base-200 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start disabled:opacity-40 disabled:grayscale"
-                :class="{ 'bg-base-200': policyId === policy.id }"
-                :aria-selected="policyId === policy.id"
-                :disabled="usedPolicyIds.has(policy.id)"
-                @click="pick(policy.id)"
-              >
-                <CheckIcon
-                  class="size-4 shrink-0"
-                  :class="{ invisible: policyId !== policy.id }"
-                  aria-hidden="true"
-                />
-                <ConnectionRoutingIcon
-                  class="size-4 shrink-0"
-                  :policy="policy.name"
-                />
-                <span class="min-w-0 flex-1 truncate">{{ policy.name }}</span>
-              </button>
+              <ul class="col-span-full grid grid-cols-subgrid">
+                <li
+                  v-for="(policy, policyIndex) in policies"
+                  :key="policy.id"
+                  class="hover:bg-base-200 focus-within:bg-base-200 col-span-full grid grid-cols-subgrid items-center rounded-md"
+                >
+                  <label
+                    :for="`${pickerId}-add-${policyIndex}`"
+                    class="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5"
+                    :class="canAddPolicy(policy.id) ? 'cursor-pointer' : 'opacity-40 grayscale'"
+                  >
+                    <ConnectionRoutingIcon
+                      class="size-4 shrink-0"
+                      :policy="policy.name"
+                    />
+                    <span class="min-w-0 flex-1 truncate">{{ policy.name }}</span>
+                  </label>
+                  <ConnectionRoutingTestButton
+                    class="justify-self-center"
+                    data-action="test"
+                    tabindex="-1"
+                    :name="policy.name"
+                    :endpoint="testLabel"
+                    :state="stateFor(policy)"
+                    :disabled="saving"
+                    @test="test(policy)"
+                  />
+                  <button
+                    :id="`${pickerId}-add-${policyIndex}`"
+                    data-action="add"
+                    type="button"
+                    tabindex="-1"
+                    class="btn btn-ghost btn-sm btn-square shrink-0"
+                    :disabled="!canAddPolicy(policy.id)"
+                    :aria-label="`${$t(usedPolicyIds.has(policy.id) ? 'connectionTargetRoutingAdded' : 'connectionTargetRoutingAdd')} · ${policy.name}`"
+                    @click="addPending(policy.id)"
+                  >
+                    <CheckIcon
+                      v-if="usedPolicyIds.has(policy.id)"
+                      class="size-4"
+                      aria-hidden="true"
+                    />
+                    <PlusIcon
+                      v-else
+                      class="size-4"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </li>
+              </ul>
             </div>
-          </Teleport>
-        </div>
+          </div>
+        </Teleport>
         <p class="text-base-content/65 text-xs">{{ $t('connectionTargetRoutingHint') }}</p>
       </div>
     </div>
@@ -222,21 +257,27 @@ import {
   type OpenboxTargetRoutingLookup,
   type OpenboxTargetRoutingMatch,
 } from '@/api/openbox'
+import LatencyPill from '@/components/common/LatencyPill.vue'
 import ConnectionRoutingIcon from '@/components/connections/ConnectionRoutingIcon.vue'
+import ConnectionRoutingTestButton from '@/components/connections/ConnectionRoutingTestButton.vue'
 import { useAnchoredDropdown } from '@/composables/anchoredDropdown'
-import { showNotification } from '@/helper/notification'
+import { useTargetRoutingProbe } from '@/composables/useTargetRoutingProbe'
+import { dismissNotification, showNotification } from '@/helper/notification'
 import { outboundDisplayName } from '@/store/proxies'
-import { CheckIcon, ChevronDownIcon, TrashIcon } from '@heroicons/vue/24/outline'
+import { CheckIcon, ChevronDownIcon, PlusIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import ipaddr from 'ipaddr.js'
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DialogWrapper from '../common/DialogWrapper.vue'
+
+const props = defineProps<{ port?: number | string | null }>()
 
 // 连接的目标(域名或 IP)。非空就打开,关掉时清空
 const target = defineModel<string>({ required: true })
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
 const pickerId = useId()
+const INCOMPLETE_KEY = 'target-routing-incomplete'
 
 const TYPE_LABELS: Record<string, string> = {
   domain: 'connectionTargetRoutingDomain',
@@ -262,7 +303,6 @@ const typeOptions = computed(() =>
 )
 
 const lookup = ref<OpenboxTargetRoutingLookup>()
-const policyId = ref('')
 const pending = ref<string[]>([])
 const { open, triggerRef, panelRef, style, toggle, close } = useAnchoredDropdown({ minWidth: 0 })
 const loading = ref(false)
@@ -273,8 +313,15 @@ const refreshTick = ref(0)
 let lastIP = ''
 let lastCIDR = ''
 
+const {
+  testLabel,
+  stateFor,
+  test,
+  testAll,
+  testingAll,
+} = useTargetRoutingProbe(lookup, () => props.port)
+
 const policies = computed(() => lookup.value?.policies.filter((policy) => policy.id) ?? [])
-const selected = computed(() => policies.value.find((policy) => policy.id === policyId.value))
 
 const TYPE_ORDER = ['domain', 'domain_suffix', 'domain_keyword', 'ip_cidr']
 
@@ -324,13 +371,8 @@ const usedPolicyIds = computed(
 const pickerDisabled = computed(
   () => !lookup.value || !policies.value.length || saving.value || loading.value,
 )
-const canAdd = computed(
-  () =>
-    !!selected.value &&
-    !!lookup.value?.addition &&
-    !pickerDisabled.value &&
-    !usedPolicyIds.value.has(policyId.value),
-)
+const canAddPolicy = (id: string) =>
+  !!lookup.value?.addition && !pickerDisabled.value && !usedPolicyIds.value.has(id)
 const canSave = computed(
   () => !!lookup.value && pending.value.length > 0 && !saving.value && !loading.value,
 )
@@ -339,36 +381,53 @@ const focusPanel = async () => {
   await nextTick()
   const panel = panelRef.value
   const targetEl =
-    panel?.querySelector<HTMLElement>('button[aria-selected="true"]:enabled') ??
-    panel?.querySelector<HTMLElement>('button:enabled') ??
-    panel
-  targetEl?.focus()
+    panel?.querySelector<HTMLElement>('button:enabled') ?? panel
+  targetEl?.focus({ preventScroll: true })
 }
 const onPickerToggle = async () => {
   toggle()
-  if (open.value) await focusPanel()
+  if (!open.value) return
+  await nextTick()
+  await focusPanel()
 }
 const onOpenByKey = async () => {
   if (open.value) return
   toggle()
   await focusPanel()
 }
-const moveFocus = (step: number) => {
-  const panel = panelRef.value
-  if (!panel) return
-  const buttons = Array.from(panel.querySelectorAll<HTMLElement>('button:enabled'))
-  if (!buttons.length) return
-  const index = buttons.indexOf(document.activeElement as HTMLElement)
-  buttons[(index + step + buttons.length) % buttons.length]?.focus()
-}
 const closeAndFocus = () => {
   close()
   triggerRef.value?.focus()
 }
-const pick = (id: string) => {
-  if (usedPolicyIds.value.has(id)) return
-  policyId.value = id
-  closeAndFocus()
+const moveFocus = (step: number) => {
+  const panel = panelRef.value
+  const active = document.activeElement
+  const action = active?.getAttribute('data-action') === 'add' ? 'add' : 'test'
+  const buttons = Array.from(
+    panel?.querySelectorAll<HTMLElement>(
+      `button[data-action="all"]:enabled, button[data-action="${action}"]:enabled`,
+    ) ?? [],
+  )
+  if (!buttons.length) return
+  const index = buttons.indexOf(active as HTMLElement)
+  buttons[(index + step + buttons.length) % buttons.length]?.focus()
+}
+const moveSibling = (step: number) => {
+  const active = document.activeElement
+  const next = step > 0 ? active?.nextElementSibling : active?.previousElementSibling
+  if (next instanceof HTMLButtonElement && !next.disabled) next.focus()
+}
+const moveTab = (event: KeyboardEvent) => {
+  const panel = panelRef.value
+  const buttons = Array.from(panel?.querySelectorAll<HTMLElement>('button:enabled') ?? [])
+  const index = buttons.indexOf(document.activeElement as HTMLElement)
+  const next = buttons[index + (event.shiftKey ? -1 : 1)]
+  if (!next) {
+    closeAndFocus()
+    return
+  }
+  event.preventDefault()
+  next.focus()
 }
 const isOpen = computed({
   get: () => !!target.value,
@@ -384,10 +443,13 @@ watch(
   },
 )
 
-const addPending = () => {
-  if (!canAdd.value) return
-  pending.value = [...pending.value, policyId.value]
-  policyId.value = ''
+const addPending = (id: string) => {
+  if (!canAddPolicy(id)) return
+  const policy = policies.value.find((item) => item.id === id)
+  if (!policy) return
+  if (!stateFor(policy)) void test(policy)
+  pending.value = [...pending.value, id]
+  closeAndFocus()
 }
 
 const validIPv4 = (value: string) => ipaddr.IPv4.isValidFourPartDecimal(value)
@@ -402,6 +464,7 @@ const detectType = (value: string) => {
   const host = stripBrackets(text.split('/')[0])
 
   if (validIPv4(host) || validIPv6(host)) type.value = text.includes('/') ? 'ip_cidr' : 'ip'
+  else if (/^\*?\./.test(text)) type.value = 'domain_suffix'
   else if (isIPType(type.value)) type.value = 'domain'
 }
 
@@ -444,7 +507,7 @@ const errorText = (err: unknown) => {
 
 watch([target, input, type, refreshTick], ([original, text, kind], _old, onCleanup) => {
   lookup.value = undefined
-  policyId.value = ''
+  dismissNotification(INCOMPLETE_KEY)
   loading.value = !!(original && text.trim())
 
   if (!loading.value) return
@@ -454,7 +517,18 @@ watch([target, input, type, refreshTick], ([original, text, kind], _old, onClean
     try {
       const result = await fetchTargetRouting(text.trim(), kind, original, controller.signal)
 
-      if (!controller.signal.aborted) lookup.value = result
+      if (!controller.signal.aborted) {
+        lookup.value = result
+        if (result.incomplete) {
+          showNotification({
+            content: 'connectionTargetRoutingIncomplete',
+            key: INCOMPLETE_KEY,
+            type: 'alert-warning',
+          })
+        } else {
+          dismissNotification(INCOMPLETE_KEY)
+        }
+      }
     } catch (err) {
       if (!controller.signal.aborted) notifyError(errorText(err))
     } finally {
@@ -465,6 +539,7 @@ watch([target, input, type, refreshTick], ([original, text, kind], _old, onClean
   onCleanup(() => {
     clearTimeout(timer)
     controller.abort()
+    dismissNotification(INCOMPLETE_KEY)
   })
 })
 

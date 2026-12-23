@@ -38,6 +38,7 @@
           <ConnectionTargetRoutingButton
             v-else
             :target="row.routingTarget"
+            :port="row.routingPort"
             class="font-normal"
           />
         </template>

@@ -11,7 +11,7 @@
     </template>
     <ConnectionDetails />
     <ConnectionDeviceRenameDialog v-model="renameTarget" />
-    <ConnectionTargetRoutingDialog v-model="routingTarget" />
+    <ConnectionTargetRoutingDialog v-model="routingTarget" :port="routingPort" />
   </div>
 </template>
 
@@ -29,7 +29,9 @@ import { provide, ref } from 'vue'
 
 const renameTarget = ref<DeviceRenameTarget | null>(null)
 const routingTarget = ref('')
-provide(OPEN_TARGET_ROUTING, (target: string) => {
+const routingPort = ref<number>()
+provide(OPEN_TARGET_ROUTING, (target: string, port?: number) => {
+  routingPort.value = port
   routingTarget.value = target
 })
 const renameDevice = (ip: string) => {

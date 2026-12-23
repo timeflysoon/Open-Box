@@ -2,20 +2,24 @@
   <!-- 延迟小药丸:没测过显示一个闪电图标,测完显示毫秒数(按阈值着色),失败显示错误文字,测着显示三个点。
        传了 testLabel 就渲染成可点击的按钮(点一下发起测速),不传就是只读的一枚标签。
        和 proxies/LatencyTag.vue 同一套外观(.latency-tag),但不绑具体节点:数值由调用方传进来,
-       链式代理这类不在内核节点表里的东西也能用。 -->
+       链式代理这类不在内核节点表里的东西也能用。square 时是方形纯图标按钮(526)。 -->
   <component
     :is="testLabel ? 'button' : 'span'"
     :type="testLabel ? 'button' : undefined"
     :disabled="testLabel ? disabled || loading : undefined"
-    role="group"
     :aria-label="testLabel"
     :aria-busy="loading || undefined"
     :class="
       twMerge(
-        'latency-tag bg-base-200/50 inline-flex h-5 min-w-10 shrink-0 items-center justify-center rounded-xl px-1.5 text-xs tabular-nums select-none',
+        'shrink-0 text-xs tabular-nums select-none',
+        square
+          ? 'btn btn-ghost btn-square btn-sm'
+          : 'latency-tag bg-base-200/50 inline-flex h-5 min-w-10 items-center justify-center rounded-xl px-1.5',
         error ? 'text-error' : getColorForLatency(ms ?? 0),
+        testLabel && '[&>*]:pointer-events-none',
         testLabel &&
-          'hover:bg-base-200 focus-visible:outline-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-default [&>*]:pointer-events-none',
+          !square &&
+          'cursor-pointer hover:bg-base-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-default',
       )
     "
   >
@@ -29,7 +33,7 @@
     >{{ error }}</span>
     <BoltIcon
       v-else-if="ms === undefined"
-      class="text-base-content h-3 w-3"
+      :class="['text-base-content', square ? 'size-3.5' : 'size-3']"
     />
     <span v-else>{{ ms }}</span>
   </component>
@@ -47,6 +51,7 @@ defineProps<{
   error?: string
   loading?: boolean
   disabled?: boolean
+  square?: boolean
   // 可点击时的无障碍名字;传了才是按钮
   testLabel?: string
 }>()

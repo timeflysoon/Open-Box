@@ -75,7 +75,7 @@ export default defineComponent<{
             label={getHostFromConnection(conn)}
             address={metadata.fakeIP}
           >
-            <ConnectionTargetRoutingButton target={getConnectionRawHost(conn)} />
+            <ConnectionTargetRoutingButton target={getConnectionRawHost(conn)} port={metadata.destinationPort} />
           </LogLabel>
         ),
         [CONNECTIONS_TABLE_ACCESSOR_KEY.Destination]: (

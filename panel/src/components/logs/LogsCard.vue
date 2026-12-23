@@ -66,7 +66,7 @@
           :address="row.targetFakeIp"
           class="justify-end text-end"
         >
-          <ConnectionTargetRoutingButton :target="row.routingTarget" />
+          <ConnectionTargetRoutingButton :target="row.routingTarget" :port="row.routingPort" />
         </LogLabel>
       </div>
 
