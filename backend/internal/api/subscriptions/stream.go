@@ -81,6 +81,11 @@ func errStatus(err error, what string) (int, string) {
 		return http.StatusBadRequest, ie.Msg
 	case errors.Is(err, subs.ErrNotFound):
 		return http.StatusNotFound, err.Error()
+	// 526 并发刷新:被更新的刷新/更新抢先 -> 409;拉取期间记录被改 -> 400。
+	case errors.Is(err, subs.ErrRefreshSuperseded):
+		return http.StatusConflict, err.Error()
+	case errors.Is(err, subs.ErrModifiedWhileRefreshing):
+		return http.StatusBadRequest, err.Error()
 	// 登录来源的错误(站点那边的问题、凭据失效、loginId 不认)一律 400,对齐上游
 	// panel/server/index.mjs 里 /login、/preview 的 catch(p.status(400))。
 	case subs.IsLoginError(err):

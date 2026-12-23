@@ -262,6 +262,7 @@ func (s *Service) Restore(_ context.Context, in RestoreInput) (*RestoreResult, e
 	if err := s.persist(outRecs, outNodes); err != nil {
 		return nil, err
 	}
+	s.bumpAllRefreshes()
 	return s.summary(outRecs, outNodes, len(recs), renamed), nil
 }
 

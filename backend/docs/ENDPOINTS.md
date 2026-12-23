@@ -518,6 +518,8 @@
 | POST | `/api/openbox/subscriptions/{x}/refresh` | `refreshSubscription` (api/openbox.ts) | — | ( id: string, renameOptions?: OpenboxRenameOptions, ) |
 | GET | `/api/openbox/subscriptions/updates?since={x}` | `fetchSubscriptionUpdates` (api/openbox.ts) | OpenboxSubscriptionUpdates { revision, nodesRevision } | (since: string, signal?) |
 
+> **2026-12-23 512～513 修正**：订阅与节点的写入（`POST /subscriptions`、`PATCH/DELETE /subscriptions/{id}`、`/order`、刷新、恢复）在同一 SQLite 事务里原子提交，写库失败整体回滚并返回错误。刷新与需要重新拉取的更新按订阅串行代际执行：旧请求被更新的请求抢先返回 `409 {"error":"subscription was refreshed by a newer request"}`；刷新期间记录被改名/开关等修改返回 `400 {"error":"subscription was modified while refreshing; refresh it again"}`，不覆盖新记录；慢更新遇到并发元数据修改会合并保留；定时刷新被取代时跳过并按 `[schedule] subscription <id> superseded by a newer refresh` 记录。
+
 实现约定(M4,订阅定时更新):订阅的 `autoUpdate` 由后端调度器执行(没有对应的 HTTP 接口)。`mode` 为 `hours` 时是上次更新后每隔 `hours` 小时;否则是上次更新那天起每隔 `days` 天的 `hour` 点(进程本地时区)。只更新订阅里的节点,不自动部署、不重启内核;节点变了以后 `service/status` 的 `pendingRestart`(原因 `nodes`)会提示。停用的订阅、没开定时的订阅、只有粘贴内容没有地址的订阅不更新。失败后 10 分钟 / 30 分钟 / 1 小时退避重试。
 
 应用约定(462 `applyIfChanged` + 511 增量):`POST /subscriptions`、`PATCH /subscriptions/{id}`、`POST /subscriptions/{id}/refresh` 改到节点池时,返回前同步跑一轮在线热更新(`hotapply.Service.RunNow`:mihomo 在 `data/mihomo/mihomo.hot.yaml` 生成热配置后 `PUT /configs?force=true`,sing-box `PUT /openbox/outbounds`),**不重启内核**;响应 `applied:{ok, changed, skipped?, message?, pendingRestart:{pending, reasons}}` 里 `ok` 是这次热更新是否成功、`changed` 是换掉的出站/endpoint 数,`message` 是失败原因;511 面板按最终 `pendingRestart.pending` 决定是否提示「重启内核后生效」,节点没变时仍不带 `applied`。内核没在跑 / 还没部署过配置时 `applied:{ok:false, changed:0, skipped:"not-running"|"not-deployed"}` 且不跑热更新。`pendingRestart` 仍按已部署输入指纹算,热更新只清 `nodes` 组,其它组该报照报。

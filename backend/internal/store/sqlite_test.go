@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -113,5 +114,49 @@ func TestClearOnlyTouchesOwnKeys(t *testing.T) {
 	}
 	if pw != 1 {
 		t.Fatal("名字带 password 的行不该被清掉")
+	}
+}
+
+// SaveMany 必须在一个事务里同时落多个 key;任一 key 失败时前面的写入也要回滚,且成功才通知。
+func TestSaveManyAtomicAndOnChange(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveMany(map[string]any{"nodes": []string{"old"}, "subscriptions": map[string]any{"n": 1}}); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	st.OnChange(func(name string) { seen = append(seen, name) })
+	if err := st.SaveMany(map[string]any{"nodes": []string{"new"}, "subscriptions": map[string]any{"n": 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen[0] != "nodes" || seen[1] != "subscriptions" {
+		t.Fatalf("通知顺序 = %v", seen)
+	}
+	// 在 subscriptions 上挂一个失败触发器,让事务在写完 nodes 之后失败。
+	if err := WithDB(dir, func(db *sql.DB) error {
+		_, e := db.Exec(`CREATE TRIGGER fail_subs BEFORE INSERT ON app_storage
+			WHEN NEW.key = 'openbox/subscriptions'
+			BEGIN SELECT RAISE(ABORT, 'boom'); END;`)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seen = nil
+	if err := st.SaveMany(map[string]any{"nodes": []string{"half"}, "subscriptions": map[string]any{"n": 3}}); err == nil {
+		t.Fatal("触发器失败时 SaveMany 应报错")
+	}
+	if len(seen) != 0 {
+		t.Fatalf("事务失败不该通知 onChange: %v", seen)
+	}
+	var nodes []string
+	if ok, err := st.Load("nodes", &nodes); err != nil || !ok || len(nodes) != 1 || nodes[0] != "new" {
+		t.Fatalf("nodes 应回滚为 new: ok=%v err=%v nodes=%v", ok, err, nodes)
+	}
+	var subs map[string]any
+	if ok, err := st.Load("subscriptions", &subs); err != nil || !ok || subs["n"] != float64(2) {
+		t.Fatalf("subscriptions 应保持 n=2: ok=%v err=%v subs=%v", ok, err, subs)
 	}
 }

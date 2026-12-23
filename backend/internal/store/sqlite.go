@@ -293,6 +293,44 @@ func sqlSave(dir, name string, v any) error {
 	return nil
 }
 
+// sqlSaveMany 在单个事务里写多行;先全部序列化,再按 names 顺序执行,任一步失败整体回滚。
+func sqlSaveMany(dir string, values map[string]any, names []string) error {
+	type item struct {
+		name string
+		key  string
+		raw  string
+	}
+	items := make([]item, 0, len(names))
+	for _, name := range names {
+		b, err := json.Marshal(values[name])
+		if err != nil {
+			return fmt.Errorf("store: 序列化 %s 失败: %w", name, err)
+		}
+		items = append(items, item{name: name, key: storageKey(name), raw: string(b)})
+	}
+	err := withDB(dir, func(db *sql.DB) error {
+		ctx := context.Background()
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		for _, it := range items {
+			if _, e := tx.ExecContext(ctx,
+				`INSERT INTO app_storage(key, value, updated_at) VALUES(?, ?, CURRENT_TIMESTAMP)
+				 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
+				it.key, it.raw); e != nil {
+				return fmt.Errorf("store: 写 %s 失败: %w", it.name, e)
+			}
+		}
+		return tx.Commit()
+	})
+	if err != nil {
+		return fmt.Errorf("store: 保存多键失败: %w", err)
+	}
+	return nil
+}
+
 // sqlDelete 删一行;不存在不算错误。
 func sqlDelete(dir, name string) error {
 	err := withDB(dir, func(db *sql.DB) error {

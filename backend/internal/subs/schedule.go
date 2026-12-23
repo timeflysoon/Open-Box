@@ -2,6 +2,7 @@ package subs
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"regexp"
 	"strconv"
@@ -221,6 +222,12 @@ func (s *Scheduler) RunOnce(ctx context.Context) int {
 		s.mu.Lock()
 		if !hourly {
 			s.days[rec.ID] = today
+		}
+		if errors.Is(err, ErrRefreshSuperseded) {
+			delete(s.retry, rec.ID)
+			s.mu.Unlock()
+			slog.Info("[schedule] subscription " + rec.ID + " superseded by a newer refresh")
+			continue
 		}
 		if err != nil {
 			rs.fails++

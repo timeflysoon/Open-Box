@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -127,6 +128,39 @@ func (s *Store) Save(name string, v any) error {
 	l.Unlock()
 	if werr == nil {
 		s.notify(name)
+	}
+	return werr
+}
+
+// SaveMany 在一个 SQLite 事务里原子地写多个 key(全部成功才提交,任一步失败整体回滚)。
+// 给订阅与节点这类必须成对更新的数据用:不会出现只写了一半的状态;锁按 key 排序一次拿全,
+// 提交后按 key 排序逐个通知(OnChange)。
+func (s *Store) SaveMany(values map[string]any) error {
+	if len(values) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(values))
+	for name := range values {
+		if err := ValidName(name); err != nil {
+			return err
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	locks := make([]*sync.Mutex, 0, len(names))
+	for _, name := range names {
+		l := s.lockFor(name)
+		l.Lock()
+		locks = append(locks, l)
+	}
+	werr := sqlSaveMany(s.dir, values, names)
+	for i := len(locks) - 1; i >= 0; i-- {
+		locks[i].Unlock()
+	}
+	if werr == nil {
+		for _, name := range names {
+			s.notify(name)
+		}
 	}
 	return werr
 }

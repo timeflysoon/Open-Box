@@ -1123,3 +1123,9 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 差异：main 在 FakeIP 关闭时 `RoutePlan` 直接跳过直连 IP 计划（`if fakeIP`），而 526 只要没有按域名走代理/拒绝的规则就仍计算直连 IP 段（有域名规则时才整份放弃）；526 还把策略手写 `ipCidr` 与私有段交集（排除本机 LAN 与 TUN 保护段）从 `GEOIP,lan` 规则中挖掉；`firstLayer` 在 autoRedirect 时补 `directIpBypassCount`，白名单入口补 `sourceScopedFallback`，entryMode/nativeBypass 的 directBypass/FakeIP 原因按 526 区分；directBypass 关闭时不解析节点直连 CIDR 且保留 `nodeDirectResolution.cidrs:null`；DNS split 关闭时不生成 `ob-dns-*` nameserver-policy/provider；前端提示增加 `split===false` 并更新三语文案。
 - 对齐：`mihomo/routeplan.go` 始终调 `BuildDirectIPPlan` 并新增 `directIPDomainBlockReason`；`directip.go` 新增 `policyDirectPunchCIDRs`（私有段+保护段），`BuildInput/kernelgen.Deps` 增 `LocalSubnets`，`compile.go` 增 `PolicyDirectCIDRs`，core `mihomoTargetRules` 生成 `GEOIP,lan` 排除规则；`buildconfig.go` 调整元数据与节点直连解析；`dnsconfig.go` 在 `split` 内生成 `ob-dns-*`；前端 `DirectBypassCard.vue` + 三语更新。
 - 真机：mihomo 六组变体 A~F 的 `firstLayer` 字段、`mihomo.yaml.rules`、`rule-providers` 与 .5 一致（仅既有 `mihomoDirect`/DNS 上游环境差异）；测试后两机回 sing-box 并逐字节恢复基线档案与 .6 selections，`pendingRestart=false`。
+
+## 2026-12-23 v0.1.512～513 订阅/节点事务化保存与刷新并发保护（追加）
+
+- 差异：main `persist`/`Delete` 分两次 `st.Save` 写 nodes 与 subscriptions，中途失败留半截状态且返回错误但已部分落库；`Refresh` 持全局锁包住网络拉取，没有 526 的订阅刷新代际/旧响应丢弃，也缺少 `subscriptionRefreshGuard` 对应的 409/400 语义。
+- 对齐：`store.SaveMany` 单 SQLite 事务写多键+提交后通知；`subs.persist/Delete/Restore` 走事务并在成功后清理会话/失效在途刷新；`refreshguard.go` 按 id 维护刷新代际与非刷新修改序号，`Refresh`/需拉取的 `Update` 在锁外拉取、提交锁内丢弃旧请求或提示记录已改，慢 Update 合并并发元数据修改；`schedule.go` 跳过被更新刷新取代的定时刷新；API `errStatus` 映射 409/400。
+- 真机：.5/.6 延迟订阅源三组并发/改名场景（并发刷新旧请求 409、刷新中改名 400、慢来源更新合并改名）状态码、错误文案与最终记录一致；测试后两机恢复 SQLite 备份，profile、订阅列表、config/meta/entry nft 与基线一致，`pendingRestart=false`。

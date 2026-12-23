@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/subs"
 )
 
 // doStream 用 Accept: application/x-ndjson 发一次请求,把响应拆成逐行 JSON。
@@ -157,5 +159,14 @@ func TestCreateStreamsSaveStages(t *testing.T) {
 	result, _ := lines[len(lines)-1]["result"].(map[string]any)
 	if id, _ := result["id"].(string); id == "" {
 		t.Fatalf("result 没有 id: %v", result)
+	}
+}
+
+func TestErrStatusRefreshGuard(t *testing.T) {
+	if code, msg := errStatus(subs.ErrRefreshSuperseded, "刷新订阅失败"); code != http.StatusConflict || msg != "subscription was refreshed by a newer request" {
+		t.Fatalf("stale refresh: %d %q", code, msg)
+	}
+	if code, msg := errStatus(subs.ErrModifiedWhileRefreshing, "刷新订阅失败"); code != http.StatusBadRequest || msg != "subscription was modified while refreshing; refresh it again" {
+		t.Fatalf("modified refresh: %d %q", code, msg)
 	}
 }

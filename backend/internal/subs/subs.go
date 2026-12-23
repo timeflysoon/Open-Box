@@ -195,6 +195,11 @@ type Service struct {
 	wmu  sync.Mutex    // 护 wake
 	wake chan struct{} // 下一次写盘时关闭(见 revision.go)
 
+	orderMu    sync.Mutex        // 护 nodeOrder(读列表与提交可能并发)
+	guardMu    sync.Mutex        // 护 refreshGen / modSeq(见 refreshguard.go)
+	refreshGen map[string]uint64 // 订阅 id → 最新刷新代际
+	modSeq     map[string]uint64 // 订阅 id → 非刷新修改序号
+
 	revMu       sync.Mutex // 护 revision 计数器状态(见 revision.go)
 	revID       string
 	revCount    uint64
@@ -624,6 +629,7 @@ func (s *Service) loadNodes() (map[string][]sub.Node, error) {
 		if err := json.Unmarshal(b, &flat); err != nil {
 			return nil, fmt.Errorf("节点数据格式不对: %w", err)
 		}
+		s.orderMu.Lock()
 		for _, n := range flat {
 			id := n.SubscriptionID
 			if id != "" && !containsString(s.nodeOrder, id) {
@@ -634,6 +640,7 @@ func (s *Service) loadNodes() (map[string][]sub.Node, error) {
 			n.SubscriptionID = ""
 			out[id] = append(out[id], n)
 		}
+		s.orderMu.Unlock()
 		return out, nil
 	case map[string]any:
 		// main 旧版:{"nodes":{"<id>":[...]}}
@@ -1325,19 +1332,23 @@ func (rec *Record) source() *resolved {
 	return r
 }
 
-// persist 先写节点再写元数据:中途失败最多留下没人引用的节点,不会出现「有订阅没节点」。
+// persist 把订阅元数据与节点放在同一个 SQLite 事务里写(Store.SaveMany):要么都成功,要么都回滚,
+// 修掉 512 之前先写一个 key 再写另一个 key 中途失败会留下半截状态的问题。
 func (s *Service) persist(recs []Record, nodes map[string][]sub.Node) error {
-	defer s.notify()
 	live := map[string][]sub.Node{}
 	for _, r := range recs {
 		live[r.ID] = nodes[r.ID]
 	}
-	if err := s.st.Save(fileNodes, flattenNodes(recs, live, s.nodeOrder)); err != nil {
-		return fmt.Errorf("保存节点失败: %w", err)
+	s.orderMu.Lock()
+	order := append([]string{}, s.nodeOrder...)
+	s.orderMu.Unlock()
+	if err := s.st.SaveMany(map[string]any{
+		"nodes":         flattenNodes(recs, live, order),
+		"subscriptions": recs,
+	}); err != nil {
+		return fmt.Errorf("保存订阅与节点失败: %w", err)
 	}
-	if err := s.st.Save(fileSubs, recs); err != nil {
-		return fmt.Errorf("保存订阅失败: %w", err)
-	}
+	s.notify()
 	return nil
 }
 
@@ -1352,6 +1363,10 @@ func indexOf(recs []Record, id string) int {
 
 // Update 修改订阅,只改传了的字段。来源、User-Agent、改名规则变了(或开了名称前缀而名称变了)才重新拉取;
 // 单纯改名 / 开关 / 计划不联网,提供商连不上也能改。
+//
+// 526:需要重新拉取的更新走与刷新相同的代际保护(先 beginRefresh,在途时释放全局锁做网络拉取,
+// 提交锁内检查是否被更新的请求抢先);并发的纯元数据修改先落库,慢更新提交时把本次输入盖到最新记录上,
+// 不会用旧快照把别人的改名/开关覆盖掉。
 func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult, error) {
 	if err := validateRename(in.Rename); err != nil {
 		return nil, err
@@ -1367,56 +1382,143 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 		}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	recs, nodes, err := s.loadAll()
 	if err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
 	i := indexOf(recs, id)
 	if i < 0 {
+		s.mu.Unlock()
 		return nil, ErrNotFound
 	}
 	rec := recs[i]
-	before := nodes[id]
-	wasEnabled := rec.Enabled
-	wasDirect := rec.directKey()
-
-	rebuild := false
+	var newName string
 	nameChanged := false
 	if in.Name != nil {
 		n, err := validateName(*in.Name)
 		if err != nil {
+			s.mu.Unlock()
 			return nil, err
 		}
+		newName = n
 		nameChanged = n != rec.Name
-		rec.Name = n
 	}
+	// 慢路径:来源 / UserAgent / 改名选项变化,或带前缀时改名,可能需要网络拉取。
+	needSlow := in.Source != nil || in.UserAgent != nil || in.Rename != nil ||
+		(nameChanged && parseRenameOpts(rec.Rename).usePrefix)
+	if !needSlow {
+		wasEnabled := rec.Enabled
+		wasDirect := rec.directKey()
+		if in.Name != nil {
+			rec.Name = newName
+		}
+		applyUpdateScalars(&rec, in)
+		rec.UpdatedAt = s.now().UnixMilli()
+		recs[i] = rec
+		report(ctx, Progress{Stage: "saving"})
+		if err := s.persist(recs, nodes); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+		s.bumpMod(id)
+		report(ctx, Progress{Stage: "applying"})
+		s.mu.Unlock()
+		changed := rec.Enabled != wasEnabled || (rec.Enabled && rec.directKey() != wasDirect)
+		return &SaveResult{ID: rec.ID, Name: rec.Name, NodeCount: rec.NodeCount, Skipped: nonNilSkipped(rec.Skipped), Changed: changed}, nil
+	}
+	recSnap := rec
+	recsSnap := recs
+	nodesSnap := nodes
+	beforeSnap := nodes[id]
+	wasEnabled := rec.Enabled
+	wasDirect := rec.directKey()
+	s.mu.Unlock()
+
+	var resolvedNew *resolved
 	if in.Source != nil || in.UserAgent != nil {
-		src := Source{URLEntries: rec.source().entries, Content: rec.Content, UserAgent: rec.UserAgent}
+		src := Source{URLEntries: recSnap.source().entries, Content: recSnap.Content, UserAgent: recSnap.UserAgent}
 		if in.Source != nil {
 			src = *in.Source
-			src.UserAgent = rec.UserAgent
+			src.UserAgent = recSnap.UserAgent
 		}
 		if in.UserAgent != nil {
 			src.UserAgent = *in.UserAgent
 		}
-		r, err := s.resolveSource(ctx, src)
+		r, rerr := s.resolveSource(ctx, src)
+		if rerr != nil {
+			return nil, rerr
+		}
+		resolvedNew = r
+	}
+	cand := recSnap
+	rebuild := false
+	if in.Name != nil {
+		cand.Name = newName
+	}
+	if resolvedNew != nil {
+		if !reflect.DeepEqual(resolvedNew, recSnap.source()) {
+			rebuild = true
+		}
+		cand.setSource(resolvedNew)
+		cand.UserAgent = resolvedNew.ua
+	}
+	if in.Rename != nil {
+		cand.Rename = in.Rename
+		rebuild = true
+	}
+	if nameChanged && parseRenameOpts(cand.Rename).usePrefix {
+		rebuild = true
+	}
+	applyUpdateScalars(&cand, in)
+	var after []sub.Node
+	var token uint64
+	if rebuild {
+		token = s.beginRefresh(id)
+		after, err = s.rebuild(ctx, &cand, recsSnap, nodesSnap)
 		if err != nil {
 			return nil, err
 		}
-		if !reflect.DeepEqual(r, rec.source()) {
-			rebuild = true
-		}
-		rec.setSource(r)
-		rec.UserAgent = r.ua
+	} else {
+		after = beforeSnap
 	}
-	if in.Rename != nil {
-		rec.Rename = in.Rename
-		rebuild = true
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rebuild && s.refreshIsStale(id, token) {
+		return nil, ErrRefreshSuperseded
 	}
-	if nameChanged && parseRenameOpts(rec.Rename).usePrefix {
-		rebuild = true
+	recs2, nodes2, err := s.loadAll()
+	if err != nil {
+		return nil, err
 	}
+	i2 := indexOf(recs2, id)
+	if i2 < 0 {
+		return nil, ErrNotFound
+	}
+	latest := recs2[i2]
+	applyUpdateFieldsToLatest(&latest, in, newName, resolvedNew, &cand, rebuild)
+	latest.UpdatedAt = s.now().UnixMilli()
+	if rebuild && latest.Usage != nil {
+		latest.Usage.At = latest.UpdatedAt
+	}
+	recs2[i2] = latest
+	if rebuild {
+		nodes2[id] = after
+	}
+	report(ctx, Progress{Stage: "saving"})
+	if err := s.persist(recs2, nodes2); err != nil {
+		return nil, err
+	}
+	s.bumpMod(id)
+	report(ctx, Progress{Stage: "applying"})
+	changed := latest.Enabled != wasEnabled ||
+		(latest.Enabled && (!reflect.DeepEqual(beforeSnap, after) || latest.directKey() != wasDirect))
+	return &SaveResult{ID: latest.ID, Name: latest.Name, NodeCount: latest.NodeCount, Skipped: nonNilSkipped(latest.Skipped), Changed: changed}, nil
+}
+
+// applyUpdateScalars 把 Update 输入里直接覆盖的元数据字段写到记录上(不涉及联网)。
+func applyUpdateScalars(rec *Record, in Input) {
 	if in.AutoSet {
 		rec.AutoUpdate = in.AutoUpdate
 	}
@@ -1439,27 +1541,30 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	if in.DirectNodes != nil {
 		rec.DirectNodes = directFlag(in.DirectNodes)
 	}
-	after := before
+}
+
+// applyUpdateFieldsToLatest 在慢路径提交时把本次输入与拉取结果盖到最新记录上,
+// 保留并发期间别人改过而本次没传的字段(如并发改名)。
+func applyUpdateFieldsToLatest(latest *Record, in Input, name string, resolvedNew *resolved, cand *Record, rebuild bool) {
+	if in.Name != nil {
+		latest.Name = name
+	}
+	if resolvedNew != nil {
+		latest.setSource(resolvedNew)
+		latest.UserAgent = resolvedNew.ua
+	}
+	if in.Rename != nil {
+		latest.Rename = in.Rename
+	}
+	applyUpdateScalars(latest, in)
 	if rebuild {
-		after, err = s.rebuild(ctx, &rec, recs, nodes)
-		if err != nil {
-			return nil, err
+		latest.Format = cand.Format
+		latest.NodeCount = cand.NodeCount
+		latest.Skipped = cand.Skipped
+		if cand.Usage != nil {
+			latest.Usage = cand.Usage
 		}
 	}
-	rec.UpdatedAt = s.now().UnixMilli()
-	if rebuild && rec.Usage != nil {
-		rec.Usage.At = rec.UpdatedAt
-	}
-	recs[i] = rec
-	nodes[id] = after
-	report(ctx, Progress{Stage: "saving"})
-	if err := s.persist(recs, nodes); err != nil {
-		return nil, err
-	}
-	report(ctx, Progress{Stage: "applying"})
-	// 直连开关、启用的链接主机变了,生成的配置就变了(即使节点没变)
-	changed := rec.Enabled != wasEnabled || (rec.Enabled && (!reflect.DeepEqual(before, after) || rec.directKey() != wasDirect))
-	return &SaveResult{ID: rec.ID, Name: rec.Name, NodeCount: rec.NodeCount, Skipped: nonNilSkipped(rec.Skipped), Changed: changed}, nil
 }
 
 // directFlag 把「开」存成 nil(默认值),只有明确关才存 false。
@@ -1522,48 +1627,84 @@ func (s *Service) rebuild(ctx context.Context, rec *Record, recs []Record, nodes
 }
 
 // Refresh 重新拉取并只替换这个订阅的节点;renameOptions 传了就一并保存。
+// 526:网络拉取在全局写锁之外进行(同一订阅可并发刷新),提交锁内按代际丢弃过期旧响应;
+// 拉取期间被非刷新类修改(如改名)则不覆盖新记录并提示重新刷新。
 func (s *Service) Refresh(ctx context.Context, id string, rename map[string]any) (*SaveResult, error) {
 	if err := validateRename(rename); err != nil {
 		return nil, err
 	}
+	token := s.beginRefresh(id)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	recs, nodes, err := s.loadAll()
 	if err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
 	i := indexOf(recs, id)
 	if i < 0 {
+		s.mu.Unlock()
 		return nil, ErrNotFound
 	}
 	rec := recs[i]
 	if rec.source().content == "" && len(rec.source().urls) == 0 {
+		s.mu.Unlock()
 		return nil, bad("这个订阅没有可重新拉取的来源")
 	}
+	before := nodes[id]
+	modAtStart := s.modSeqOf(id)
+	s.mu.Unlock()
+
 	if rename != nil {
 		rec.Rename = rename
 	}
-	before := nodes[id]
 	after, err := s.rebuild(ctx, &rec, recs, nodes)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.nameConflict(after, rec.Name, "refresh"); err != nil {
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refreshIsStale(id, token) {
+		return nil, ErrRefreshSuperseded
+	}
+	if s.modSeqOf(id) != modAtStart {
+		return nil, ErrModifiedWhileRefreshing
+	}
+	recs2, nodes2, err := s.loadAll()
+	if err != nil {
 		return nil, err
 	}
-	rec.UpdatedAt = s.now().UnixMilli()
+	i2 := indexOf(recs2, id)
+	if i2 < 0 {
+		return nil, ErrNotFound
+	}
+	latest := recs2[i2]
+	if rename != nil {
+		latest.Rename = rename
+	}
+	latest.Format = rec.Format
+	latest.NodeCount = rec.NodeCount
+	latest.Skipped = rec.Skipped
 	if rec.Usage != nil {
-		rec.Usage.At = rec.UpdatedAt
+		latest.Usage = rec.Usage
 	}
-	recs[i] = rec
-	nodes[id] = after
-	report(ctx, Progress{Stage: "saving"})
-	if err := s.persist(recs, nodes); err != nil {
+	if err := s.nameConflict(after, latest.Name, "refresh"); err != nil {
 		return nil, err
 	}
+	latest.UpdatedAt = s.now().UnixMilli()
+	if latest.Usage != nil {
+		latest.Usage.At = latest.UpdatedAt
+	}
+	recs2[i2] = latest
+	nodes2[id] = after
+	report(ctx, Progress{Stage: "saving"})
+	if err := s.persist(recs2, nodes2); err != nil {
+		return nil, err
+	}
+	s.bumpMod(id)
 	report(ctx, Progress{Stage: "applying"})
-	return &SaveResult{ID: rec.ID, Name: rec.Name, NodeCount: rec.NodeCount, Skipped: nonNilSkipped(rec.Skipped),
-		Changed: rec.Enabled && !reflect.DeepEqual(before, after)}, nil
+	return &SaveResult{ID: latest.ID, Name: latest.Name, NodeCount: latest.NodeCount, Skipped: nonNilSkipped(latest.Skipped),
+		Changed: latest.Enabled && !reflect.DeepEqual(before, after)}, nil
 }
 
 // Delete 删除订阅及其节点。
@@ -1580,18 +1721,16 @@ func (s *Service) Delete(ctx context.Context, id string) (changed bool, err erro
 		return false, nil
 	}
 	changed = recs[i].Enabled && len(nodes[id]) > 0
-	// 登录来源:订阅删了,凭据也一起删(上游 au 里 e.delRaw(La(t)))。
-	s.dropSession(recs[i].loginIDOf())
+	loginID := recs[i].loginIDOf()
 	recs = append(recs[:i:i], recs[i+1:]...)
-	defer s.notify()
-	// 先写元数据再写节点:中途失败留下的是没人引用的节点
-	if err := s.st.Save(fileSubs, recs); err != nil {
-		return false, fmt.Errorf("保存订阅失败: %w", err)
-	}
 	delete(nodes, id)
-	if err := s.st.Save(fileNodes, flattenNodes(recs, nodes, s.nodeOrder)); err != nil {
-		return false, fmt.Errorf("保存节点失败: %w", err)
+	if err := s.persist(recs, nodes); err != nil {
+		return false, err
 	}
+	s.bumpRefresh(id)
+	s.bumpMod(id)
+	// 登录来源:订阅删了,凭据也一起删(上游 au 里 e.delRaw(La(t)));事务提交成功后再删。
+	s.dropSession(loginID)
 	return changed, nil
 }
 
