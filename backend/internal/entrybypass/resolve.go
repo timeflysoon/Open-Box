@@ -9,7 +9,7 @@ import (
 
 // 入口旁路的规则集网段(对应上游 v0.1.462 Node 的 ii / v0.1.500 的 system/native-bypass.mjs)。
 //
-// core 的 bypassPlan 告诉后端「哪些站点集想让入口直接放行(不进内核)」,以及「排在前面的、可能抢走一部分地址的规则」。
+// core 的 bypassPlan 告诉后端「哪些目标分流想让入口直接放行(不进内核)」,以及「排在前面的、可能抢走一部分地址的规则」。
 // 这里把每个想放行的规则集读成网段,扣掉不能放行的地址(假 IP 池、前面规则的地址、地址空间的最后一个地址),
 // 能放行的记进 Sets / CIDRs / Trimmed,放不了的记原因、仍然走内核(「按兼容路径进内核」)。
 
@@ -21,7 +21,7 @@ type EarlierRule struct {
 	Lists []string `json:"lists,omitempty"`
 }
 
-// PendingItem 是 bypassPlan 里一个「要放行、但前面有规则会抢地址」的站点集。
+// PendingItem 是 bypassPlan 里一个「要放行、但前面有规则会抢地址」的目标分流。
 type PendingItem struct {
 	Policy  string        `json:"policy"`
 	Sets    []string      `json:"sets"`
@@ -42,7 +42,7 @@ type UserList struct {
 	IP bool
 }
 
-// CheckedSet 是一个站点集的检查结果。
+// CheckedSet 是一个目标分流的检查结果。
 type CheckedSet struct {
 	Policy  string   `json:"policy"`
 	Sets    []string `json:"sets"`
@@ -117,10 +117,10 @@ type rangesResult struct {
 	err    string
 }
 
-// Build 对应上游 resolveNativeBypass。plan 为 nil、或没有要放行的站点集时,返回空结果(只带 plan 的 fakeIp 与 reason)。
+// Build 对应上游 resolveNativeBypass。plan 为 nil、或没有要放行的目标分流时,返回空结果(只带 plan 的 fakeIp 与 reason)。
 //
 // 与上游的一处差别(偏保守):规则集名不合法(SrsPath 报错)时,上游会抛异常中断整个计算,
-// 这里把它当成「这份规则集取不到」,只让相关站点集走兼容路径进内核;取不到的原因文案同上游。
+// 这里把它当成「这份规则集取不到」,只让相关目标分流走兼容路径进内核;取不到的原因文案同上游。
 func Build(ctx context.Context, plan *BypassPlan, d Deps) EntryBypass {
 	out := EntryBypass{
 		Sets: []string{}, Trimmed: map[string]TrimmedSet{}, Pending: []PendingItem{},
@@ -213,7 +213,7 @@ func Build(ctx context.Context, plan *BypassPlan, d Deps) EntryBypass {
 		if policy == "" {
 			return ""
 		}
-		return "站点集「" + policy + "」"
+		return "目标分流「" + policy + "」"
 	}
 
 	type earlier struct {

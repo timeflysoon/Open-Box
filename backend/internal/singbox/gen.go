@@ -61,6 +61,11 @@ type System struct {
 	// ResolveDirectCIDRs 在生成前解析节点/订阅域名的直连 IP(CIDR 列表),结果作为 directHostCidrs
 	// 交给 core(上游 resolveHostsToCidrs)。nil = 不解析。
 	ResolveDirectCIDRs func(ctx context.Context, nodes, subs []any) []string
+	// ResolveBypass 把 core 的入口旁路计划解码成「哪些集合能在入口放行、放行哪些网段」。
+	// 接上后 BuildWith 会在纯 tun 路径把解析后的结论传回 core 重新装配配置(上游 v0.1.462 的
+	// nativeBypassPlan → resolveNativeBypass → dp 两阶段),并直接填好 Built.Bypass;
+	// nil = 只按 core 返回的计划生成(旧调用方 / 测试)。
+	ResolveBypass func(ctx context.Context, plan any, pools []string) (*entrybypass.EntryBypass, error)
 }
 
 // Options 是装配用的路径和平台。
@@ -449,7 +454,7 @@ func (g *Generator) BuildWith(ctx context.Context, o *Override) (*Built, error) 
 	if filterArt != nil {
 		args["dnsFilter"], args["filterExpectedKey"] = filterArt, filterKey
 	}
-	var res struct {
+	type configDetailedResult struct {
 		Config               json.RawMessage   `json:"config"`
 		DNSRuleOwners        any               `json:"dnsRuleOwners"`
 		DirectHosts          any               `json:"directHosts"`
@@ -461,12 +466,40 @@ func (g *Generator) BuildWith(ctx context.Context, o *Override) (*Built, error) 
 		FlipNames            map[string]string `json:"flipNames"`
 		FlipBypassCandidates []string          `json:"flipBypassCandidates"`
 	}
-	if err := g.core.CallInto(ctx, "configDetailed", []any{args}, &res); err != nil {
-		var ce *core.CoreError
-		if errors.As(err, &ce) && ce.Message == ErrDNSFilterNotReady.Error() {
-			return nil, ErrDNSFilterNotReady
+	callCore := func(in any, out *configDetailedResult) error {
+		if err := g.core.CallInto(ctx, "configDetailed", []any{in}, out); err != nil {
+			var ce *core.CoreError
+			if errors.As(err, &ce) && ce.Message == ErrDNSFilterNotReady.Error() {
+				return ErrDNSFilterNotReady
+			}
+			return err
 		}
+		return nil
+	}
+	var res configDetailedResult
+	if err := callCore(args, &res); err != nil {
 		return nil, err
+	}
+	// 入口旁路两阶段:core 给的计划先把规则集解码、扣掉 FakeIP 池与前面规则重叠的段;纯 tun 没有
+	// 热切换 nft 集合,配置必须按解析后的 nativeBypass(去哪几份、哪些被裁剪)重新装配一遍,
+	// 否则 tun 的 route_exclude_address_set 和 route.rule_set 里会缺 obflip-byp-* 引用
+	// (上游 deploy.mjs 的 bp → Dr(resolveNativeBypass) → dp 顺序)。
+	var resolvedBypass *entrybypass.EntryBypass
+	if g.sys.ResolveBypass != nil && res.BypassPlan != nil {
+		if bp, berr := g.sys.ResolveBypass(ctx, res.BypassPlan, res.FakeIPPools); berr == nil && bp != nil {
+			resolvedBypass = bp
+			if !profileAutoRedirect(p) {
+				var plan entrybypass.BypassPlan
+				if raw, merr := json.Marshal(res.BypassPlan); merr == nil && json.Unmarshal(raw, &plan) == nil && bypassPlanNeedsResolvedConfig(plan, *bp) {
+					args["nativeBypass"] = bypassInputMap(bp)
+					var res2 configDetailedResult
+					if err := callCore(args, &res2); err != nil {
+						return nil, err
+					}
+					res = res2
+				}
+			}
+		}
 	}
 	flipNames := res.FlipNames
 	if flipNames == nil {
@@ -479,12 +512,12 @@ func (g *Generator) BuildWith(ctx context.Context, o *Override) (*Built, error) 
 	localSubnets := append([]string{}, subnets...)
 	systemDNS := append([]string{}, resolvers...)
 	b := &Built{DNSRuleOwners: res.DNSRuleOwners, DirectHosts: res.DirectHosts, Failover: res.Failover, FlipFlags: res.FlipFlags,
-		BypassPlan: res.BypassPlan, FakeIPPools: res.FakeIPPools, Builtin: res.Builtin,
+		BypassPlan: res.BypassPlan, FakeIPPools: res.FakeIPPools, Builtin: res.Builtin, Bypass: resolvedBypass,
 		FlipNames: flipNames, FlipBypassCandidates: flipCandidates,
 		LocalSubnets: localSubnets, SystemDNS: systemDNS,
 		NodeCount: len(nodes), ProfileSecret: secret, rawConfigBytes: []byte(res.Config),
 		Nodes: nodes, Subscriptions: subList,
-		Profile: prof, Groups: groups, Selections: selections}
+		Profile: p, Groups: groups, Selections: selections}
 	if err := json.Unmarshal(res.Config, &b.Config); err != nil {
 		return nil, fmt.Errorf("核心返回的配置不是 JSON 对象: %w", err)
 	}
@@ -507,7 +540,7 @@ func (g *Generator) BuildWith(ctx context.Context, o *Override) (*Built, error) 
 			directAnswered = g.sys.DirectAnswerFlag()
 		}
 		entry, eerr := g.sys.EntryNft(EntryNftRequest{
-			Profile: prof, Config: b.Config, LANIfaces: lanIfaces,
+			Profile: p, Config: b.Config, LANIfaces: lanIfaces,
 			DirectAnswered: directAnswered, FakeIPPools: b.FakeIPPools, Builtin: res.Builtin,
 		})
 		if eerr != nil {
@@ -558,6 +591,53 @@ func Redacted(cfg map[string]any) map[string]any {
 		out["experimental"] = e
 	}
 	return out
+}
+
+// profileAutoRedirect 与 core build.go 的 autoRedirect 同口径:
+// tun 存在且 autoRedirect 为真、DNS 不是 off(缺 tun 时按假)。
+func profileAutoRedirect(p map[string]any) bool {
+	tun, _ := p["tun"].(map[string]any)
+	if tun == nil {
+		return false
+	}
+	on, _ := tun["autoRedirect"].(bool)
+	if !on {
+		return false
+	}
+	dns, _ := p["dns"].(map[string]any)
+	mode, _ := dns["mode"].(string)
+	return mode != "off"
+}
+
+// bypassPlanNeedsResolvedConfig 判断纯 tun 配置有没有必要按解析后的结论重装配:
+// core 第一次按计划(未展开规则集)生成;解析会去掉没通过核对的集合、换成裁剪过的集合,
+// 这两件事都会改变 tun 的 route_exclude_address_set / route.rule_set。
+func bypassPlanNeedsResolvedConfig(plan entrybypass.BypassPlan, resolved entrybypass.EntryBypass) bool {
+	if plan.Enabled != resolved.Enabled || len(resolved.Trimmed) > 0 {
+		return true
+	}
+	if len(plan.Sets) != len(resolved.Sets) {
+		return true
+	}
+	for i := range plan.Sets {
+		if plan.Sets[i] != resolved.Sets[i] {
+			return true
+		}
+	}
+	return false
+}
+
+// bypassInputMap 把解析后的旁路结论收成 core 认的入参形状(只带 core 用到的 enabled / sets / trimmed)。
+func bypassInputMap(b *entrybypass.EntryBypass) map[string]any {
+	sets := make([]any, 0, len(b.Sets))
+	for _, s := range b.Sets {
+		sets = append(sets, s)
+	}
+	trimmed := map[string]any{}
+	for tag, ts := range b.Trimmed {
+		trimmed[tag] = map[string]any{"cidrs": append([]string{}, ts.CIDRs...)}
+	}
+	return map[string]any{"enabled": b.Enabled, "sets": sets, "trimmed": trimmed}
 }
 
 // cfgAutoRedirect 报告这份配置的 tun 入站是不是 auto_redirect(有 nft 重定向)。

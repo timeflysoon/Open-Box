@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"net/netip"
 	"strings"
@@ -17,7 +19,15 @@ import (
 //   - dnsUpstreamRoutes:每个 dns-proxy 上游服务器的分流去向(命中规则 / 归属 / 是否拒绝);
 //   - buildInputs:这次部署的输入快照(deploySide / directHosts / selections / nativeBypass 等)。
 
-// buildFlipMeta 组装 flip 段。bypassContent:未放行=placeholder;放行且裁剪过=trimmed;放行整份=full。
+// trimmedCIDRHash 是 526 flip.bypassContent 对裁剪过集合的指纹:sha1(cidrs.join("\n")) 前 16 位,
+// 与上游 kernel.trimmedCIDRHash 一致(真机 .5 的 geoip-cn / geoip-private 逐字核过)。
+func trimmedCIDRHash(cidrs []string) string {
+	sum := sha1.Sum([]byte(strings.Join(cidrs, "\n")))
+	return "sha:" + hex.EncodeToString(sum[:])[:16]
+}
+
+// buildFlipMeta 组装 flip 段。bypassContent:未放行=placeholder;放行且裁剪过=sha:<16位>;
+// 放行整份=full(462 起沿用的标记,526 只把 trimmed 改成了内容指纹)。
 func buildFlipMeta(built *singbox.Built) map[string]any {
 	names := map[string]any{}
 	flags := map[string]any{}
@@ -41,7 +51,7 @@ func buildFlipMeta(built *singbox.Built) map[string]any {
 			case !full:
 				content[tag] = "placeholder"
 			case len(trimmed) > 0:
-				content[tag] = "trimmed"
+				content[tag] = trimmedCIDRHash(trimmed)
 			default:
 				content[tag] = "full"
 			}
@@ -274,6 +284,8 @@ func buildBuildInputs(prof map[string]any, built *singbox.Built, firstLayer map[
 			nativeBypass[k] = v
 		}
 	}
+	// buildInputs.nativeBypass 是解析后的原始结论(526 里不带 firstLayer 才有的 via)。
+	delete(nativeBypass, "via")
 	return map[string]any{
 		"autoRedirectFallback": false,
 		"clientBindings":       map[string]any{},

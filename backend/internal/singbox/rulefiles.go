@@ -186,7 +186,7 @@ func (f Files) ResolveBypass(ctx context.Context, plan any, pools []string) (*en
 	}
 	res := entrybypass.Build(ctx, &p, entrybypass.Deps{
 		Shape:       geoShape(newGeoLib(f)),
-		FakeIPPools: pools,
+		FakeIPPools: entrybypass.EnsureDefaultFakeIPv6(pools),
 	})
 	return &res, nil
 }

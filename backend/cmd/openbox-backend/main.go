@@ -907,7 +907,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				_, err := os.Stat(filepath.Join(cfg.DataDir, "flip", "direct-answer.on"))
 				return err == nil
 			},
-			EntryNft: mihomo.BuildEntryNftFromProfile,
+			EntryNft:      mihomo.BuildEntryNftFromProfile,
+			ResolveBypass: (singbox.Files{SingBox: cfg.SingBox, GeoDir: cfg.GeoDir}).ResolveBypass,
 		},
 		singbox.Options{
 			RulesetDir: filepath.Join(cfg.DataDir, "rulesets"),

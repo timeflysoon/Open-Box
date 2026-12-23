@@ -50,6 +50,21 @@ const (
 // DefaultFakeIPPools 是上游的固定池,给「没传池子」的调用方兜底。
 var DefaultFakeIPPools = []string{DefaultFakeIPv4Pool, DefaultFakeIPv6Pool}
 
+// EnsureDefaultFakeIPv6:526 的 nativeBypass 不论 IPv6 是否启用都扣默认 v6 占位池
+// (2001:2::/49);core 的 fakeIpPools 只在 IPv6 走节点时代才带 v6,这里补齐。
+func EnsureDefaultFakeIPv6(pools []string) []string {
+	if len(pools) == 0 {
+		return pools
+	}
+	for _, p := range pools {
+		if p == DefaultFakeIPv6Pool {
+			return pools
+		}
+	}
+	out := append([]string{}, pools...)
+	return append(out, DefaultFakeIPv6Pool)
+}
+
 func maxAddr(family int) *big.Int {
 	m := new(big.Int).Lsh(big.NewInt(1), uint(FamilyBits(family)))
 	return m.Sub(m, big.NewInt(1))

@@ -2,6 +2,8 @@ package mihomo
 
 import (
 	"context"
+	"net/netip"
+	"strings"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/entrybypass"
 )
@@ -54,4 +56,19 @@ func containsString(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// bypassPoolsForProfile 是 mihomo 侧算入口旁路要扣的 FakeIP 池,口径同上游 526:
+// v4 取档案 dns.fakeIpRange(合法 IPv4 CIDR /15~/24 取网络地址),没填用 sing-box 的 198.19.0.0/16;
+// v6 固定 2001:2::/49(不论 ipv6 是否开)。
+func bypassPoolsForProfile(profile map[string]any) []string {
+	v4 := fakeIPv4Pool
+	if dns, _ := profile["dns"].(map[string]any); dns != nil {
+		if s, ok := dns["fakeIpRange"].(string); ok {
+			if p, err := netip.ParsePrefix(strings.TrimSpace(s)); err == nil && p.Addr().Is4() && p.Bits() >= 15 && p.Bits() <= 24 {
+				v4 = p.Masked().String()
+			}
+		}
+	}
+	return []string{v4, fakeIPv6Pool}
 }

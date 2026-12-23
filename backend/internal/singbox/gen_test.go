@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/timeflysoon/Open-Box/backend/internal/entrybypass"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -344,4 +345,65 @@ func TestDirectHostCidrsPassedToCore(t *testing.T) {
 	// directForNodes=false 时不解析、不传
 	prof2 := profile.New(st, nil, nil)
 	_ = prof2
+}
+
+// 526 两阶段入口旁路:纯 tun 下 core 第一次给的计划还没展开规则集,后端的 ResolveBypass 解析出
+// 哪些集合能放行、哪些被裁剪后,BuildWith 要把解析结果传回 core 重新装配配置;
+// 否则 tun 的 route_exclude_address_set / route.rule_set 里会缺 obflip-byp-* 引用(真机 .6 的旧问题)。
+func TestBuildWithResolvedBypassRebuildsPureTunConfig(t *testing.T) {
+	ctx := context.Background()
+	called := 0
+	sys := System{ResolveBypass: func(_ context.Context, plan any, pools []string) (*entrybypass.EntryBypass, error) {
+		called++
+		if plan == nil {
+			t.Fatal("core 没有交出 nativeBypassPlan")
+		}
+		return &entrybypass.EntryBypass{
+			Enabled: true, Sets: []string{"geoip-cn"}, FakeIP: true,
+			Trimmed: map[string]entrybypass.TrimmedSet{
+				"geoip-cn": {CIDRs: []string{"1.1.1.0/24"}, Removed: []string{"FakeIP 占位地址池"}, Original: 2},
+			},
+			Pending: []entrybypass.PendingItem{}, Checked: []entrybypass.CheckedSet{},
+			CIDRs: map[string][]string{"geoip-cn": {"1.1.1.0/24"}},
+		}, nil
+	}}
+	e := newEnv(t, sys)
+	b, err := e.gen.BuildWith(ctx, &Override{ProfilePatch: map[string]any{"tun": map[string]any{"autoRedirect": false}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if called != 1 || b.Bypass == nil || !b.Bypass.Enabled {
+		t.Fatalf("ResolveBypass 应被调用一次并填好 Built.Bypass: called=%d bypass=%+v", called, b.Bypass)
+	}
+	tun := map[string]any(nil)
+	if inbounds, _ := b.Config["inbounds"].([]any); inbounds != nil {
+		for _, x := range inbounds {
+			if m, _ := x.(map[string]any); m != nil && m["type"] == "tun" {
+				tun = m
+			}
+		}
+	}
+	if tun == nil {
+		t.Fatal("配置里没有 tun 入站")
+	}
+	excl, _ := tun["route_exclude_address_set"].([]any)
+	if len(excl) != 1 || excl[0] != "obflip-byp-geoip-cn" {
+		t.Fatalf("tun.route_exclude_address_set = %v", excl)
+	}
+	found := false
+	if rules, _ := b.Config["route"].(map[string]any); rules != nil {
+		if list, _ := rules["rule_set"].([]any); list != nil {
+			for _, x := range list {
+				if m, _ := x.(map[string]any); m != nil && m["tag"] == "obflip-byp-geoip-cn" {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("route.rule_set 缺少 obflip-byp-geoip-cn")
+	}
+	if b.Bypass.Trimmed["geoip-cn"].CIDRs[0] != "1.1.1.0/24" {
+		t.Fatalf("解析后的裁剪网段没保留: %+v", b.Bypass.Trimmed)
+	}
 }

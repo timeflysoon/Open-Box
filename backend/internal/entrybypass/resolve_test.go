@@ -96,3 +96,18 @@ func TestApprovedOnlyForPlanSets(t *testing.T) {
 		t.Fatal("结论整体未启用时不该放行")
 	}
 }
+
+// 526:core 的 fakeIpPools 在 IPv6 关闭时只带 v4,但 nativeBypass 仍要扣固定 v6 池 2001:2::/49。
+func TestEnsureDefaultFakeIPv6(t *testing.T) {
+	if got := EnsureDefaultFakeIPv6(nil); len(got) != 0 {
+		t.Fatalf("空池保持为空(走默认两个): %v", got)
+	}
+	got := EnsureDefaultFakeIPv6([]string{"198.20.0.0/15"})
+	if len(got) != 2 || got[0] != "198.20.0.0/15" || got[1] != DefaultFakeIPv6Pool {
+		t.Fatalf("应补默认 v6 池: %v", got)
+	}
+	both := EnsureDefaultFakeIPv6([]string{"198.19.0.0/16", DefaultFakeIPv6Pool})
+	if len(both) != 2 {
+		t.Fatalf("已有 v6 池不应重复追加: %v", both)
+	}
+}

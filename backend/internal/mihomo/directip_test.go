@@ -12,7 +12,7 @@ import (
 )
 
 // directip_upstream.json:把上游 v0.1.462 Node 里的 ai(连同 Kr / sa / Os / zt / 网段小工具)原样从压缩源码里抽出来,
-// 在 Node 22 里喂 446 组输入(26 组手写边角 + 420 组固定种子的随机:自定义分流各类型与出站、站点集的默认出站 / 端口 /
+// 在 Node 22 里喂 446 组输入(26 组手写边角 + 420 组固定种子的随机:自定义分流各类型与出站、目标分流的默认出站 / 端口 /
 // 规则集 / 网段,候选成员、选中项链与环、内置出站改名、FakeIP、关闭、单独指定的目标)得到的返回。
 // 输入里的 routing 已经是 normalizeRouting 规整后的样子(Node 里把 ke 换成恒等函数)。
 type directIPVector struct {
@@ -95,9 +95,9 @@ func TestBuildDirectIPPlanCases(t *testing.T) {
 	}{
 		{"没有分流", RoutingModel{}, DirectIPOptions{}, []string{}, "没有可旁路的直连 IP 段"},
 		{"关闭", RoutingModel{ActivePolicies: []RoutingPolicy{pol("a", "direct", "10.0.0.0/8")}}, DirectIPOptions{Disabled: true}, []string{}, "直连不进内核已关闭"},
-		{"直连站点集的网段计入", RoutingModel{ActivePolicies: []RoutingPolicy{pol("a", "direct", "10.0.0.0/8", "1.1.1.1")}},
+		{"直连目标分流的网段计入", RoutingModel{ActivePolicies: []RoutingPolicy{pol("a", "direct", "10.0.0.0/8", "1.1.1.1")}},
 			DirectIPOptions{}, []string{"1.1.1.1/32", "10.0.0.0/8"}, "直连 IP 段 2 计入入口"},
-		{"走代理的站点集在前:占着的网段从后面的直连里扣掉",
+		{"走代理的目标分流在前:占着的网段从后面的直连里扣掉",
 			RoutingModel{ActivePolicies: []RoutingPolicy{pol("a", "proxy", "10.1.0.0/16"), pol("b", "direct", "10.0.0.0/8")}},
 			DirectIPOptions{Members: []string{"direct", "自动选择"}},
 			[]string{"10.0.0.0/16", "10.2.0.0/15", "10.4.0.0/14", "10.8.0.0/13", "10.16.0.0/12", "10.32.0.0/11", "10.64.0.0/10", "10.128.0.0/9"},
@@ -107,13 +107,13 @@ func TestBuildDirectIPPlanCases(t *testing.T) {
 				{Name: "a", Default: "proxy", IPCidr: []string{}, Rulesets: []string{"geoip-cn"}},
 				pol("b", "direct", "20.0.0.0/8")}},
 			DirectIPOptions{Members: []string{"direct", "自动选择"}},
-			[]string{}, "站点集「a」排在前面且可能包含 IP 段"},
+			[]string{}, "目标分流「a」排在前面且可能包含 IP 段"},
 		{"开了 FakeIP:假 IP 池扣掉",
 			RoutingModel{ActivePolicies: []RoutingPolicy{pol("a", "direct", "198.19.0.0/16", "1.1.1.0/24")}},
 			DirectIPOptions{FakeIP: true}, []string{"1.1.1.0/24"}, "直连 IP 段 1 计入入口"},
-		{"按端口分流的站点集",
+		{"按端口分流的目标分流",
 			RoutingModel{ActivePolicies: []RoutingPolicy{{Name: "a", Default: "direct", Ports: []string{"443"}, IPCidr: []string{}, Rulesets: []string{}}}},
-			DirectIPOptions{}, []string{}, "站点集「a」按端口分流,入口按 IP 判不了"},
+			DirectIPOptions{}, []string{}, "目标分流「a」按端口分流,入口按 IP 判不了"},
 		{"自定义分流端口走代理",
 			RoutingModel{Custom: &CustomPolicy{Rules: []CustomRule{{Type: "port", Value: "80", Outbound: "proxy"}}}},
 			DirectIPOptions{}, []string{}, "前置自定义分流「80」按端口走代理,入口不能只按 IP 放行"},
@@ -123,7 +123,7 @@ func TestBuildDirectIPPlanCases(t *testing.T) {
 		{"单独指定走代理的域名",
 			RoutingModel{ActivePolicies: []RoutingPolicy{pol("a", "direct", "10.0.0.0/8")}, TargetOverrides: []TargetOverride{{Name: "a", Default: "proxy"}}},
 			DirectIPOptions{Members: []string{"direct", "自动选择"}}, []string{}, "有单独指定走代理的域名,入口无法按真实 IP 区分"},
-		{"选中项让站点集走代理",
+		{"选中项让目标分流走代理",
 			RoutingModel{ActivePolicies: []RoutingPolicy{pol("a", "direct", "10.0.0.0/8")}},
 			DirectIPOptions{Selections: map[string]any{"a": "自动选择"}}, []string{}, "没有可旁路的直连 IP 段"},
 		{"选中项的值不是字符串:落不到直连",

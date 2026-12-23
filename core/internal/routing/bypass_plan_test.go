@@ -19,9 +19,9 @@ import (
 //   - 前置自定义分流(启用且有规则)逐行看,出口是内置直连的跳过:port 行直接关;ipCidr / geoip 行收进「前置自定义分流」这一条在前规则;
 //     ruleUrl 行在 domainSafe 时只收规则集名,否则关;ruleset 行一律关;其余(域名 / 后缀 / 关键词 / geosite)不是 domainSafe 就关;
 //   - 有终端出口不是内置直连:不带 ignoreProxyClients 就关,带了只补一句提示(排在 FakeIP / DNS 提示之后);
-//   - 不是 domainSafe 时:此刻不走直连的站点集只要靠域名 / 非 geoip 规则集匹配就关;兜底不走直连也关;
+//   - 不是 domainSafe 时:此刻不走直连的目标分流只要靠域名 / 非 geoip 规则集匹配就关;兜底不走直连也关;
 //   - 关着的返回:sets / pending 都是空数组,原因 = 关闭原因 + 之前攒下的提示;
-//   - 之后按站点集顺序:不走直连的站点集里有 geoip- / ipCidr / 规则集链接就记成「在前规则」;走直连的站点集里没有 geoip- 规则集就跳过,
+//   - 之后按目标分流顺序:不走直连的目标分流里有 geoip- / ipCidr / 规则集链接就记成「在前规则」;走直连的目标分流里没有 geoip- 规则集就跳过,
 //     有的话:此前没有在前规则 → 直接进 sets(去重保序),有 → 记成待核对项,带着当时全部在前规则的拷贝;
 //   - sets 和待核对项都空 → 关,原因是「没有可用的 IP 集合」;否则 enabled = sets 非空,原因 = 提示 + 每个待核对项一句。
 
@@ -30,7 +30,7 @@ const (
 	bpN1    = "DNS 禁用模式下终端的查询不一定经内核,FakeIP 不作旁路前提,按真实 IP 计算"
 	bpN2    = "FakeIP 试验开着:走代理的域名规则按占位地址计,不挡直连集合（终端自带加密 DNS / 开启前已缓存的真实地址 / 转发漏匹配不在此保证内）"
 	bpN3    = "有终端被指定走代理:这些集合只用于入口按来源旁路,代理终端本身由入口 guard 拦下"
-	bpNone  = "走直连的站点集里没有 geoip 规则集,入口没有可用的 IP 集合"
+	bpNone  = "走直连的目标分流里没有 geoip 规则集,入口没有可用的 IP 集合"
 	bpCli   = "有终端被指定走代理,该终端的全部流量都要进内核"
 	bpURLA  = "https://example.com/a.srs" // 规则集名 list-b99d2d1f(FNV-1a,独立 Python 另算)
 	bpTagA  = "list-b99d2d1f"
@@ -48,13 +48,13 @@ func bpDom(v string) string {
 	return "前置自定义分流「" + v + "」按域名分流,它解析出来的 IP 在入口分不出来,旁路不能越过它"
 }
 func bpPolDom(n string) string {
-	return "站点集「" + n + "」按域名走代理 / 拒绝:有域名的访问只按域名判,这些域名解析出来的真实地址在入口分不出来,按 IP 放走会放错（开 FakeIP 后它们拿的是占位地址,就不挡了）"
+	return "目标分流「" + n + "」按域名走代理 / 拒绝:有域名的访问只按域名判,这些域名解析出来的真实地址在入口分不出来,按 IP 放走会放错（开 FakeIP 后它们拿的是占位地址,就不挡了）"
 }
 func bpFB(n string) string {
 	return "兜底「" + n + "」走代理:没命中域名规则的域名都走兜底,它们解析出来的真实地址在入口分不出来,按 IP 放走会放错（开 FakeIP 后它们拿的是占位地址,就不挡了）"
 }
 func bpPend(p string, names ...string) string {
-	return "站点集「" + p + "」的集合要先和前面带 IP 条件的「" + strings.Join(names, "」「") + "」核对重叠,部署时决定"
+	return "目标分流「" + p + "」的集合要先和前面带 IP 条件的「" + strings.Join(names, "」「") + "」核对重叠,部署时决定"
 }
 func bpJoin(parts ...string) string { return strings.Join(parts, ";") }
 
@@ -140,12 +140,12 @@ func TestBypassPlanGates(t *testing.T) {
 		{"关着且 FakeIP 开着 DNS 禁用:fakeIp 是 false", r, `{"enabled":false,"fakeIp":true,"dnsMode":"off"}`, bpClosed(false, bpOff)},
 		{"enabled=null 也算关", r, `{"enabled":null}`, bpClosed(false, bpOff)},
 		{"关着优先于端口行和走代理的终端", portUS, bpOpts(`"enabled":false`, pc), bpClosed(false, bpOff)},
-		{"基础:走直连的站点集带 geoip", r, `{}`, bpWant(true, `["geoip-cn"]`, "", false, "")},
-		{"没有站点集", bpR("direct", nil), `{}`, bpClosed(false, bpNone)},
-		{"没有站点集 + FakeIP:提示跟在原因后面", bpR("direct", nil), `{"fakeIp":true}`, bpClosed(true, bpJoin(bpNone, bpN2))},
-		{"没有站点集 + FakeIP + DNS 禁用", bpR("direct", nil), `{"fakeIp":true,"dnsMode":"off"}`, bpClosed(false, bpJoin(bpNone, bpN1))},
-		{"有站点集 + FakeIP + DNS 禁用:只剩 DNS 提示", r, `{"fakeIp":true,"dnsMode":"off"}`, bpWant(true, `["geoip-cn"]`, "", false, bpN1)},
-		{"有站点集 + FakeIP:只剩 FakeIP 提示", r, `{"fakeIp":true}`, bpWant(true, `["geoip-cn"]`, "", true, bpN2)},
+		{"基础:走直连的目标分流带 geoip", r, `{}`, bpWant(true, `["geoip-cn"]`, "", false, "")},
+		{"没有目标分流", bpR("direct", nil), `{}`, bpClosed(false, bpNone)},
+		{"没有目标分流 + FakeIP:提示跟在原因后面", bpR("direct", nil), `{"fakeIp":true}`, bpClosed(true, bpJoin(bpNone, bpN2))},
+		{"没有目标分流 + FakeIP + DNS 禁用", bpR("direct", nil), `{"fakeIp":true,"dnsMode":"off"}`, bpClosed(false, bpJoin(bpNone, bpN1))},
+		{"有目标分流 + FakeIP + DNS 禁用:只剩 DNS 提示", r, `{"fakeIp":true,"dnsMode":"off"}`, bpWant(true, `["geoip-cn"]`, "", false, bpN1)},
+		{"有目标分流 + FakeIP:只剩 FakeIP 提示", r, `{"fakeIp":true}`, bpWant(true, `["geoip-cn"]`, "", true, bpN2)},
 	})
 }
 
@@ -160,13 +160,13 @@ func TestBypassPlanSets(t *testing.T) {
 		{"走直连但只有 geosite / ipCidr / 域名:什么都不进", bpR("direct", []string{
 			bpP("A", "direct", `"rulesets":["geosite-x"]`), bpP("B", "direct", `"ipCidr":["1.1.1.0/24"]`), bpP("C", "direct", `"domain":["a.com"]`)}),
 			`{}`, bpClosed(false, bpNone)},
-		{"停用的站点集不算", bpR("direct", []string{bpP("A", "direct", `"enabled":false,"rulesets":["geoip-cn"]`)}), `{}`, bpClosed(false, bpNone)},
-		{"没有任何条件的站点集被丢掉", bpR("direct", []string{bpP("A", "direct", `"rulesets":[]`)}), `{}`, bpClosed(false, bpNone)},
+		{"停用的目标分流不算", bpR("direct", []string{bpP("A", "direct", `"enabled":false,"rulesets":["geoip-cn"]`)}), `{}`, bpClosed(false, bpNone)},
+		{"没有任何条件的目标分流被丢掉", bpR("direct", []string{bpP("A", "direct", `"rulesets":[]`)}), `{}`, bpClosed(false, bpNone)},
 		{"选择改成走代理后记成在前规则,什么都不进",
 			bpR("direct", []string{bpCN, bpUS}), bpOpts(`"selections":{"国内":"美国"}`), bpClosed(false, bpNone)},
-		{"走代理的站点集被选成直连后进 sets",
+		{"走代理的目标分流被选成直连后进 sets",
 			bpR("direct", []string{bpCN, bpUS}), bpOpts(`"selections":{"海外":"direct"}`), bpWant(true, `["geoip-cn","geoip-us"]`, "", false, "")},
-		{"没有选择时走代理的站点集排在后面,只记在前规则", bpR("direct", []string{bpCN, bpUS}), bpOpts(), bpWant(true, `["geoip-cn"]`, "", false, "")},
+		{"没有选择时走代理的目标分流排在后面,只记在前规则", bpR("direct", []string{bpCN, bpUS}), bpOpts(), bpWant(true, `["geoip-cn"]`, "", false, "")},
 		{"选择顺着 selector 链下钻到直连",
 			bpR("direct", []string{bpCN, bpUS}), bpOpts(`"selections":{"海外":"auto","auto":"direct"}`), bpWant(true, `["geoip-cn","geoip-us"]`, "", false, "")},
 		{"选择成环:叶子不是直连", bpR("direct", []string{bpCN, bpUS}), bpOpts(`"selections":{"海外":"a","a":"b","b":"a"}`), bpWant(true, `["geoip-cn"]`, "", false, "")},
@@ -177,13 +177,13 @@ func TestBypassPlanPending(t *testing.T) {
 	usFull := bpP("海外", "美国", `"rulesets":["geoip-us","`+bpTagA+`"],"ipCidr":["1.1.1.0/24"]`)
 	usCidr := bpP("海外", "美国", `"rulesets":["geoip-us"],"ipCidr":["1.1.1.0/24"]`)
 	bpCheckAll(t, []bpCase{
-		{"直连站点集排在走代理的后面:待核对,带在前规则(不带 lists 键)",
+		{"直连目标分流排在走代理的后面:待核对,带在前规则(不带 lists 键)",
 			bpR("direct", []string{bpCN, usCidr, bpJP}), bpOpts(),
 			bpWant(true, `["geoip-cn"]`, `[{"policy":"日本","sets":["geoip-jp"],"against":[{"name":"海外","geoip":["geoip-us"],"cidrs":["1.1.1.0/24"]}]}]`, false, bpPend("日本", "海外"))},
 		{"在前规则带规则集链接名(FakeIP 开着才不挡)",
 			bpR("direct", []string{bpCN, usFull, bpJP}), bpOpts(`"fakeIp":true`),
 			bpWant(true, `["geoip-cn"]`, `[{"policy":"日本","sets":["geoip-jp"],"against":[{"name":"海外","geoip":["geoip-us"],"cidrs":["1.1.1.0/24"],"lists":["`+bpTagA+`"]}]}]`, true, bpJoin(bpN2, bpPend("日本", "海外")))},
-		{"两条在前规则按站点集顺序",
+		{"两条在前规则按目标分流顺序",
 			bpR("direct", []string{bpUS, bpEU, bpJP}), bpOpts(),
 			bpWant(false, "", `[{"policy":"日本","sets":["geoip-jp"],"against":[{"name":"海外","geoip":["geoip-us"],"cidrs":[]},{"name":"欧洲","geoip":[],"cidrs":["2.2.2.0/24"]}]}]`, false, bpPend("日本", "海外", "欧洲"))},
 		{"待核对项的在前规则只含当时已有的",
@@ -191,39 +191,39 @@ func TestBypassPlanPending(t *testing.T) {
 			bpWant(false, "", `[{"policy":"日本","sets":["geoip-jp"],"against":[{"name":"海外","geoip":["geoip-us"],"cidrs":[]}]},`+
 				`{"policy":"韩国","sets":["geoip-kr"],"against":[{"name":"海外","geoip":["geoip-us"],"cidrs":[]},{"name":"欧洲","geoip":[],"cidrs":["2.2.2.0/24"]}]}]`,
 				false, bpJoin(bpPend("日本", "海外"), bpPend("韩国", "海外", "欧洲")))},
-		{"走直连但没有 geoip 的站点集在在前规则之后也跳过",
+		{"走直连但没有 geoip 的目标分流在在前规则之后也跳过",
 			bpR("direct", []string{bpUS, bpP("丙", "direct", `"ipCidr":["9.9.9.0/24"]`), bpJP}), bpOpts(),
 			bpWant(false, "", `[{"policy":"日本","sets":["geoip-jp"],"against":[{"name":"海外","geoip":["geoip-us"],"cidrs":[]}]}]`, false, bpPend("日本", "海外"))},
-		{"待核对项的 sets 是该站点集全部 geoip,不和已进 sets 的去重",
+		{"待核对项的 sets 是该目标分流全部 geoip,不和已进 sets 的去重",
 			bpR("direct", []string{bpCN, bpUS, bpP("国内2", "direct", `"rulesets":["geoip-cn","geoip-jp"]`)}), bpOpts(),
 			bpWant(true, `["geoip-cn"]`, `[{"policy":"国内2","sets":["geoip-cn","geoip-jp"],"against":[{"name":"海外","geoip":["geoip-us"],"cidrs":[]}]}]`, false, bpPend("国内2", "海外"))},
 		{"提示在前、待核对在后",
 			bpR("direct", []string{bpJP, bpUS, bpKR}), bpOpts(`"fakeIp":true`),
 			bpWant(true, `["geoip-jp"]`, `[{"policy":"韩国","sets":["geoip-kr"],"against":[{"name":"海外","geoip":["geoip-us"],"cidrs":[]}]}]`, true, bpJoin(bpN2, bpPend("韩国", "海外")))},
-		{"FakeIP 开着:只有规则集链接的走代理站点集也记成在前规则(只带 lists)",
+		{"FakeIP 开着:只有规则集链接的走代理目标分流也记成在前规则(只带 lists)",
 			bpR("direct", []string{bpP("订阅", "美国", `"rulesets":["`+bpTagA+`"]`), bpJP}), bpOpts(`"fakeIp":true`),
 			bpWant(false, "", `[{"policy":"日本","sets":["geoip-jp"],"against":[{"name":"订阅","geoip":[],"cidrs":[],"lists":["`+bpTagA+`"]}]}]`, true, bpJoin(bpN2, bpPend("日本", "订阅")))},
-		{"FakeIP 开着:只按域名走代理的站点集不记在前规则",
+		{"FakeIP 开着:只按域名走代理的目标分流不记在前规则",
 			bpR("direct", []string{bpNF, bpJP}), bpOpts(`"fakeIp":true`), bpWant(true, `["geoip-jp"]`, "", true, bpN2)},
-		{"FakeIP 开着:只有 geosite 的走代理站点集不记在前规则",
+		{"FakeIP 开着:只有 geosite 的走代理目标分流不记在前规则",
 			bpR("direct", []string{bpP("G", "美国", `"rulesets":["geosite-netflix"]`), bpJP}), bpOpts(`"fakeIp":true`), bpWant(true, `["geoip-jp"]`, "", true, bpN2)},
 	})
 }
 
 func TestBypassPlanDomainBlock(t *testing.T) {
 	bpCheckAll(t, []bpCase{
-		{"走代理的站点集按域名后缀", bpR("direct", []string{bpCN, bpNF}), bpOpts(), bpClosed(false, bpPolDom("流媒体"))},
+		{"走代理的目标分流按域名后缀", bpR("direct", []string{bpCN, bpNF}), bpOpts(), bpClosed(false, bpPolDom("流媒体"))},
 		{"按域名", bpR("direct", []string{bpCN, bpP("流媒体", "美国", `"domain":["a.com"]`)}), bpOpts(), bpClosed(false, bpPolDom("流媒体"))},
 		{"按关键词", bpR("direct", []string{bpCN, bpP("流媒体", "美国", `"domainKeyword":["flix"]`)}), bpOpts(), bpClosed(false, bpPolDom("流媒体"))},
 		{"按 geosite 规则集", bpR("direct", []string{bpCN, bpP("流媒体", "美国", `"rulesets":["geosite-netflix"]`)}), bpOpts(), bpClosed(false, bpPolDom("流媒体"))},
 		{"按规则集链接", bpR("direct", []string{bpCN, bpP("流媒体", "美国", `"rulesets":["`+bpTagA+`"]`)}), bpOpts(), bpClosed(false, bpPolDom("流媒体"))},
 		{"域名加 geoip 并存也算", bpR("direct", []string{bpCN, bpP("流媒体", "美国", `"domain":["a.com"],"rulesets":["geoip-us"]`)}), bpOpts(), bpClosed(false, bpPolDom("流媒体"))},
-		{"拒绝的站点集也算", bpR("direct", []string{bpCN, bpP("广告", "block", `"domainSuffix":["ads.com"]`)}), bpOpts(), bpClosed(false, bpPolDom("广告"))},
-		{"只有 geoip / ipCidr 的走代理站点集不挡", bpR("direct", []string{bpCN, bpP("海外", "美国", `"rulesets":["geoip-us"],"ipCidr":["1.1.1.0/24"]`)}), bpOpts(), bpWant(true, `["geoip-cn"]`, "", false, "")},
-		{"此刻走直连的按域名站点集不挡", bpR("direct", []string{bpP("流媒体", "direct", `"domainSuffix":["netflix.com"]`), bpCN}), bpOpts(), bpWant(true, `["geoip-cn"]`, "", false, "")},
+		{"拒绝的目标分流也算", bpR("direct", []string{bpCN, bpP("广告", "block", `"domainSuffix":["ads.com"]`)}), bpOpts(), bpClosed(false, bpPolDom("广告"))},
+		{"只有 geoip / ipCidr 的走代理目标分流不挡", bpR("direct", []string{bpCN, bpP("海外", "美国", `"rulesets":["geoip-us"],"ipCidr":["1.1.1.0/24"]`)}), bpOpts(), bpWant(true, `["geoip-cn"]`, "", false, "")},
+		{"此刻走直连的按域名目标分流不挡", bpR("direct", []string{bpP("流媒体", "direct", `"domainSuffix":["netflix.com"]`), bpCN}), bpOpts(), bpWant(true, `["geoip-cn"]`, "", false, "")},
 		{"选择把它改成直连后不挡", bpR("direct", []string{bpCN, bpNF}), bpOpts(`"selections":{"流媒体":"direct"}`), bpWant(true, `["geoip-cn"]`, "", false, "")},
-		{"选择把直连站点集改成走代理后要挡", bpR("direct", []string{bpCN, bpP("流媒体", "direct", `"domainSuffix":["netflix.com"]`)}), bpOpts(`"selections":{"流媒体":"美国"}`), bpClosed(false, bpPolDom("流媒体"))},
-		{"停用的站点集不挡", bpR("direct", []string{bpCN, bpP("流媒体", "美国", `"enabled":false,"domainSuffix":["netflix.com"]`)}), bpOpts(), bpWant(true, `["geoip-cn"]`, "", false, "")},
+		{"选择把直连目标分流改成走代理后要挡", bpR("direct", []string{bpCN, bpP("流媒体", "direct", `"domainSuffix":["netflix.com"]`)}), bpOpts(`"selections":{"流媒体":"美国"}`), bpClosed(false, bpPolDom("流媒体"))},
+		{"停用的目标分流不挡", bpR("direct", []string{bpCN, bpP("流媒体", "美国", `"enabled":false,"domainSuffix":["netflix.com"]`)}), bpOpts(), bpWant(true, `["geoip-cn"]`, "", false, "")},
 		{"多个都该挡时报第一个", bpR("direct", []string{bpCN, bpP("甲", "美国", `"domain":["a.com"]`), bpP("乙", "美国", `"domain":["b.com"]`)}), bpOpts(), bpClosed(false, bpPolDom("甲"))},
 		{"FakeIP 开着:都不挡,只带提示", bpR("美国", []string{bpCN, bpNF}), bpOpts(`"fakeIp":true`), bpWant(true, `["geoip-cn"]`, "", true, bpN2)},
 		{"FakeIP 开着 DNS 禁用:照挡,原因后跟 DNS 提示", bpR("direct", []string{bpCN, bpNF}), bpOpts(`"fakeIp":true,"dnsMode":"off"`), bpClosed(false, bpJoin(bpPolDom("流媒体"), bpN1))},
@@ -243,7 +243,7 @@ func TestBypassPlanFallback(t *testing.T) {
 		{"兜底改名后原因用新名字", bpR("美国", cn, `"fallbackName":"漏网"`), bpOpts(), bpClosed(false, bpFB("漏网"))},
 		{"兜底改名后选择按新名字取", bpR("美国", cn, `"fallbackName":"漏网"`), bpOpts(`"selections":{"漏网":"direct"}`), bpWant(true, `["geoip-cn"]`, "", false, "")},
 		{"兜底改名后按老名字的选择不起作用", bpR("direct", cn, `"fallbackName":"漏网"`), bpOpts(`"selections":{"其他":"美国"}`), bpWant(true, `["geoip-cn"]`, "", false, "")},
-		{"站点集和兜底都不行:先报站点集", bpR("美国", []string{bpCN, bpNF}), bpOpts(), bpClosed(false, bpPolDom("流媒体"))},
+		{"目标分流和兜底都不行:先报目标分流", bpR("美国", []string{bpCN, bpNF}), bpOpts(), bpClosed(false, bpPolDom("流媒体"))},
 		{"FakeIP 开着:兜底走节点不挡", bpR("美国", cn), bpOpts(`"fakeIp":true`), bpWant(true, `["geoip-cn"]`, "", true, bpN2)},
 		{"FakeIP 开着 DNS 禁用:兜底照挡,带 DNS 提示", bpR("美国", cn), bpOpts(`"fakeIp":true,"dnsMode":"off"`), bpClosed(false, bpJoin(bpFB("其他"), bpN1))},
 	})
@@ -267,7 +267,7 @@ func TestBypassPlanCustom(t *testing.T) {
 		{"改名后端口行写 block:不是直连", custom(bpCR("port", "443", "block")), `{` + rm + `,` + renamed + `}`, bpClosed(false, bpPort("443"))},
 		{"没改名时端口行写「直连」只是节点名", custom(bpCR("port", "443", "直连")), `{"members":["direct","直连"]}`, bpClosed(false, bpPort("443"))},
 		// ipCidr / geoip 行
-		{"ipCidr 行:成为在前规则,后面的直连站点集变待核对", custom(bpCR("ipCidr", "10.0.0.0/8", "美国")), bpOpts(),
+		{"ipCidr 行:成为在前规则,后面的直连目标分流变待核对", custom(bpCR("ipCidr", "10.0.0.0/8", "美国")), bpOpts(),
 			bpWant(false, "", `[{"policy":"国内","sets":["geoip-cn"],"against":[`+earlyCIDR+`]}]`, false, bpPend("国内", "前置自定义分流"))},
 		{"ipCidr 行走拒绝也算在前规则", custom(bpCR("ipCidr", "10.0.0.0/8", "block")), bpOpts(),
 			bpWant(false, "", `[{"policy":"国内","sets":["geoip-cn"],"against":[`+earlyCIDR+`]}]`, false, bpPend("国内", "前置自定义分流"))},
@@ -276,7 +276,7 @@ func TestBypassPlanCustom(t *testing.T) {
 			bpWant(false, "", `[{"policy":"国内","sets":["geoip-cn"],"against":[{"name":"前置自定义分流","geoip":["geoip-us"],"cidrs":[]}]}]`, false, bpPend("国内", "前置自定义分流"))},
 		{"ipCidr 与 geoip 行分别按顺序收", custom(bpCR("ipCidr", "10.0.0.0/8", "美国"), bpCR("geoip", "us", "美国"), bpCR("ipCidr", "172.16.0.0/12", "日本")), bpOpts(),
 			bpWant(false, "", `[{"policy":"国内","sets":["geoip-cn"],"against":[{"name":"前置自定义分流","geoip":["geoip-us"],"cidrs":["10.0.0.0/8","172.16.0.0/12"]}]}]`, false, bpPend("国内", "前置自定义分流"))},
-		{"自定义分流的在前规则排在站点集的前面", bpR("direct", []string{bpUS, bpJP}, bpC(bpCR("ipCidr", "10.0.0.0/8", "美国"))), bpOpts(),
+		{"自定义分流的在前规则排在目标分流的前面", bpR("direct", []string{bpUS, bpJP}, bpC(bpCR("ipCidr", "10.0.0.0/8", "美国"))), bpOpts(),
 			bpWant(false, "", `[{"policy":"日本","sets":["geoip-jp"],"against":[`+earlyCIDR+`,{"name":"海外","geoip":["geoip-us"],"cidrs":[]}]}]`, false, bpPend("日本", "前置自定义分流", "海外"))},
 		// 域名类行
 		{"域名行不是 domainSafe:关", custom(bpCR("domain", "a.com", "美国")), bpOpts(), bpClosed(false, bpDom("a.com"))},
@@ -315,14 +315,14 @@ func TestBypassPlanProxyClients(t *testing.T) {
 		{"有终端走代理:关", bpR("direct", []string{bpCN}), bpOpts(pc), bpClosed(false, bpCli)},
 		{"带 FakeIP 提示", bpR("direct", []string{bpCN}), bpOpts(pc, `"fakeIp":true`), bpClosed(true, bpJoin(bpCli, bpN2))},
 		{"带 DNS 禁用提示", bpR("direct", []string{bpCN}), bpOpts(pc, `"fakeIp":true,"dnsMode":"off"`), bpClosed(false, bpJoin(bpCli, bpN1))},
-		{"终端先于站点集按域名的判断", bpR("direct", []string{bpCN, bpNF}), bpOpts(pc), bpClosed(false, bpCli)},
+		{"终端先于目标分流按域名的判断", bpR("direct", []string{bpCN, bpNF}), bpOpts(pc), bpClosed(false, bpCli)},
 		{"终端先于兜底的判断", bpR("美国", []string{bpCN}), bpOpts(pc), bpClosed(false, bpCli)},
 		{"ignoreProxyClients:不关,补一句", bpR("direct", []string{bpCN}), bpOpts(pc, ig), bpWant(true, `["geoip-cn"]`, "", false, bpN3)},
 		{"ignore + FakeIP:补的那句排在 FakeIP 提示后", bpR("direct", []string{bpCN}), bpOpts(pc, ig, `"fakeIp":true`), bpWant(true, `["geoip-cn"]`, "", true, bpJoin(bpN2, bpN3))},
 		{"ignore + DNS 禁用:排在 DNS 提示后", bpR("direct", []string{bpCN}), bpOpts(pc, ig, `"fakeIp":true,"dnsMode":"off"`), bpWant(true, `["geoip-cn"]`, "", false, bpJoin(bpN1, bpN3))},
 		{"ignore + 待核对:补的那句在待核对前", bpR("direct", []string{bpUS, bpJP}), bpOpts(pc, ig),
 			bpWant(false, "", `[{"policy":"日本","sets":["geoip-jp"],"against":[{"name":"海外","geoip":["geoip-us"],"cidrs":[]}]}]`, false, bpJoin(bpN3, bpPend("日本", "海外")))},
-		{"ignore 之后站点集按域名照挡,原因里带上补的那句", bpR("direct", []string{bpCN, bpNF}), bpOpts(pc, ig), bpClosed(false, bpJoin(bpPolDom("流媒体"), bpN3))},
+		{"ignore 之后目标分流按域名照挡,原因里带上补的那句", bpR("direct", []string{bpCN, bpNF}), bpOpts(pc, ig), bpClosed(false, bpJoin(bpPolDom("流媒体"), bpN3))},
 		{"ignore 之后兜底走代理照挡", bpR("美国", []string{bpCN}), bpOpts(pc, ig), bpClosed(false, bpJoin(bpFB("其他"), bpN3))},
 		{"ignore 之后没有可用集合", bpR("direct", nil), bpOpts(pc, ig), bpClosed(false, bpJoin(bpNone, bpN3))},
 		{"ignore 但没有终端走代理:不补", bpR("direct", []string{bpCN}), bpOpts(ig), bpWant(true, `["geoip-cn"]`, "", false, "")},
@@ -360,7 +360,7 @@ func TestBypassPlanProxyClients(t *testing.T) {
 func TestBypassPlanOptionParsing(t *testing.T) {
 	cnNF := bpR("direct", []string{bpNF, bpCN})
 	okCN := bpWant(true, `["geoip-cn"]`, "", false, "")
-	// 选项不是对象 / 缺省:全部取缺省(members [direct],所以默认为 美国 的站点集也落到直连)
+	// 选项不是对象 / 缺省:全部取缺省(members [direct],所以默认为 美国 的目标分流也落到直连)
 	for _, o := range []string{``, `null`, `5`, `[]`, `"x"`, `true`, `{}`} {
 		clsCheck(t, "选项 "+o, bpRun(t, cnNF, o), okCN)
 	}

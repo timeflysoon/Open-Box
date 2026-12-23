@@ -56,6 +56,9 @@ const (
 	defaultBootstrap = "1.1.1.1"
 )
 
+// NoNftEntryReason 是纯 TUN(没有 nft 重定向)时入口模式固定的原因文案(上游 In)。
+const NoNftEntryReason = "没有 nft 重定向(纯 tun),入口名单不能在线换,只用黑名单"
+
 // defaultTunDNS 是 TUN 的 DNS 地址(上游 Qa)。
 var defaultTunDNS = TunDNS{V4: "198.18.0.2", V6: "fdfe:dcba:9876::2"}
 
@@ -352,6 +355,7 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 		Bypass: d.Bypass, Deployed: in.DeployedProviders,
 		MRS: converterMRS(d),
 	}
+	entryDeps.Bypass.FakeIPPools = bypassPoolsForProfile(profile)
 	reuseBypass := in.DeployedBypass != nil
 	if reuseBypass || !havePlan {
 		entryDirect = EntryDirect{FallbackKeepIPv4: []string{}}
@@ -634,7 +638,6 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 	if err != nil {
 		return nil, err
 	}
-	const noNftReason = "没有 nft 重定向(纯 tun),入口名单不能在线换,只用黑名单"
 	nativeBypass := map[string]any{"enabled": false, "sets": []any{}, "reason": ""}
 	if havePlan {
 		bypass := BuildEntryBypass(ctx, &routePlan.Plan, entryDeps.bypassDeps())
@@ -646,9 +649,16 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 	if autoRedirect {
 		entryMode["reason"] = "Mihomo 使用入口 nft 排除集合按来源放行直连地址"
 	} else {
-		entryMode["reason"] = noNftReason
+		entryMode["reason"] = NoNftEntryReason
 		if nativeBypass["reason"] == "" {
-			nativeBypass["reason"] = noNftReason
+			nativeBypass["reason"] = NoNftEntryReason
+		}
+	}
+	if enabled, _ := nativeBypass["enabled"].(bool); enabled {
+		if autoRedirect {
+			nativeBypass["via"] = "nft"
+		} else {
+			nativeBypass["via"] = "route"
 		}
 	}
 	dnsSourceRules := len(routes) > 0

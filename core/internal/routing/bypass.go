@@ -175,8 +175,8 @@ func bypassPlan(routing any, opts any) BypassPlan {
 		for _, p := range conf.ActivePolicies {
 			byDomain := false
 			if !goes(p.Name, p.Default) {
-				// 带端口条件的站点集也算「按 IP 判不了」:同一条 IP 的不同端口可能一个走代理一个直连,
-				// 入口只能看 IP,按 IP 放走会放错。与域名同理(v0.1.500 站点集 ports)。
+				// 带端口条件的目标分流也算「按 IP 判不了」:同一条 IP 的不同端口可能一个走代理一个直连,
+				// 入口只能看 IP,按 IP 放走会放错。与域名同理(v0.1.500 目标分流 ports)。
 				byDomain = len(p.Domain) > 0 || len(p.DomainSuffix) > 0 || len(p.DomainKeyword) > 0 || len(p.Ports) > 0
 				if !byDomain {
 					for _, tag := range p.Rulesets {
@@ -188,7 +188,7 @@ func bypassPlan(routing any, opts any) BypassPlan {
 				}
 			}
 			if byDomain {
-				return off("站点集「" + p.Name + "」按域名走代理 / 拒绝:有域名的访问只按域名判,这些域名解析出来的真实地址在入口分不出来,按 IP 放走会放错（开 FakeIP 后它们拿的是占位地址,就不挡了）")
+				return off("目标分流「" + p.Name + "」按域名走代理 / 拒绝:有域名的访问只按域名判,这些域名解析出来的真实地址在入口分不出来,按 IP 放走会放错（开 FakeIP 后它们拿的是占位地址,就不挡了）")
 			}
 		}
 		if !goes(conf.Fallback.Name, conf.Fallback.Default) {
@@ -237,7 +237,7 @@ func bypassPlan(routing any, opts any) BypassPlan {
 		}
 	}
 	if len(sets) == 0 && len(pending) == 0 {
-		return off("走直连的站点集里没有 geoip 规则集,入口没有可用的 IP 集合")
+		return off("走直连的目标分流里没有 geoip 规则集,入口没有可用的 IP 集合")
 	}
 	reasons := append([]string{}, notes...)
 	for _, x := range pending {
@@ -245,7 +245,7 @@ func bypassPlan(routing any, opts any) BypassPlan {
 		for i, a := range x.Against {
 			names[i] = a.Name
 		}
-		reasons = append(reasons, "站点集「"+x.Policy+"」的集合要先和前面带 IP 条件的「"+strings.Join(names, "」「")+"」核对重叠,部署时决定")
+		reasons = append(reasons, "目标分流「"+x.Policy+"」的集合要先和前面带 IP 条件的「"+strings.Join(names, "」「")+"」核对重叠,部署时决定")
 	}
 	return BypassPlan{Enabled: len(sets) > 0, Sets: sets, Pending: pending, FakeIP: domainSafe, Reason: strings.Join(reasons, ";")}
 }

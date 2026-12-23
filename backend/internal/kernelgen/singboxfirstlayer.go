@@ -67,11 +67,18 @@ func (g *Generator) fillSingboxFirstLayer(ctx context.Context, built *singbox.Bu
 	// nativeBypass:解析后的那份(checked / cidrs / trimmed)优先;没有就按计划(pending 清空)。
 	var nativeBypass map[string]any
 	if built.Bypass != nil {
-		nativeBypass = entryBypassMap(*built.Bypass)
+		nativeBypass = entryBypassMap(*built.Bypass, autoRedirect)
 	} else {
 		nativeBypass = map[string]any{
 			"enabled": plan.Plan.Enabled, "sets": strList(plan.Plan.Sets), "pending": []any{},
 			"fakeIp": plan.Plan.FakeIP, "reason": plan.Plan.Reason,
+		}
+		if plan.Plan.Enabled {
+			via := "route"
+			if autoRedirect {
+				via = "nft"
+			}
+			nativeBypass["via"] = via
 		}
 	}
 
@@ -84,18 +91,26 @@ func (g *Generator) fillSingboxFirstLayer(ctx context.Context, built *singbox.Bu
 	planned := map[string]any{"sets": strList(plan.Plan.Sets), "pending": pendingPolicies}
 	planKey := bypassPlanKey(plan.Plan)
 
-	// 入口默认走法:core 的 entryPlan(与部署 / 切换同一份口径)。
-	entryPlan, err := g.d.Compiler.EntryPlanOf(ctx, routing, mihomo.PlanOptions{
-		Members: members, Builtin: builtin, Selections: sel,
-		ClientRoutes: mihomo.NormalizeClientRoutes(profile["clientRoutes"], builtin.Direct),
-		FakeIP:       fakeIP, DNSMode: dnsMode,
-	})
-	if err != nil {
-		return err
-	}
-	entryMode := map[string]any{
-		"mode": entryPlan.Mode, "reason": entryPlan.Reason, "needSets": strList(entryPlan.NeedSets),
-		"needCidrs": len(entryPlan.NeedCidrs),
+	// 入口默认走法:纯 TUN 没有 nft 重定向,入口名单不能在线换,固定只用黑名单(上游 ia)。
+	var entryMode map[string]any
+	if !autoRedirect {
+		entryMode = map[string]any{
+			"mode": "blacklist", "reason": mihomo.NoNftEntryReason,
+			"needSets": []any{}, "needCidrs": 0,
+		}
+	} else {
+		entryPlan, err := g.d.Compiler.EntryPlanOf(ctx, routing, mihomo.PlanOptions{
+			Members: members, Builtin: builtin, Selections: sel,
+			ClientRoutes: mihomo.NormalizeClientRoutes(profile["clientRoutes"], builtin.Direct),
+			FakeIP:       fakeIP, DNSMode: dnsMode,
+		})
+		if err != nil {
+			return err
+		}
+		entryMode = map[string]any{
+			"mode": entryPlan.Mode, "reason": entryPlan.Reason, "needSets": strList(entryPlan.NeedSets),
+			"needCidrs": len(entryPlan.NeedCidrs),
+		}
 	}
 
 	classes, err := g.d.Compiler.Classes(ctx, routing, members, builtin, sel)
@@ -146,9 +161,9 @@ func fallbackMembers(cfg map[string]any, fallback string) []string {
 }
 
 // entryBypassMap 把解析后的旁路结论写成 firstLayer.nativeBypass 的形状
-// (enabled / sets / trimmed / pending / fakeIp / checked / cidrs / reason,无 via;
-// 511 sing-box 实测 nativeBypass 不含 via 键)。
-func entryBypassMap(b entrybypass.EntryBypass) map[string]any {
+// (enabled / sets / trimmed / pending / fakeIp / checked / cidrs / reason;通过热切换 nft 集合或 tun 路由时带 via)。
+// 526 起 nativeBypass 生效时会带 via:"nft"(auto_redirect)/ "route"(纯 tun)。
+func entryBypassMap(b entrybypass.EntryBypass, autoRedirect bool) map[string]any {
 	raw, err := json.Marshal(b)
 	if err != nil {
 		return map[string]any{"enabled": false, "sets": []any{}, "pending": []any{}, "reason": ""}
@@ -162,6 +177,13 @@ func entryBypassMap(b entrybypass.EntryBypass) map[string]any {
 	}
 	if m["pending"] == nil {
 		m["pending"] = []any{}
+	}
+	if enabled, _ := m["enabled"].(bool); enabled {
+		if autoRedirect {
+			m["via"] = "nft"
+		} else {
+			m["via"] = "route"
+		}
 	}
 	return m
 }

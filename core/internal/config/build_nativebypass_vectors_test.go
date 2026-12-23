@@ -17,7 +17,7 @@ func TestBuildNativeBypass(t *testing.T) {
 	cases := []struct{ name, profile, top, want string }{
 		{"auto_redirect:取直连候选", `{"dns":{},"tun":{"autoRedirect":true}` + rt + `}`, ``, `{"enabled":true,"reason":"","sets":["geoip-cn"]}`},
 		{"auto_redirect:入参 nativeBypass 不起作用", `{"dns":{},"tun":{"autoRedirect":true}` + rt + `}`, `,"nativeBypass":{"enabled":true,"sets":["geoip-private"]}`, `{"enabled":true,"reason":"","sets":["geoip-cn"]}`},
-		{"auto_redirect:没有候选", `{"dns":{},"tun":{"autoRedirect":true}}`, ``, `{"enabled":false,"reason":"走直连的站点集里没有 geoip 规则集,入口没有可用的 IP 集合","sets":[]}`},
+		{"auto_redirect:没有候选", `{"dns":{},"tun":{"autoRedirect":true}}`, ``, `{"enabled":false,"reason":"走直连的目标分流里没有 geoip 规则集,入口没有可用的 IP 集合","sets":[]}`},
 		{"无 auto_redirect:取计划", `{"dns":{}` + rt + `}`, ``, `{"enabled":true,"reason":"","sets":["geoip-cn"]}`},
 		{"入参对象:生效", `{"dns":{}}`, `,"nativeBypass":{"enabled":true,"sets":["geoip-cn","geoip-us"]}`, `{"enabled":true,"reason":"","sets":["geoip-cn","geoip-us"]}`},
 		{"入参对象:非字符串项丢掉", `{"dns":{}}`, `,"nativeBypass":{"enabled":true,"sets":["geoip-cn",5,null]}`, `{"enabled":true,"reason":"","sets":["geoip-cn"]}`},

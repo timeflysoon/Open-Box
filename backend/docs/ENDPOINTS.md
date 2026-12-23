@@ -197,6 +197,8 @@
 
 实现约定(M5):`POST /deploy` 做一次完整部署(生成配置 → 落盘本地规则集 → `sing-box check` → 备份并原子替换 → 重启 / 启动 → 健康检查 → 失败回滚,详见 `internal/singbox/deploy.go`),同一时刻只允许一次。响应体恒为 `{ok, stage, message, badTags}`(回滚过另带 `rolledBack: true`),`stage` 取 `running` / `conflict` / `validate` / `start` / `verify` / `error`;状态码:成功 200,`conflict`(内核没在运行、而别的代理服务正在运行,所以没启动)和「已有部署在进行」409,`validate` 422,`start` / `verify` 502,其它 500——前端 `deployNow` 不看状态码,只读响应体。`GET /deploy/state` 回 `{state: {stage, message, at, badTags}}`,是最近一次部署的结果(毫秒时间戳 `at`),存在数据目录的 `deploy-state.json`、重启后仍在,从没部署过是 `stage:"idle"`、`at:0`;「已有部署在进行」的拒绝不记。面板的「部署」和 DNS 过滤的应用都会记。**DNS 接管**(档案 `dns.mode = dnsmasq` 时 dnsmasq 把查询转给内核,见 `internal/system/dnstakeover.go`):校验通过后、替换配置并重启内核**之前**先撤销接管(内核重启的几秒里 dnsmasq 不能还指着它),撤销不成功就不动手(`stage:"error"`,配置和内核都没碰);内核健康之后(含回滚后旧配置又健康)按 `dns.mode` 对齐,等内核的 DNS 入站应答最多 20 秒。对齐的结果附在 `message` 后面(例如「dnsmasq 已改为把查询转发给内核」),对齐失败**不改变** `ok`——内核是好的,接管那边出错时已自动恢复原状,`message` 里说明「DNS 保持原样」。校验没过的部署不会碰接管。
 
+> **2026-12-23 526 入口旁路对齐**：`POST /deploy` 生成的 sing-box `config.meta.json` 中，`firstLayer.nativeBypass` 生效时 526 带 `via: "nft"|"route"`（`buildInputs.nativeBypass` 不带 `via`）；纯 TUN（`tun.autoRedirect=false` 或 `dns.mode=off`）`firstLayer.entryMode` 固定 `{mode:"blacklist",reason:"没有 nft 重定向(纯 tun),入口名单不能在线换,只用黑名单",needSets:[],needCidrs:0}`；`flip.bypassContent` 对裁剪过的集合写 `sha:<sha1(join(cidrs,"\n")) 前 16 位>`（未裁剪 `full`、未放行 `placeholder`）。纯 TUN 配置经两阶段把解析后的 nativeBypass 传回 core，tun `route_exclude_address_set` 与 `route.rule_set` 含 `obflip-byp-*` 动态集；原因文案用「目标分流」。
+
 ## `/api/openbox/diagnostics`
 
 | 方法 | 路径 | 前端函数(文件:行) | 响应类型 | 参数 |
