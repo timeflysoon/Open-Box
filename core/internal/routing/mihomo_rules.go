@@ -110,6 +110,7 @@ func MihomoTargetRules(args any) (*MihomoRulesResult, error) {
 		}
 		return out
 	}
+	policyDirectCIDRs := strs("policyDirectCidrs")
 	var terminals []terminalRoute
 	if raw := jsx.Get(args, "terminalRoutes"); !jsx.Nullish(raw) {
 		b, _ := json.Marshal(raw)
@@ -197,7 +198,15 @@ func MihomoTargetRules(args any) (*MihomoRulesResult, error) {
 		directTarget = "DIRECT"
 	}
 	dt := encodeTarget(directTarget)
-	direct = append(direct, "GEOIP,lan,"+dt+",no-resolve", "AND,((NETWORK,udp),(DST-PORT,123)),"+dt)
+	lanRule := "GEOIP,lan," + dt + ",no-resolve"
+	if len(policyDirectCIDRs) > 0 {
+		lanRule = "AND,((GEOIP,lan,no-resolve)"
+		for _, c := range policyDirectCIDRs {
+			lanRule += ",(NOT,((IP-CIDR," + normalizeCIDR(c) + ",no-resolve)))"
+		}
+		lanRule += ")," + dt
+	}
+	direct = append(direct, lanRule, "AND,((NETWORK,udp),(DST-PORT,123)),"+dt)
 	// 上游 v0.1.511 写死的三条订阅加速域名直连(462 没有,509 起新增)。
 	for _, d := range ghfastDirectDomains {
 		direct = append(direct, "DOMAIN,"+d+","+dt)

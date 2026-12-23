@@ -290,3 +290,91 @@ func (c *Compiler) DirectIPPlan(ctx context.Context, routing any, opt DirectIPOp
 	}
 	return BuildDirectIPPlan(model, opt), nil
 }
+
+// directIPDomainBlockReason 是 526 直连 IP 计划在 FakeIP 关闭时的域名规则闸门:
+// 只要有按域名走代理 / 拒绝的规则(含非 geoip 规则集、端口、自定义域名行、兜底走代理),
+// 域名解析出来的真实 IP 可能落在直连段里,入口按 IP 放走会放错,整份直连 IP 计划放弃。
+// 判法与 core bypassPlan 的 domainSafe=false 分支同口径(526 二进制里共用同一批原因文案)。
+func directIPDomainBlockReason(r RoutingModel, members []string, b BuiltinNames, sel map[string]any) string {
+	if r.Custom.active() {
+		for _, h := range r.Custom.Rules {
+			if outboundName(h.Outbound, b) == b.Direct {
+				continue
+			}
+			switch h.Type {
+			case "ipCidr", "geoip", "port":
+				continue
+			case "ruleUrl", "ruleset":
+				return "前置自定义分流「" + h.Value + "」是规则集链接 / 规则集,里面可能有 IP 段,入口旁路不能越过它"
+			default:
+				return "前置自定义分流「" + h.Value + "」按域名分流,它解析出来的 IP 在入口分不出来,旁路不能越过它"
+			}
+		}
+	}
+	for _, p := range r.ActivePolicies {
+		if chosenIsDirect(p.Name, p.Default, members, b, sel) {
+			continue
+		}
+		byDomain := len(p.Domain) > 0 || len(p.DomainSuffix) > 0 || len(p.DomainKeyword) > 0 || len(p.Ports) > 0
+		if !byDomain {
+			for _, tag := range p.Rulesets {
+				if !strings.HasPrefix(tag, "geoip-") {
+					byDomain = true
+					break
+				}
+			}
+		}
+		if byDomain {
+			return "目标分流「" + p.Name + "」按域名走代理 / 拒绝:有域名的访问只按域名判,这些域名解析出来的真实地址在入口分不出来,按 IP 放走会放错（开 FakeIP 后它们拿的是占位地址,就不挡了）"
+		}
+	}
+	if r.Fallback.Name != "" && !chosenIsDirect(r.Fallback.Name, r.Fallback.Default, members, b, sel) {
+		return "兜底「" + r.Fallback.Name + "」走代理:没命中域名规则的域名都走兜底,它们解析出来的真实地址在入口分不出来,按 IP 放走会放错（开 FakeIP 后它们拿的是占位地址,就不挡了）"
+	}
+	return ""
+}
+
+// privatePolicyPunchCIDRs 是 526 mihomo 规则里从内网直连(GEOIP,lan)挖掉的策略手写网段:
+// 只挖私有地址(RFC1918 / CGNAT / IPv6 ULA)里被启用目标分流 ipCidr 覆盖的部分,
+// 并且不挖受保护的本机网段(路由器局域网网段与 OpenBox TUN 网段),避免策略把内网/TUN 流量抢走。
+func policyDirectPunchCIDRs(r RoutingModel, localSubnets []string) []string {
+	var raw []string
+	for _, p := range r.ActivePolicies {
+		raw = append(raw, p.IPCidr...)
+	}
+	if len(raw) == 0 {
+		return []string{}
+	}
+	private := ParseRanges("10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+	ranges := intersectRanges(ParseRanges(raw...), private)
+	protected := append([]string{"172.19.0.0/30", "fdfe:dcba:9876::/126"}, localSubnets...)
+	kept, _ := SubtractRanges(ranges, ParseRanges(protected...))
+	out := RangesToCIDRs(kept)
+	if out == nil {
+		return []string{}
+	}
+	return out
+}
+
+func intersectRanges(a, b []Range) []Range {
+	a, b = MergeRanges(a), MergeRanges(b)
+	var out []Range
+	for _, x := range a {
+		for _, y := range b {
+			if x.Family != y.Family {
+				continue
+			}
+			start, end := x.Start, x.End
+			if y.Start.Cmp(start) > 0 {
+				start = y.Start
+			}
+			if y.End.Cmp(end) < 0 {
+				end = y.End
+			}
+			if start.Cmp(end) <= 0 {
+				out = append(out, Range{Family: x.Family, Start: start, End: end})
+			}
+		}
+	}
+	return MergeRanges(out)
+}

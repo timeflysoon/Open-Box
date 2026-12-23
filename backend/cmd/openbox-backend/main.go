@@ -1848,8 +1848,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Compiler: mihomoCompiler,
 		Platform: platformName(initKind), DataDir: cfg.DataDir, GeoDir: cfg.GeoDir,
 		RulesetDir: filepath.Join(cfg.DataDir, "rulesets"), SingBox: cfg.SingBox, Mihomo: cfg.Mihomo, ConfigDir: cfg.ConfigDir,
-		SystemDNS: func() []string { return system.ReadWANDNS(system.WANResolverFiles) },
-		LANIfaces: func() ([]string, error) { return system.LANDeviceNames(), nil },
+		SystemDNS:    func() []string { return system.ReadWANDNS(system.WANResolverFiles) },
+		LANIfaces:    func() ([]string, error) { return system.LANDeviceNames(), nil },
+		LocalSubnets: system.LocalSubnets,
 		Selections: func(context.Context) map[string]any {
 			return selectionsStore.Get()
 		},

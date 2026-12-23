@@ -172,3 +172,23 @@ func TestMihomoRulesSkipsTerminalWithUnknownOutbound(t *testing.T) {
 		}
 	}
 }
+
+// 526: 启用目标分流里手写的 ipCidr 要从内网直连规则里排除,让显式 IP 规则先命中
+// (否则 10.x 这种内网段会被 GEOIP,lan DIRECT 抢先放走,走代理/其他出口的分流失效)。
+func TestMihomoRulesPolicyDirectCIDRs(t *testing.T) {
+	args := `{"routing":{"policies":[{"name":"国内","default":"direct","ipCidr":["10.10.0.0/16"]},{"name":"海外","default":"proxy","ipCidr":["10.20.0.0/16"]}],"fallbackDefault":"direct"},"providers":{},"ruleLists":{},"targets":{"direct":"DIRECT","国内":"国内","海外":"海外","其他":"其他"},"policyDirectCidrs":["10.10.0.0/16","10.20.0.0/16"]}`
+	r, err := MihomoTargetRules(mustJSON(t, args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "AND,((GEOIP,lan,no-resolve),(NOT,((IP-CIDR,10.10.0.0/16,no-resolve))),(NOT,((IP-CIDR,10.20.0.0/16,no-resolve)))),DIRECT"
+	found := false
+	for _, rule := range r.Rules {
+		if rule == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("缺少排除 policyDirectCidrs 的 lan 规则:\n%s", strings.Join(r.Rules, "\n"))
+	}
+}

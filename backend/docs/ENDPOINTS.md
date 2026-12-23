@@ -199,6 +199,8 @@
 
 > **2026-12-23 526 入口旁路对齐**：`POST /deploy` 生成的 sing-box `config.meta.json` 中，`firstLayer.nativeBypass` 生效时 526 带 `via: "nft"|"route"`（`buildInputs.nativeBypass` 不带 `via`）；纯 TUN（`tun.autoRedirect=false` 或 `dns.mode=off`）`firstLayer.entryMode` 固定 `{mode:"blacklist",reason:"没有 nft 重定向(纯 tun),入口名单不能在线换,只用黑名单",needSets:[],needCidrs:0}`；`flip.bypassContent` 对裁剪过的集合写 `sha:<sha1(join(cidrs,"\n")) 前 16 位>`（未裁剪 `full`、未放行 `placeholder`）。纯 TUN 配置经两阶段把解析后的 nativeBypass 传回 core，tun `route_exclude_address_set` 与 `route.rule_set` 含 `obflip-byp-*` 动态集；原因文案用「目标分流」。
 
+> **2026-12-23 526 Mihomo FakeIP 关闭（仅 IP 规则）**：mihomo `config.meta.json` 在 `autoRedirect` 下始终带 `firstLayer.directIpBypassCount`（直连 IP 计划条数）；白名单入口另带 `sourceScopedFallback: true`。`entryMode.reason`/`nativeBypass.reason` 在 FakeIP 关闭、`directBypass=false`、白名单等情形分别使用 core 的 526 原文/固定说明；`directBypass=false` 时 `nodeDirectResolution` 保留 `{key,cidrs:null}` 且不解析节点直连 CIDR；DNS `split=false` 时 `mihomo.yaml` 不生成 `ob-dns-*` nameserver-policy/provider。
+
 ## `/api/openbox/diagnostics`
 
 | 方法 | 路径 | 前端函数(文件:行) | 响应类型 | 参数 |

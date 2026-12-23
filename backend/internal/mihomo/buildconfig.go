@@ -59,6 +59,12 @@ const (
 // NoNftEntryReason 是纯 TUN(没有 nft 重定向)时入口模式固定的原因文案(上游 In)。
 const NoNftEntryReason = "没有 nft 重定向(纯 tun),入口名单不能在线换,只用黑名单"
 
+// DirectBypassOffReason 是「直连不进内核」关掉时的原因文案(上游 engine/core 同一条)。
+const DirectBypassOffReason = "后端设置里关掉了「直连不进内核」:所有流量都进内核,入口不放行"
+
+// MihomoEntryNftReason 是 mihomo 白名单入口改用入口 nft 排除集合时的固定原因文案(上游 526)。
+const MihomoEntryNftReason = "Mihomo 使用入口 nft 排除集合按来源放行直连地址"
+
 // defaultTunDNS 是 TUN 的 DNS 地址(上游 Qa)。
 var defaultTunDNS = TunDNS{V4: "198.18.0.2", V6: "fdfe:dcba:9876::2"}
 
@@ -83,6 +89,7 @@ type BuildInput struct {
 	ChainNodes     []any            // 链式节点(上游 et(profile))
 	ClientBindings any              // 上游 r.clientBindings(现在 core 不产出 ipv6Only 行,留位)
 	LanIfaces      []string         // 局域网口(入口 nft 用;调用方读好传进来)
+	LocalSubnets   []string         // 本机局域网网段(526:策略 ipCidr 挖 GEOIP,lan 时保护它们)
 
 	// 已部署配置里的 rule-providers(tag → 条目):能复用就不再转换规则集。
 	DeployedProviders     map[string]Provider
@@ -307,17 +314,29 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 		sortStrings(sorted)
 		servers := upstreamServersForLookup(ctx, d.Compiler, profile, in.SystemDNS)
 		key := StableJSON([]any{sorted, servers})
-		cidrs, err := d.LookupHost(ctx, sorted, servers)
-		if err != nil {
-			return nil, err
+		// 526:「直连不进内核」关着时不再解析节点域名的直连 IP(规则里也不带这些 CIDR),
+		// 但 nodeDirectResolution 仍留 {key, cidrs:null} 供指纹/诊断对照。
+		if !directBypassOn(profile) {
+			nodeDirect = map[string]any{"key": key, "cidrs": nil}
+		} else {
+			cidrs, err := d.LookupHost(ctx, sorted, servers)
+			if err != nil {
+				return nil, err
+			}
+			directCIDRs = mergeCIDRs(directCIDRs, filterDirectCIDRs(cidrs))
+			nodeDirect = map[string]any{"key": key, "cidrs": filterDirectCIDRs(cidrs)}
 		}
-		directCIDRs = mergeCIDRs(directCIDRs, filterDirectCIDRs(cidrs))
-		nodeDirect = map[string]any{"key": key, "cidrs": filterDirectCIDRs(cidrs)}
 	}
 
+	rmForRules, err := d.Compiler.NormalizeRouting(ctx, profile["routing"])
+	if err != nil {
+		return nil, err
+	}
+	policyDirectCIDRs := policyDirectPunchCIDRs(rmForRules, in.LocalSubnets)
 	rules, err := d.Compiler.TargetRules(ctx, RulesInput{
 		Routing: profile["routing"], Providers: kinds, RuleLists: in.RuleLists, Targets: model.Targets,
 		DirectDomains: hosts.Domains, DirectCIDRs: directCIDRs, TerminalRoutes: terminalRoutes,
+		PolicyDirectCIDRs: policyDirectCIDRs,
 	}, in.BaseCacheKey)
 	if err != nil {
 		return nil, err
@@ -366,20 +385,25 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 		}
 	}
 
+	// 入口计划:firstLayer.entryMode 与白名单兜底共用同一份 core entryPlan 结果。
+	var entryPlan *EntryPlan
+	if autoRedirect && directBypassOn(profile) {
+		if variant, eerr := d.Compiler.EntryPlanOf(ctx, profile["routing"], PlanOptions{
+			Members: members, Builtin: builtin, Selections: in.Selections,
+			ClientRoutes: NormalizeClientRoutes(profile["clientRoutes"], builtin.Direct),
+			FakeIP:       FakeIPForProxy(profile), DNSMode: dnsMode,
+		}); eerr == nil {
+			entryPlan = &variant
+		}
+	}
 	entry := ""
 	// 511 的 mihomo 入口改成「用入口 nft 排除集合按来源放行直连地址」后,即使没有终端分流
 	// 也要算这份兜底(真机 .5 在 clientRoutes 为空时仍写 fallback_keep4 + entry_bypass_in);
 	// 462 只在有终端走代理时才算。这里只补 mihomo 路径(单独立计划,不改 sing-box 的 RoutePlan)。
-	if !reuseBypass && havePlan && len(entryDirect.FallbackKeepIPv4) == 0 && autoRedirect {
-		variant, err := d.Compiler.EntryPlanOf(ctx, profile["routing"], PlanOptions{
-			Members: members, Builtin: builtin, Selections: in.Selections,
-			ClientRoutes: NormalizeClientRoutes(profile["clientRoutes"], builtin.Direct),
-			FakeIP:       FakeIPForProxy(profile), DNSMode: dnsMode,
-		})
-		if err == nil && variant.Mode == entryModeWhitelist {
-			entryDirect.FallbackKeepIPv4 = FallbackKeepIPv4(ctx, entryDeps.bypassDeps().Shape,
-				variant.NeedSets, variant.NeedCidrs, entryDirectReserved())
-		}
+	if !reuseBypass && havePlan && len(entryDirect.FallbackKeepIPv4) == 0 && autoRedirect &&
+		entryPlan != nil && entryPlan.Mode == entryModeWhitelist {
+		entryDirect.FallbackKeepIPv4 = FallbackKeepIPv4(ctx, entryDeps.bypassDeps().Shape,
+			entryPlan.NeedSets, entryPlan.NeedCidrs, entryDirectReserved())
 	}
 	if reuseBypass {
 		entry = in.DeployedBypass.Entry
@@ -643,11 +667,23 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 		bypass := BuildEntryBypass(ctx, &routePlan.Plan, entryDeps.bypassDeps())
 		nativeBypass = map[string]any{"enabled": bypass.Enabled, "sets": toAnyList(bypass.Sets), "reason": bypass.Reason}
 	} else if !directBypassOn(profile) {
-		nativeBypass["reason"] = "设置里关闭了直连不进内核"
+		nativeBypass["reason"] = DirectBypassOffReason
 	}
 	entryMode := map[string]any{"mode": "blacklist", "needSets": []any{}, "needCidrs": 0, "directAnswer": false}
+	whitelistFallback := false
 	if autoRedirect {
-		entryMode["reason"] = "Mihomo 使用入口 nft 排除集合按来源放行直连地址"
+		switch {
+		case !directBypassOn(profile):
+			entryMode["reason"] = DirectBypassOffReason
+		case entryPlan != nil && entryPlan.Mode == entryModeWhitelist:
+			// mihomo 的白名单入口走入口 nft 排除集合(fallback_keep4),元数据用 526 的固定说明。
+			entryMode["reason"] = MihomoEntryNftReason
+			whitelistFallback = true
+		case entryPlan != nil:
+			entryMode["reason"] = entryPlan.Reason
+		default:
+			entryMode["reason"] = MihomoEntryNftReason
+		}
 	} else {
 		entryMode["reason"] = NoNftEntryReason
 		if nativeBypass["reason"] == "" {
@@ -678,6 +714,12 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 		"ipv6":           ipv6Mode,
 		"rejectQuic":     isTrue(profile["rejectQuic"]),
 		"dnsSourceRules": dnsSourceRules,
+	}
+	if autoRedirect {
+		firstLayer["directIpBypassCount"] = len(routePlan.DirectIP.CIDRs)
+		if whitelistFallback {
+			firstLayer["sourceScopedFallback"] = true
+		}
 	}
 
 	return &BuildResult{

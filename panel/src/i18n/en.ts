@@ -1954,9 +1954,9 @@ const en = {
     "Whitelist: only the listed ports enter the kernel; all other TCP / UDP is released before the kernel (BT / PT high ports stay out entirely). Applies only to traffic coming in from LAN interfaces — WAN inbound is untouched so port forwarding still works, and the router's own outbound is not released either. Keep 53 on the list, otherwise DNS skips the kernel and domain-based routing stops working. Empty means everything enters the kernel.",
   directBypassTitle: 'Direct traffic bypasses the core',
   directBypassDescription:
-    'Direct traffic is released at the entry and never forwarded by the core, which can double throughput; the trade-off is that the core cannot see it — it will not show up on the connections page, traffic insight or any statistics. Turn it off to send everything through the core: complete statistics, but speed is bounded by the core.',
+    'Traffic identified as direct at the entry point skips the core and its connection and traffic statistics. Domain rules need FakeIP and DNS handled by Open-Box. The core still handles ambiguous addresses and rules.',
   directBypassNeedsFakeIp:
-    'FakeIP is off in DNS settings: direct targets matched by domain cannot be told apart at the entry, so they still go through the core and out directly. Turn FakeIP on to keep them out of the core.',
+    'Only unambiguous IP rules can bypass the core right now. For domain rules, enable split DNS and FakeIP, then use the router’s DNS on your devices.',
   blockQuicTitle: 'Block QUIC',
   blockQuicDescription:
     'Reject QUIC (UDP 443) on proxied routes so browsers fall back to TCP. Many nodes relay UDP poorly, which makes YouTube over QUIC slower; direct sites are unaffected.',

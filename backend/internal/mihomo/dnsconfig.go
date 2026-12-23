@@ -584,20 +584,23 @@ func BuildDNSConfig(fs FS, rulesDir string, in DNSBuildInput) (*DNSBuildResult, 
 
 	// 订阅加速域名与节点域名也要走直连 DNS(511 的 nameserver-policy 里同样是 rule-set:ob-dns-*,
 	// provider 为 inline 一条)。它们已经写进 fake-ip-filter 的 real-ip 段,这里补 DNS 方向。
-	directNS := serversFor("direct")
-	for _, h := range append(append([]string{}, ghfastDirectHosts...), normalizeProxyHosts(in.ProxyHosts)...) {
-		tag := "ob-dns-" + ruleTagHash("DOMAIN", h)
-		if !hasProvider(providers, tag) {
-			providers[tag] = Provider{Type: "inline", Behavior: "domain", Payload: []string{h}}
-		}
-		key := "rule-set:" + tag
-		if policy.Has(key) {
-			continue
-		}
-		if len(directNS) == 1 {
-			policy.Set(key, directNS[0])
-		} else {
-			policy.Set(key, directNS)
+	// 526:DNS 分流关掉(split=false)时整段 nameserver-policy 都不加(真机 .5 只有两条重写)。
+	if split {
+		directNS := serversFor("direct")
+		for _, h := range append(append([]string{}, ghfastDirectHosts...), normalizeProxyHosts(in.ProxyHosts)...) {
+			tag := "ob-dns-" + ruleTagHash("DOMAIN", h)
+			if !hasProvider(providers, tag) {
+				providers[tag] = Provider{Type: "inline", Behavior: "domain", Payload: []string{h}}
+			}
+			key := "rule-set:" + tag
+			if policy.Has(key) {
+				continue
+			}
+			if len(directNS) == 1 {
+				policy.Set(key, directNS[0])
+			} else {
+				policy.Set(key, directNS)
+			}
 		}
 	}
 

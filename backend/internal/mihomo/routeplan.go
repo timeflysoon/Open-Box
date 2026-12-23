@@ -231,9 +231,10 @@ func (c *Compiler) RoutePlan(ctx context.Context, in RoutePlanInput) (RoutePlan,
 	sel := RouteSelections(in.Model, nil, b, in.Selections)
 	routes := NormalizeClientRoutes(profile["clientRoutes"], b.Direct)
 	fakeIP := FakeIPForProxy(profile)
+	dnsMode := DNSModeOf(profile)
 	opts := PlanOptions{
 		Members: members, Builtin: b, Selections: sel, ClientRoutes: routes,
-		FakeIP: fakeIP, DNSMode: DNSModeOf(profile),
+		FakeIP: fakeIP, DNSMode: dnsMode,
 	}
 	// 有终端要进内核(没标 bypass)时,旁路计划与直连 IP 计划都不看终端分流:
 	// 入口要按来源分辨这些终端,而旁路是「按目标 IP」放的,两件事凑不到一起,上游同样清空。
@@ -256,9 +257,13 @@ func (c *Compiler) RoutePlan(ctx context.Context, in RoutePlanInput) (RoutePlan,
 	if err != nil {
 		return RoutePlan{}, err
 	}
-	directIP := DirectIPPlan{CIDRs: []string{}}
-	if fakeIP {
-		directIP = BuildDirectIPPlan(rm, DirectIPOptions{Members: members, Builtin: b, Selections: sel, FakeIP: true})
+	directIP := BuildDirectIPPlan(rm, DirectIPOptions{Members: members, Builtin: b, Selections: sel, FakeIP: fakeIP})
+	// 526:FakeIP 关闭(DNS 也不可用)时,只要存在按域名走代理 / 拒绝的规则,直连 IP 计划也要整份放弃,
+	// 否则域名解析出的真实 IP 落在直连段里会在入口被错放走(与 bypassPlan 的 domainSafe 同一前提)。
+	if !(fakeIP && dnsMode != "off") && len(directIP.CIDRs) > 0 {
+		if reason := directIPDomainBlockReason(rm, members, b, sel); reason != "" {
+			directIP = noDirectIPPlan(reason)
+		}
 	}
 	var fallback *SourceScopedFallback
 	if hasNonDirectRoute(routes, b.Direct) {

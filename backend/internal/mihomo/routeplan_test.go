@@ -325,9 +325,10 @@ func TestCompilerRoutePlanNotScoped(t *testing.T) {
 	if plan.Scoped {
 		t.Fatal("只有 bypass 与 admit 的行不算走代理")
 	}
-	// 没开 FakeIP:直连 IP 计划是空的,也不该调 normalizeRouting?仍要调一次(它同时给「用户规则集」判断用)。
-	if len(plan.DirectIP.CIDRs) != 0 {
-		t.Errorf("没开 FakeIP 不该有直连 IP 段: %+v", plan.DirectIP)
+	// 526:没开 FakeIP 时直连 IP 计划照样计算(只有 IP 规则时仍要在入口放行直连段);
+	// 这条分流走直连,10.0.0.0/8 应保留。
+	if !reflect.DeepEqual(plan.DirectIP.CIDRs, []string{"10.0.0.0/8"}) {
+		t.Errorf("没开 FakeIP 也应算出直连 IP 段: %+v", plan.DirectIP)
 	}
 	opts := fc.lastArgsFor("bypassPlan")[1].(PlanOptions)
 	if len(opts.ClientRoutes) != 1 || opts.ClientRoutes[0].Outbound != "DIRECT" {
@@ -471,5 +472,41 @@ func TestRouteSelections(t *testing.T) {
 	// 没有组模型:原样返回用户选中项
 	if got := RouteSelections(nil, nil, b, map[string]any{"a": "b"}); got["a"] != "b" || len(got) != 1 {
 		t.Errorf("没有组模型: %v", got)
+	}
+}
+
+// 526: FakeIP 关时直连 IP 计划要过「只使用 IP 规则」的闸门:有按域名走代理/拒绝的规则
+// (含非 geoip 规则集、自定义域名行)就整份放弃；全是 IP 规则时照常算出直连段。
+func TestCompilerRoutePlanFakeIPOffDomainGate(t *testing.T) {
+	ipOnly := `{"custom":{"enabled":false,"rules":[]},"activePolicies":[` +
+		`{"name":"国内","default":"direct","ipCidr":["10.0.0.0/8"],"rulesets":["geoip-cn"]},` +
+		`{"name":"视频","default":"proxy","rulesets":["geosite-youtube"]}],` +
+		`"fallback":{"name":"其他","default":"direct"}}`
+	customDomain := `{"custom":{"enabled":true,"rules":[{"type":"domainSuffix","value":"example.com","outbound":"节点选择"}]},` +
+		`"activePolicies":[{"name":"国内","default":"direct","ipCidr":["10.0.0.0/8"],"rulesets":[]}],` +
+		`"fallback":{"name":"其他","default":"direct"}}`
+	cases := []struct {
+		name    string
+		routing string
+		fakeIP  bool
+		want    []string
+	}{
+		{"有域名代理规则 + FakeIP 关", ipOnly, false, []string{}},
+		{"有域名代理规则 + FakeIP 开", ipOnly, true, []string{"10.0.0.0/8"}},
+		{"自定义域名行走代理 + FakeIP 关", customDomain, false, []string{}},
+		{"全是 IP 规则 + FakeIP 关", `{"custom":{"enabled":false,"rules":[]},"activePolicies":[{"name":"国内","default":"direct","ipCidr":["10.0.0.0/8"],"rulesets":["geoip-cn"]}],"fallback":{"name":"其他","default":"direct"}}`, false, []string{"10.0.0.0/8"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fc := &planFakeCore{bypass: `{"enabled":false,"sets":[],"pending":[],"fakeIp":false,"reason":""}`, routing: c.routing}
+			profile := map[string]any{"routing": map[string]any{}, "dns": map[string]any{"mode": "dnsmasq", "fakeIpForProxy": c.fakeIP, "split": true}}
+			plan, err := NewCompiler(fc.call).RoutePlan(context.Background(), planInput(profile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(plan.DirectIP.CIDRs, c.want) {
+				t.Fatalf("DirectIP.CIDRs = %v, want %v (reason=%s)", plan.DirectIP.CIDRs, c.want, plan.DirectIP.Reason)
+			}
+		})
 	}
 }

@@ -217,3 +217,41 @@ func TestCompilerDirectIPPlan(t *testing.T) {
 		t.Fatalf("返回值不对要报错: %v", err)
 	}
 }
+
+// 526: mihomo 的 GEOIP,lan 规则只挖策略 ipCidr 覆盖的私有段(10/8、100.64/10、172.16/12、
+// 192.168/16、fc00::/7),并保护本机局域网网段与 OpenBox TUN 网段。
+func TestPolicyDirectPunchCIDRs(t *testing.T) {
+	rm := RoutingModel{ActivePolicies: []RoutingPolicy{
+		{Name: "国内", Default: "direct", IPCidr: []string{"192.168.0.0/16", "1.2.3.0/24"}, Rulesets: []string{}},
+		{Name: "海外", Default: "proxy", IPCidr: []string{"10.10.0.0/16", "100.64.0.0/10"}, Rulesets: []string{}},
+	}}
+	got := policyDirectPunchCIDRs(rm, []string{"192.168.2.0/24"})
+	want := []string{
+		"10.10.0.0/16", "100.64.0.0/10",
+		"192.168.0.0/23", "192.168.3.0/24", "192.168.4.0/22", "192.168.8.0/21",
+		"192.168.16.0/20", "192.168.32.0/19", "192.168.64.0/18", "192.168.128.0/17",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("punch CIDRs = %v\nwant %v", got, want)
+	}
+	// 172.16.0.0/12 里要挖掉 OpenBox TUN 的 172.19.0.0/30;fc00::/7 里挖掉 TUN v6 网段。
+	rm2 := RoutingModel{ActivePolicies: []RoutingPolicy{{Name: "a", Default: "direct", IPCidr: []string{"172.16.0.0/12", "fc00::/7"}, Rulesets: []string{}}}}
+	punch := policyDirectPunchCIDRs(rm2, nil)
+	has := func(list []string, s string) bool {
+		for _, x := range list {
+			if x == s {
+				return true
+			}
+		}
+		return false
+	}
+	if has(punch, "172.19.0.0/30") || !has(punch, "172.19.0.4/30") {
+		t.Fatalf("172.19.0.0/30 应受保护: %v", punch)
+	}
+	if has(punch, "fdfe:dcba:9876::/126") || !has(punch, "fc00::/8") {
+		t.Fatalf("TUN v6 应受保护且 fc00::/8 保留: %v", punch)
+	}
+	if out := policyDirectPunchCIDRs(RoutingModel{ActivePolicies: []RoutingPolicy{{Name: "a", Default: "direct", IPCidr: []string{"8.8.8.0/24"}, Rulesets: []string{}}}}, nil); len(out) != 0 {
+		t.Fatalf("公网段不该挖: %v", out)
+	}
+}

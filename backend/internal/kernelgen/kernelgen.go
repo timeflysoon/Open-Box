@@ -66,8 +66,9 @@ type Deps struct {
 	// ConfigDir 放证书(<ConfigDir>/certs/server.{crt,key} 给共享网络入口用)。
 	ConfigDir string
 
-	SystemDNS func() []string
-	LANIfaces func() ([]string, error)
+	SystemDNS    func() []string
+	LANIfaces    func() ([]string, error)
+	LocalSubnets func() []string
 	// Selections 是选中项快照({组名: 节点名});nil = 没有。
 	Selections func(ctx context.Context) map[string]any
 	// LiveSelections 问正在运行的内核要各组此刻的选择(Mihomo 的 GET /proxies);读不到返回 error,退到快照。
@@ -463,6 +464,10 @@ func (g *Generator) mihomoBuild(ctx context.Context, profilePatch map[string]any
 	if g.d.LANIfaces != nil {
 		lanIfaces, _ = g.d.LANIfaces()
 	}
+	var localSubnets []string
+	if g.d.LocalSubnets != nil {
+		localSubnets = g.d.LocalSubnets()
+	}
 	selections := g.selections(ctx, groups)
 	groupMaps := make([]map[string]any, 0, len(groups))
 	for _, v := range groups {
@@ -503,6 +508,7 @@ func (g *Generator) mihomoBuild(ctx context.Context, profilePatch map[string]any
 		Secret:                secret,
 		ChainNodes:            chainNodes(prof),
 		LanIfaces:             lanIfaces,
+		LocalSubnets:          localSubnets,
 	}
 	deps := mihomo.BuildDeps{
 		FS:         g.d.FS,

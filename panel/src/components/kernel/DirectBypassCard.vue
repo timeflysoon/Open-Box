@@ -33,10 +33,10 @@ const onToggle = async (event: Event) => {
   try {
     const saved = await props.patchProfile({ directBypass: on })
     showNotification({ content: 'routingPolicySaved', type: 'alert-success' })
-    // 打开直连旁路但没开 fake-ip(或 DNS 整个关掉)时,旁路拿不到站点名、只能按 IP 走,提示去 DNS 页打开 fake-ip;
+    // 打开直连旁路但没开 fake-ip(或 DNS 分流关掉 / DNS 整个关掉)时,旁路拿不到站点名、只能按 IP 走,提示去 DNS 页打开 fake-ip;
     // 否则把这条提示收掉
     const dns = saved?.dns ?? props.profile.dns
-    if (on && (dns?.fakeIpForProxy !== true || dns?.mode === 'off')) {
+    if (on && (dns?.fakeIpForProxy !== true || dns?.split === false || dns?.mode === 'off')) {
       showNotification({ content: 'directBypassNeedsFakeIp', key: 'direct-bypass-needs-fakeip', type: 'alert-warning', timeout: 6000 })
     } else {
       dismissNotification('direct-bypass-needs-fakeip')
