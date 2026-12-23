@@ -1179,3 +1179,9 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 双内核：按目标自动组过滤节点，生成 `__uf:<组id>:<hash8>` 类型/选项克隆组 + `__uf:p:<策略id>` 包装 selector；无匹配目标 `__uf:block` 严格拒绝；同指纹复用、派生组/规则/成员孤儿清理；策略规则/目标覆写/终端出口统一改指包装 selector；mihomo 与 sing-box 行为一致。
 - 热应用/快照：sing-box 解锁规则结构变化返回 `ok:false, reason:"route", message:"目标分流解锁规则结构已变更，需要重启内核后生效"`（不误报 applied）；部署/切内核成功清错重试；`__uf:` 内部组不进入选择快照/迁移/默认出口回写；核心 routing 模型与指纹纳入 `unlockFilter`，`unlockSchedule` 忽略待重启指纹。
 - 已知差异（非本项新增语义）：`pendingRestart.reasons` 保留本仓既有 `["route"]`（526 为 `["dns","route","routing"]`）；旧 `node_unlock_records` 表未直接读取（旧 main 无持久化解锁缓存，保留 `node-unlock-cache`/`node-info-cache` 迁移入口）。
+
+## v0.1.514 升级事务持久化/中断恢复与策略排序串行化（对齐 526）
+
+- `scripts/update.sh`：移植 526 的 `.update-tx` 事务状态持久化（`backing_up`/`swapping`/`verifying`）与 `recover_interrupted_upgrade`（state/孤儿 `.old`/Go `node.old` 特判/new_only/initd+meta+脚本备份恢复、面板停启、失败保留现场），以及 swap 前遗留 `.old` 处理、`rollback_components` 事务备份优先、`verifying` 标记、健康门 `meta.json`/SQLite 检查、提交点先删事务目录再删 `.old`。事务块与 526 逐字一致；仅未引入 526 回滚失败路径里的 `openbox_clear_wan_rules` 调用（多 WAN 属例外 H，当前 update.sh 既有路径未调用该清理）。
+- 面板策略显示排序：按 526 `saveSiteSetDisplayOrder` 语义实现串行 Promise 链 + 序号冷合并最新状态、服务端返回顺序采纳、最新失败回滚到已确认顺序并抛错（过期失败静默），`PolicyDisplayOrder.vue` 失败时恢复拖拽行；无新增后端端点或字段。
+- 验证：`sh -n`、6 项隔离 shell 事务恢复用例、15 项 store 行为模拟、`vue-tsc`/`vite build` 通过；未修改 `.5/.6` 基线。

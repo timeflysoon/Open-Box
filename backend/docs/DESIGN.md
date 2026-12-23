@@ -207,3 +207,8 @@
 - 哈希：`and` = sha256(紧凑 JSON 能力项排序数组) 前 8 位；`or` = sha256(`{"mode":"or","tokens":[...]}`) 前 8 位，与 526 二进制实测一致。
 - 热应用与快照：sing-box 只换出站，规则结构（策略名↔派生/包装 selector/block 目标变化）通过 `UnlockStructureChanged` 判为需要重启；失败保留运行配置并由调度器记录 lastError、`hotApplyPending`/`hotApplyState=failed` 30 秒重试，部署或内核切换成功 `ConfirmAppliedUnlockSnapshot` 清态；`__uf:` 内部组在 selectors 解析、mihomo 选择存储/迁移与主程序选择提交中统一剔除，避免进入快照或回写策略默认出口。
 - 面板：目标分流编辑弹窗能力多选 + 模式；内核页解锁调度卡片读写 `unlockSchedule`、轮询状态、展示匹配/未测/hold/错误并触发立即复测。
+
+## 17. 升级事务持久化与策略显示排序（v0.1.514）
+
+- 升级事务：`scripts/update.sh` 在 swap 前创建 `$INSTALL_ROOT/.update-tx/`，以临时文件+mv 原子维护 `state`，同时持久化组件清单/旧版本/已替换日志/纯新增组件日志与 initd、meta、update/uninstall 脚本备份。提交前若上次事务未收尾（重新运行 update.sh 时在预检最先执行 `recover_interrupted_upgrade`），停止仍运行的面板，按 `.old` 恢复旧组件（无 `.old` 且仅 `new_only` 的纯新增项删除），还原 initd/meta/脚本备份，再按原状态拉起面板并删除事务目录；恢复失败中止并保留 `.old` 与事务现场。替换完成并通过面板健康与 `meta.json`/SQLite 可读检查后，删除 `.update-tx` 作为提交点，再删除 `.old`，确保提交后断电不会被误回滚。
+- 策略显示排序：`openboxSiteSets` 维护 `committedSiteSetDisplayOrder` 与串行保存链/序号；UI 先乐观显示新顺序，排队保存只落盘最新状态；请求串行避免乱序，成功用服务端返回顺序校准，最新失败回滚到已确认顺序并抛错、过期失败丢弃；组件层失败同时恢复本地拖拽列表。

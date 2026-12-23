@@ -175,6 +175,8 @@ const save = async (order: string[]) => {
   try {
     await saveSiteSetDisplayOrder(order)
   } catch (error) {
+    // 保存失败:store 已回滚到上次确认顺序,把本地拖拽行也恢复成那个顺序
+    rows.value = toRows(effectiveSiteSetOrder.value)
     showNotification({
       content: 'policyDisplayOrderSaveFailed',
       type: 'alert-error',

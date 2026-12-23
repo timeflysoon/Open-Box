@@ -678,3 +678,8 @@
   `{"ok":true,"reason":"queued|running","started":bool,"status":{同上 Status}}`；同轮已在执行时 `started=false, reason="running"`，不重复开轮次。
 - `POST /api/openbox/node-info/{tag}/unlock`：原有手动解锁接口，结果写入解锁账本并触发调度器热应用（不新增响应字段）。
 - 相关错误文案：Profile 校验（`unlockSchedule.*`、`routing.policies[].unlockFilter*`、`routing.custom does not support unlockFilter*`、`fallback target routing does not support unlockFilter*`、Netflix full/originals 互斥）；热应用结构变化返回 `applied:{"ok":false,"reason":"route","message":"目标分流解锁规则结构已变更，需要重启内核后生效"}`。
+
+## 升级事务状态与策略显示排序（v0.1.514，无新增 HTTP 端点）
+
+- 升级事务状态不在 HTTP 接口中暴露：由 `scripts/update.sh` 在 `$INSTALL_ROOT/.update-tx/` 持久化（`state` 阶段、`components`、`old_version`、`swapped`、`new_only`、`initd-backup/`），下次升级预检自动恢复；面板插件升级接口仍为既有 `/api/openbox/update/*`。
+- `PUT /api/openbox/profile` 的 `routing.displayOrder`：面板保存改为串行合并并采用服务端返回顺序；失败回滚到上次已确认顺序并向调用方抛错，后端字段与校验不变。
