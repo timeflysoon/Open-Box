@@ -73,6 +73,14 @@ type SingBoxSwap struct {
 	// SyncPlan 非 nil:换成功之后把新的故障转移计划交给调用方(它负责比对、落盘、让管理器重载)。
 	// 组的成员列表跟着节点走,节点增删之后计划里留着旧 tag,故障转移会去选一个内核里不存在的名字。
 	SyncPlan func(ctx context.Context, plan any)
+	// SnapshotSelections 非 nil 时在生成配置之前读取当前快照(并发提交时用于比对,防止覆盖新选择)。
+	SnapshotSelections func() (snapshot map[string]any, pending map[string]any, err error)
+	// CommitSelections 非 nil 时,在成功应用之后把这次实际生效的选择原子提交进持久化存储;
+	// 失败会回滚内核与配置,不留下半截状态。
+	CommitSelections func(ctx context.Context, base, applied map[string]any) error
+	// MigrateSelections 非 nil 时,在配置生效后把旧选择迁移 / 恢复到内核 selector(组重建后默认值可能变了)。
+	// 返回最终实际生效的选择(供 CommitSelections 提交);失败会回滚内核与配置。
+	MigrateSelections func(ctx context.Context, config map[string]any, base, applied map[string]any) (map[string]any, error)
 }
 
 // Apply 跑一次。失败时 config.json 一个字节都不动。
@@ -86,6 +94,16 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 	if err := json.Unmarshal(raw, &deployed); err != nil {
 		return Result{OK: true, Skipped: "not-deployed"}
 	}
+	baseSnapshot := map[string]any{}
+	if s.CommitSelections != nil && s.SnapshotSelections != nil {
+		base, _, serr := s.SnapshotSelections()
+		if serr != nil {
+			return Result{OK: false, Reason: "error", Message: "读取选中项失败:" + serr.Error()}
+		}
+		if base != nil {
+			baseSnapshot = base
+		}
+	}
 	built, err := s.Build(ctx)
 	if err != nil {
 		return Result{OK: false, Reason: "generate", Message: err.Error()}
@@ -94,6 +112,12 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		return Result{OK: false, Reason: "generate", Message: "没有生成出配置"}
 	}
 	fresh := built.Config
+	applied := map[string]any{}
+	for k, v := range built.Selections {
+		if name, ok := v.(string); ok && k != "" && name != "" {
+			applied[k] = name
+		}
+	}
 
 	plan, err := hotswap.PlanOutboundUpdate(deployed, fresh)
 	if err != nil {
@@ -102,7 +126,12 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 	}
 	total := plan.Total()
 
-	next := deployed
+	var (
+		next          = deployed
+		do            Doer
+		secret        string
+		configWritten bool
+	)
 	if total > 0 {
 		next = hotswap.WithOutbounds(deployed, fresh)
 		data, err := json.Marshal(next)
@@ -112,11 +141,12 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		if err := s.Check(ctx, data); err != nil {
 			return Result{OK: false, Reason: "validate", Message: "sing-box 校验未通过:" + err.Error()}
 		}
-		addr, secret, err := s.Controller()
+		addr, sec, err := s.Controller()
 		if err != nil {
 			return Result{OK: false, Reason: "kernel", Message: err.Error()}
 		}
-		do := s.Do
+		secret = sec
+		do = s.Do
 		if do == nil {
 			do = DoHTTP(addr, secret)
 		}
@@ -139,12 +169,41 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 			return Result{OK: true, Changed: total}
 		}
 		if err := s.WriteConfig(data); err != nil {
-			return Result{OK: false, Reason: "error", Message: "配置文件写不回去:" + err.Error()}
+			// 内核已经换了、盘上写不回去:尝试把内核恢复成应用前的出站,避免运行态与磁盘分叉。
+			if rerr := s.rollbackOutbounds(ctx, do, secret, fresh, deployed); rerr != nil {
+				return Result{OK: false, Reason: "error", RollbackFailed: true,
+					Message: "配置文件写不回去:" + err.Error() + ";内核回滚失败:" + rerr.Error()}
+			}
+			return Result{OK: false, Reason: "error", RolledBack: true, Message: "配置文件写不回去:" + err.Error()}
 		}
+		configWritten = true
 	}
 
-	if total > 0 && s.SyncPlan != nil {
-		s.SyncPlan(ctx, built.Failover)
+	rollback := func(reason string) Result {
+		if total == 0 {
+			return Result{OK: false, Reason: "error", Message: reason}
+		}
+		if rerr := s.rollbackOutbounds(ctx, do, secret, fresh, deployed); rerr != nil {
+			return Result{OK: false, Reason: "error", RollbackFailed: true,
+				Message: reason + ";内核回滚失败:" + rerr.Error()}
+		}
+		if configWritten {
+			if werr := s.WriteConfig(raw); werr != nil {
+				return Result{OK: false, Reason: "error", RollbackFailed: true,
+					Message: reason + ";内核已回滚但旧配置写不回去:" + werr.Error()}
+			}
+		}
+		return Result{OK: false, Reason: "error", RolledBack: true, Message: reason}
+	}
+
+	if s.MigrateSelections != nil {
+		migrated, merr := s.MigrateSelections(ctx, next, baseSnapshot, applied)
+		if merr != nil {
+			return rollback("恢复节点选择失败:" + merr.Error())
+		}
+		if migrated != nil {
+			applied = migrated
+		}
 	}
 
 	// 订阅和节点站点直连的规则集:内容变了才写,内核自己重新加载(source 格式 + fswatch)
@@ -152,9 +211,19 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 	if built.DirectHosts != nil && s.WriteNodeDirect != nil {
 		written, err := s.WriteNodeDirect(ctx, next, built.DirectHosts)
 		if err != nil {
-			return Result{OK: false, Reason: "error", Message: "写节点直连规则集失败:" + err.Error()}
+			return rollback("写节点直连规则集失败:" + err.Error())
 		}
 		nodeDirect = written
+	}
+
+	if s.CommitSelections != nil {
+		if err := s.CommitSelections(ctx, baseSnapshot, applied); err != nil {
+			return rollback("保存选中项失败:" + err.Error())
+		}
+	}
+
+	if total > 0 && s.SyncPlan != nil {
+		s.SyncPlan(ctx, built.Failover)
 	}
 
 	if total == 0 && len(nodeDirect) == 0 {
@@ -171,6 +240,29 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		Created: plan.Created, Replaced: plan.Replaced, Removed: plan.Remove,
 		NodeDirect: nodeDirect,
 	}
+}
+
+// rollbackOutbounds 用 reverse plan 把内核出站从 current 恢复回 target。
+// 失败返回错误(调用方据此标记 RollbackFailed / Fail-Open 风险)。
+func (s *SingBoxSwap) rollbackOutbounds(ctx context.Context, do Doer, secret string, current, target map[string]any) error {
+	if do == nil {
+		return fmt.Errorf("没有内核控制接口")
+	}
+	plan, err := hotswap.PlanOutboundUpdate(current, target)
+	if err != nil {
+		return fmt.Errorf("无法规划回滚:%w", err)
+	}
+	if plan.Total() == 0 {
+		return nil
+	}
+	status, resp, err := do(ctx, http.MethodPut, "/openbox/outbounds", plan.Body(), secret)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("%s", kernelMessage(resp, status))
+	}
+	return nil
 }
 
 // kernelMessage 从内核的响应里抠出 message(老内核的 404 不是 JSON,这里兜住)。

@@ -126,6 +126,7 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/routetest"
 	"github.com/timeflysoon/Open-Box/backend/internal/rulelist"
 	"github.com/timeflysoon/Open-Box/backend/internal/scoreweights"
+	"github.com/timeflysoon/Open-Box/backend/internal/selectors"
 	"github.com/timeflysoon/Open-Box/backend/internal/server"
 	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
 	"github.com/timeflysoon/Open-Box/backend/internal/sitelatency"
@@ -968,6 +969,16 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			},
 			EntryNft:      mihomo.BuildEntryNftFromProfile,
 			ResolveBypass: (singbox.Files{SingBox: cfg.SingBox, GeoDir: cfg.GeoDir}).ResolveBypass,
+			RoutingFingerprint: func(ctx context.Context, routing any) (string, error) {
+				if genCore == nil {
+					return "", nil
+				}
+				var out string
+				if err := genCore.CallInto(ctx, "routingFingerprint", []any{routing}, &out); err != nil {
+					return "", err
+				}
+				return out, nil
+			},
 		},
 		singbox.Options{
 			RulesetDir: filepath.Join(cfg.DataDir, "rulesets"),
@@ -1631,14 +1642,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	if mihomoCall != nil {
 		mihomoCompiler = mihomo.NewCompiler(mihomoCall)
 	}
-	// 面板里各节点组的选中项:切换成功时存快照;装配时先问正在运行的 Mihomo,读不到再用快照。
+	// 面板里各节点组的选中项:切换成功时存快照;用户在面板切 selector 先记待生效选择,
+	// 下一次热更新 / 部署成功时在事务里合并提交。装配时先问正在运行的内核,读不到再用有效选择(快照 + 待生效)。
 	selectionsStore := mihomo.SelectionsStore{Store: st}
-	// 装配 sing-box 配置时带上内核此刻的节点选择(DNS 解析方向和热切换开关要和连接方向一致)。
-	// 内核没在跑(刚升级 / 部署一开始就停着)时退回保存的选择快照,并把 mihomo 时代的内置名
-	// (DIRECT / REJECT)换成当前配置里的内置组名(直连 / 拒绝)。以前这里直接返回空,快照里的
-	// Microsoft:"DIRECT" 会按档案默认(proxy)算成「走代理」——geosite-microsoft 含域名关键词,
-	// 整台机器的 dnsmasq 转发就被降成全量转发(真机 2026-12-11 复现,.7 的 462 同口径:live 否则快照)。
-	gen.WithSelections(func(ctx context.Context) map[string]any {
+	builtinTagsNow := func(ctx context.Context) mihomo.BuiltinNames {
 		builtin := mihomo.BuiltinNames{}
 		if mihomoCompiler != nil {
 			if groups, err := groupsSvc.Groups(ctx); err == nil {
@@ -1647,13 +1654,107 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				}
 			}
 		}
-		if k, err := kernelOf(); err == nil && (k == "" || k == "sing-box") {
-			if sel, err := singbox.KernelSelections(ctx, filepath.Join(cfg.ConfigDir, "config.json")); err == nil && len(sel) > 0 {
-				return mihomo.SelectionsAnyToTags(sel, builtin)
+		return builtin
+	}
+	overlayPending := func(live map[string]string) map[string]string {
+		out := make(map[string]string, len(live))
+		for k, v := range live {
+			out[k] = v
+		}
+		for k, v := range selectionsStore.GetPending() {
+			if name, ok := v.(string); ok && k != "" && name != "" {
+				out[k] = name
 			}
 		}
-		return mihomo.SelectionsAnyToTags(selectionsStore.Get(), builtin)
+		return out
+	}
+	// 热更新 / 部署 / 切换成功后的统一提交入口:快照与待生效选择在一个事务里合并,
+	// 并发写入不被旧结果覆盖;再把选择写回档案的「选择即默认」。
+	snapshotSelections := func() (map[string]any, map[string]any, error) {
+		return selectionsStore.SnapshotForHotApply()
+	}
+	commitSelections := func(ctx context.Context, base, applied map[string]any) error {
+		res, err := selectionsStore.CommitHotApply(mihomo.HotApplyCommit{Base: base, Applied: applied})
+		if err != nil {
+			return err
+		}
+		// 写回默认出口要用事务提交后的最终有效选择(待生效覆盖快照),不能拿可能已被并发
+		// 切选择淘汰的旧 applied 回写——否则旧热更新完成时会把档案默认出口改回旧值。
+		final := mihomo.MergeSelections(res.Snapshot, res.Pending)
+		toPersist := map[string]any{}
+		for k := range applied {
+			if v, ok := final[k].(string); ok && v != "" {
+				toPersist[k] = v
+			}
+		}
+		if len(toPersist) > 0 {
+			builtin := builtinTagsNow(ctx)
+			if _, err := profileSvc.PersistSelectionDefaults(ctx, toPersist, builtin.Direct, builtin.Block); err != nil {
+				log.Warn("把选择写回档案默认出口失败", "error", err)
+			}
+		}
+		return nil
+	}
+	// 装配 sing-box 配置时带上内核此刻的节点选择(DNS 解析方向和热切换开关要和连接方向一致)。
+	// 内核没在跑(刚升级 / 部署一开始就停着)时退回保存的选择快照,并把 mihomo 时代的内置名
+	// (DIRECT / REJECT)换成当前配置里的内置组名(直连 / 拒绝)。以前这里直接返回空,快照里的
+	// Microsoft:"DIRECT" 会按档案默认(proxy)算成「走代理」——geosite-microsoft 含域名关键词,
+	// 整台机器的 dnsmasq 转发就被降成全量转发(真机 2026-12-11 复现,.7 的 462 同口径:live 否则快照)。
+	gen.WithSelections(func(ctx context.Context) map[string]any {
+		builtin := builtinTagsNow(ctx)
+		pending := selectionsStore.GetPending()
+		if k, err := kernelOf(); err == nil && (k == "" || k == "sing-box") {
+			if sel, err := singbox.KernelSelections(ctx, filepath.Join(cfg.ConfigDir, "config.json")); err == nil && len(sel) > 0 {
+				return mihomo.SelectionsAnyToTags(mihomo.MergeSelections(sel, pending), builtin)
+			}
+		}
+		return mihomo.SelectionsAnyToTags(mihomo.MergeSelections(selectionsStore.Get(), pending), builtin)
 	})
+	selectionResolver := controllerproxy.KernelResolver(cfg.ConfigDir, kernelOf)
+	migrateSelectionsFor := func(kind string) func(ctx context.Context, config map[string]any, base, applied map[string]any) (map[string]any, error) {
+		return func(ctx context.Context, config map[string]any, base, applied map[string]any) (map[string]any, error) {
+			snap, pend, err := selectionsStore.SnapshotForHotApply()
+			if err != nil {
+				return nil, err
+			}
+			desired := mihomo.MergeSelections(applied, snap, pend)
+			builtin := builtinTagsNow(ctx)
+			var groups map[string][]string
+			if kind == "mihomo" {
+				// mihomo 配置里的内置成员名是 DIRECT / REJECT;把档案里的内置组名 / 占位符
+				// 统一换成 mihomo 侧写法后再按成员表迁移。
+				for k, v := range desired {
+					name, _ := v.(string)
+					switch name {
+					case builtin.Direct, "直连", "direct", "DIRECT":
+						desired[k] = "DIRECT"
+					case builtin.Block, "拒绝", "block", "REJECT":
+						desired[k] = "REJECT"
+					}
+				}
+				groups = selectors.ParseMihomo(config)
+			} else {
+				desired = mihomo.SelectionsAnyToTags(desired, builtin)
+				groups = selectors.ParseSingBox(config)
+			}
+			if len(groups) == 0 {
+				return map[string]any{}, nil
+			}
+			target, err := selectionResolver()
+			if err != nil {
+				return nil, err
+			}
+			doer := hotapply.DoHTTP(target.Addr, target.Secret)
+			return selectors.Migrate(ctx, groups, desired, func(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
+				return doer(ctx, method, path, body, target.Secret)
+			})
+		}
+	}
+	if hotSvc.SignBox != nil {
+		hotSvc.SignBox.SnapshotSelections = snapshotSelections
+		hotSvc.SignBox.CommitSelections = commitSelections
+		hotSvc.SignBox.MigrateSelections = migrateSelectionsFor("sing-box")
+	}
 
 	// DNS 转发计划(上游 system/deploy.mjs 的 applyDnsForwardNow):计划(core 的 forwardPlan)→ 展开
 	// (把走代理的规则集解码成域名,展不开就降成 all)→ 交给 DNSTakeover 应用。
@@ -1765,13 +1866,14 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			// 它的规则集含域名关键词 → 整台机器的 dnsmasq 转发降成 all(真机 2026-12-11 复现,
 			// .7 的 462 在同样情况下用快照,得到 domains)。
 			var selections map[string]any
+			pending := selectionsStore.GetPending()
 			if k, kerr := kernelOf(); kerr == nil && k == system.KernelMihomo {
-				selections = selectionsStore.Get()
+				selections = selectionsStore.Effective()
 			} else if sel, serr := singbox.KernelSelections(ctx, filepath.Join(cfg.ConfigDir, "config.json")); serr == nil && len(sel) > 0 {
-				selections = sel
+				selections = mihomo.MergeSelections(sel, pending)
 			}
 			if len(selections) == 0 {
-				selections = selectionsStore.Get()
+				selections = selectionsStore.Effective()
 			}
 			var builtinNames mihomo.BuiltinNames
 			if err := json.Unmarshal(rawBuiltin, &builtinNames); err != nil {
@@ -1816,89 +1918,21 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		if len(renamed) == 0 {
 			return
 		}
-		cur := selectionsStore.Get()
-		if len(cur) == 0 {
-			return
-		}
 		pairs := make([][2]string, 0, len(renamed))
 		for _, r := range renamed {
 			pairs = append(pairs, [2]string{r.From, r.To})
 		}
-		next := mihomo.RenameSelections(cur, pairs)
-		if next == nil {
-			return
-		}
-		if err := selectionsStore.Set(next); err != nil {
-			log.Warn("组改名后同步选中项快照失败", "error", err)
+		// 快照与待生效选择在同一个事务里迁移,避免并发热更新提交把旧组名写回来。
+		if _, err := selectionsStore.RenameGroups(pairs); err != nil {
+			log.Warn("组改名后同步选中项选择失败", "error", err)
 		}
 		// 462 api/groups.mjs:组名一改,站点集默认出口、终端分流按组名引用的地方一起迁移。
 		ren := map[string]string{}
 		for _, r := range renamed {
 			ren[r.From] = r.To
 		}
-		ctx := context.Background()
-		prof, err := profileSvc.Get(ctx)
-		if err != nil {
-			return
-		}
-		patch := map[string]any{}
-		if routing, ok := prof["routing"].(map[string]any); ok {
-			rpatch := map[string]any{}
-			if policies, ok := routing["policies"].([]any); ok {
-				changed := false
-				np := make([]any, len(policies))
-				for i, p := range policies {
-					if m, ok := p.(map[string]any); ok {
-						if def, isStr := m["default"].(string); isStr && ren[def] != "" {
-							cp := make(map[string]any, len(m))
-							for k, v := range m {
-								cp[k] = v
-							}
-							cp["default"] = ren[def]
-							np[i] = cp
-							changed = true
-							continue
-						}
-					}
-					np[i] = p
-				}
-				if changed {
-					rpatch["policies"] = np
-				}
-			}
-			if fb, ok := routing["fallbackDefault"].(string); ok && ren[fb] != "" {
-				rpatch["fallbackDefault"] = ren[fb]
-			}
-			if len(rpatch) > 0 {
-				patch["routing"] = rpatch
-			}
-		}
-		if routes, ok := prof["clientRoutes"].([]any); ok {
-			changed := false
-			nr := make([]any, len(routes))
-			for i, rv := range routes {
-				if m, ok := rv.(map[string]any); ok {
-					if ob, isStr := m["outbound"].(string); isStr && ren[ob] != "" {
-						cp := make(map[string]any, len(m))
-						for k, v := range m {
-							cp[k] = v
-						}
-						cp["outbound"] = ren[ob]
-						nr[i] = cp
-						changed = true
-						continue
-					}
-				}
-				nr[i] = rv
-			}
-			if changed {
-				patch["clientRoutes"] = nr
-			}
-		}
-		if len(patch) > 0 {
-			if _, err := profileSvc.Patch(ctx, patch); err != nil {
-				log.Warn("组改名后同步档案引用失败", "error", err)
-			}
+		if _, err := profileSvc.RenameGroupReferences(context.Background(), ren); err != nil {
+			log.Warn("组改名后同步档案引用失败", "error", err)
 		}
 	})
 	kg := kernelgen.New(kernelgen.Deps{
@@ -1911,14 +1945,18 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		LANIfaces:    func() ([]string, error) { return system.LANDeviceNames(), nil },
 		LocalSubnets: system.LocalSubnets,
 		Selections: func(context.Context) map[string]any {
-			return selectionsStore.Get()
+			return selectionsStore.Effective()
 		},
 		LiveSelections: func(ctx context.Context) (map[string]string, error) {
 			secret, err := gen.ClashSecret()
 			if err != nil {
 				return nil, err
 			}
-			return mihomo.ControllerSelections(ctx, mihomo.MihomoControllerAddr, secret)
+			now, err := mihomo.ControllerSelections(ctx, mihomo.MihomoControllerAddr, secret)
+			if err != nil {
+				return nil, err
+			}
+			return overlayPending(now), nil
 		},
 	})
 	resolveDirectCIDRs = kg.ResolveDirectHostCIDRs
@@ -1969,7 +2007,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			DNSMasq: cfg.MihomoDnsmasqFile(),
 		},
 		Platform: platformName(initKind), GeoDir: cfg.GeoDir,
-		SaveSelections: selectionsStore.Set,
+		SnapshotSelections: snapshotSelections,
+		CommitSelections:   commitSelections,
 	}
 	kernelapi.Register(srv.Mux(), kernelapi.Deps{
 		Engine: kernelSwitch,
@@ -2153,6 +2192,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Conflicts:        runningConflicts,
 		// 起内核失败时读它的 FATAL、认得出「再起一次就好」的两类错误(见 Deployer.KernelLog)
 		KernelLog: func(ctx context.Context) []string { return svcCtl.KernelLogLines(ctx, "sing-box") },
+		// 选择快照在生成前取基线,部署成功后原子提交;失败 / 取消不提交。
+		SnapshotSelections: snapshotSelections,
+		CommitSelections:   commitSelections,
+		MigrateSelections:  migrateSelectionsFor("sing-box"),
 		// 当前选中的内核不是 sing-box 时拒绝部署这份 sing-box 配置(见 Deployer.RouterKernel 的说明)
 		RouterKernel: func() (string, error) { return system.ReadRouterKernel(cfg.RouterKernelFile()) },
 	}
@@ -2194,6 +2237,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Controller: func() (string, string, error) {
 			return mihomo.ControllerFromFile(cfg.MihomoConfigFile())
 		},
+		SnapshotSelections: snapshotSelections,
+		CommitSelections:   commitSelections,
+		MigrateSelections:  migrateSelectionsFor("mihomo"),
 	}
 	hotSvc.Mihomo.SyncPlan = syncFailoverPlan
 	mihomoDeployer := &mihomo.Deployer{
@@ -2215,11 +2261,12 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			_, err := dnsSync.BeforeRestart(ctx)
 			return err
 		},
-		Firewall:       applyFirewall,
-		Precheck:       func(ctx context.Context) error { return svcCtl.EnsureTunDevice(ctx) },
-		Rollback:       rollbackToDirect.RunSummary,
-		Conflicts:      runningConflicts,
-		SaveSelections: selectionsStore.Set,
+		Firewall:           applyFirewall,
+		Precheck:           func(ctx context.Context) error { return svcCtl.EnsureTunDevice(ctx) },
+		Rollback:           rollbackToDirect.RunSummary,
+		Conflicts:          runningConflicts,
+		SnapshotSelections: snapshotSelections,
+		CommitSelections:   commitSelections,
 		// mihomo 的 auto_redirect 降级(上游 462 index.mjs:105 的 $):入口 nft 预检失败 / 启动期 TUN 报
 		// auto-redirect 起不来时,关掉 tun.autoRedirect 重新装配再试;门槛是有绕过端口 / 启用的终端分流
 		// 就不降级(只看 bypassPorts* 与 clientRoutes,不读 nodePorts)。
@@ -3044,8 +3091,25 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 内核控制接口(Clash API)的转发:/api/controller/ 是 REST,/api/controller-ws/ 是 WebSocket;
 	// 前端的代理、规则、连接、配置页和实时流量 / 日志都走这里。登录保护由全站的 Require 中间件统一管。
 	// 按当前内核选配置文件:设备跑 mihomo 时读 mihomo.yaml(否则代理页 / 连接页 / 实时流量整片 502)
-	controllerapi.Register(srv.Mux(), controllerproxy.New(controllerproxy.KernelResolver(cfg.ConfigDir,
-		func() (string, error) { return system.ReadRouterKernel(cfg.RouterKernelFile()) })))
+	controllerHandler := controllerproxy.New(controllerproxy.KernelResolver(cfg.ConfigDir,
+		func() (string, error) { return system.ReadRouterKernel(cfg.RouterKernelFile()) }))
+	controllerHandler.OnSelectorSwitch(func(ctx context.Context, group, choice string) {
+		// 内核已经切换成功:立即把选择写入快照并保留同值待生效保护(进行中的热更新旧结果不能覆盖),
+		// 同时写回档案默认出口;2026-526 实测 .5 在 PUT 成功后快照 / 默认出口立刻生效。
+		if err := selectionsStore.SetChoice(group, choice); err != nil {
+			log.Warn("记录选择失败", "group", group, "choice", choice, "error", err)
+			return
+		}
+		if choice != "" {
+			builtin := builtinTagsNow(ctx)
+			if _, err := profileSvc.PersistSelectionDefaults(ctx, map[string]any{group: choice}, builtin.Direct, builtin.Block); err != nil {
+				log.Warn("把选择写回档案默认出口失败", "group", group, "error", err)
+			}
+		}
+		// 触发一轮在线热更新:迁移选择并消费待生效项,同时刷新依赖选择方向的配置 / DNS。
+		hotSvc.Request()
+	})
+	controllerapi.Register(srv.Mux(), controllerHandler)
 
 	// 诊断包:版本 / 固件 / 服务状态 / 脱敏的运行配置和档案 / 最近日志,只读
 	diagnosticsapi.Register(srv.Mux(), diagnosticsapi.Deps{Service: &diagnostics.Service{
@@ -3349,9 +3413,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				Profiles: profileSvc.Get,
 				Groups:   groupsSvc.Groups,
 				Catalog:  subsSvc.Catalog,
-				// 511:source.selections 取保存的选择快照(openbox/selections),与内核种类无关
+				// 511:source.selections 取保存的选择快照(openbox/selections),与内核种类无关;
+				// 待生效选择覆盖在快照上,避免客户端拿到刚被更新前的旧默认值。
 				Selections: func(ctx context.Context) map[string]any {
-					return selectionsStore.Get()
+					return selectionsStore.Effective()
 				},
 				Normalize: func(ctx context.Context, routing map[string]any) (clientbuild.Routing, error) {
 					var out clientbuild.Routing

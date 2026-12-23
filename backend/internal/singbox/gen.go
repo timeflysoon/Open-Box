@@ -66,6 +66,10 @@ type System struct {
 	// nativeBypassPlan → resolveNativeBypass → dp 两阶段),并直接填好 Built.Bypass;
 	// nil = 只按 core 返回的计划生成(旧调用方 / 测试)。
 	ResolveBypass func(ctx context.Context, plan any, pools []string) (*entrybypass.EntryBypass, error)
+	// RoutingFingerprint 算 core 的 routingFingerprint(忽略 default / fallbackDefault / notes 等
+	// 只影响页面选择、不影响分流规则的字段)。接上后待重启指纹用它替代原始 routing,避免
+	// 「选择即默认」写回档案默认出口时误报 route 待重启(上游 v0.1.526 同口径)。
+	RoutingFingerprint func(ctx context.Context, routing any) (string, error)
 }
 
 // Options 是装配用的路径和平台。

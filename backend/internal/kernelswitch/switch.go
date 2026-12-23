@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/dnsdecide"
 	"github.com/timeflysoon/Open-Box/backend/internal/dnssync"
@@ -35,8 +36,12 @@ type SwitchDeps struct {
 	FS            mihomo.FS
 	Platform      string
 	GeoDir        string
-	// SaveSelections 在切到 Mihomo 成功之后存下这次装配出的选中项(下次内核没在跑时照它装配);可为 nil。
+	// SaveSelections 在切到 Mihomo 成功之后存下这次装配出的选中项(旧接口,CommitSelections 为空时用)。
 	SaveSelections func(map[string]any) error
+	// SnapshotSelections / CommitSelections 是选择快照的事务提交(推荐):
+	// 切换前读基线快照,成功切换后原子提交生效的选择;失败 / 取消不提交。
+	SnapshotSelections func() (snapshot map[string]any, pending map[string]any, err error)
+	CommitSelections   func(ctx context.Context, base, applied map[string]any) error
 	// OnSwitched 在切换成功(DNS 对齐也做完)之后调用,给后端重写 config.meta.json 用
 	// (上游切换内核会写一份目标内核 schema 的新元数据,generatedAt 也刷新)。
 	OnSwitched func(ctx context.Context, kernel string, sbBuilt *singbox.Built, mhRes *mihomo.BuildResult)
@@ -63,13 +68,22 @@ type Result struct {
 }
 
 // Switch 切到目标内核:预检 → 生成目标配置 → 撤 DNS 接管 → 停旧内核 → 写 router-kernel → 起新内核 → 确认在跑。
-// 任何一步失败都回到原内核与原配置,并把原因写进 stderr。
+// 任何一步失败或取消都回到原内核与原配置(含重新对齐 DNS 接管),并把原因写进 stderr。
+// 同一时刻只允许一次切换(Engine.switchMu),避免并发切换互相踩配置文件与服务状态。
 func (d SwitchDeps) Switch(ctx context.Context, kernel string) Result {
 	if !system.ValidKernel(kernel) {
 		return Result{Code: 1, Stderr: "不支持的路由器内核"}
 	}
 	if d.Engine == nil || d.Gen == nil || d.Sbx == nil || d.Services == nil || d.ServiceName == "" {
 		return Result{Code: 1, Stderr: "内核切换没有配置完整"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	d.Engine.switchMu.Lock()
+	defer d.Engine.switchMu.Unlock()
+	if ctx.Err() != nil {
+		return Result{Code: 1, Stderr: "切换已取消,没有改动系统"}
 	}
 	// 切到 sing-box 之前,先把 sing-box 那份配置引用的本地规则集写到磁盘。
 	// 为什么必须在预检之前:这些产物平时只有「部署 sing-box」时才写,而设备一直在跑 mihomo,
@@ -98,6 +112,9 @@ func (d SwitchDeps) Switch(ctx context.Context, kernel string) Result {
 			return Result{Code: 1, Stderr: "规则集还没准备好,未切换: " + strings.Join(why, "、")}
 		}
 	}
+	if ctx.Err() != nil {
+		return Result{Code: 1, Stderr: "切换已取消,没有改动系统"}
+	}
 	if msg := failedReason(d.Engine.Preflight(ctx, kernel, nil)); msg != "" {
 		return Result{Code: 1, Stderr: msg}
 	}
@@ -105,19 +122,41 @@ func (d SwitchDeps) Switch(ctx context.Context, kernel string) Result {
 	if err != nil {
 		return Result{Code: 1, Stderr: err.Error()}
 	}
+	baseSel := map[string]any{}
+	if d.CommitSelections != nil && d.SnapshotSelections != nil {
+		base, _, serr := d.SnapshotSelections()
+		if serr != nil {
+			return Result{Code: 1, Stderr: "读取选中项失败,未切换: " + serr.Error()}
+		}
+		if base != nil {
+			baseSel = base
+		}
+	}
+	if ctx.Err() != nil {
+		return Result{Code: 1, Stderr: "切换已取消,没有改动系统"}
+	}
 
 	// 1. 生成目标配置并准备好「写哪些文件」;生成失败时还没有碰任何东西。
-	apply, paths, onSuccess, err := d.stage(ctx, kernel)
+	apply, paths, onSuccess, err := d.stage(ctx, kernel, baseSel)
 	if err != nil {
 		return Result{Code: 1, Stderr: err.Error()}
 	}
 	// 2. 备份要改的文件(内存里),失败时写回。
 	bak := d.backup(paths)
-	// 3. 撤 DNS 接管:内核停了而 dnsmasq 还指着它,局域网会没有 DNS。
-	if d.DNS != nil {
-		if err := d.DNS.BeforeKernelStop(ctx); err != nil {
-			return Result{Code: 1, Stderr: "为安全起见没有切换内核: " + err.Error()}
+	// 回滚期间即使请求上下文已经取消也要继续把原内核/DNS 恢复好。
+	restoreCtx := func(timeout time.Duration) (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	}
+	restoreDNS := func() []string {
+		if d.DNS == nil {
+			return nil
 		}
+		rctx, cancel := restoreCtx(20 * time.Second)
+		defer cancel()
+		if _, derr := d.DNS.AfterKernelStart(rctx); derr != nil {
+			return []string{"恢复 DNS 接管失败: " + derr.Error()}
+		}
+		return nil
 	}
 	restore := func() []string {
 		var problems []string
@@ -127,23 +166,57 @@ func (d SwitchDeps) Switch(ctx context.Context, kernel string) Result {
 		if err := writeKernelFile(d.KernelFile, prev); err != nil {
 			problems = append(problems, "恢复内核选择失败: "+err.Error())
 		}
-		if res, err := d.Services.Do(ctx, d.ServiceName, "restart"); err != nil || !res.OK {
+		rctx, cancel := restoreCtx(60 * time.Second)
+		defer cancel()
+		if res, err := d.Services.Do(rctx, d.ServiceName, "restart"); err != nil || !res.OK {
 			problems = append(problems, "重启 "+prev+" 失败: "+describe(res, err))
+		} else if info, ierr := d.Services.Status(rctx, d.ServiceName); ierr != nil || !info.Running {
+			problems = append(problems, "重启 "+prev+" 后服务没有在运行: "+describeStatus(info, ierr))
+		} else {
+			problems = append(problems, restoreDNS()...)
 		}
 		return problems
 	}
+	// 3. 撤 DNS 接管:内核停了而 dnsmasq 还指着它,局域网会没有 DNS。
+	if d.DNS != nil {
+		if err := d.DNS.BeforeKernelStop(ctx); err != nil {
+			return Result{Code: 1, Stderr: "为安全起见没有切换内核: " + err.Error()}
+		}
+	}
+	if ctx.Err() != nil {
+		return Result{Code: 1, Stderr: joinLines("切换已取消,没有改动内核", restoreDNS())}
+	}
 	// 4. 写目标配置 → 停旧 → 写 router-kernel → 起新。
 	if err := apply(); err != nil {
+		var problems []string
 		if rerr := bak.restore(); rerr != nil {
-			return Result{Code: 1, Stderr: "写入目标内核配置失败,且没能恢复原配置: " + rerr.Error()}
+			problems = append(problems, "恢复配置文件失败: "+rerr.Error())
 		}
-		return Result{Code: 1, Stderr: "写入目标内核配置失败,没有改动内核: " + err.Error()}
+		problems = append(problems, restoreDNS()...)
+		return Result{Code: 1, Stderr: joinLines("写入目标内核配置失败,没有改动内核: "+err.Error(), problems)}
+	}
+	if ctx.Err() != nil {
+		var problems []string
+		if rerr := bak.restore(); rerr != nil {
+			problems = append(problems, "恢复配置文件失败: "+rerr.Error())
+		}
+		if werr := writeKernelFile(d.KernelFile, prev); werr != nil {
+			problems = append(problems, "恢复内核选择失败: "+werr.Error())
+		}
+		problems = append(problems, restoreDNS()...)
+		return Result{Code: 1, Stderr: joinLines("切换已取消,已恢复原配置", problems)}
 	}
 	if res, err := d.Services.Do(ctx, d.ServiceName, "stop"); err != nil || !res.OK {
 		return Result{Code: 1, Stderr: joinLines("停止原内核失败,未切换: "+describe(res, err), restore())}
 	}
+	if ctx.Err() != nil {
+		return Result{Code: 1, Stderr: joinLines("切换已取消,已回滚原内核", restore())}
+	}
 	if err := writeKernelFile(d.KernelFile, kernel); err != nil {
 		return Result{Code: 1, Stderr: joinLines("写入内核选择失败: "+err.Error(), restore())}
+	}
+	if ctx.Err() != nil {
+		return Result{Code: 1, Stderr: joinLines("切换已取消,已回滚原内核", restore())}
 	}
 	if res, err := d.Services.Do(ctx, d.ServiceName, "restart"); err != nil || !res.OK {
 		return Result{Code: 1, Stderr: joinLines("启动目标内核失败: "+describe(res, err), restore())}
@@ -151,14 +224,18 @@ func (d SwitchDeps) Switch(ctx context.Context, kernel string) Result {
 	if info, err := d.Services.Status(ctx, d.ServiceName); err != nil || !info.Running {
 		return Result{Code: 1, Stderr: joinLines("目标内核没有在运行: "+describeStatus(info, err), restore())}
 	}
+	// 目标内核已经确认在跑,切到成功收尾:即使此刻请求被取消,也要把 DNS 对齐与选择提交做完,
+	// 不能停在「新内核在跑、DNS 还没接管」的半状态。
 	warning := ""
+	actx, acancel := restoreCtx(60 * time.Second)
+	defer acancel()
 	if d.DNS != nil {
-		got, derr := d.DNS.AfterKernelStart(ctx)
+		got, derr := d.DNS.AfterKernelStart(actx)
 		warning = dnssync.Note(got, derr)
 	}
 	// 切换成功后记下这一份配置里各组的选择,下次装配(内核没在跑时)照它来。
 	if onSuccess != nil {
-		if err := onSuccess(); err != nil {
+		if err := onSuccess(actx); err != nil {
 			warning = joinLines(warning, []string{"保存选中项失败: " + err.Error()})
 		}
 	}
@@ -219,7 +296,7 @@ func failedReason(checks []Check) string {
 
 // stage 生成目标内核的配置,返回「写文件」的动作、要备份的路径,以及切换成功后才做的事(可为 nil)。
 // 生成失败时什么都不写。
-func (d SwitchDeps) stage(ctx context.Context, kernel string) (apply func() error, paths []string, onSuccess func() error, err error) {
+func (d SwitchDeps) stage(ctx context.Context, kernel string, baseSel map[string]any) (apply func() error, paths []string, onSuccess func(context.Context) error, err error) {
 	if kernel == system.KernelMihomo {
 		profile, err := d.Profile(ctx)
 		if err != nil {
@@ -233,16 +310,20 @@ func (d SwitchDeps) stage(ctx context.Context, kernel string) (apply func() erro
 		meta := mihomo.ArtifactMeta{DNSMasq: d.Platform == "openwrt" && dnsMode == "dnsmasq"}
 		paths := []string{d.MihomoPaths.Config, d.MihomoPaths.Inputs, d.MihomoPaths.EntryBypass, d.MihomoPaths.DNSMasq}
 		fs := d.fs()
-		var save func() error
-		if d.SaveSelections != nil {
-			save = func() error { return d.SaveSelections(res.SelectionsAny()) }
+		var save func(context.Context) error
+		if d.CommitSelections != nil {
+			save = func(callCtx context.Context) error {
+				return d.CommitSelections(callCtx, baseSel, res.SelectionsAny())
+			}
+		} else if d.SaveSelections != nil {
+			save = func(context.Context) error { return d.SaveSelections(res.SelectionsAny()) }
 		}
-		after := func() error {
+		after := func(callCtx context.Context) error {
 			if d.OnSwitched != nil {
-				d.OnSwitched(ctx, system.KernelMihomo, nil, res)
+				d.OnSwitched(callCtx, system.KernelMihomo, nil, res)
 			}
 			if save != nil {
-				return save()
+				return save(callCtx)
 			}
 			return nil
 		}
@@ -281,9 +362,9 @@ func (d SwitchDeps) stage(ctx context.Context, kernel string) (apply func() erro
 	if d.EntryBypass != "" {
 		outPaths = append(outPaths, d.EntryBypass)
 	}
-	after := func() error {
+	after := func(callCtx context.Context) error {
 		if d.OnSwitched != nil {
-			d.OnSwitched(ctx, system.KernelSingBox, built, nil)
+			d.OnSwitched(callCtx, system.KernelSingBox, built, nil)
 		}
 		return nil
 	}

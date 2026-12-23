@@ -96,8 +96,12 @@ type Deployer struct {
 	Firewall   func(ctx context.Context, tunDevice string) error
 	Precheck   func(ctx context.Context) error
 	Rollback   func(ctx context.Context) (summary string, ok bool)
-	// SaveSelections 非 nil:部署成功后存下这次装配出的选中项。
+	// SaveSelections 非 nil:部署成功后存下这次装配出的选中项(旧接口,CommitSelections 为空时用)。
 	SaveSelections func(map[string]any) error
+	// SnapshotSelections / CommitSelections 是选择快照的事务提交(推荐):
+	// 生成之前读基线快照,部署成功后把这次实际生效的选择原子提交入库;失败/回滚不提交。
+	SnapshotSelections func() (snapshot map[string]any, pending map[string]any, err error)
+	CommitSelections   func(ctx context.Context, base, applied map[string]any) error
 	// Track 记录「这份配置是用哪些输入生成的」(与 sing-box 那条同义)。
 	// 之前 mihomo 这条完全没有它,于是在 mihomo 内核下部署成功后 pendingRestart 永远清不掉
 	// ——真机 2026-11-26:改 testUrl 后 pending:true,部署成功仍 pending:true(reasons:[nodes])。
@@ -202,6 +206,16 @@ func (d *Deployer) Deploy(ctx context.Context) DeployResult {
 	// 2. 取指纹 → 生成 → 先在临时路径落盘 → mihomo -t 校验。到这里都没碰正式配置。
 	// 指纹必须在生成之前取:生成过程中会顺带刷新规则集等输入,事后再取就和这份配置对不上了。
 	fp := d.snapshot(ctx)
+	baseSel := map[string]any{}
+	if d.CommitSelections != nil && d.SnapshotSelections != nil {
+		base, _, serr := d.SnapshotSelections()
+		if serr != nil {
+			return mihomoFail(MihomoStageError, "读取选中项失败,未应用:"+serr.Error(), nil)
+		}
+		if base != nil {
+			baseSel = base
+		}
+	}
 	res, err := d.Build.BuildMihomo(ctx)
 	if err != nil {
 		return mihomoFail(MihomoStageValidate, "生成配置失败:"+err.Error(), nil)
@@ -386,7 +400,16 @@ func (d *Deployer) Deploy(ctx context.Context) DeployResult {
 			note += ";" + m
 		}
 	}
-	if d.SaveSelections != nil {
+	if d.CommitSelections != nil {
+		if err := d.CommitSelections(actx, baseSel, res.SelectionsAny()); err != nil {
+			msg := "选中项没保存成功:" + err.Error()
+			if note == "" {
+				note = msg
+			} else {
+				note += ";" + msg
+			}
+		}
+	} else if d.SaveSelections != nil {
 		if err := d.SaveSelections(res.SelectionsAny()); err != nil {
 			msg := "选中项没保存成功:" + err.Error()
 			if note == "" {

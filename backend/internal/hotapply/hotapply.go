@@ -48,6 +48,11 @@ type Result struct {
 	Created  []string
 	Replaced []string
 	Removed  []string
+
+	// RolledBack 为真表示切换失败后已把内核恢复到应用前状态;RollbackFailed 为真表示
+	// 恢复也失败了(内核与盘上新旧不一致,存在 Fail-Open 风险,调用方必须按失败处理)。
+	RolledBack     bool
+	RollbackFailed bool
 }
 
 // NodeTracker 把「节点这一组已应用」记下来(*singbox.Applied 满足)。nil = 不记。

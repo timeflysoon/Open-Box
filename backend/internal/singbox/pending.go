@@ -176,7 +176,11 @@ const detailKeyPrefix = "d:"
 // v2: dns.split 同时归进 dns_fakeip 与 dns_upstreams 两组(511 实测 details 两项都报);
 //
 //	tun 的原因从 inbounds 改成 system(511 实测 reasons 是 ["system"])。
-const detailSchemeVersion = 2
+//
+// v3: profile.routing 的哈希改用 core routingFingerprint(忽略 default/fallbackDefault/notes),
+//
+//	旧记录在 AdoptBaseline 时按当前口径重记。
+const detailSchemeVersion = 3
 
 // profileKeyReason:档案键 → 原因。依据是 core 实际读取的键(core/internal/config 里 jsx.Get(profile, …))
 // 加上后端自己读的 chainProxies。没列出的键一律归「系统」(见 profileReason)。
@@ -453,7 +457,30 @@ func ComputeDetailFingerprint(in FingerprintInput) Fingerprint {
 	return fp
 }
 
-// Fingerprint 按当前已保存的数据算一份指纹。只读,不调 core、不联网。
+// profileWithRoutingFingerprint 把 profile.routing 换成 core 的规范化分流指纹:
+// routingFingerprint 会丢掉 default / fallbackDefault / notes / note(代理页每次切线路都会写回选择),
+// 所以只改默认出口不会触发 route 待重启;分流规则本身变了指纹仍会变。
+func profileWithRoutingFingerprint(ctx context.Context, prof map[string]any, fn func(context.Context, any) (string, error)) map[string]any {
+	if fn == nil || prof == nil {
+		return prof
+	}
+	routing, has := prof["routing"]
+	if !has {
+		return prof
+	}
+	fp, err := fn(ctx, routing)
+	if err != nil || fp == "" {
+		return prof
+	}
+	cp := make(map[string]any, len(prof))
+	for k, v := range prof {
+		cp[k] = v
+	}
+	cp["routing"] = map[string]any{"fingerprint": fp}
+	return cp
+}
+
+// Fingerprint 按当前已保存的数据算一份指纹。只读(分流指纹由注入的回调向 core 计算)。
 func (g *Generator) Fingerprint(ctx context.Context) (Fingerprint, error) {
 	prof, err := g.profiles.Get(ctx)
 	if err != nil {
@@ -467,8 +494,9 @@ func (g *Generator) Fingerprint(ctx context.Context) (Fingerprint, error) {
 	if err != nil {
 		return nil, err
 	}
-	in := FingerprintInput{Profile: prof, Groups: groups, Subs: recs, Nodes: cnodes}
 	// 与 BuildWith 一致:开了过滤、而且产物就绪(按当前设置应用过)才会写进配置
+	prof = profileWithRoutingFingerprint(ctx, prof, g.sys.RoutingFingerprint)
+	in := FingerprintInput{Profile: prof, Groups: groups, Subs: recs, Nodes: cnodes}
 	if dnsFilterEnabled(prof) && g.filter != nil {
 		_, key, _, ready, err := g.filter.CoreArtifact(ctx, prof)
 		if err != nil {

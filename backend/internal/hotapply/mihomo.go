@@ -3,6 +3,7 @@ package hotapply
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"sort"
@@ -50,6 +51,13 @@ type MihomoSwap struct {
 	// Infra 非 nil 时,坏链 generate 检查通过之后、真正 reload 之前问一遍基础设施类 gate
 	// (DNS 基础设置 / TUN、监听或系统入口)。511 实测(.5):这些和坏链一起改时报 generate 坏链失败。
 	Infra func(ctx context.Context) (reason, message string)
+	// SnapshotSelections 非 nil 时在生成配置之前读取当前快照(并发提交时用于比对)。
+	SnapshotSelections func() (snapshot map[string]any, pending map[string]any, err error)
+	// CommitSelections 非 nil 时,在成功热加载之后原子提交生效的选择;失败会回滚内核与配置。
+	CommitSelections func(ctx context.Context, base, applied map[string]any) error
+	// MigrateSelections 非 nil 时,在配置生效后把选择迁移 / 恢复到内核 selector;
+	// 返回最终实际生效的选择(供 CommitSelections 提交),失败会回滚内核与配置。
+	MigrateSelections func(ctx context.Context, config map[string]any, base, applied map[string]any) (map[string]any, error)
 }
 
 // Apply 跑一次。失败时 mihomo.yaml 一个字节都不动。
@@ -61,6 +69,16 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 	deployed, err := s.Parse(raw)
 	if err != nil {
 		return Result{OK: true, Skipped: "not-deployed"}
+	}
+	baseSnapshot := map[string]any{}
+	if s.CommitSelections != nil && s.SnapshotSelections != nil {
+		base, _, serr := s.SnapshotSelections()
+		if serr != nil {
+			return Result{OK: false, Reason: "error", Message: "读取选中项失败:" + serr.Error()}
+		}
+		if base != nil {
+			baseSnapshot = base
+		}
 	}
 	built, err := s.Build(ctx)
 	if err != nil {
@@ -88,6 +106,7 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 	if err := json.Unmarshal(jsonBytes, &fresh); err != nil {
 		return Result{OK: false, Reason: "generate", Message: "序列化配置失败:" + err.Error()}
 	}
+	applied := built.SelectionsAny()
 
 	// 511:整份配置都可以在线 reload;changed 按变化的顶层配置段落数算
 	// (与 .5 日志「已在线加载 dns、proxies...」及 applied.changed 对应)。
@@ -101,6 +120,20 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 		// 配置和已部署的一模一样(比如只改了停用的链式代理):511 实测 applied{changed:0, ok:true,
 		// pendingRestart:{pending:false}} —— 此刻输入也算「已应用」,不然只改停用条目会一直挂着待重启。
 		if deploying == nil || !deploying() {
+			if s.MigrateSelections != nil {
+				migrated, merr := s.MigrateSelections(ctx, fresh, baseSnapshot, applied)
+				if merr != nil {
+					return Result{OK: false, Reason: "error", Message: "恢复节点选择失败:" + merr.Error()}
+				}
+				if migrated != nil {
+					applied = migrated
+				}
+			}
+			if s.CommitSelections != nil {
+				if err := s.CommitSelections(ctx, baseSnapshot, applied); err != nil {
+					return Result{OK: false, Reason: "error", Message: "保存选中项失败:" + err.Error()}
+				}
+			}
 			s.writeInputFingerprint(built)
 		}
 		if track != nil && !(deploying != nil && deploying()) {
@@ -146,7 +179,45 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 	}
 	// 内核已按新配置跑起来了:盘上那份也换成新的(两者始终一致)
 	if err := s.WriteConfig(text); err != nil {
-		return Result{OK: false, Reason: "error", Message: "配置文件写不回去:" + err.Error()}
+		if rerr := s.rollbackConfig(ctx, do, secret, raw); rerr != nil {
+			return Result{OK: false, Reason: "error", RollbackFailed: true,
+				Message: "配置文件写不回去:" + err.Error() + ";内核回滚失败:" + rerr.Error()}
+		}
+		return Result{OK: false, Reason: "error", RolledBack: true, Message: "配置文件写不回去:" + err.Error()}
+	}
+	rollbackAll := func(reason string) Result {
+		if rerr := s.rollbackConfig(ctx, do, secret, raw); rerr != nil {
+			return Result{OK: false, Reason: "error", RollbackFailed: true,
+				Message: reason + ";内核回滚失败:" + rerr.Error()}
+		}
+		if werr := s.WriteConfig(raw); werr != nil {
+			return Result{OK: false, Reason: "error", RollbackFailed: true,
+				Message: reason + ";内核已回滚但旧配置写不回去:" + werr.Error()}
+		}
+		return Result{OK: false, Reason: "error", RolledBack: true, Message: reason}
+	}
+	if s.MigrateSelections != nil {
+		migrated, merr := s.MigrateSelections(ctx, fresh, baseSnapshot, applied)
+		if merr != nil {
+			return rollbackAll("恢复节点选择失败:" + merr.Error())
+		}
+		if migrated != nil {
+			applied = migrated
+		}
+	}
+	if s.CommitSelections != nil {
+		if cerr := s.CommitSelections(ctx, baseSnapshot, applied); cerr != nil {
+			reason := "保存选中项失败:" + cerr.Error()
+			if rerr := s.rollbackConfig(ctx, do, secret, raw); rerr != nil {
+				return Result{OK: false, Reason: "error", RollbackFailed: true,
+					Message: reason + ";内核回滚失败:" + rerr.Error()}
+			}
+			if werr := s.WriteConfig(raw); werr != nil {
+				return Result{OK: false, Reason: "error", RollbackFailed: true,
+					Message: reason + ";内核已回滚但旧配置写不回去:" + werr.Error()}
+			}
+			return Result{OK: false, Reason: "error", RolledBack: true, Message: reason}
+		}
 	}
 	s.writeInputFingerprint(built)
 	if track != nil {
@@ -163,6 +234,33 @@ func (s *MihomoSwap) Apply(ctx context.Context, track NodeTracker, deploying fun
 		s.SyncPlan(ctx, built.Failover)
 	}
 	return Result{OK: true, Changed: changed}
+}
+
+// rollbackConfig 把 mihomo 内核恢复成应用前的配置(oldRaw):
+// 写回临时文件后再次整份 reload。失败返回错误,调用方标记 RollbackFailed。
+func (s *MihomoSwap) rollbackConfig(ctx context.Context, do Doer, secret string, oldRaw []byte) error {
+	if do == nil {
+		return fmt.Errorf("没有内核控制接口")
+	}
+	if s.HotFile == "" {
+		return fmt.Errorf("没有临时配置文件路径")
+	}
+	if s.WriteHot != nil {
+		if err := s.WriteHot(oldRaw); err != nil {
+			return err
+		}
+	} else if err := os.WriteFile(s.HotFile, oldRaw, 0o600); err != nil {
+		return err
+	}
+	body, _ := json.Marshal(map[string]any{"path": s.HotFile})
+	status, resp, err := do(ctx, http.MethodPut, "/configs?force=true", body, secret)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("%s", kernelMessage(resp, status))
+	}
+	return nil
 }
 
 func (s *MihomoSwap) writeInputFingerprint(built *mihomo.BuildResult) {

@@ -126,6 +126,13 @@ type Deployer struct {
 	// 状态接口按已部署的那份计划说话。回滚和校验失败不调(旧配置对应的旧计划还在)。它的失败不改变 OK
 	// (内核是好的),错误作为一句话附在 Message 后面。
 	SavePlan func(failover any) error
+	// SnapshotSelections / CommitSelections 是选择快照的事务提交(可选):
+	// 生成之前读基线快照,部署成功(内核健康)后把这次实际生效的选择原子提交入库;
+	// 失败/回滚/取消不提交,待生效选择保留到下一次成功操作。
+	SnapshotSelections func() (snapshot map[string]any, pending map[string]any, err error)
+	CommitSelections   func(ctx context.Context, base, applied map[string]any) error
+	// MigrateSelections 可选:内核启动成功后把旧选择迁移 / 恢复到新配置的 selector,返回最终生效选择。
+	MigrateSelections func(ctx context.Context, config map[string]any, base, applied map[string]any) (map[string]any, error)
 	// RouterKernel 读当前路由器选择的内核(<ConfigDir>/router-kernel;system.ReadRouterKernel 满足)。
 	// 非 nil 且选中 mihomo 时拒绝用 sing-box 的流程部署:两条内核的配置文件名、控制接口和密钥都不同,
 	// 拿 sing-box 的配置去重启 mihomo 服务必然健康检查失败,而失败回滚会重启一次内核、打断正在用的连接
@@ -245,6 +252,16 @@ func (d *Deployer) Deploy(ctx context.Context) DeployResult {
 	// 2. 生成、落盘规则集、校验。到这里为止都没碰正式配置
 	// 输入指纹必须在生成之前取:取完之后用户又改了东西,记录就比实际部署的旧,最多多报一次「待重启」,不会漏报
 	fp := d.snapshot(ctx)
+	baseSel := map[string]any{}
+	if d.CommitSelections != nil && d.SnapshotSelections != nil {
+		base, _, serr := d.SnapshotSelections()
+		if serr != nil {
+			return fail(StageError, "读取选中项失败,未应用:"+serr.Error(), nil)
+		}
+		if base != nil {
+			baseSel = base
+		}
+	}
 	built, err := d.Build.Build(ctx)
 	if err != nil {
 		return fail(StageValidate, "生成配置失败:"+err.Error(), nil)
@@ -466,8 +483,31 @@ func (d *Deployer) Deploy(ctx context.Context) DeployResult {
 	if _, eerr := d.Service.Do(actx, d.ServiceName, "enable"); eerr != nil {
 		enableNote = "已运行,但设置开机自启失败:" + eerr.Error()
 	}
-	d.recordApplied(fp)
 	note := enableNote
+	selApplied := built.Selections
+	if d.MigrateSelections != nil {
+		if migrated, merr := d.MigrateSelections(actx, built.Config, baseSel, selApplied); merr != nil {
+			msg := "恢复节点选择失败:" + merr.Error()
+			if note == "" {
+				note = msg
+			} else {
+				note += ";" + msg
+			}
+		} else if migrated != nil {
+			selApplied = migrated
+		}
+	}
+	if d.CommitSelections != nil {
+		if cerr := d.CommitSelections(actx, baseSel, selApplied); cerr != nil {
+			msg := "选中项没保存成功:" + cerr.Error()
+			if note == "" {
+				note = msg
+			} else {
+				note += ";" + msg
+			}
+		}
+	}
+	d.recordApplied(fp)
 	if d.SavePlan != nil {
 		if err := d.SavePlan(built.Failover); err != nil {
 			msg := "故障转移计划没保存成功,故障转移状态可能不准:" + err.Error()

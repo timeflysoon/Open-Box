@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/kernelgen"
 	"github.com/timeflysoon/Open-Box/backend/internal/mihomo"
@@ -66,7 +67,10 @@ type Deps struct {
 }
 
 // Engine 跑预检。
-type Engine struct{ d Deps }
+type Engine struct {
+	d        Deps
+	switchMu sync.Mutex // 串行化内核切换:避免两次切换并发写配置 / 改 DNS / 重启服务
+}
 
 // New 创建引擎。
 func New(d Deps) *Engine {

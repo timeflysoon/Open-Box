@@ -649,3 +649,9 @@
 - `GET /api/openbox/diagnostics`：`format=open-box-diagnostics` 的脱敏诊断快照，顶层 `dnsPort53/format/generatedAt/kernel/lastDeploy/logs/measurements/settings/subscriptions/system/versions`，`kernel` 含 `config/configMeta/flip/nftTables/processes/status`。
 - `GET /api/openbox/kernel/version` 返回 `{kernel,version,raw,ok,mihomoAvailable,mihomoInstalled}`；`GET /api/openbox/kernel/switch/preflight?kernel=` 返回 `{kernel,checks}` 或 `Accept: application/x-ndjson` 流式 8 项；`POST /api/openbox/kernel/switch` 始终 200 `{ok,code,stderr,warning?}`；`POST /api/openbox/factory-reset` 清空用户数据/密码后重新播种并停内核。
 - 备份 `GET /api/openbox/backup` 的 `panelSettings` 导出 `config/` 开头且名字不含 password 的键（含 `config/test-sites` 等）；`POST /api/openbox/backup/import` 先全量校验，再在单个 SQLite 事务里整体写入（失败整份回滚），保留本机名字含 password 的设置；`panelSettings` 导入经前端 `normalizeManagedStorageSnapshot` + `stabilizeManagedStorageSnapshot` 后应用。
+
+## 选择持久化与热更新协作（v0.1.516～517）
+
+- `PUT /api/controller/proxies/{group}`（经 `/api/controller` 反向代理）返回 2xx 且请求体 `{"name":"..."}` 合法时，后端用 `SetChoice` 在同一事务写入 `selections` 快照并保留同值 `selections-pending` 保护、立即把选择写回档案 `routing.policies[].default` / `routing.fallbackDefault`，再排一次在线热更新；热更新/部署成功后会按当前配置 selector 成员表迁移并消费待生效项，默认出口变化不计入分流待重启指纹（忽略 `default/fallbackDefault/notes`）。
+- 组改名会同一事务迁移 `selections` 与 `selections-pending` 的旧组名（新名已有值不覆盖，支持链式改名），并同一存储写事务更新档案 `routing.policies[].default`、`routing.fallbackDefault`、`clientRoutes[].outbound`。
+- 热更新/部署/内核切换失败或取消不提交选择；热更新在写配置、迁移选择、写直连规则集或提交选择失败时会回滚已应用的内核出站与盘上配置（`RollbackFailed` 表示回滚本身失败）。
