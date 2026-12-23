@@ -37,7 +37,7 @@ type Core interface {
 
 // Service 读写档案。
 type Service struct {
-	st   *store.Store
+	st   store.Backend
 	core Core // 可为 nil
 	log  *slog.Logger
 
@@ -65,6 +65,9 @@ func (s *Service) reservedFor(ctx context.Context) []string {
 	}
 	return ns
 }
+
+// ReservedNames 返回当前保留名快照(备份导入开事务前取用,事务内不再回读存储)。
+func (s *Service) ReservedNames(ctx context.Context) []string { return s.reservedFor(ctx) }
 
 // New 创建服务。c 可以为 nil(核心不可用时,旧路由迁移被跳过,默认节点组接口返回 ErrCoreUnavailable)。
 func New(st *store.Store, c Core, log *slog.Logger) *Service {
@@ -228,7 +231,9 @@ func (s *Service) repairLegacyDefaults() {
 		return
 	}
 	if !repairLegacyProfileDefaults(Clone(stored).(map[string]any)) {
-		_ = s.st.PutSettingRaw(legacyDefaultsRepairKey, "1")
+		if err := s.st.PutSettingRaw(legacyDefaultsRepairKey, "1"); err != nil {
+			s.log.Warn("写入旧版档案默认值修复标记失败,稍后重试", "err", err)
+		}
 		return
 	}
 	if err := s.st.Update(storeName, &stored, func() error {
@@ -238,7 +243,9 @@ func (s *Service) repairLegacyDefaults() {
 		s.log.Warn("清理旧版档案默认值失败,稍后重试", "err", err)
 		return
 	}
-	_ = s.st.PutSettingRaw(legacyDefaultsRepairKey, "1")
+	if err := s.st.PutSettingRaw(legacyDefaultsRepairKey, "1"); err != nil {
+		s.log.Warn("写入旧版档案默认值修复标记失败,稍后重试", "err", err)
+	}
 }
 
 // repairLegacyProfileDefaults 是 repairLegacyDefaults 的纯函数部分,返回是否改动。

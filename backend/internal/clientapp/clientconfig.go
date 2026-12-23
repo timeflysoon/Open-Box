@@ -99,12 +99,23 @@ func (s *Service) SetClientConfigEnabled(ctx context.Context, enabled bool) (boo
 
 // RotateClientConfig 更换配对码和 nonce(之前导入的设备、导出的文件随之失效),
 // 最后同步时刻清零(那是旧配对的记录),开关保持原样。返回换完的整份。
+// 换码与清除已配对设备在同一次 Store.Update 里完成:写库失败时两者一起回滚。
 func (s *Service) RotateClientConfig(ctx context.Context) (Issue, error) {
-	is, err := s.configChange(ctx, func(c *configState) error {
-		old := c.PairCode
+	info, err := s.Info(ctx)
+	if err != nil {
+		return Issue{}, err
+	}
+	var st state
+	err = s.Store.Update(stateFile, &st, func() error {
+		if st.Config == nil {
+			st.Config = &configState{}
+		}
+		if _, err := s.normalizeConfig(st.Config); err != nil {
+			return err
+		}
+		old := st.Config.PairCode
 		code := old
 		for i := 0; i < maxRotateTries && code == old; i++ {
-			var err error
 			if code, err = newPairCode(s.Rand); err != nil {
 				return err
 			}
@@ -116,18 +127,47 @@ func (s *Service) RotateClientConfig(ctx context.Context) (Issue, error) {
 		if err != nil {
 			return err
 		}
-		c.PairCode, c.Nonce, c.LastSyncAt = code, n, 0
-		return nil
-	})
-	if err != nil {
-		return is, err
-	}
-	var st state
-	_ = s.Store.Update(stateFile, &st, func() error {
+		st.Config.PairCode, st.Config.Nonce, st.Config.LastSyncAt = code, n, 0
 		clearDevices(&st)
 		return nil
 	})
-	return is, nil
+	if err != nil {
+		return Issue{}, fmt.Errorf("读写客户端配置状态失败: %w", err)
+	}
+	return s.issueFor(info, st)
+}
+
+// normalizeConfig 补齐缺的 / 坏的配对码和 nonce,返回是否有改动。
+func (s *Service) normalizeConfig(c *configState) (bool, error) {
+	changed := false
+	if !validPairCode(c.PairCode) {
+		code, err := newPairCode(s.Rand)
+		if err != nil {
+			return false, err
+		}
+		c.PairCode, changed = code, true
+	}
+	if !validNonce(c.Nonce) {
+		n, err := newNonce(s.Rand)
+		if err != nil {
+			return false, err
+		}
+		c.Nonce, changed = n, true
+	}
+	return changed, nil
+}
+
+// issueFor 把存储里的状态拼成对外 Issue(开关单独一行,读失败照实报错)。
+func (s *Service) issueFor(info Info, st state) (Issue, error) {
+	enabled, err := s.ClientConfigEnabled()
+	if err != nil {
+		return Issue{}, err
+	}
+	c := st.Config
+	return Issue{
+		Enabled: enabled, PairCode: c.PairCode, Nonce: c.Nonce, LastSyncAt: c.LastSyncAt,
+		RouterID: info.RouterID, RouterName: info.RouterName, LanAddresses: info.LanAddresses, PanelPort: info.PanelPort,
+	}, nil
 }
 
 // configChange 先把路由器标识等不会变的部分读出来(读不到就什么都不改),再在一次 store.Update 里
@@ -142,20 +182,9 @@ func (s *Service) configChange(ctx context.Context, mutate func(*configState) er
 		if st.Config == nil {
 			st.Config = &configState{}
 		}
-		changed := false
-		if !validPairCode(st.Config.PairCode) {
-			code, err := newPairCode(s.Rand)
-			if err != nil {
-				return err
-			}
-			st.Config.PairCode, changed = code, true
-		}
-		if !validNonce(st.Config.Nonce) {
-			n, err := newNonce(s.Rand)
-			if err != nil {
-				return err
-			}
-			st.Config.Nonce, changed = n, true
+		changed, err := s.normalizeConfig(st.Config)
+		if err != nil {
+			return err
 		}
 		if mutate != nil {
 			before := *st.Config
@@ -174,16 +203,7 @@ func (s *Service) configChange(ctx context.Context, mutate func(*configState) er
 	if err != nil && !errors.Is(err, errNoChange) {
 		return Issue{}, fmt.Errorf("读写客户端配置状态失败: %w", err)
 	}
-	// 开关是单独一行,和配对码不是一个文件;读它失败就照实报错,不把状态当成关
-	enabled, err := s.ClientConfigEnabled()
-	if err != nil {
-		return Issue{}, err
-	}
-	c := st.Config
-	return Issue{
-		Enabled: enabled, PairCode: c.PairCode, Nonce: c.Nonce, LastSyncAt: c.LastSyncAt,
-		RouterID: info.RouterID, RouterName: info.RouterName, LanAddresses: info.LanAddresses, PanelPort: info.PanelPort,
-	}, nil
+	return s.issueFor(info, st)
 }
 
 // Issued 是面板「本地分流」卡片要的整份。509 起这条接口只给配对码那套,不再带 token / 密钥 /

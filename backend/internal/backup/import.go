@@ -70,14 +70,19 @@ func bad(format string, a ...any) error { return &InputError{Msg: fmt.Sprintf(fo
 // ErrBusy:已经有一次导入在进行(HTTP 409)。
 var ErrBusy = errors.New("已有一次导入在进行,请等它结束再试")
 
-// PartialError:写入中途失败(HTTP 500)。已经写的不会自动撤销。
+// PartialError:写入中途失败(HTTP 500)。RolledBack 为真表示整份导入在一个事务里已回滚,
+// 没有留下任何写入(生产的正常路径);为假只出现在未接事务的测试假服务顺序写入路径。
 type PartialError struct {
-	Step string   // 失败的那一步
-	Done []string // 在它之前已经写完的步骤
-	Err  error
+	Step       string   // 失败的那一步
+	Done       []string // 在它之前已经写完的步骤(仅未接事务的顺序写入路径)
+	Err        error
+	RolledBack bool
 }
 
 func (e *PartialError) Error() string {
+	if e.RolledBack {
+		return fmt.Sprintf("导入失败(「%s」这一步出错,已全部回滚,没有写入任何内容):%v", e.Step, e.Err)
+	}
 	if len(e.Done) == 0 {
 		return fmt.Sprintf("导入失败(「%s」这一步出错,还没有写入任何内容):%v", e.Step, e.Err)
 	}
@@ -242,7 +247,13 @@ func (s *Service) Import(ctx context.Context, f *ImportFile, mode subs.RestoreMo
 	}
 	hasContentFilter := len(f.ContentFilter) > 0
 
-	// ---- 二、按顺序写 ----
+	// ---- 二、写 ----
+	// 生产路径:全部写入共享一个 SQLite 事务,任何一步失败整份回滚。
+	if s.Store != nil {
+		return s.importTx(ctx, f, mode, subIn, settings, image, hasContentFilter)
+	}
+
+	// 未接事务的假服务测试路径:保持旧的按顺序写语义。
 	res := &ImportResult{OK: true}
 	var done []string
 	fail := func(step string, err error) error { return &PartialError{Step: step, Done: done, Err: err} }

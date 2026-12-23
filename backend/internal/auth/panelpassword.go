@@ -33,11 +33,11 @@ const (
 )
 
 // mirrorPanelPassword 把密码原文写进官方那两行(先写它,再写本地的哈希)。
-func (m *Manager) mirrorPanelPassword(password string) error {
-	if err := m.store.PutSettingRaw(PanelPasswordKey, password); err != nil {
+func (m *Manager) mirrorPanelPassword(st store.Backend, password string) error {
+	if err := st.PutSettingRaw(PanelPasswordKey, password); err != nil {
 		return err
 	}
-	return m.store.PutSettingRaw(PanelPasswordEnabledKey, "true")
+	return st.PutSettingRaw(PanelPasswordEnabledKey, "true")
 }
 
 // clearPanelPassword 删掉官方那两行(恢复出厂时用)。

@@ -2,6 +2,7 @@ package bandwidth
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -26,12 +27,15 @@ func (s *Service) LoadHistory() {
 	s.mu.Unlock()
 }
 
-func (s *Service) saveHistoryLocked() {
+func (s *Service) saveHistoryLocked() error {
 	if s.Store == nil {
-		return
+		return nil
 	}
 	f := histFileData{UpdatedAt: s.updated, Measurements: s.measures}
-	_ = s.Store.Save(histFile, f)
+	if err := s.Store.Save(histFile, f); err != nil {
+		return fmt.Errorf("保存测速历史失败: %w", err)
+	}
+	return nil
 }
 
 // KeepWindow 历史样本最长保留多久。优先档案 traffic.keepMonths(按约 30 天/月),最少 24 小时。

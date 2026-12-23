@@ -183,12 +183,25 @@ func (m *Manager) ChangePassword(current, next, clientKey string) (string, error
 func (m *Manager) Reset() error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	if err := m.store.Delete(storeName); err != nil {
+	tx, err := m.store.BeginTx()
+	if err != nil {
+		return err
+	}
+	if err := tx.Delete(storeName); err != nil {
+		_ = tx.Rollback()
 		return err
 	}
 	// 官方面板那两行也要删:只删本地哈希的话,重启时会按官方密码把哈希重建回来,
-	// 等于没恢复出厂。
-	if err := m.clearPanelPassword(); err != nil {
+	// 等于没恢复出厂。和本地哈希在同一个事务里删,失败时整体回滚。
+	if err := tx.DeleteSettingRaw(PanelPasswordKey); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.DeleteSettingRaw(PanelPasswordEnabledKey); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -242,12 +255,22 @@ func (m *Manager) persist(password string) (*state, error) {
 	if _, err := rand.Read(secret); err != nil {
 		return nil, err
 	}
-	if err := m.mirrorPanelPassword(password); err != nil {
-		return nil, fmt.Errorf("auth: 写入面板密码失败: %w", err)
-	}
 	rec := record{PasswordHash: hash, SessionSecret: base64.StdEncoding.EncodeToString(secret), UpdatedAt: m.now().Unix()}
-	if err := m.store.Save(storeName, rec); err != nil {
-		return nil, err
+	// 官方那两行原文和本地哈希放进同一个事务:任一步失败都整体回滚,不会出现两边密码不一致。
+	tx, err := m.store.BeginTx()
+	if err != nil {
+		return nil, fmt.Errorf("保存登录密码失败: %w", err)
+	}
+	if err := m.mirrorPanelPassword(tx, password); err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("加密保存登录密码失败: %w", err)
+	}
+	if err := tx.Save(storeName, rec); err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("保存登录密码失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("保存登录密码失败: %w", err)
 	}
 	st := &state{hash: hash, secret: secret}
 	m.mu.Lock()

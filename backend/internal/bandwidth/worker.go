@@ -191,5 +191,7 @@ func (s *Service) record(name string, item queueItem, basis string, res MeasureR
 	}
 	s.updated = ts
 	s.pruneHistoryLocked(context.Background())
-	s.saveHistoryLocked()
+	if err := s.saveHistoryLocked(); err != nil {
+		s.lastErr = err.Error()
+	}
 }

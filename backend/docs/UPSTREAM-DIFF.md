@@ -1129,3 +1129,9 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 差异：main `persist`/`Delete` 分两次 `st.Save` 写 nodes 与 subscriptions，中途失败留半截状态且返回错误但已部分落库；`Refresh` 持全局锁包住网络拉取，没有 526 的订阅刷新代际/旧响应丢弃，也缺少 `subscriptionRefreshGuard` 对应的 409/400 语义。
 - 对齐：`store.SaveMany` 单 SQLite 事务写多键+提交后通知；`subs.persist/Delete/Restore` 走事务并在成功后清理会话/失效在途刷新；`refreshguard.go` 按 id 维护刷新代际与非刷新修改序号，`Refresh`/需拉取的 `Update` 在锁外拉取、提交锁内丢弃旧请求或提示记录已改，慢 Update 合并并发元数据修改；`schedule.go` 跳过被更新刷新取代的定时刷新；API `errStatus` 映射 409/400。
 - 真机：.5/.6 延迟订阅源三组并发/改名场景（并发刷新旧请求 409、刷新中改名 400、慢来源更新合并改名）状态码、错误文案与最终记录一致；测试后两机恢复 SQLite 备份，profile、订阅列表、config/meta/entry nft 与基线一致，`pendingRestart=false`。
+
+## 2026-12-23 v0.1.514 备份恢复单事务与写库失败错误治理（追加）
+
+- 差异：main 备份导入逐服务顺序写，`PartialError` 明确「已写不撤销」，中途失败留下档案/订阅/节点组/设置半截状态；多处落库错误被 `_ =` 静默丢弃（密码、配置、DNS 过滤、带宽历史、DNS 接管记账、订阅登录凭据、节点组默认组、旧档案修复标记等）。
+- 对齐：新增 `store.Backend` + `store.Tx`（SQLite 单事务、`BEGIN IMMEDIATE`、提交后按 key 通知、读优先 `writeGate` 串行隔离），备份导入通过 `profiles.ReplaceTx / subs.RestoreTx+CatalogTx / groups.RestoreTx / shares.ReplaceTx / panel.ReplaceSettingsTx+SetBackgroundImageTx / contentFilter.RestoreBackupTx` 把档案、订阅节点、订阅分享、节点组、面板设置（含聚合行迁移与密码保留）、内容过滤、背景图放进同一事务，任一步失败整份回滚且不触发 `OnChange`；面板设置事务写入在真机 `.5/.6` 与 526 成功导入/非法 400/恢复导入行为一致。
+- 错误治理：认证密码哈希与官方两行原子写（`加密保存登录密码失败`/`保存登录密码失败`）；`subs.Delete` 订阅与登录凭据同事务；DNS 过滤 `MarkApplied`/统计落盘、客户端配置轮换清除设备与同步时间、带宽历史、DNS 接管查询日志状态、流量直连出站名保存失败均显式返回/记录；`nodegroups` 默认组、profile 旧默认值修复标记失败记录日志；`panelseed.Repair` 读取失败返回错误。真机 `.5/.6` 导入对比并恢复两机 SQLite 基线与 `pendingRestart=false`。

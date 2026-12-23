@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/store"
 	"github.com/timeflysoon/Open-Box/backend/internal/sub"
 )
 
@@ -247,22 +248,39 @@ func (s *Service) CheckRestore(_ context.Context, in RestoreInput) (*RestoreResu
 
 // Restore 把 in 写进存储:replace 先清空再写,append 加在现有的后面。不联网、不重启内核。
 // 先写节点再写元数据(与 persist 一致):中途失败最多留下没人引用的节点。
-func (s *Service) Restore(_ context.Context, in RestoreInput) (*RestoreResult, error) {
+func (s *Service) Restore(ctx context.Context, in RestoreInput) (*RestoreResult, error) {
+	return s.restoreWith(ctx, s.st, in, true)
+}
+
+// RestoreTx 是事务版 Restore:读写都走 tx,供备份导入把订阅与节点写进整份导入的同一个事务。
+// 通知(长轮询唤醒)由调用方在事务提交成功后调 RestoreCommitted 发出;
+// 刷新代际在写事务时就推进,避免导入提交后旧的刷新结果再覆盖回来(回滚时只是让旧刷新多失败一次)。
+func (s *Service) RestoreTx(ctx context.Context, tx *store.Tx, in RestoreInput) (*RestoreResult, error) {
+	return s.restoreWith(ctx, tx, in, false)
+}
+
+// RestoreCommitted 在事务提交后唤醒等订阅版本变化的长轮询。
+func (s *Service) RestoreCommitted() { s.notify() }
+
+func (s *Service) restoreWith(ctx context.Context, st store.Backend, in RestoreInput, notify bool) (*RestoreResult, error) {
 	recs, byID, err := s.cleanRestore(in)
 	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	curRecs, curNodes, err := s.loadAll()
+	curRecs, curNodes, err := s.loadAllWith(st)
 	if err != nil {
 		return nil, err
 	}
 	outRecs, outNodes, renamed := planRestore(in.Mode, curRecs, curNodes, recs, byID)
-	if err := s.persist(outRecs, outNodes); err != nil {
+	if err := s.persistWith(st, outRecs, outNodes); err != nil {
 		return nil, err
 	}
 	s.bumpAllRefreshes()
+	if notify {
+		s.notify()
+	}
 	return s.summary(outRecs, outNodes, len(recs), renamed), nil
 }
 

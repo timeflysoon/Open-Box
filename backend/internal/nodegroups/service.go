@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -75,7 +76,7 @@ type NameInfo struct {
 
 // Service 是节点组服务。
 type Service struct {
-	st     *store.Store
+	st     store.Backend
 	core   Core
 	cat    Catalog
 	chains Chains
@@ -96,27 +97,32 @@ func NameInfoFromProfile(p *profile.Service) func(ctx context.Context) (NameInfo
 		if err != nil {
 			return NameInfo{}, err
 		}
-		info := NameInfo{Fallback: "其他"}
-		routing, _ := prof["routing"].(map[string]any)
-		if routing == nil {
-			return info, nil
-		}
-		if list, ok := routing["policies"].([]any); ok {
-			for _, it := range list {
-				m, ok := it.(map[string]any)
-				if !ok {
-					continue
-				}
-				if name, _ := m["name"].(string); strings.TrimSpace(name) != "" {
-					info.Policies = append(info.Policies, strings.TrimSpace(name))
-				}
+		return NameInfoFromProfileMap(prof), nil
+	}
+}
+
+// NameInfoFromProfileMap 是 NameInfoFromProfile 的纯函数版本,给事务导入直接用替换后的档案算。
+func NameInfoFromProfileMap(prof map[string]any) NameInfo {
+	info := NameInfo{Fallback: "其他"}
+	routing, _ := prof["routing"].(map[string]any)
+	if routing == nil {
+		return info
+	}
+	if list, ok := routing["policies"].([]any); ok {
+		for _, it := range list {
+			m, ok := it.(map[string]any)
+			if !ok {
+				continue
+			}
+			if name, _ := m["name"].(string); strings.TrimSpace(name) != "" {
+				info.Policies = append(info.Policies, strings.TrimSpace(name))
 			}
 		}
-		if name, _ := routing["fallbackName"].(string); strings.TrimSpace(name) != "" {
-			info.Fallback = strings.TrimSpace(name)
-		}
-		return info, nil
 	}
+	if name, _ := routing["fallbackName"].(string); strings.TrimSpace(name) != "" {
+		info.Fallback = strings.TrimSpace(name)
+	}
+	return info
 }
 
 func (s *Service) profileNameInfo(ctx context.Context) (NameInfo, error) {
@@ -243,13 +249,21 @@ func (s *Service) storedWith(ctx context.Context, seed bool) ([]any, error) {
 		return nil, err
 	}
 	if seed {
-		_ = s.st.Save(fileGroups, seeded)
+		if err := s.st.Save(fileGroups, seeded); err != nil {
+			slog.Warn("写入默认节点组失败,下次读取会重试", "err", err)
+		}
 	}
 	return seeded, nil
 }
 
 // Groups 返回当前节点组(给配置生成用)。
 func (s *Service) Groups(ctx context.Context) ([]any, error) { return s.storedAndSeed(ctx) }
+
+// GroupsForReserve 只读当前节点组(没存过时返回规范化后的默认组,不落盘)。
+// 给档案保存前的保留名检查用:校验过程不应该顺手写库。
+func (s *Service) GroupsForReserve(ctx context.Context) ([]any, error) {
+	return s.storedWith(ctx, false)
+}
 
 func (s *Service) nodes(ctx context.Context) ([]AvailableNode, []SubRef, error) {
 	nodes := []AvailableNode{}
@@ -843,6 +857,24 @@ func (s *Service) Restore(ctx context.Context, in []any) (*SaveResult, error) {
 		return nil, err
 	}
 	return s.finish(ctx, norm, nodes, tagSet, nil)
+}
+
+// RestoreTx 是事务版 Restore:节点、节点名字集合、站点集信息都由调用方按「本事务里恢复后的
+// 档案与订阅节点」算好传入,事务内只读写 tx,不再回读原 Store;其余校验与落盘和 Restore 一致。
+func (s *Service) RestoreTx(ctx context.Context, tx *store.Tx, in []any, nodes []AvailableNode, tagSet map[string]bool, info NameInfo) (*SaveResult, error) {
+	cp := *s
+	cp.st = tx
+	cp.cat = nil
+	cp.chains = nil
+	cp.nameInfo = func(context.Context) (NameInfo, error) { return info, nil }
+	norm, _, err := cp.checkedGroups(ctx, in, func() (map[string]bool, error) { return tagSet, nil })
+	if err != nil {
+		return nil, err
+	}
+	if err := cp.checkGroupNameConflicts(norm, nodes, info); err != nil {
+		return nil, err
+	}
+	return cp.finish(ctx, norm, nodes, tagSet, nil)
 }
 
 // 负载均衡(loadbalance)的限制:检测间隔 5s ~ 24h;成员只能是真实节点(不能放组),最多 64 个。

@@ -41,7 +41,7 @@ func newRealEnv(t *testing.T) realEnv {
 	sb := subs.New(st, nil)
 	g := nodegroups.New(st, passCore{}, sb, nodegroups.ChainsFromProfile(prof))
 	return realEnv{st: st, prof: prof, subs: sb, groups: g, svc: &Service{
-		Profiles: prof, Groups: g, Subs: sb, Panel: storage.Panel{Store: st}, Version: "t",
+		Profiles: prof, Groups: g, Subs: sb, Panel: storage.Panel{Store: st}, Store: st, Version: "t",
 		Now: func() time.Time { return time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC) },
 	}}
 }

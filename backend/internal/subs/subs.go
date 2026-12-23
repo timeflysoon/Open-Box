@@ -183,7 +183,7 @@ type Fetcher func(ctx context.Context, rawURL, userAgent string) (*sub.Fetched, 
 
 // Service 并发安全:写操作串行(含拉取),读不加服务层锁(store 自己有文件锁)。
 type Service struct {
-	st        *store.Store
+	st        store.Backend
 	fetch     Fetcher
 	now       func() time.Time
 	mu        sync.Mutex
@@ -555,20 +555,24 @@ func newID() string {
 //
 // 写回去一律用官方格式,这样官方面板也能读到同一份数据。
 func (s *Service) loadAll() ([]Record, map[string][]sub.Node, error) {
-	recs, err := s.loadSubs()
+	return s.loadAllWith(s.st)
+}
+
+func (s *Service) loadAllWith(st store.Backend) ([]Record, map[string][]sub.Node, error) {
+	recs, err := s.loadSubsWith(st)
 	if err != nil {
 		return nil, nil, err
 	}
-	nodes, err := s.loadNodes()
+	nodes, err := s.loadNodesWith(st)
 	if err != nil {
 		return nil, nil, err
 	}
 	return recs, nodes, nil
 }
 
-func (s *Service) loadSubs() ([]Record, error) {
+func (s *Service) loadSubsWith(st store.Backend) ([]Record, error) {
 	var raw any
-	if _, err := s.st.Load(fileSubs, &raw); err != nil {
+	if _, err := st.Load(fileSubs, &raw); err != nil {
 		return nil, err
 	}
 	switch v := raw.(type) {
@@ -610,9 +614,9 @@ func backfillUsageAt(recs []Record) {
 	}
 }
 
-func (s *Service) loadNodes() (map[string][]sub.Node, error) {
+func (s *Service) loadNodesWith(st store.Backend) (map[string][]sub.Node, error) {
 	var raw any
-	if _, err := s.st.Load(fileNodes, &raw); err != nil {
+	if _, err := st.Load(fileNodes, &raw); err != nil {
 		return nil, err
 	}
 	out := map[string][]sub.Node{}
@@ -714,7 +718,16 @@ type CatalogNode struct {
 
 // Catalog 返回全部订阅(含停用的)和已启用订阅的节点,按订阅顺序。
 func (s *Service) Catalog(ctx context.Context) ([]Record, []CatalogNode, error) {
-	recs, nodes, err := s.loadAll()
+	return s.catalogWith(s.st)
+}
+
+// CatalogTx 是事务版 Catalog:能看到本事务里 RestoreTx 刚写入的订阅与节点。
+func (s *Service) CatalogTx(ctx context.Context, tx *store.Tx) ([]Record, []CatalogNode, error) {
+	return s.catalogWith(tx)
+}
+
+func (s *Service) catalogWith(st store.Backend) ([]Record, []CatalogNode, error) {
+	recs, nodes, err := s.loadAllWith(st)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1335,6 +1348,14 @@ func (rec *Record) source() *resolved {
 // persist 把订阅元数据与节点放在同一个 SQLite 事务里写(Store.SaveMany):要么都成功,要么都回滚,
 // 修掉 512 之前先写一个 key 再写另一个 key 中途失败会留下半截状态的问题。
 func (s *Service) persist(recs []Record, nodes map[string][]sub.Node) error {
+	if err := s.persistWith(s.st, recs, nodes); err != nil {
+		return err
+	}
+	s.notify()
+	return nil
+}
+
+func (s *Service) persistWith(st store.Backend, recs []Record, nodes map[string][]sub.Node) error {
 	live := map[string][]sub.Node{}
 	for _, r := range recs {
 		live[r.ID] = nodes[r.ID]
@@ -1342,13 +1363,12 @@ func (s *Service) persist(recs []Record, nodes map[string][]sub.Node) error {
 	s.orderMu.Lock()
 	order := append([]string{}, s.nodeOrder...)
 	s.orderMu.Unlock()
-	if err := s.st.SaveMany(map[string]any{
+	if err := st.SaveMany(map[string]any{
 		"nodes":         flattenNodes(recs, live, order),
 		"subscriptions": recs,
 	}); err != nil {
 		return fmt.Errorf("保存订阅与节点失败: %w", err)
 	}
-	s.notify()
 	return nil
 }
 
@@ -1724,13 +1744,39 @@ func (s *Service) Delete(ctx context.Context, id string) (changed bool, err erro
 	loginID := recs[i].loginIDOf()
 	recs = append(recs[:i:i], recs[i+1:]...)
 	delete(nodes, id)
+	// 存储支持事务时,订阅元数据、节点和登录凭据一次提交:任何一步失败都整体回滚。
+	if starter, ok := s.st.(interface{ BeginTx() (*store.Tx, error) }); ok {
+		tx, err := starter.BeginTx()
+		if err != nil {
+			return false, fmt.Errorf("开启删除事务失败: %w", err)
+		}
+		if err := s.persistWith(tx, recs, nodes); err != nil {
+			_ = tx.Rollback()
+			return false, err
+		}
+		if validLoginID(loginID) {
+			if err := tx.DeleteSettingRaw(loginKeyPrefix + loginID); err != nil {
+				_ = tx.Rollback()
+				return false, fmt.Errorf("删除登录凭据失败: %w", err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		s.forgetSession(loginID)
+		s.bumpRefresh(id)
+		s.bumpMod(id)
+		s.notify()
+		return changed, nil
+	}
 	if err := s.persist(recs, nodes); err != nil {
 		return false, err
 	}
 	s.bumpRefresh(id)
 	s.bumpMod(id)
-	// 登录来源:订阅删了,凭据也一起删(上游 au 里 e.delRaw(La(t)));事务提交成功后再删。
-	s.dropSession(loginID)
+	if err := s.dropSession(loginID); err != nil {
+		return changed, err
+	}
 	return changed, nil
 }
 

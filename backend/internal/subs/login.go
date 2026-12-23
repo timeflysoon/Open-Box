@@ -376,7 +376,9 @@ func (s *Service) Login(ctx context.Context, in LoginInput, name string, rename 
 	}, name, rename)
 	if err != nil {
 		// 登录成了但订阅拉不下来:这份凭据没人用,清掉(上游 catch 里的 m && au(t, m))。
-		s.dropSession(sess.ID)
+		if derr := s.dropSession(sess.ID); derr != nil && s.log != nil {
+			s.log.Warn("清理登录凭据失败", "error", derr)
+		}
 		return nil, err
 	}
 	pv.Account = data.Account
@@ -881,8 +883,8 @@ func (s *Service) saveSession(sess *loginSession) error {
 	return s.st.PutSettingRaw(loginKeyPrefix+sess.ID, string(raw))
 }
 
-// dropSession 删掉登录凭据(订阅被删时用,上游 au)。
-func (s *Service) dropSession(loginID string) {
+// forgetSession 只清掉内存里的登录会话与账号缓存。
+func (s *Service) forgetSession(loginID string) {
 	if !validLoginID(loginID) {
 		return
 	}
@@ -890,7 +892,18 @@ func (s *Service) dropSession(loginID string) {
 	delete(s.login.sessions, loginID)
 	delete(s.login.accounts, loginID)
 	s.login.mu.Unlock()
-	_ = s.st.DeleteSettingRaw(loginKeyPrefix + loginID)
+}
+
+// dropSession 删掉登录凭据(订阅被删时用,上游 au);写库失败返回错误,不再静默丢弃。
+func (s *Service) dropSession(loginID string) error {
+	if !validLoginID(loginID) {
+		return nil
+	}
+	s.forgetSession(loginID)
+	if err := s.st.DeleteSettingRaw(loginKeyPrefix + loginID); err != nil {
+		return fmt.Errorf("删除登录凭据失败: %w", err)
+	}
+	return nil
 }
 
 // loginKey 是加密登录密码的密钥:第一次用到时随机生成 32 字节,存在数据目录里。

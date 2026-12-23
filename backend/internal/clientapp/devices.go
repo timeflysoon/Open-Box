@@ -258,7 +258,7 @@ func (s *Service) ConfigByToken(ctx context.Context, routerID, token, ip string)
 	if err != nil {
 		return TokenBundle{}, err
 	}
-	_ = s.Store.Update(stateFile, &st, func() error {
+	if err := s.Store.Update(stateFile, &st, func() error {
 		for _, d := range st.Devices {
 			if d != nil && d.TokenHash == hash {
 				d.LastSyncAt = now
@@ -269,7 +269,9 @@ func (s *Service) ConfigByToken(ctx context.Context, routerID, token, ip string)
 			st.Config.LastSyncAt = now
 		}
 		return nil
-	})
+	}); err != nil {
+		return TokenBundle{}, fmt.Errorf("记录设备同步状态失败: %w", err)
+	}
 	return bundle, nil
 }
 

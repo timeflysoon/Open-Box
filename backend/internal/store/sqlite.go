@@ -107,11 +107,11 @@ CREATE TABLE IF NOT EXISTS main_traffic_cross (
       PRIMARY KEY (day, hour, client, node, host)
     ) WITHOUT ROWID;`
 
-// withDB 开一个连接执行 fn,返回前一定关掉。
-func withDB(dir string, fn func(*sql.DB) error) error {
+// openDB 打开一个连接(限制 1 个)并确保表建好;调用方负责 Close。
+func openDB(dir string) (*sql.DB, error) {
 	p := filepath.Join(dir, DBFileName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("store: 创建目录失败: %w", err)
+		return nil, fmt.Errorf("store: 创建目录失败: %w", err)
 	}
 	// journal_mode 与官方一致(WAL);busy_timeout 让并发写等一会儿而不是立刻报锁。
 	//
@@ -125,15 +125,24 @@ func withDB(dir string, fn func(*sql.DB) error) error {
 	dsn := "file:" + p + "?_pragma=journal_mode(" + journal + ")&_pragma=busy_timeout(5000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return fmt.Errorf("store: 打开 %s 失败: %w", p, err)
+		return nil, fmt.Errorf("store: 打开 %s 失败: %w", p, err)
 	}
 	// 单写者:SQLite 的写锁是库级的,限制成 1 个连接能避免自己把自己锁住。
 	db.SetMaxOpenConns(1)
-	defer db.Close()
-
 	if err := ensureSchema(p, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// withDB 开一个连接执行 fn,返回前一定关掉。
+func withDB(dir string, fn func(*sql.DB) error) error {
+	db, err := openDB(dir)
+	if err != nil {
 		return err
 	}
+	defer db.Close()
 	return fn(db)
 }
 

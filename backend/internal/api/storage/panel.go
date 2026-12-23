@@ -9,7 +9,7 @@ import (
 )
 
 // Panel 把面板设置和背景图的读取方法给别的功能用(备份导出)。
-type Panel struct{ Store *store.Store }
+type Panel struct{ Store store.Backend }
 
 // Settings 返回面板设置(config/ 开头的键值)。名字里带 password 的键一律不给——备份文件要能随便存放,
 // 访问密码不在这里,这是个保险。没有设置时返回空 map(不是 nil)。
@@ -80,12 +80,28 @@ func (p Panel) ReplaceSettings(_ context.Context, clean map[string]string) error
 	return saveSettings(p.Store, clean)
 }
 
+// ReplaceSettingsTx 是事务版 ReplaceSettings:聚合行迁移、config/* 行替换、删除旧聚合行都在同一个事务里。
+func (p Panel) ReplaceSettingsTx(_ context.Context, tx *store.Tx, clean map[string]string) error {
+	if _, err := loadSettings(tx); err != nil {
+		return err
+	}
+	return saveSettings(tx, clean)
+}
+
 // SetBackgroundImage 保存背景图(先过 CheckImage)。
 func (p Panel) SetBackgroundImage(_ context.Context, img string) error {
 	if err := CheckImage(img); err != nil {
 		return err
 	}
 	return p.Store.Save(imageName, imageFile{Image: img})
+}
+
+// SetBackgroundImageTx 是事务版 SetBackgroundImage。
+func (p Panel) SetBackgroundImageTx(_ context.Context, tx *store.Tx, img string) error {
+	if err := CheckImage(img); err != nil {
+		return err
+	}
+	return tx.Save(imageName, imageFile{Image: img})
 }
 
 // CleanSettings 是包级函数 CleanSettings 的方法形式(备份导入的依赖接口用)。

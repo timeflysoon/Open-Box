@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/nodegroups"
+	"github.com/timeflysoon/Open-Box/backend/internal/store"
 	"github.com/timeflysoon/Open-Box/backend/internal/sub"
 	"github.com/timeflysoon/Open-Box/backend/internal/subs"
 	"github.com/timeflysoon/Open-Box/backend/internal/subshare"
@@ -169,6 +170,8 @@ type Service struct {
 	Shares        Shares
 	ContentFilter ContentFilter
 	Panel         Panel
+	// Store 不为空时,导入走单个 SQLite 事务(生产环境总是设置;单元测试里的假服务不设,走旧的顺序写入路径)。
+	Store *store.Store
 	// Version 写进文件的 openboxVersion,空就不写。
 	Version string
 	Now     func() time.Time

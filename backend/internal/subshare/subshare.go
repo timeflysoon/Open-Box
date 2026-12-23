@@ -72,7 +72,7 @@ type file struct {
 
 // Service 读写订阅分享。
 type Service struct {
-	Store *store.Store
+	Store store.Backend
 	// SubscriptionIDs 返回当前存在的订阅 id,用来检查新选的订阅是否存在;nil 时不检查。
 	SubscriptionIDs func(ctx context.Context) ([]string, error)
 	Now             func() time.Time
@@ -119,6 +119,17 @@ func (s *Service) Dump(ctx context.Context) ([]Share, error) { return s.List(ctx
 
 // Replace 用备份里的分享整体替换现有记录。只接受带 id / token / name 的条目(与 462 的导入过滤一致)。
 func (s *Service) Replace(_ context.Context, in []Share) error {
+	out := validShares(in)
+	return s.Store.Save(fileName, &file{Shares: out})
+}
+
+// ReplaceTx 是事务版 Replace,供备份导入把订阅分享写进同一个事务。
+func (s *Service) ReplaceTx(_ context.Context, tx *store.Tx, in []Share) error {
+	out := validShares(in)
+	return tx.Save(fileName, &file{Shares: out})
+}
+
+func validShares(in []Share) []Share {
 	out := make([]Share, 0, len(in))
 	for _, sh := range in {
 		if strings.TrimSpace(sh.ID) == "" || strings.TrimSpace(sh.Token) == "" || strings.TrimSpace(sh.Name) == "" {
@@ -126,7 +137,7 @@ func (s *Service) Replace(_ context.Context, in []Share) error {
 		}
 		out = append(out, sh)
 	}
-	return s.Store.Save(fileName, &file{Shares: out})
+	return out
 }
 
 // Create 新建一条分享。name 和 subscriptionIds 必填。

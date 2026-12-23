@@ -794,7 +794,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		return nameguard.Check(next, tags, groups)
 	})
 	profileSvc.SetReservedNames(func(ctx context.Context) ([]string, error) {
-		groups, err := groupsSvc.Groups(ctx)
+		groups, err := groupsSvc.GroupsForReserve(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -825,7 +825,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 	// 备份:导出(档案 + 节点组,可选订阅和节点,外加面板设置和背景图)和导入;两者共用一个服务(导入同一时刻只做一次)
 	backupSvc := &backup.Service{
-		Profiles: profileSvc, Groups: groupsSvc, Subs: subsSvc, Shares: subShareSvc, Panel: storageapi.Panel{Store: st}, Version: appVersion,
+		Profiles: profileSvc, Groups: groupsSvc, Subs: subsSvc, Shares: subShareSvc, Panel: storageapi.Panel{Store: st}, Store: st, Version: appVersion,
 	}
 	backupapi.Register(srv.Mux(), backupapi.Deps{Exporter: backupSvc, Importer: backupSvc})
 	var genCore singbox.Caller
@@ -2214,7 +2214,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		// 没验证过的配置把内核拉起来。
 		Service: svcCtl, ServiceName: cfg.CoreService,
 	}
-	var markDNSFilterApplied func(enabled bool, key string)
+	var markDNSFilterApplied func(enabled bool, key string) error
 	// 511 config.meta.json 的顶层字段：部署 / 内核切换成功后按当前档案/服务状态整体重写
 	// (上游写的是新文件:切到 sing-box 后只剩 sing-box 那组键,mihomo 只剩 mihomo 那组键)。
 	// sbBuilt / mhRes 是这次构建的产物(切换路径直接传;部署路径 sb 取最近一次 Build 的缓存,
@@ -2302,7 +2302,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				log.Warn("写 sing-box 部署元数据失败", "error", err)
 			}
 			if markDNSFilterApplied != nil {
-				markDNSFilterApplied(filter.Enabled, dnsfilter.SettingsKey511(filter))
+				if err := markDNSFilterApplied(filter.Enabled, dnsfilter.SettingsKey511(filter)); err != nil {
+					log.Warn("同步 DNS 过滤已应用状态失败", "error", err)
+				}
 			}
 			return
 		}
@@ -2344,7 +2346,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			log.Warn("写部署元数据顶层字段失败", "error", err)
 		}
 		if markDNSFilterApplied != nil {
-			markDNSFilterApplied(filter.Enabled, dnsfilter.SettingsKey511(filter))
+			if err := markDNSFilterApplied(filter.Enabled, dnsfilter.SettingsKey511(filter)); err != nil {
+				log.Warn("同步 DNS 过滤已应用状态失败", "error", err)
+			}
 		}
 	}
 	// 内核切换成功后同样重写 config.meta.json(上游切换内核会写一份新元数据,generatedAt 也刷新)。
@@ -2459,7 +2463,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		if df, ok := curMeta["dnsFilter"].(map[string]any); ok {
 			enabled, _ := df["enabled"].(bool)
 			key, _ := df["key"].(string)
-			filterSvc.MarkApplied(enabled, key)
+			if err := filterSvc.MarkApplied(enabled, key); err != nil {
+				log.Warn("启动时同步 DNS 过滤已应用状态失败", "error", err)
+			}
 		}
 	}
 	dnsfilterapi.Register(srv.Mux(), dnsfilterapi.Deps{

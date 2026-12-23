@@ -181,14 +181,17 @@ func (sv *Service) Status(ctx context.Context) (Status, error) {
 }
 
 // MarkApplied 把部署元数据里的 dnsFilter 同步成 status.applied(511 的 applied 即最近一次部署的
-// 开关与设置指纹;枚举/切换内核后不经过 Apply 也有值)。
-func (sv *Service) MarkApplied(enabled bool, key string) {
+// 开关与设置指纹;枚举/切换内核后不经过 Apply 也有值)。写库失败返回错误,不再静默丢弃。
+func (sv *Service) MarkApplied(enabled bool, key string) error {
 	if sv == nil {
-		return
+		return nil
 	}
-	_ = sv.update(func(st *state) {
+	if err := sv.update(func(st *state) {
 		st.Applied = &Applied{Enabled: enabled, Key: key}
-	})
+	}); err != nil {
+		return fmt.Errorf("保存名单应用状态失败: %w", err)
+	}
+	return nil
 }
 
 // CoreArtifact 给配置生成用:启用过滤时返回要传给 core 的 dnsFilter 和期望的 key。
@@ -306,14 +309,18 @@ func (sv *Service) apply(ctx context.Context, update bool, listID string) error 
 			if err != nil && p == nil && force {
 				// 511 prepareDnsFilter:点名更新 / 更新全部时,新名单下载或解析失败(没有旧缓存可用)直接抛错:
 				// 先把这份失败状态(以及前面已成功的名单状态)落库,再回 400 "<名单名>: <原因>"。
-				_ = sv.update(func(st *state) { mergeStats(st, stats) })
+				if uerr := sv.update(func(st *state) { mergeStats(st, stats) }); uerr != nil {
+					return fmt.Errorf("保存名单状态失败: %w", uerr)
+				}
 				return &InputError{Msg: l.Name + ": " + err.Error()}
 			}
 		}
 		art = Compile(s, parsed)
 		if len(art.Blocks) == 0 {
 			// 一份能拦东西的名单都没有:不要部署一个空过滤,也不要覆盖上次的产物
-			_ = sv.update(func(st *state) { mergeStats(st, stats) })
+			if uerr := sv.update(func(st *state) { mergeStats(st, stats) }); uerr != nil {
+				return fmt.Errorf("保存名单状态失败: %w", uerr)
+			}
 			return ErrNoUsableList
 		}
 	}

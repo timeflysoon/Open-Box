@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
 
 // BackupRaw 导出原始规则集数组（与 511 备份 contentFilter 字段同形）。
@@ -62,6 +64,22 @@ func (s *Service) RestoreBackup(_ context.Context, raw json.RawMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.Store.Save(fileName, f); err != nil {
+		return err
+	}
+	s.cache = nil
+	return nil
+}
+
+// RestoreBackupTx 是事务版 RestoreBackup,供备份导入把内容过滤规则写进同一个事务。
+// 缓存清空在事务提交前做也无害:回滚时下次读取会重新按库里的旧数据计算。
+func (s *Service) RestoreBackupTx(_ context.Context, tx *store.Tx, raw json.RawMessage) error {
+	f, err := parseBackup(raw)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := tx.Save(fileName, f); err != nil {
 		return err
 	}
 	s.cache = nil

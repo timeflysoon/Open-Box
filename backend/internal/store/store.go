@@ -31,9 +31,33 @@ type Store struct {
 	dir   string
 	mu    sync.Mutex // 保护 locks / onChange
 	locks map[string]*sync.Mutex
+	// gate 让 BeginTx 的跨服务事务独占整个存储:普通读写在事务期间排队,
+	// 事务从开始到提交/回滚一直独占;普通读之间、写之间仍可并发(写靠 per-key 锁串行)。
+	gate *writeGate
 	// onChange 是「写成功之后」的通知(在线热更新靠它知道档案 / 节点 / 订阅变了),见 OnChange。
 	onChange func(name string)
 }
+
+// Backend 是服务层需要的存储能力,*Store 和事务 *Tx 都实现它。
+// 备份导入时把服务临时绑到 *Tx 上,整份导入共享同一个 SQLite 事务。
+type Backend interface {
+	Load(name string, v any) (bool, error)
+	Save(name string, v any) error
+	SaveMany(values map[string]any) error
+	Update(name string, v any, fn func() error) error
+	Delete(name string) error
+	RawList(prefix string) (map[string]string, error)
+	RawUpdatedAt(prefix string) (map[string]string, error)
+	ReplaceRawPrefix(prefix string, rows map[string]string, keep func(string) bool) error
+	SettingRaw(key string) (string, bool, error)
+	PutSettingRaw(key, value string) error
+	DeleteSettingRaw(key string) error
+}
+
+var (
+	_ Backend = (*Store)(nil)
+	_ Backend = (*Tx)(nil)
+)
 
 // OnChange 注册一个写入通知:Save / Update / Delete 成功之后以存储键调用(同一时刻只有一个回调,
 // 再调用一次就替换)。回调在写锁之外执行,但仍在调用方的 goroutine 里,所以不能在这里做重活 ——
@@ -69,7 +93,7 @@ func Open(dir string) (*Store, error) {
 	if err := withDB(dir, func(*sql.DB) error { return nil }); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir, locks: map[string]*sync.Mutex{}}, nil
+	return &Store{dir: dir, locks: map[string]*sync.Mutex{}, gate: newWriteGate()}, nil
 }
 
 func (s *Store) path(name string) (string, error) {
@@ -108,6 +132,8 @@ func (s *Store) lockFor(name string) *sync.Mutex {
 // Load 读取 name 并解析进 v。文件不存在返回 (false, nil)。
 // 文件存在但内容损坏会返回错误——不要「猜一个」默认值去覆盖用户数据。
 func (s *Store) Load(name string, v any) (bool, error) {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
 	l, err := s.lock(name)
 	if err != nil {
 		return false, err
@@ -120,12 +146,18 @@ func (s *Store) Load(name string, v any) (bool, error) {
 //
 // 通知在放锁之后:回调里如果要读同一个键(判断「到底改了什么」),不会把自己锁死。
 func (s *Store) Save(name string, v any) error {
+	if err := ValidName(name); err != nil {
+		return err
+	}
+	s.gate.RLock()
 	l, err := s.lock(name)
 	if err != nil {
+		s.gate.RUnlock()
 		return err
 	}
 	werr := s.save(name, v)
 	l.Unlock()
+	s.gate.RUnlock()
 	if werr == nil {
 		s.notify(name)
 	}
@@ -147,6 +179,7 @@ func (s *Store) SaveMany(values map[string]any) error {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	s.gate.RLock()
 	locks := make([]*sync.Mutex, 0, len(names))
 	for _, name := range names {
 		l := s.lockFor(name)
@@ -157,6 +190,7 @@ func (s *Store) SaveMany(values map[string]any) error {
 	for i := len(locks) - 1; i >= 0; i-- {
 		locks[i].Unlock()
 	}
+	s.gate.RUnlock()
 	if werr == nil {
 		for _, name := range names {
 			s.notify(name)
@@ -168,8 +202,13 @@ func (s *Store) SaveMany(values map[string]any) error {
 // Update 在持有锁的情况下完成「读 → 改 → 写」:
 // 先把现有内容读进 v(不存在时 v 保持原样),再调用 fn 修改 v,fn 返回 nil 才写回。
 func (s *Store) Update(name string, v any, fn func() error) error {
+	if err := ValidName(name); err != nil {
+		return err
+	}
+	s.gate.RLock()
 	l, err := s.lock(name)
 	if err != nil {
+		s.gate.RUnlock()
 		return err
 	}
 	var werr error
@@ -181,6 +220,7 @@ func (s *Store) Update(name string, v any, fn func() error) error {
 		werr = s.save(name, v)
 	}
 	l.Unlock()
+	s.gate.RUnlock()
 	if werr == nil {
 		s.notify(name)
 	}
@@ -190,52 +230,71 @@ func (s *Store) Update(name string, v any, fn func() error) error {
 // RawList 只读地列出库里 key 以 prefix 开头的全部行(原样的 key 和 value)。
 // 用于官方不带 openbox/ 前缀、main 没有对应 name 的数据(例如面板设置的 config/*)。
 func (s *Store) RawList(prefix string) (map[string]string, error) {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
 	return sqlRawList(s.dir, prefix)
 }
 
 // ReplaceRawPrefix 让库里 key 以 prefix 开头的行恰好等于 rows(原样的 key 和 value,事务内完成),
 // rows 里没有的行删掉,keep 返回 true 的行除外。用于官方一键一行的数据(面板设置 config/*)。
 func (s *Store) ReplaceRawPrefix(prefix string, rows map[string]string, keep func(string) bool) error {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
 	return sqlReplaceRawPrefix(s.dir, prefix, rows, keep)
 }
 
 // RawUpdatedAt 只读地列出库里 key 以 prefix 开头的行各自的 updated_at(原样的 key 和时间文本)。
 // 用于比较两份数据哪一份更新(面板设置聚合行的迁移)。
 func (s *Store) RawUpdatedAt(prefix string) (map[string]string, error) {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
 	return sqlRawUpdatedAt(s.dir, prefix)
 }
 
 // SettingRaw 读一条原样 key 的行(不带 openbox/ 前缀、不做 JSON 处理)。没有这行返回 ("", false, nil)。
 // 用于与官方面板共用的设置行:config/access-password 这类值官方就是裸字符串。
 func (s *Store) SettingRaw(key string) (string, bool, error) {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
 	return sqlGetRawKey(s.dir, key)
 }
 
 // PutSettingRaw 写一条原样 key 的行(值原样存,不加引号、不做 JSON 编码)。
 func (s *Store) PutSettingRaw(key, value string) error {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
 	return sqlPutRawKey(s.dir, key, value)
 }
 
 // DeleteSettingRaw 删一条原样 key 的行;不存在不算错误。
 func (s *Store) DeleteSettingRaw(key string) error {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
 	return sqlDeleteKey(s.dir, key)
 }
 
 // Delete 删除 name;不存在不算错误。
 func (s *Store) Delete(name string) error {
+	if err := ValidName(name); err != nil {
+		return err
+	}
+	s.gate.RLock()
+	derr := s.deleteLocked(name)
+	s.gate.RUnlock()
+	if derr == nil {
+		s.notify(name)
+	}
+	return derr
+}
+
+// deleteLocked 调用方已持有 gate 读锁;删除单个 key,不通知。
+func (s *Store) deleteLocked(name string) error {
 	l, err := s.lock(name)
 	if err != nil {
 		return err
 	}
-	if err := ValidName(name); err != nil {
-		l.Unlock()
-		return err
-	}
 	derr := sqlDelete(s.dir, name)
 	l.Unlock()
-	if derr == nil {
-		s.notify(name)
-	}
 	return derr
 }
 
@@ -246,6 +305,8 @@ func (s *Store) Delete(name string) error {
 // 老版本遗留的 data/state/*.json 也一并清理(如果还能读到),但不动别的东西:
 // 非 .json、不合法的文件名、子目录一概不碰。
 func (s *Store) Clear(keep ...string) ([]string, error) {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
 	names, err := sqlList(s.dir)
 	if err != nil {
 		return nil, err
@@ -268,7 +329,7 @@ func (s *Store) Clear(keep ...string) ([]string, error) {
 			removed = append(removed, name)
 			continue
 		}
-		if err := s.Delete(name); err != nil {
+		if err := s.deleteLocked(name); err != nil {
 			errs = append(errs, err)
 			continue
 		}

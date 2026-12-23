@@ -113,13 +113,15 @@ func (s *Store) Record(now time.Time, d Delta) error {
 		s.mu.Lock()
 		changed := !sameTags(s.directTags, d.DirectTags)
 		if changed {
+			// 直连出站名要跨重启保留,否则重开后「已排除直连」的标注就丢了。
+			// 写库失败不更新内存里的已保存值,下一次采样同一批名字时会继续重试。
+			if err := s.saveDirectTags(d.DirectTags); err != nil {
+				s.mu.Unlock()
+				return fmt.Errorf("保存直连出站名失败: %w", err)
+			}
 			s.directTags = append([]string(nil), d.DirectTags...)
 		}
 		s.mu.Unlock()
-		if changed {
-			// 直连出站名要跨重启保留,否则重开后「已排除直连」的标注就丢了
-			_ = s.saveDirectTags(d.DirectTags)
-		}
 	}
 
 	type row struct {

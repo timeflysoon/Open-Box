@@ -95,7 +95,7 @@ type PreviewInput struct {
 
 // Service 读写内容过滤。
 type Service struct {
-	Store *store.Store
+	Store store.Backend
 	Dir   string // 只用来一次性迁入旧版遗留的 <Dir>/<id>.txt / .json;现在文本和规则都存在 openbox.sqlite 里,不再写这个目录
 	Fetch func(ctx context.Context, rawURL string) ([]byte, error)
 	// Defaults 随包默认规则;nil 用内嵌的 defaults.json。

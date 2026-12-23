@@ -26,7 +26,7 @@ type settingsFile struct {
 
 // loadSettings 读面板设置。库里若还有 main 早期的聚合行,先把它里面的设置并进 config/* 行
 // (同名的键取较新的一边,见 mergeLegacy)再删掉聚合行。
-func loadSettings(st *store.Store) (map[string]string, error) {
+func loadSettings(st store.Backend) (map[string]string, error) {
 	rows, err := st.RawList(managedPrefix)
 	if err != nil {
 		return nil, err
@@ -70,7 +70,7 @@ func loadSettings(st *store.Store) (map[string]string, error) {
 //   - 否则用聚合行:main 保存时只写聚合行,config/* 里的是更早的官方旧值。
 //
 // 时间相同(秒级精度)或读不懂时也用聚合行,避免把用户在 main 里改过的设置退回旧值。
-func mergeLegacy(st *store.Store, rows, legacy map[string]string) (map[string]string, error) {
+func mergeLegacy(st store.Backend, rows, legacy map[string]string) (map[string]string, error) {
 	rowTimes, err := st.RawUpdatedAt(managedPrefix)
 	if err != nil {
 		return nil, err
@@ -110,7 +110,7 @@ func parseUpdatedAt(s string) (time.Time, bool) {
 }
 
 // saveSettings 用 entries 整体替换面板设置行(前端每次发完整快照)。名字带 password 的已有行不动。
-func saveSettings(st *store.Store, entries map[string]string) error {
+func saveSettings(st store.Backend, entries map[string]string) error {
 	if err := st.ReplaceRawPrefix(managedPrefix, entries, hasPassword); err != nil {
 		return err
 	}

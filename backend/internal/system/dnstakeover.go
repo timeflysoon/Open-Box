@@ -972,7 +972,9 @@ func (t *DNSTakeover) ApplyWith(ctx context.Context, in TakeoverInput) (Takeover
 		if res.QueryLog.Active {
 			rec.Path = t.queryLogPath()
 		}
-		t.saveQueryLogRecord(rec)
+		if serr := t.saveQueryLogRecord(rec); serr != nil {
+			return res, serr
+		}
 	}
 	return res, err
 }
@@ -1345,7 +1347,9 @@ func (t *DNSTakeover) Revert(ctx context.Context) error {
 		return err
 	}
 	if restored {
-		t.saveQueryLogRecord(queryLogRecord{})
+		if err := t.saveQueryLogRecord(queryLogRecord{}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1412,12 +1416,15 @@ type queryLogRecord struct {
 	Syslog  bool   `json:"syslog,omitempty"`
 }
 
-func (t *DNSTakeover) saveQueryLogRecord(st queryLogRecord) {
+func (t *DNSTakeover) saveQueryLogRecord(st queryLogRecord) error {
 	if t.Store == nil || t.StateFile == "" {
-		return
+		return nil
 	}
 	st.Version = 1
-	_ = t.Store.Save(t.StateFile, st)
+	if err := t.Store.Save(t.StateFile, st); err != nil {
+		return fmt.Errorf("保存 DNS 查询日志状态失败: %w", err)
+	}
+	return nil
 }
 
 // QueryLogState 读上次接管留下的记账:path 是让 dnsmasq 写查询日志的文件(空 = 没加),
