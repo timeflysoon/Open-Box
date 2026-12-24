@@ -212,3 +212,10 @@
 
 - 升级事务：`scripts/update.sh` 在 swap 前创建 `$INSTALL_ROOT/.update-tx/`，以临时文件+mv 原子维护 `state`，同时持久化组件清单/旧版本/已替换日志/纯新增组件日志与 initd、meta、update/uninstall 脚本备份。提交前若上次事务未收尾（重新运行 update.sh 时在预检最先执行 `recover_interrupted_upgrade`），停止仍运行的面板，按 `.old` 恢复旧组件（无 `.old` 且仅 `new_only` 的纯新增项删除），还原 initd/meta/脚本备份，再按原状态拉起面板并删除事务目录；恢复失败中止并保留 `.old` 与事务现场。替换完成并通过面板健康与 `meta.json`/SQLite 可读检查后，删除 `.update-tx` 作为提交点，再删除 `.old`，确保提交后断电不会被误回滚。
 - 策略显示排序：`openboxSiteSets` 维护 `committedSiteSetDisplayOrder` 与串行保存链/序号；UI 先乐观显示新顺序，排队保存只落盘最新状态；请求串行避免乱序，成功用服务端返回顺序校准，最新失败回滚到已确认顺序并抛错、过期失败丢弃；组件层失败同时恢复本地拖拽列表。
+
+## 18. 订阅登录事务、元数据缓存隔离与节点重名引用迁移（v0.1.515）
+
+- 登录会话状态：`subs.Service` 的 `loginState` 维护会话条目（`pending` 标记）、按 loginID 的内容签名+修订号绑定的账号/节点元数据缓存、同签名并发拉取去重表与最近成功元数据降级缓存。`Login` 只把新会话留在内存 pending；`Create/Update/Refresh` 经 `persistTx` 把订阅/节点、`openbox/subscription-login/<uuid>` 与会话相关写入放同一 `store.Tx` 提交，`persistTx` 依次执行业务校验（如定期更新密码）、`SaveMany` 订阅节点、`saveLoginSessionInTx` 合并落盘凭据、`migrateNodeReferencesTx` 迁移引用，再提交并刷新内存会话；失败整体回滚且不改缓存。
+- 登录凭据与降级：密码在登录时用 `login-secret` AES-256-GCM 封存，失败返回 `保存登录密码失败: %w`；已保存会话由 `finishReadResolved` 在只读路径重登变化时以独立小事务更新。`accountInfo` 以会话签名+修订号校验缓存，`installSessionInMemory` 在签名变化时推进修订号并清账号缓存，`rememberAccount` 拒绝旧修订号回填。预览登录失败且已有上次成功元数据时降级并返回 `自动登录失败（%s），已降级使用已有登录状态刷新`；`rebuild` 刷新登录来源失败时退回记录里上次订阅链接，按失败类型返回 `自动登录失败（%s），已降级使用上次订阅链接刷新节点` 或 `站点登录刷新失败（%s），已降级使用上次订阅链接刷新节点`，也失败时带 `；降级拉取上次订阅链接也失败:`。`Preview.Warning` 与 `SaveResult.Warning` 承载提示。
+- 节点重名顶替：`computeDisplacedRenames` 以 `type/server/port/fields` 指纹配对同一订阅更新前后节点；旧节点被同名新节点顶替后改名为新 tag 时产生一步 `old→new` 映射（先精确同名同指纹配对，其余唯一指纹配对）。`migrateNodeReferencesTx` 在同一事务直接改原始存储 JSON：选择快照与待生效选择的值、组 `members` 与 failover `lanes[].members`（改名后去重）、档案的 chainProxies upstream、policy default、fallbackDefault、custom tabs/rules outbound、clientRoutes/servers outbound；不触碰其它字段与封存密文。任一读/校验/写失败回滚整个订阅保存。
+- 重名冲突：`nameConflict` 从档案链式代理（启用）、目标分流策略、兜底目标分流、节点组及内置直连/拒绝出站收集占用者标签，按创建/保存与更新/刷新返回 526 两套错误文案；`Update` 重拉提交前与 `Refresh` 使用同一检查。

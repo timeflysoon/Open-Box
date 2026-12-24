@@ -3,6 +3,7 @@ package subs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -232,16 +233,15 @@ func TestLoginReturnsPreviewAccountAndUsage(t *testing.T) {
 	if u.Query().Get("token") != "abc" {
 		t.Fatalf("站点给的 token 应当保留:%s", *gotURL)
 	}
-	// 密码不能明文落盘。
-	raw, ok, err := st.SettingRaw(loginKeyPrefix + res.LoginID)
-	if err != nil || !ok {
-		t.Fatalf("会话应当落盘:%v %v", ok, err)
+	// 526:登录成功先把会话留在内存 pending,等创建/更新订阅时才随事务落盘。
+	if _, ok, err := st.SettingRaw(loginKeyPrefix + res.LoginID); err != nil || ok {
+		t.Fatalf("刚登录还没保存订阅时不该落盘: ok=%v err=%v", ok, err)
 	}
-	if strings.Contains(raw, "pw123") {
-		t.Fatal("会话里不能出现明文密码")
-	}
-	if !strings.Contains(raw, "sealedPassword") {
-		t.Fatalf("会话里应当有加密后的密码:%s", raw)
+	s.login.mu.Lock()
+	_, inMem := s.login.sessions[res.LoginID]
+	s.login.mu.Unlock()
+	if !inMem {
+		t.Fatal("登录会话应当留在内存 pending 表中")
 	}
 }
 
@@ -282,7 +282,7 @@ func TestPreviewWithLoginIDNeedsNoPassword(t *testing.T) {
 
 func TestCreateWithLoginIDStoresAccountAndRefreshes(t *testing.T) {
 	site := newFakeSite(t)
-	s, gotURL, _ := newLoginSvc(t, site)
+	s, gotURL, st := newLoginSvc(t, site)
 	ctx := context.Background()
 
 	res, err := s.Login(ctx, loginInput(site), "我的订阅", nil)
@@ -307,6 +307,17 @@ func TestCreateWithLoginIDStoresAccountAndRefreshes(t *testing.T) {
 	}
 	if rec.NodeCount != 2 {
 		t.Fatalf("应当存下两个节点,实际 %d", rec.NodeCount)
+	}
+	// 创建订阅时才把 pending 会话在同一事务里落盘;密码不能明文。
+	raw, ok, err := st.SettingRaw(loginKeyPrefix + res.LoginID)
+	if err != nil || !ok {
+		t.Fatalf("创建订阅后会话应当落盘:%v %v", ok, err)
+	}
+	if strings.Contains(raw, "pw123") {
+		t.Fatal("会话里不能出现明文密码")
+	}
+	if !strings.Contains(raw, "sealedPassword") {
+		t.Fatalf("会话里应当有加密后的密码:%s", raw)
 	}
 
 	// 30 秒内不重复问站点(上游 MS 的缓存口径)。
@@ -384,10 +395,22 @@ func TestRefreshFailsWhenCredentialExpiredAndNoPassword(t *testing.T) {
 	if err := st.DeleteSettingRaw(loginKeyPrefix + res.LoginID); err != nil {
 		t.Fatal(err)
 	}
+	// 526:会话没了但记录里还留着上次订阅链接时,明确告警并降级用上次链接刷新。
+	res2, err := s.Refresh(ctx, saved.ID, nil)
+	if err != nil {
+		t.Fatalf("有上次订阅链接时应降级刷新成功:%v", err)
+	}
+	if !strings.Contains(res2.Warning, "站点登录刷新失败（") || !strings.Contains(res2.Warning, "已降级使用上次订阅链接刷新节点") {
+		t.Fatalf("降级告警文案不对:%q", res2.Warning)
+	}
+	// 上次订阅链接也拉不到时明确返回两边失败原因,不能悄悄报成功。
+	s.fetch = func(context.Context, string, string) (*sub.Fetched, error) {
+		return nil, errors.New("fallback unreachable")
+	}
 	if _, err := s.Refresh(ctx, saved.ID, nil); err == nil {
-		t.Fatal("会话没了应当报错,不能悄悄用旧地址")
-	} else if !strings.Contains(err.Error(), "重新登录") {
-		t.Fatalf("错误信息应当提示重新登录:%v", err)
+		t.Fatal("降级链接也失败时应报错")
+	} else if !strings.Contains(err.Error(), "重新登录") || !strings.Contains(err.Error(), "降级拉取上次订阅链接也失败") {
+		t.Fatalf("错误信息应同时包含原登录失败与降级失败:%v", err)
 	}
 }
 

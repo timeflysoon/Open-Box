@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -126,6 +127,13 @@ var ErrNoLoginSession = errors.New("请先登录并获取订阅信息")
 // ErrSiteAuthExpired 是站点说凭据失效了(上游 iu 的 401 / 403)。
 var ErrSiteAuthExpired = errors.New("站点登录已失效,请在登录页重新登录")
 
+// autoLoginError 标记「自动重新登录」这一步失败(区别于会话不存在/站点接口本身报错),
+// 刷新降级时据此选 526 的「自动登录失败」/「站点登录刷新失败」文案。
+type autoLoginError struct{ err error }
+
+func (e *autoLoginError) Error() string { return e.err.Error() }
+func (e *autoLoginError) Unwrap() error { return e.err }
+
 // IsLoginError 判断是不是登录来源的错误:站点那边的报错、凭据失效、loginId 不认。
 // 上游对这类错误一律回 400(panel/server/index.mjs 里 /login、/preview 的 catch 都是
 // p.status(400)),所以调用方按 400 映射,不按「拉取失败」回 502。
@@ -166,11 +174,20 @@ type accountData struct {
 type sessionEntry struct {
 	sess    *loginSession
 	expires time.Time
+	pending bool // 登录成功但还没随订阅写入落盘(只在内存里)
 }
 
 type accountEntry struct {
 	data *accountData
 	at   time.Time
+	sig  string
+	rev  uint64
+}
+
+type accountInflight struct {
+	done chan struct{}
+	data *accountData
+	err  error
 }
 
 // loginState 是登录来源的进程内状态(上游的 Nr / Go 两张表)。持久化在 store 里,
@@ -179,6 +196,9 @@ type loginState struct {
 	mu       sync.Mutex
 	sessions map[string]*sessionEntry
 	accounts map[string]*accountEntry
+	revs     map[string]uint64
+	inflight map[string]*accountInflight
+	fallback map[string]*accountData // 最近一次成功的账号/订阅元数据:自动重登失败时降级用
 	client   *http.Client
 }
 
@@ -186,6 +206,9 @@ func newLoginState() *loginState {
 	return &loginState{
 		sessions: map[string]*sessionEntry{},
 		accounts: map[string]*accountEntry{},
+		revs:     map[string]uint64{},
+		inflight: map[string]*accountInflight{},
+		fallback: map[string]*accountData{},
 		client:   &http.Client{Timeout: providerTimeout},
 	}
 }
@@ -348,22 +371,21 @@ func (s *Service) Login(ctx context.Context, in LoginInput, name string, rename 
 	}
 	sess := &loginSession{ID: newLoginID(), URL: site, UserAgent: ua, Username: username}
 	report(ctx, Progress{Stage: "login", Host: hostOf(site)})
+	// 密码先加密再取账号信息:hasSavedPassword 跟着会话里的密文走,加密失败直接报错,
+	// 不能静默降级成「没有密码」却让调用方以为已经存好(526 保存登录密码失败:%w)。
+	sealed, serr := s.sealPassword(in.Password)
+	if serr != nil {
+		return nil, fmt.Errorf("保存登录密码失败:%w", serr)
+	}
+	sess.SealedPassword = sealed
 	data, err := s.loginAndFetch(ctx, sess, in.Password)
 	if err != nil {
 		return nil, err
 	}
-	// 密码加密落盘:定期更新时自动重新登录要用(面板 hasSavedPassword 就是看这个)。
-	if sealed, serr := s.sealPassword(in.Password); serr == nil {
-		sess.SealedPassword = sealed
-		data.Account.HasSavedPassword = true
-	} else if s.log != nil {
-		s.log.Warn("登录密码没能加密保存,定期更新需要重新登录", "error", serr)
-	}
-	if err := s.saveSession(sess); err != nil {
-		return nil, err
-	}
-	s.rememberSession(sess)
-	s.rememberAccount(sess.ID, data)
+	// 526:登录成功先只留在内存 pending 会话里,等创建/更新订阅时再在同一个
+	// SQLite 事务里落盘;没保存订阅就取消或进程重启不会留孤儿凭据。
+	s.rememberSessionWithState(sess, true)
+	s.rememberAccount(sess.ID, sessionSignature(sess), s.sessionRev(sess.ID), data)
 
 	// 直接拿刚解析好的来源做预览(上游 CS 里预览走的是同一份 MS 结果),倍率表随来源一起带上。
 	pv, err := s.previewResolved(ctx, &resolved{
@@ -375,10 +397,8 @@ func (s *Service) Login(ctx context.Context, in LoginInput, name string, rename 
 		rates:   data.Rates,
 	}, name, rename)
 	if err != nil {
-		// 登录成了但订阅拉不下来:这份凭据没人用,清掉(上游 catch 里的 m && au(t, m))。
-		if derr := s.dropSession(sess.ID); derr != nil && s.log != nil {
-			s.log.Warn("清理登录凭据失败", "error", derr)
-		}
+		// 登录成了但订阅拉不下来:这份 pending 凭据没人用,清掉内存态。
+		s.forgetSession(sess.ID)
 		return nil, err
 	}
 	pv.Account = data.Account
@@ -526,12 +546,54 @@ func (sess *loginSession) apiBase() string {
 }
 
 // accountInfo 取账号信息与订阅地址(上游 MS)。30 秒内同一个会话只取一次,除非 force。
+// 缓存按会话内容指纹 + 修订号绑定:同一 loginID 重登/换凭据后不能命中旧缓存,
+// 并发旧请求晚到的结果也不能覆盖新会话的缓存。
 func (s *Service) accountInfo(ctx context.Context, sess *loginSession, force bool) (*accountData, error) {
+	sig := sessionSignature(sess)
+	rev := s.sessionRev(sess.ID)
 	if !force {
-		if d := s.cachedAccount(sess.ID); d != nil {
+		if d := s.cachedAccount(sess.ID, sig, rev); d != nil {
 			return d, nil
 		}
+		key := sess.ID + "|" + sig + "|" + strconv.FormatUint(rev, 10)
+		s.login.mu.Lock()
+		if s.login.inflight == nil {
+			s.login.inflight = map[string]*accountInflight{}
+		}
+		if call, ok := s.login.inflight[key]; ok {
+			s.login.mu.Unlock()
+			select {
+			case <-call.done:
+				if call.err != nil {
+					return nil, call.err
+				}
+				return call.data, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		call := &accountInflight{done: make(chan struct{})}
+		s.login.inflight[key] = call
+		s.login.mu.Unlock()
+		data, err := s.fetchAccount(ctx, sess)
+		s.login.mu.Lock()
+		delete(s.login.inflight, key)
+		call.data, call.err = data, err
+		close(call.done)
+		s.login.mu.Unlock()
+		if err == nil {
+			s.rememberAccount(sess.ID, sig, rev, data)
+		}
+		return data, err
 	}
+	data, err := s.fetchAccount(ctx, sess)
+	if err == nil {
+		s.rememberAccount(sess.ID, sig, rev, data)
+	}
+	return data, err
+}
+
+func (s *Service) fetchAccount(ctx context.Context, sess *loginSession) (*accountData, error) {
 	subRaw, err := s.providerAPI(ctx, sess, "user/getSubscribe", nil)
 	if err != nil {
 		return nil, err
@@ -572,7 +634,7 @@ func (s *Service) accountInfo(ctx context.Context, sess *loginSession, force boo
 		}
 	}
 	acc.HasSavedPassword = sess.SealedPassword != ""
-	data := &accountData{
+	return &accountData{
 		Account: acc,
 		Usage: &sub.Usage{
 			Upload:   numOrNil(info["u"]),
@@ -582,9 +644,7 @@ func (s *Service) accountInfo(ctx context.Context, sess *loginSession, force boo
 		},
 		URL:   subURL,
 		Rates: rates,
-	}
-	s.rememberAccount(sess.ID, data)
-	return data, nil
+	}, nil
 }
 
 // parseRates 解析 user/server/fetch 的 data(上游 MS 里 `for (const p of a)`):数组里每项是
@@ -739,38 +799,57 @@ func unquote(s string) string {
 
 // session 取登录会话(上游 IS):先看内存里没过期的那份,否则读持久化。
 func (s *Service) session(loginID string) (*loginSession, error) {
+	sess, _, err := s.sessionEntry(loginID)
+	return sess, err
+}
+
+func (s *Service) sessionEntry(loginID string) (*loginSession, bool, error) {
 	if !validLoginID(loginID) {
-		return nil, ErrNoLoginSession
+		return nil, false, ErrNoLoginSession
 	}
+	s.ensureLoginState()
 	s.login.mu.Lock()
 	if e, ok := s.login.sessions[loginID]; ok {
 		if e.expires.After(s.now()) {
-			sess := e.sess
+			sess, pending := e.sess, e.pending
 			s.login.mu.Unlock()
-			return sess, nil
+			return sess, pending, nil
 		}
 		delete(s.login.sessions, loginID)
 	}
 	s.login.mu.Unlock()
 	raw, ok, err := s.st.SettingRaw(loginKeyPrefix + loginID)
 	if err != nil || !ok || raw == "" {
-		return nil, ErrLoginExpired
+		return nil, false, ErrLoginExpired
 	}
 	var sess loginSession
 	if err := json.Unmarshal([]byte(raw), &sess); err != nil || sess.Authorization == "" || sess.ID != loginID {
-		return nil, ErrLoginExpired
+		return nil, false, ErrLoginExpired
 	}
-	return &sess, nil
+	s.rememberSessionWithState(&sess, false)
+	return &sess, false, nil
 }
 
 // loginResolved 把 loginId 换成「订阅地址 + 账号信息」,给预览 / 保存 / 更新用。
-// 会话过期且存了密码时自动重新登录(定期更新靠这条)。
+// 会话过期且存了密码时自动重新登录(定期更新靠这条)。重登产生的会话变化只带回
+// resolved 里,由调用方决定随订阅事务提交还是保存到内存,失败时不会留下半截凭据。
 func (s *Service) loginResolved(ctx context.Context, loginID string) (*resolved, error) {
-	sess, err := s.session(loginID)
+	return s.loginResolvedMode(ctx, loginID, true)
+}
+
+// loginResolvedStrict 不做「用上次成功元数据降级」,专门给刷新路径:刷新失败时
+// 要退回记录里保存的上次订阅链接并给出「已降级使用上次订阅链接刷新节点」告警。
+func (s *Service) loginResolvedStrict(ctx context.Context, loginID string) (*resolved, error) {
+	return s.loginResolvedMode(ctx, loginID, false)
+}
+
+func (s *Service) loginResolvedMode(ctx context.Context, loginID string, allowMetaFallback bool) (*resolved, error) {
+	sess, pending, err := s.sessionEntry(loginID)
 	if err != nil {
 		return nil, err
 	}
 	data, err := s.accountInfo(ctx, sess, false)
+	changed := false
 	if err != nil {
 		// 凭据失效 / 登录过期:有密码就自动重新登录一次。
 		if !errors.Is(err, ErrLoginExpired) && !isAuthExpired(err) {
@@ -778,19 +857,39 @@ func (s *Service) loginResolved(ctx context.Context, loginID string) (*resolved,
 		}
 		fresh, rerr := s.relogin(ctx, sess)
 		if rerr != nil {
-			return nil, rerr
+			// 526:自动登录失败时,如果本地还留着上次成功的账号/订阅元数据,
+			// 降级用它继续刷新并给出告警,而不是把旧缓存和新凭据混在一起。
+			if allowMetaFallback {
+				if fb := s.fallbackAccount(loginID); fb != nil {
+					r := resolvedFromLogin(sess, fb)
+					r.loginSess = sess
+					r.loginPending = pending
+					r.warning = fmt.Sprintf("自动登录失败（%s），已降级使用已有登录状态刷新", rerr.Error())
+					return r, nil
+				}
+			}
+			return nil, &autoLoginError{err: rerr}
 		}
 		data, err = s.accountInfo(ctx, fresh, true)
 		if err != nil {
 			return nil, err
 		}
 		sess = fresh
+		changed = true
 	}
+	r := resolvedFromLogin(sess, data)
+	r.loginSess = sess
+	r.loginChanged = changed
+	r.loginPending = pending
+	return r, nil
+}
+
+func resolvedFromLogin(sess *loginSession, data *accountData) *resolved {
 	ua := sess.UserAgent
 	if ua == "" {
 		ua = DefaultLoginUA
 	}
-	r := &resolved{
+	return &resolved{
 		urls:    []string{data.URL},
 		entries: []URLEntry{{URL: data.URL, Enabled: true}},
 		ua:      ua,
@@ -798,7 +897,6 @@ func (s *Service) loginResolved(ctx context.Context, loginID string) (*resolved,
 		loginID: sess.ID,
 		rates:   data.Rates,
 	}
-	return r, nil
 }
 
 func isAuthExpired(err error) bool {
@@ -821,15 +919,50 @@ func (s *Service) relogin(ctx context.Context, sess *loginSession) (*loginSessio
 		return nil, err
 	}
 	next.Authorization = auth
-	if err := s.saveSession(&next); err != nil {
-		return nil, err
-	}
-	s.rememberSession(&next)
-	s.forgetAccount(next.ID)
 	return &next, nil
 }
 
+func (s *Service) ensureLoginState() *loginState {
+	if s.login == nil {
+		s.login = newLoginState()
+	}
+	return s.login
+}
+
+// sessionSignature 把会话里所有影响账号/订阅元数据的凭据字段拼成指纹。同一 loginID
+// 换了 URL / API 地址 / UA / 用户名 / 凭据 / 密码密文后指纹就变了,旧缓存不会被串用。
+func sessionSignature(sess *loginSession) string {
+	if sess == nil {
+		return ""
+	}
+	h := sha256.New()
+	for _, part := range []string{sess.ID, sess.URL, sess.APIURL, sess.UserAgent, sess.Username, sess.Authorization, sess.SealedPassword} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+func (s *Service) sessionRev(id string) uint64 {
+	s.ensureLoginState()
+	s.login.mu.Lock()
+	defer s.login.mu.Unlock()
+	return s.login.revs[id]
+}
+
+func (s *Service) bumpSessionRevLocked(id string) {
+	if s.login.revs == nil {
+		s.login.revs = map[string]uint64{}
+	}
+	s.login.revs[id]++
+}
+
 func (s *Service) rememberSession(sess *loginSession) {
+	s.rememberSessionWithState(sess, false)
+}
+
+func (s *Service) rememberSessionWithState(sess *loginSession, pending bool) {
+	s.ensureLoginState()
 	s.login.mu.Lock()
 	defer s.login.mu.Unlock()
 	now := s.now()
@@ -844,65 +977,109 @@ func (s *Service) rememberSession(sess *loginSession) {
 			break
 		}
 	}
-	s.login.sessions[sess.ID] = &sessionEntry{sess: sess, expires: now.Add(loginTTL)}
+	s.login.sessions[sess.ID] = &sessionEntry{sess: sess, expires: now.Add(loginTTL), pending: pending}
 }
 
-func (s *Service) cachedAccount(id string) *accountData {
+// installSessionInMemory 更新内存会话;若会话内容(签名)变了就推进修订号并丢掉旧账号缓存,
+// 让并发在途的旧请求无法把上一份凭据的元数据写回来。
+func (s *Service) installSessionInMemory(sess *loginSession, pending bool) {
+	s.ensureLoginState()
+	s.login.mu.Lock()
+	defer s.login.mu.Unlock()
+	id := sess.ID
+	var prevSig string
+	if prev, ok := s.login.sessions[id]; ok && prev != nil && prev.sess != nil {
+		prevSig = sessionSignature(prev.sess)
+	}
+	newSig := sessionSignature(sess)
+	if prevSig != "" && prevSig != newSig {
+		s.bumpSessionRevLocked(id)
+		delete(s.login.accounts, id)
+	}
+	now := s.now()
+	for sid, e := range s.login.sessions {
+		if !e.expires.After(now) {
+			delete(s.login.sessions, sid)
+		}
+	}
+	s.login.sessions[id] = &sessionEntry{sess: sess, expires: now.Add(loginTTL), pending: pending}
+}
+
+func (s *Service) cachedAccount(id, sig string, rev uint64) *accountData {
+	s.ensureLoginState()
 	s.login.mu.Lock()
 	defer s.login.mu.Unlock()
 	e, ok := s.login.accounts[id]
-	if !ok || s.now().Sub(e.at) >= accountCacheTTL {
+	if !ok || e.sig != sig || e.rev != rev || s.now().Sub(e.at) >= accountCacheTTL {
 		return nil
 	}
 	return e.data
 }
 
-func (s *Service) rememberAccount(id string, data *accountData) {
+func (s *Service) rememberAccount(id, sig string, rev uint64, data *accountData) {
+	s.ensureLoginState()
 	s.login.mu.Lock()
 	defer s.login.mu.Unlock()
+	// 晚到的旧请求结果不能覆盖已更新/已删除会话的缓存。
+	if s.login.revs[id] != rev {
+		return
+	}
 	for len(s.login.accounts) >= maxAccountCache {
 		for k := range s.login.accounts {
 			delete(s.login.accounts, k)
 			break
 		}
 	}
-	s.login.accounts[id] = &accountEntry{data: data, at: s.now()}
+	s.login.accounts[id] = &accountEntry{data: data, at: s.now(), sig: sig, rev: rev}
+	if s.login.fallback == nil {
+		s.login.fallback = map[string]*accountData{}
+	}
+	if len(s.login.fallback) >= maxAccountCache {
+		for k := range s.login.fallback {
+			delete(s.login.fallback, k)
+			break
+		}
+	}
+	s.login.fallback[id] = data
+}
+
+func (s *Service) fallbackAccount(id string) *accountData {
+	s.ensureLoginState()
+	s.login.mu.Lock()
+	defer s.login.mu.Unlock()
+	return s.login.fallback[id]
 }
 
 func (s *Service) forgetAccount(id string) {
+	s.ensureLoginState()
 	s.login.mu.Lock()
 	defer s.login.mu.Unlock()
 	delete(s.login.accounts, id)
 }
 
-func (s *Service) saveSession(sess *loginSession) error {
-	raw, err := json.Marshal(sess)
-	if err != nil {
-		return err
-	}
-	return s.st.PutSettingRaw(loginKeyPrefix+sess.ID, string(raw))
-}
-
-// forgetSession 只清掉内存里的登录会话与账号缓存。
+// forgetSession 清掉内存里的登录会话、账号缓存与降级用的旧元数据。
 func (s *Service) forgetSession(loginID string) {
 	if !validLoginID(loginID) {
 		return
 	}
+	s.ensureLoginState()
 	s.login.mu.Lock()
 	delete(s.login.sessions, loginID)
 	delete(s.login.accounts, loginID)
+	delete(s.login.fallback, loginID)
+	s.bumpSessionRevLocked(loginID)
 	s.login.mu.Unlock()
 }
 
-// dropSession 删掉登录凭据(订阅被删时用,上游 au);写库失败返回错误,不再静默丢弃。
+// dropSession 删掉登录凭据(兼容旧路径);先删存储再清内存,删失败时内存不被提前清空。
 func (s *Service) dropSession(loginID string) error {
 	if !validLoginID(loginID) {
 		return nil
 	}
-	s.forgetSession(loginID)
 	if err := s.st.DeleteSettingRaw(loginKeyPrefix + loginID); err != nil {
 		return fmt.Errorf("删除登录凭据失败: %w", err)
 	}
+	s.forgetSession(loginID)
 	return nil
 }
 

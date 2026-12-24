@@ -1,0 +1,148 @@
+package subs
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/store"
+)
+
+type savedLoginSession struct {
+	sess    *loginSession
+	changed bool
+}
+
+type sessionWrite struct {
+	sess *loginSession
+}
+
+func sessionWriteFromResolved(r *resolved) *sessionWrite {
+	if r == nil || r.loginSess == nil || r.loginID == "" {
+		return nil
+	}
+	if r.loginChanged || r.loginPending {
+		return &sessionWrite{sess: r.loginSess}
+	}
+	return nil
+}
+
+// saveLoginSessionInTx 在订阅写入的同一个 SQLite 事务里落盘登录凭据。
+// 新会话(登录后还没保存)直接写入;已有会话按传入字段更新,空字段沿用已存的旧值,
+// 这样重登只改凭据时不会把密码密文/API 地址丢掉。内容没变时不重复写库。
+func (s *Service) saveLoginSessionInTx(ctx context.Context, tx *store.Tx, sess *loginSession) (*savedLoginSession, error) {
+	if sess == nil || !validLoginID(sess.ID) {
+		return nil, fmt.Errorf("登录会话 id 无效")
+	}
+	key := loginKeyPrefix + sess.ID
+	raw, ok, err := tx.SettingRaw(key)
+	if err != nil {
+		return nil, fmt.Errorf("读取登录凭据失败: %w", err)
+	}
+	out := *sess
+	if ok && raw != "" {
+		var old loginSession
+		if err := json.Unmarshal([]byte(raw), &old); err != nil {
+			return nil, fmt.Errorf("读取登录凭据失败: %w", err)
+		}
+		if old.ID != "" && old.ID != out.ID {
+			return nil, fmt.Errorf("登录凭据 id 不一致")
+		}
+		if out.URL == "" {
+			out.URL = old.URL
+		}
+		if out.APIURL == "" {
+			out.APIURL = old.APIURL
+		}
+		if out.UserAgent == "" {
+			out.UserAgent = old.UserAgent
+		}
+		if out.Username == "" {
+			out.Username = old.Username
+		}
+		if out.Authorization == "" {
+			out.Authorization = old.Authorization
+		}
+		if out.SealedPassword == "" {
+			out.SealedPassword = old.SealedPassword
+		}
+	}
+	if out.Authorization == "" {
+		return nil, fmt.Errorf("登录凭据缺少授权信息")
+	}
+	b, err := json.Marshal(&out)
+	if err != nil {
+		return nil, fmt.Errorf("序列化登录凭据失败: %w", err)
+	}
+	next := string(b)
+	changed := !ok || raw != next
+	if changed {
+		if err := tx.PutSettingRaw(key, next); err != nil {
+			return nil, fmt.Errorf("保存登录凭据失败: %w", err)
+		}
+	}
+	return &savedLoginSession{sess: &out, changed: changed}, nil
+}
+
+func (s *Service) hasSavedLoginPasswordInTx(tx *store.Tx, loginID string) (bool, error) {
+	if !validLoginID(loginID) {
+		return false, nil
+	}
+	raw, ok, err := tx.SettingRaw(loginKeyPrefix + loginID)
+	if err != nil {
+		return false, fmt.Errorf("读取登录凭据失败: %w", err)
+	}
+	if !ok || raw == "" {
+		return false, nil
+	}
+	var sess loginSession
+	if err := json.Unmarshal([]byte(raw), &sess); err != nil {
+		return false, nil
+	}
+	return sess.SealedPassword != "", nil
+}
+
+func (s *Service) applySavedLoginSession(saved *savedLoginSession) {
+	if saved == nil || saved.sess == nil {
+		return
+	}
+	s.installSessionInMemory(saved.sess, false)
+}
+
+// finishReadResolved 处理只读路径(预览/测速等)里由自动重登产生的会话变化:
+// pending 会话只更新内存;已保存的会话单独开一个事务原子更新,失败则明确报错。
+func (s *Service) finishReadResolved(ctx context.Context, r *resolved) error {
+	if r == nil || r.loginSess == nil || !r.loginChanged {
+		return nil
+	}
+	if r.loginPending {
+		s.installSessionInMemory(r.loginSess, true)
+		return nil
+	}
+	starter, ok := s.st.(interface{ BeginTx() (*store.Tx, error) })
+	if !ok {
+		raw, err := json.Marshal(r.loginSess)
+		if err != nil {
+			return fmt.Errorf("保存登录凭据失败: %w", err)
+		}
+		if err := s.st.PutSettingRaw(loginKeyPrefix+r.loginSess.ID, string(raw)); err != nil {
+			return fmt.Errorf("保存登录凭据失败: %w", err)
+		}
+		s.installSessionInMemory(r.loginSess, false)
+		return nil
+	}
+	tx, err := starter.BeginTx()
+	if err != nil {
+		return fmt.Errorf("开启登录凭据事务失败: %w", err)
+	}
+	saved, err := s.saveLoginSessionInTx(ctx, tx, r.loginSess)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.applySavedLoginSession(saved)
+	return nil
+}

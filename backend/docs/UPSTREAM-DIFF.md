@@ -1185,3 +1185,10 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - `scripts/update.sh`：移植 526 的 `.update-tx` 事务状态持久化（`backing_up`/`swapping`/`verifying`）与 `recover_interrupted_upgrade`（state/孤儿 `.old`/Go `node.old` 特判/new_only/initd+meta+脚本备份恢复、面板停启、失败保留现场），以及 swap 前遗留 `.old` 处理、`rollback_components` 事务备份优先、`verifying` 标记、健康门 `meta.json`/SQLite 检查、提交点先删事务目录再删 `.old`。事务块与 526 逐字一致；仅未引入 526 回滚失败路径里的 `openbox_clear_wan_rules` 调用（多 WAN 属例外 H，当前 update.sh 既有路径未调用该清理）。
 - 面板策略显示排序：按 526 `saveSiteSetDisplayOrder` 语义实现串行 Promise 链 + 序号冷合并最新状态、服务端返回顺序采纳、最新失败回滚到已确认顺序并抛错（过期失败静默），`PolicyDisplayOrder.vue` 失败时恢复拖拽行；无新增后端端点或字段。
 - 验证：`sh -n`、6 项隔离 shell 事务恢复用例、15 项 store 行为模拟、`vue-tsc`/`vite build` 通过；未修改 `.5/.6` 基线。
+
+## v0.1.515 订阅登录会话事务写库、节点重名顶替引用迁移与缓存隔离（对齐 526）
+
+- 差异（补齐前）：`Login` 立即 `sealPassword`+`saveSession` 非事务写库，密码加密失败只记 WARN 继续，预览失败清理失败也只记日志；`Create/Update/Refresh` 的订阅+节点保存不含登录凭据；登录 meta 缓存只按 loginID 存 30 秒，不校验会话凭据/URL/UA 变化，重登后并发旧结果可回填；自动重登失败直接报错、无 526 降级文案；`Update` 不检查节点与非节点出站重名、无开启定期更新的已存密码校验；节点刷新/重命名后不迁移组、档案或选择快照里的旧节点名引用。
+- 对齐：登录会话先存内存 pending（加密密码），`persistTx` 在单 SQLite 事务中原子提交订阅、节点、登录凭据（新会话/已有会话字段合并更新/重登变更）与节点改名引用迁移；`hasSavedLoginPasswordInTx` 在更新事务校验开启定期更新所需密码；`updateLoginSessionInTx` 语义由 `saveLoginSessionInTx` 合并更新承担；`accountInfo` 缓存按 `sessionSignature`+修订号隔离与并发去重，重登/保存/删除更新内存状态，失败回滚不改缓存；自动登录失败分别降级已有元数据/上次订阅链接并返回 526 文案与 `warning` 字段；`nameConflict` 对齐出站占用者标签与创建/更新两套原文；迁移覆盖 `selections`/`selections-pending`、组 `members` 与 `lanes[].members`、档案 chainProxies/policies/fallbackDefault/custom tabs/rules/clientRoutes/servers 的 outbound/upstream/default；节点顶替映射用稳定字段指纹一步同时替换，写入失败整体回滚。
+- 验证：新增 `internal/subs/v515_test.go` 及更新 `login_test.go`/`nameguard_test.go`；受影响测试包、`go vet ./...`、Linux amd64/arm64 构建通过（`internal/mihomo` 仅既有 Windows 路径/权限失败）；未修改 `.5/.6`。
+- 边界：未引入 526 的 `proxyOutbound`/登录 proxy 缓存字段、预览节点/快照缓存（属 512 未做功能）与备份登录凭据导入导出（517）；未移植 516 的持久节点身份追踪/自动序号漂移保护。

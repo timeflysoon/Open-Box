@@ -683,3 +683,10 @@
 
 - 升级事务状态不在 HTTP 接口中暴露：由 `scripts/update.sh` 在 `$INSTALL_ROOT/.update-tx/` 持久化（`state` 阶段、`components`、`old_version`、`swapped`、`new_only`、`initd-backup/`），下次升级预检自动恢复；面板插件升级接口仍为既有 `/api/openbox/update/*`。
 - `PUT /api/openbox/profile` 的 `routing.displayOrder`：面板保存改为串行合并并采用服务端返回顺序；失败回滚到上次已确认顺序并向调用方抛错，后端字段与校验不变。
+
+## 订阅登录事务、缓存与重名引用迁移（v0.1.515，无新增 HTTP 端点）
+
+- `POST /api/openbox/subscriptions/login`：登录成功后的会话先存内存 pending，响应 `loginId` 可立即用于预览；真正落盘发生在随后创建/更新订阅的同一 SQLite 事务内。加密保存密码失败返回 500（服务错误带 `保存登录密码失败: ...`）；预览失败清理只清内存 pending。
+- `PATCH /api/openbox/subscriptions/{id}`：登录来源从关闭切到开启 `autoUpdate.enabled=true` 且本地没有已保存密码时返回 400 原文「登录模式启用定期更新需要先填写密码并重新登录，以便本地保存用于自动刷新订阅链接」；重拉后节点名与链式代理/节点组/目标分流/兜底冲突返回 400 的 526 更新文案；任何写库/迁移失败整体回滚。
+- `POST /api/openbox/subscriptions/preview`：登录来源自动重登失败且有上次成功元数据时降级成功并带可选 `warning`（`自动登录失败（%s），已降级使用已有登录状态刷新`）。`POST`/`PATCH` 订阅保存与 `/refresh` 返回的 `SaveResult` 可带 `warning`（`自动登录失败（%s）…` / `站点登录刷新失败（%s）…` + `已降级使用上次订阅链接刷新节点`）；两边都失败时错误包含 `；降级拉取上次订阅链接也失败:`。
+- 节点名冲突错误文案：创建/保存 `%s的节点「%s」和%s同名,没有保存。请在这条订阅的改名规则里改掉这个名字,或者给%s换个名字`；更新/刷新 `更新后的节点「%s」和%s同名,这次更新没有保存(旧节点照用)。请在这条订阅的改名规则里改掉这个名字,或者给%s换个名字`。节点顶替/自动改名的引用迁移由后端在订阅写入事务内完成，不新增参数或端点。

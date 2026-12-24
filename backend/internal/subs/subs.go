@@ -311,6 +311,12 @@ type resolved struct {
 	// rates 是站点给的节点倍率表(name → 倍率),只有登录来源有值(user/server/fetch);
 	// 拉下来的节点按原名对上它,面板在原名称后面显示「2×」。链接订阅没有这张表。
 	rates map[string]*int64
+	// 登录来源解析时带回的会话变化与降级告警:写入路径把它放进同一事务,
+	// 只读预览路径由 finishReadResolved 处理。
+	loginSess    *loginSession
+	loginChanged bool
+	loginPending bool
+	warning      string
 }
 
 // resolveSource 把来源规整成能拉取的形态。只有 loginId 时走登录来源:凭据在服务端,
@@ -788,6 +794,8 @@ type Preview struct {
 	// 的 detectedNodeDns)。面板拿它预填「订阅 DNS 解析」,用户没动过时才用;原文没有 dns 段
 	// (链接订阅)时为空。字段名对齐上游,但这里的值是「读出来的」,不是联网探测的。
 	DetectedNodeDNS map[string]any `json:"detectedNodeDns,omitempty"`
+	// Warning 是登录来源降级刷新等不改结果但需要提示的信息(526 降级文案)。
+	Warning string `json:"warning,omitempty"`
 }
 
 func names(list []string) []map[string]any {
@@ -821,6 +829,9 @@ func (s *Service) Preview(ctx context.Context, src Source, name string, rename m
 	if err != nil {
 		return nil, err
 	}
+	if err := s.finishReadResolved(ctx, r); err != nil {
+		return nil, err
+	}
 	return s.previewResolved(ctx, r, name, rename)
 }
 
@@ -844,7 +855,7 @@ func (s *Service) previewResolved(ctx context.Context, r *resolved, name string,
 		Format: res.Format, Nodes: summaries(ap.Nodes), Skipped: skipped,
 		Excluded: names(ap.Excluded), Disabled: names(ap.Disabled), Preview: ap.Preview,
 		Groups: groupNodesByRegion(ap.Nodes, ""), Usage: usage, Account: r.account,
-		DetectedNodeDNS: DetectNodeDNS(res.DNSHints),
+		DetectedNodeDNS: DetectNodeDNS(res.DNSHints), Warning: r.warning,
 	}, nil
 }
 
@@ -852,6 +863,9 @@ func (s *Service) previewResolved(ctx context.Context, r *resolved, name string,
 func (s *Service) PreviewNodes(ctx context.Context, src Source, name string, rename map[string]any) ([]sub.Node, error) {
 	r, err := s.resolveSource(ctx, src)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.finishReadResolved(ctx, r); err != nil {
 		return nil, err
 	}
 	res, _, err := s.load(ctx, r)
@@ -1204,7 +1218,7 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 		rec.setSource(r)
 		nodes[rec.ID] = []sub.Node{}
 		recs = append(recs, rec)
-		if perr := s.persist(recs, nodes); perr != nil {
+		if perr := s.persistTx(ctx, recs, nodes, persistOptions{session: sessionWriteFromResolved(r)}); perr != nil {
 			return nil, perr
 		}
 		failed := make([]FailedURL, 0, len(r.urls))
@@ -1212,9 +1226,13 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 		for _, u := range r.urls {
 			failed = append(failed, FailedURL{URL: u, Error: curlErr})
 		}
+		warning := "全部订阅地址拉取失败：" + strings.Join(r.urls, "、") + "（" + curlErr + "），订阅已保存为 0 个节点，可稍后刷新"
+		if r.warning != "" {
+			warning = r.warning + "；" + warning
+		}
 		return &SaveResult{ID: rec.ID, Name: rec.Name, NodeCount: 0, Skipped: []sub.Skipped{},
 			Degraded: true, FailedURLs: failed,
-			Warning: "全部订阅地址拉取失败：" + strings.Join(r.urls, "、") + "（" + curlErr + "），订阅已保存为 0 个节点，可稍后刷新"}, nil
+			Warning: warning}, nil
 	}
 	recs, nodes, err := s.loadAll()
 	if err != nil {
@@ -1256,11 +1274,11 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 	nodes[rec.ID] = ap.Nodes
 	recs = append(recs, rec)
 	report(ctx, Progress{Stage: "saving"})
-	if err := s.persist(recs, nodes); err != nil {
+	if err := s.persistTx(ctx, recs, nodes, persistOptions{session: sessionWriteFromResolved(r)}); err != nil {
 		return nil, err
 	}
 	report(ctx, Progress{Stage: "applying"})
-	return &SaveResult{ID: rec.ID, Name: rec.Name, NodeCount: rec.NodeCount, Skipped: nonNilSkipped(skipped), Changed: rec.Enabled}, nil
+	return &SaveResult{ID: rec.ID, Name: rec.Name, NodeCount: rec.NodeCount, Skipped: nonNilSkipped(skipped), Changed: rec.Enabled, Warning: r.warning}, nil
 }
 
 func (rec *Record) setSource(r *resolved) {
@@ -1430,14 +1448,16 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	if !needSlow {
 		wasEnabled := rec.Enabled
 		wasDirect := rec.directKey()
+		oldAuto := rec.AutoUpdate
 		if in.Name != nil {
 			rec.Name = newName
 		}
 		applyUpdateScalars(&rec, in)
 		rec.UpdatedAt = s.now().UnixMilli()
 		recs[i] = rec
+		validate := s.loginAutoUpdateGuard(rec, oldAuto, in, nil)
 		report(ctx, Progress{Stage: "saving"})
-		if err := s.persist(recs, nodes); err != nil {
+		if err := s.persistTx(ctx, recs, nodes, persistOptions{validate: validate}); err != nil {
 			s.mu.Unlock()
 			return nil, err
 		}
@@ -1450,7 +1470,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	recSnap := rec
 	recsSnap := recs
 	nodesSnap := nodes
-	beforeSnap := nodes[id]
+	beforeSnap := append([]sub.Node(nil), nodes[id]...)
 	wasEnabled := rec.Enabled
 	wasDirect := rec.directKey()
 	s.mu.Unlock()
@@ -1492,15 +1512,30 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	}
 	applyUpdateScalars(&cand, in)
 	var after []sub.Node
+	var sessionWrite *sessionWrite
+	var warn string
 	var token uint64
 	if rebuild {
 		token = s.beginRefresh(id)
-		after, err = s.rebuild(ctx, &cand, recsSnap, nodesSnap)
-		if err != nil {
-			return nil, err
+		var rerr error
+		after, sessionWrite, warn, rerr = s.rebuild(ctx, &cand, recsSnap, nodesSnap, resolvedNew)
+		if rerr != nil {
+			return nil, rerr
 		}
 	} else {
 		after = beforeSnap
+	}
+	if resolvedNew != nil {
+		if sessionWrite == nil {
+			sessionWrite = sessionWriteFromResolved(resolvedNew)
+		}
+		if resolvedNew.warning != "" && !strings.Contains(warn, resolvedNew.warning) {
+			if warn == "" {
+				warn = resolvedNew.warning
+			} else {
+				warn = resolvedNew.warning + "；" + warn
+			}
+		}
 	}
 
 	s.mu.Lock()
@@ -1524,17 +1559,72 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	}
 	recs2[i2] = latest
 	if rebuild {
+		if err := s.nameConflict(after, latest.Name, "update"); err != nil {
+			return nil, err
+		}
 		nodes2[id] = after
 	}
+	var renames map[string]string
+	if rebuild {
+		renames = computeDisplacedRenames(beforeSnap, after)
+	}
+	validate := s.loginAutoUpdateGuard(latest, recSnap.AutoUpdate, in, sessionWrite)
 	report(ctx, Progress{Stage: "saving"})
-	if err := s.persist(recs2, nodes2); err != nil {
+	if err := s.persistTx(ctx, recs2, nodes2, persistOptions{renames: renames, session: sessionWrite, validate: validate}); err != nil {
 		return nil, err
 	}
 	s.bumpMod(id)
+	oldLogin := recSnap.loginIDOf()
+	if oldLogin != "" && oldLogin != latest.loginIDOf() && !loginIDUsedByRecords(recs2, oldLogin) {
+		s.forgetSession(oldLogin)
+	}
 	report(ctx, Progress{Stage: "applying"})
 	changed := latest.Enabled != wasEnabled ||
 		(latest.Enabled && (!reflect.DeepEqual(beforeSnap, after) || latest.directKey() != wasDirect))
-	return &SaveResult{ID: latest.ID, Name: latest.Name, NodeCount: latest.NodeCount, Skipped: nonNilSkipped(latest.Skipped), Changed: changed}, nil
+	return &SaveResult{ID: latest.ID, Name: latest.Name, NodeCount: latest.NodeCount, Skipped: nonNilSkipped(latest.Skipped), Changed: changed, Warning: warn}, nil
+}
+
+func autoUpdateEnabled(m map[string]any) bool {
+	on, _ := m["enabled"].(bool)
+	return on
+}
+
+func loginIDUsedByRecords(recs []Record, loginID string) bool {
+	if loginID == "" {
+		return false
+	}
+	for i := range recs {
+		if recs[i].loginIDOf() == loginID {
+			return true
+		}
+	}
+	return false
+}
+
+// loginAutoUpdateGuard 对齐 526:登录来源订阅从「没开定期更新」切到开启时,
+// 本地必须已经有加密保存的登录密码;否则自动刷新到点只会失败。校验放在写事务里,
+// 避免和并发删除凭据互相踩。本次同时提交的新会话已带密码密文时不需要再读库。
+func (s *Service) loginAutoUpdateGuard(latest Record, oldAuto map[string]any, in Input, session *sessionWrite) func(*store.Tx) error {
+	if !in.AutoSet || !autoUpdateEnabled(latest.AutoUpdate) || autoUpdateEnabled(oldAuto) {
+		return nil
+	}
+	id := latest.loginIDOf()
+	if !validLoginID(id) {
+		return nil
+	}
+	if session != nil && session.sess != nil && session.sess.ID == id && session.sess.SealedPassword != "" {
+		return nil
+	}
+	return func(tx *store.Tx) error {
+		ok, err := s.hasSavedLoginPasswordInTx(tx, id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return bad("登录模式启用定期更新需要先填写密码并重新登录，以便本地保存用于自动刷新订阅链接")
+		}
+		return nil
+	}
 }
 
 // applyUpdateScalars 把 Update 输入里直接覆盖的元数据字段写到记录上(不涉及联网)。
@@ -1607,23 +1697,56 @@ func (rec *Record) directKey() string {
 	return on(rec.DirectWebsite) + on(rec.DirectSubscription) + on(rec.DirectNodes) + "|" + strings.Join(rec.source().urls, "\n")
 }
 
+// loginRefreshFailureKind 按 526 的两种降级告警归类:
+// 自动重新登录失败 -> 自动登录失败;会话缺失或站点账号接口刷新失败 -> 站点登录刷新失败。
+func loginRefreshFailureKind(err error) string {
+	var ale *autoLoginError
+	if errors.As(err, &ale) || isAuthExpired(err) {
+		return "自动登录失败"
+	}
+	return "站点登录刷新失败"
+}
+
 // rebuild 按记录里保存的来源重新拉取 / 解析 / 改名,更新 rec 的格式、用量、节点数、skipped。
-func (s *Service) rebuild(ctx context.Context, rec *Record, recs []Record, nodes map[string][]sub.Node) ([]sub.Node, error) {
+// 登录来源解析失败时按 526 降级用记录里上次订阅链接继续拉取,并返回告警文案;
+// 登录会话的重登变更作为 sessionWrite 返回,由调用方和订阅写入放进同一个事务提交。
+func (s *Service) rebuild(ctx context.Context, rec *Record, recs []Record, nodes map[string][]sub.Node, override *resolved) ([]sub.Node, *sessionWrite, string, error) {
 	src := rec.source()
+	var sw *sessionWrite
+	var warn string
+	var loginErr error
 	// 登录来源:订阅地址每次都向站点重新要(token 会变),不能只用记录里的快照。
 	if id := rec.loginIDOf(); id != "" {
 		report(ctx, Progress{Stage: "login"})
-		r, err := s.loginResolved(ctx, id)
-		if err != nil {
-			return nil, err
+		var r *resolved
+		var err error
+		if override != nil && override.loginID == id {
+			r = override
+		} else {
+			r, err = s.loginResolvedStrict(ctx, id)
 		}
-		src = r
-		rec.setSource(r)
-		rec.UserAgent = r.ua
+		if err != nil {
+			fallback := rec.source()
+			if fallback.content == "" && len(fallback.urls) == 0 {
+				return nil, nil, "", err
+			}
+			loginErr = err
+			warn = fmt.Sprintf("%s（%s），已降级使用上次订阅链接刷新节点", loginRefreshFailureKind(err), err.Error())
+			src = fallback
+		} else {
+			src = r
+			rec.setSource(r)
+			rec.UserAgent = r.ua
+			sw = sessionWriteFromResolved(r)
+			warn = r.warning
+		}
 	}
 	res, usage, err := s.load(ctx, src)
 	if err != nil {
-		return nil, err
+		if loginErr != nil {
+			return nil, nil, "", fmt.Errorf("%s；%s；降级拉取上次订阅链接也失败:%w", loginErr.Error(), warn, err)
+		}
+		return nil, nil, "", err
 	}
 	ap := apply(res.Nodes, parseRenameOpts(rec.Rename), rec.Name, takenTags(recs, nodes, rec.ID))
 	report(ctx, Progress{Stage: "vetting", Nodes: len(ap.Nodes)})
@@ -1633,9 +1756,9 @@ func (s *Service) rebuild(ctx context.Context, rec *Record, recs []Record, nodes
 		if len(dropped) > 0 {
 			rc := *res
 			rc.Skipped = skipped
-			return nil, bad("%s", describeEmpty(&rc))
+			return nil, nil, "", bad("%s", describeEmpty(&rc))
 		}
-		return nil, bad("过滤和禁用之后没有剩下可导入的节点")
+		return nil, nil, "", bad("过滤和禁用之后没有剩下可导入的节点")
 	}
 	rec.Format = res.Format
 	rec.NodeCount = len(ap.Nodes)
@@ -1643,7 +1766,7 @@ func (s *Service) rebuild(ctx context.Context, rec *Record, recs []Record, nodes
 	if usage != nil {
 		rec.Usage = usage
 	}
-	return ap.Nodes, nil
+	return ap.Nodes, sw, warn, nil
 }
 
 // Refresh 重新拉取并只替换这个订阅的节点;renameOptions 传了就一并保存。
@@ -1670,14 +1793,14 @@ func (s *Service) Refresh(ctx context.Context, id string, rename map[string]any)
 		s.mu.Unlock()
 		return nil, bad("这个订阅没有可重新拉取的来源")
 	}
-	before := nodes[id]
+	before := append([]sub.Node(nil), nodes[id]...)
 	modAtStart := s.modSeqOf(id)
 	s.mu.Unlock()
 
 	if rename != nil {
 		rec.Rename = rename
 	}
-	after, err := s.rebuild(ctx, &rec, recs, nodes)
+	after, sessionWrite, warn, err := s.rebuild(ctx, &rec, recs, nodes, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1717,14 +1840,15 @@ func (s *Service) Refresh(ctx context.Context, id string, rename map[string]any)
 	}
 	recs2[i2] = latest
 	nodes2[id] = after
+	renames := computeDisplacedRenames(before, after)
 	report(ctx, Progress{Stage: "saving"})
-	if err := s.persist(recs2, nodes2); err != nil {
+	if err := s.persistTx(ctx, recs2, nodes2, persistOptions{renames: renames, session: sessionWrite}); err != nil {
 		return nil, err
 	}
 	s.bumpMod(id)
 	report(ctx, Progress{Stage: "applying"})
 	return &SaveResult{ID: latest.ID, Name: latest.Name, NodeCount: latest.NodeCount, Skipped: nonNilSkipped(latest.Skipped),
-		Changed: latest.Enabled && !reflect.DeepEqual(before, after)}, nil
+		Changed: latest.Enabled && !reflect.DeepEqual(before, after), Warning: warn}, nil
 }
 
 // Delete 删除订阅及其节点。
