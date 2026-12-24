@@ -746,3 +746,7 @@
 
 - 无新增或变更 HTTP 接口。Clash 订阅解析（`POST /api/openbox/subscriptions/preview`、创建/更新、`POST /api/openbox/subscriptions/node-share` 等共用 `sub.Parse`）新增 `type: masque` 节点，字段为 `private_key`、`public_key`、`network`、`ip`、`ipv6`、`uri`、`sni`、`mtu`、`udp`、`handshake_timeout`、`skip_cert_verify`、`name_cert_verify`、`congestion_controller`、`cwnd`、`bbr_profile`、`ip_stack`、`remote_dns_resolve`、`dns`；非法节点在 `skipped` 中 `reason:"invalid"` 并带上游同款 detail。`POST /api/openbox/subscriptions/node-share` 对 masque 节点返回 400 `MASQUE 协议暂无通用分享链接格式，请通过订阅分享以 Clash 配置导出`。
 - `GET /api/openbox/config/preview` 与 Mihomo 部署配置中，masque 节点输出为 `type: masque` 的 Mihomo proxy；sing-box 配置生成（`configDetailed`/后端 sing-box 生成器）跳过 masque 等仅 Mihomo 节点，避免 `no outbound emitter for type: masque`。公开 `/sub/<token>` 的 Clash 输出包含 masque 字段，sing-box/base64 输出跳过仅 Mihomo 节点。
+
+## 订阅 MAX= 元数据行与多 UA 空响应诊断排序（v0.1.521，无新增 HTTP 端点）
+
+- 无新增或变更 HTTP 接口。`POST /api/openbox/subscriptions/preview`、创建/更新/刷新及内容解析共用 `sub.Parse`：分享链接正文（含 base64 解码内容）忽略大小写不敏感的 `STATUS=` / `REMARKS=` / `MAX=` 元数据行（要求行内不含 `://`）；非法分享 scheme（不匹配 `^[a-zA-Z][a-zA-Z0-9+.-]*$`）在 `skipped` 中记录 `reason:"invalid"`、`type:""`。自动拉取按 526 的 8 个 UA 依次尝试，429 立即停止；全部失败时错误响应仍为 HTTP 400，正文为 `{"error":"…"}`：优先返回最佳空解析诊断（识别格式+skipped 线索 > 识别格式零节点 > 未知非空正文 > 未知空正文），否则传输/结构错误、HTTP 状态码聚合（去重升序、全部 401/403/404/410 机场拒绝、全部 5xx 服务器出错、其余通用拒绝，带实际去重 UA 数）或空正文诊断。未知格式与仅元数据内容返回 526 长文案（含网页订阅认证与同一出口 IP 提示）；识别格式零节点不再返回 500。`subscription-userinfo` 响应头解析不变。

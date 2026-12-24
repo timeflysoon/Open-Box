@@ -20,3 +20,15 @@ func TestDescribeEmptyGroupsReasons(t *testing.T) {
 		}
 	}
 }
+
+func TestDescribeEmptyUnknownUsesUnrecognizedMessage(t *testing.T) {
+	for _, format := range []string{"", "unknown"} {
+		got := describeEmpty(&sub.Result{Format: format})
+		if got != sub.ErrUnrecognized.Error() {
+			t.Fatalf("format=%q got=%q", format, got)
+		}
+		if !strings.Contains(got, "网页订阅认证") || !strings.Contains(got, "同一出口 IP") {
+			t.Fatalf("缺少 526 认证提示: %s", got)
+		}
+	}
+}

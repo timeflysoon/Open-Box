@@ -60,11 +60,26 @@ func Parse(content []byte) (*Result, error) {
 	return nil, ErrUnrecognized
 }
 
-// startsWithShareLink 按 462/511 口径:取首个非空、非 # / // 注释行,只认支持的分享链接协议开头。
+// isShadowrocketMetaLine 判断 Shadowrocket 订阅正文里的元数据行:
+// STATUS= / REMARKS= / MAX=(大小写不敏感),且整行不含 "://"。
+// 对齐上游 526 engine.isShadowrocketMetaLine;带链接内容的同名行不按元数据跳过。
+func isShadowrocketMetaLine(line string) bool {
+	if strings.Contains(line, "://") {
+		return false
+	}
+	return hasPrefixFold(line, "STATUS=") || hasPrefixFold(line, "REMARKS=") || hasPrefixFold(line, "MAX=")
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+// startsWithShareLink 按 462/511/526 口径:跳过空行、# / // 注释行和 Shadowrocket 元数据行,
+// 取首个有效行,只认支持的分享链接协议开头。
 func startsWithShareLink(text string) bool {
 	for _, ln := range strings.Split(strings.ReplaceAll(text, "\r", "\n"), "\n") {
 		ln = strings.TrimSpace(ln)
-		if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "//") {
+		if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "//") || isShadowrocketMetaLine(ln) {
 			continue
 		}
 		i := strings.Index(ln, "://")
@@ -110,12 +125,12 @@ func decodeBase64(s string) (string, bool) {
 	return "", false
 }
 
-// parseLinks 按行解析分享链接;空行和以 # 开头的注释行忽略。
+// parseLinks 按行解析分享链接;空行、# / // 注释行和 Shadowrocket 元数据行忽略。
 func parseLinks(text, format string) *Result {
 	res := &Result{Format: format, Nodes: []Node{}, Skipped: []Skipped{}}
 	for _, line := range strings.Split(strings.ReplaceAll(text, "\r", "\n"), "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") || isShadowrocketMetaLine(line) {
 			continue
 		}
 		node, skip := parseLink(line)

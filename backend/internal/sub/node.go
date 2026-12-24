@@ -33,7 +33,7 @@ var (
 	// ErrNoNodes 表示内容能读,但里面一个可用节点都没有。
 	ErrNoNodes = errors.New("订阅里没有可用的节点")
 	// ErrUnrecognized 表示内容既不是分享链接、base64、sing-box 配置,也不是 Clash 配置。
-	ErrUnrecognized = errors.New("无法识别订阅内容的格式（既不是 Clash YAML、sing-box JSON,也不是分享链接）。请确认订阅地址填的是订阅链接本身,而不是机场的网页地址。")
+	ErrUnrecognized = errors.New("无法识别订阅内容的格式（既不是 Clash YAML、sing-box JSON,也不是分享链接）。请确认订阅地址填的是订阅链接本身,而不是机场网页或拦截/认证页；若机场开启了网页订阅认证（按 IP 放行）,请确认开启认证的浏览器与拉取订阅使用同一出口 IP,或关闭该认证开关。")
 )
 
 // Node 是一个解析好的节点。

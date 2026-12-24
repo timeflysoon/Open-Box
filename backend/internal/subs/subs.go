@@ -455,13 +455,13 @@ func (s *Service) load(ctx context.Context, r *resolved) (*sub.Result, *sub.Usag
 	return merged, usage, nil
 }
 
-// describeEmpty 把「一个节点都没有」的原因按协议 + 原因分组,对应上游
-// engine/subscription-fetch.mjs 的 describeEmptyResult。
+// describeEmpty 把「一个节点都没有」的原因按协议 + 原因分组,对应上游 526
+// configapi.DescribeEmptyResult。
 func describeEmpty(res *sub.Result) string {
-	format := res.Format
-	if format == "" {
-		format = "未知"
+	if res == nil || res.Format == "" || res.Format == "unknown" {
+		return sub.ErrUnrecognized.Error()
 	}
+	format := res.Format
 	if len(res.Skipped) == 0 {
 		return fmt.Sprintf("订阅解析成功（%s 格式）,但里面一个节点都没有。", format)
 	}
@@ -500,45 +500,84 @@ func skipReasonLabel(s sub.Skipped) string {
 }
 
 // fetchAndParse 拉一份订阅并解析。用户没指定 UA 时按上游的 UA 列表依次尝试:
-// HTTP 非 2xx 或解析出零个节点就换下一个,传输层错误直接停(不再拿同一地址反复超时)。
+// HTTP 非 2xx(429 立即停)或解析出零个节点就换下一个,传输层错误直接停
+// (不再拿同一地址反复超时)。全部失败时按 526 口径选最终诊断:
+// 最佳非空正文空解析结果 → 结构性/传输错误 → HTTP 状态聚合 → 最佳空正文结果。
 func (s *Service) fetchAndParse(ctx context.Context, rawURL, ua string) (*sub.Fetched, *sub.Result, error) {
 	uas := []string{ua}
 	if strings.TrimSpace(ua) == "" {
 		uas = sub.SubscriptionUserAgents
 	}
-	var lastErr, parseErr error
-	for i, a := range uas {
+	var statuses []int
+	tried := map[string]bool{}
+	var best *emptyDiagnostic
+	var structErr, transportErr error
+	recordEmpty := func(res *sub.Result, origin error, body []byte) {
+		bodyEmpty := strings.TrimSpace(string(body)) == ""
+		format, skipped := "", 0
+		if res != nil {
+			format, skipped = res.Format, len(res.Skipped)
+		}
+		rank := parsedDiagnosticRank(format, skipped, bodyEmpty)
+		if best == nil || rank > best.rank {
+			best = &emptyDiagnostic{result: res, origin: origin, bodyEmpty: bodyEmpty, rank: rank}
+		}
+	}
+	for _, a := range uas {
 		f, err := s.fetch(ctx, rawURL, a)
 		if err != nil {
-			lastErr = err
-			if !strings.Contains(err.Error(), "HTTP ") || i == len(uas)-1 {
-				break
+			if code, ok := fetchErrorStatus(err); ok {
+				tried[a] = true
+				if code > 0 {
+					statuses = append(statuses, code)
+				}
+				if code == 429 {
+					break
+				}
+				continue
 			}
-			continue
+			transportErr = err
+			break
+		}
+		if f == nil {
+			transportErr = errors.New("订阅服务器返回空响应")
+			break
 		}
 		res, err := sub.Parse(f.Body)
 		if err == nil && len(res.Nodes) > 0 {
 			return f, res, nil
 		}
 		if err == nil {
-			err = errors.New(describeEmpty(res))
+			recordEmpty(res, nil, f.Body)
+			continue
 		}
-		lastErr = err
-		if parseErr == nil {
-			if errors.Is(err, sub.ErrEmpty) {
-				parseErr = sub.ErrUnrecognized
-			} else {
-				parseErr = err
-			}
+		if errors.Is(err, sub.ErrEmpty) || errors.Is(err, sub.ErrUnrecognized) {
+			recordEmpty(nil, err, f.Body)
+			continue
+		}
+		if structErr == nil {
+			structErr = err
 		}
 	}
-	if parseErr != nil {
-		return nil, nil, parseErr
+	if best != nil && !best.bodyEmpty {
+		return nil, nil, best.failure()
 	}
-	if lastErr == nil {
-		lastErr = sub.ErrNoNodes
+	if structErr != nil {
+		return nil, nil, structErr
 	}
-	return nil, nil, lastErr
+	if transportErr != nil {
+		return nil, nil, transportErr
+	}
+	if len(statuses) > 0 {
+		return nil, nil, &sub.FetchError{Msg: describeRejection(statuses, len(tried))}
+	}
+	if best != nil {
+		return nil, nil, best.failure()
+	}
+	if len(tried) > 0 {
+		return nil, nil, &sub.FetchError{Msg: describeRejection(nil, len(tried))}
+	}
+	return nil, nil, sub.ErrNoNodes
 }
 
 // attachRates 把站点的节点倍率按原名挂到节点上(上游 MS 里 `rates.get(originalTag || tag)`
