@@ -159,7 +159,7 @@ func TestSwitchOnSwitchedExpandsTags(t *testing.T) {
 	}
 }
 
-func TestStaleUrltestBackupForcesAllMembersAndReselect(t *testing.T) {
+func TestStaleUrltestBackupForcesSelectedMemberAndReselect(t *testing.T) {
 	e := newEnv(t, nil)
 	t0 := e.clk.Now().UnixMilli()
 	e.k.setDelayAt(func(_ string, force bool) (int64, bool) {
@@ -174,6 +174,7 @@ func TestStaleUrltestBackupForcesAllMembersAndReselect(t *testing.T) {
 	e.round(0)
 	e.clk.Add(10 * time.Second)
 	e.k.resetCalls()
+	e.k.reselects = nil
 	g := e.round(0)
 	if e.k.selected("G") != "sub2" {
 		t.Fatalf("应切到 urltest 备用子组 sub2，实际 %s status=%s", e.k.selected("G"), g.Status)
@@ -185,8 +186,9 @@ func TestStaleUrltestBackupForcesAllMembersAndReselect(t *testing.T) {
 			force[name]++
 		}
 	}
-	if force["c1"] != 1 || force["c2"] != 1 {
-		t.Fatalf("过期的 urltest 备用页签应强制复测全部成员 c1/c2: force=%v calls=%v", force, e.k.calls())
+	// 513 真机对照(526):只强制复测内核此刻选中的成员 c1，不 force 全部成员。
+	if force["c1"] != 1 || force["c2"] != 0 {
+		t.Fatalf("过期的 urltest 备用页签应只强制复测内核选中的 c1: force=%v calls=%v", force, e.k.calls())
 	}
 	foundReselect := false
 	for _, r := range e.k.reselects {
@@ -196,5 +198,15 @@ func TestStaleUrltestBackupForcesAllMembersAndReselect(t *testing.T) {
 	}
 	if !foundReselect {
 		t.Fatalf("复测后应让内核重选 sub2: %v", e.k.reselects)
+	}
+	// 强制复测通过后的重新评估不再多发一次 reselect(上游 526 只 reselect 一次)。
+	n := 0
+	for _, r := range e.k.reselects {
+		if r == "sub2" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("sub2 只应 reselect 一次，实际 %d: %v", n, e.k.reselects)
 	}
 }

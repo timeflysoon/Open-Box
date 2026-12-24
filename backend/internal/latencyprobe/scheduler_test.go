@@ -227,7 +227,7 @@ func TestTickRecordsAutoGroupSample(t *testing.T) {
 	}
 }
 
-func TestInvalidateTagsForcesFreshProbeDespiteKernelHistory(t *testing.T) {
+func TestInvalidateTagsClearsSharedCacheWithoutForcingProbe(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
 	raw := `{"outbounds":[{"type":"urltest","tag":"auto","url":"http://test","interval":"300s","outbounds":["a","b"]}]}`
@@ -237,7 +237,6 @@ func TestInvalidateTagsForcesFreshProbeDespiteKernelHistory(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	var mu sync.Mutex
 	var probes []string
-	h := &fakeHistory{}
 	s := New(Options{
 		ConfigFile: func() string { return cfgPath },
 		Kernel:     func() (string, error) { return "sing-box", nil },
@@ -245,7 +244,7 @@ func TestInvalidateTagsForcesFreshProbeDespiteKernelHistory(t *testing.T) {
 			hist := []singbox.KernelPoint{{Time: now.Add(-time.Minute).Format(time.RFC3339Nano), Delay: 10}}
 			return []singbox.KernelProxy{{Name: "a", History: hist}, {Name: "b", History: hist}}, nil
 		},
-		History: h,
+		History: &fakeHistory{},
 		Now:     func() time.Time { return now },
 		Probe: func(_ context.Context, req ProbeRequest) (Outcome, error) {
 			mu.Lock()
@@ -263,29 +262,81 @@ func TestInvalidateTagsForcesFreshProbeDespiteKernelHistory(t *testing.T) {
 	if count() != 0 {
 		t.Fatalf("内核历史足够新时不该探测: %v", probes)
 	}
-	// 失效单个节点后，即使内核历史仍显示刚测过，也必须重新现测一次。
+	// 共享结果缓存按节点 tag 失效。
+	s.Observe("a", "http://test", "", Outcome{OK: true, Delay: 10, At: now})
+	s.Observe("b", "http://test", "", Outcome{OK: true, Delay: 20, At: now})
 	s.InvalidateTags([]string{"a"})
-	s.Tick(context.Background())
-	if count() != 1 {
-		t.Fatalf("失效 a 后应强制探测一次: %v", probes)
+	s.mu.Lock()
+	_, hasA := s.latest[coordKey("a", "http://test", "")]
+	_, hasB := s.latest[coordKey("b", "http://test", "")]
+	epA := s.tagEpoch["a"]
+	s.mu.Unlock()
+	if hasA || !hasB || epA == 0 {
+		t.Fatalf("失效 a 后应只清 a 并推进代数: hasA=%v hasB=%v epoch=%d", hasA, hasB, epA)
 	}
-	s.Tick(context.Background())
-	if count() != 1 {
-		t.Fatalf("强制探测完成后不应重复探测: %v", probes)
-	}
-	// 失效整个组：组内所有成员都要重新探测。
+	// 组 tag 失效覆盖组内全部成员。
 	s.InvalidateTags([]string{"auto"})
+	s.mu.Lock()
+	_, hasB = s.latest[coordKey("b", "http://test", "")]
+	epB := s.tagEpoch["b"]
+	s.mu.Unlock()
+	if hasB || epB == 0 {
+		t.Fatalf("失效组 auto 后应清 b 并推进代数: hasB=%v epoch=%d", hasB, epB)
+	}
+	// 上游 526 实测:切换失效不会让调度器绕过自己的 lastTested 提前探测。
 	s.Tick(context.Background())
-	if count() != 3 {
-		t.Fatalf("失效组 auto 后应重测 a、b: %v", probes)
+	if count() != 0 {
+		t.Fatalf("失效缓存不应强制立即探测: %v", probes)
 	}
-	mu.Lock()
-	seen := map[string]bool{}
-	for _, p := range probes {
-		seen[p] = true
+}
+
+func TestInvalidateTagsDiscardsInFlightProbeResult(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	raw := `{"outbounds":[{"type":"urltest","tag":"auto","url":"http://test","interval":"300s","outbounds":["a","b"]}]}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	mu.Unlock()
-	if !seen["a"] || !seen["b"] {
-		t.Fatalf("组失效应覆盖 a 和 b: %v", probes)
+	now := time.Unix(1700000000, 0)
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	h := &fakeHistory{}
+	s := New(Options{
+		ConfigFile: func() string { return cfgPath },
+		Kernel:     func() (string, error) { return "sing-box", nil },
+		Proxies: func(context.Context) ([]singbox.KernelProxy, error) {
+			return []singbox.KernelProxy{{Name: "a"}, {Name: "b"}}, nil
+		},
+		History: h,
+		Now:     func() time.Time { return now },
+		Probe: func(_ context.Context, req ProbeRequest) (Outcome, error) {
+			started <- req.Member
+			<-release
+			return Outcome{OK: true, Delay: 42, At: now}, nil
+		},
+	})
+	done := make(chan struct{})
+	go func() { s.Tick(context.Background()); close(done) }()
+	<-started
+	<-started
+	// 探测在途时标签被失效：这一代结果属于切换前，不能写回缓存/历史。
+	s.InvalidateTags([]string{"a"})
+	close(release)
+	<-done
+	s.mu.Lock()
+	_, hasA := s.latest[coordKey("a", "http://test", "")]
+	_, hasB := s.latest[coordKey("b", "http://test", "")]
+	s.mu.Unlock()
+	if hasA || !hasB {
+		t.Fatalf("在途旧结果应丢弃、b 应保留: hasA=%v hasB=%v", hasA, hasB)
+	}
+	h.mu.Lock()
+	var names []string
+	for _, in := range h.adds {
+		names = append(names, in.Name)
+	}
+	h.mu.Unlock()
+	if len(names) != 1 || names[0] != "b" {
+		t.Fatalf("历史只应写入 b: %v", names)
 	}
 }

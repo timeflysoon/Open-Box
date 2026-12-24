@@ -66,28 +66,20 @@ func (gr *groupRT) staleTargetProbes(laneID string, proxies map[string]ProxyStat
 		return nil
 	}
 	rt := gr.lanes[lane.ID]
-	// 先看决定这个页签健康的节点（urltest 看所有通过节点，selector 看内核当前选中节点，single 看唯一节点）。
+	// 先看决定这个页签健康的节点（single 看唯一节点；selector / urltest 看内核当前选中节点）。
+	// 513 真机对照(526):urltest 目标只强制复测内核此刻选中的那个成员，不把全部成员都 force 一遍。
 	var check []string
 	switch lane.Mode {
 	case "single":
 		if len(lane.Valid) > 0 {
 			check = []string{lane.Valid[0]}
 		}
-	case "selector":
+	case "selector", "urltest":
 		if rt != nil && rt.kernelNow != "" {
 			check = []string{rt.kernelNow}
 		} else if n := laneNow(*lane, proxies); n != "" {
 			check = []string{n}
 		} else {
-			check = append([]string(nil), lane.Valid...)
-		}
-	case "urltest":
-		for _, t := range lane.Valid {
-			if r, ok := gr.nodes[t]; ok && r.OK != nil && *r.OK {
-				check = append(check, t)
-			}
-		}
-		if len(check) == 0 {
 			check = append([]string(nil), lane.Valid...)
 		}
 	default:
@@ -98,11 +90,9 @@ func (gr *groupRT) staleTargetProbes(laneID string, proxies map[string]ProxyStat
 	}
 	fresh := false
 	for _, t := range check {
+		// 513 真机对照(526):新鲜度只看管理器自己记录的检测结果时间。内核 /proxies 的历史
+		// 可能是别的测速留下的，不能拿来证明故障转移刚复测过这个目标节点。
 		if r, ok := gr.nodes[t]; ok && r.OK != nil && *r.OK && r.At > 0 && now.Sub(time.UnixMilli(r.At)) <= backupFreshness {
-			fresh = true
-			break
-		}
-		if pt, ok := proxies[t]; ok && pt.Latest != nil && pt.Latest.Delay > 0 && now.Sub(pt.Latest.At) <= backupFreshness {
 			fresh = true
 			break
 		}
@@ -110,12 +100,8 @@ func (gr *groupRT) staleTargetProbes(laneID string, proxies map[string]ProxyStat
 	if fresh {
 		return nil
 	}
-	// 超过 30 秒没有新的通过结果：强制复测目标页签真正会用到的节点（selector 只测当前选中，
-	// urltest 测全部有效节点后再让内核重选）。
-	tags := recheckTargets(*lane, laneTargetRef(*lane), proxies)
-	if len(tags) == 0 {
-		tags = append([]string(nil), lane.Valid...)
-	}
+	// 超过 30 秒没有新的通过结果：强制复测目标页签真正会用到的节点。
+	tags := check
 	items := make([]probeItem, 0, len(tags))
 	seen := map[string]bool{}
 	for _, t := range tags {

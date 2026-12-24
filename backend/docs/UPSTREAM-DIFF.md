@@ -1235,7 +1235,7 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 
 ## 2026-12-24 v0.1.513 故障转移延迟缓存失效与备用页签 30 秒复测（追加，对齐 526）
 
-- 差异：本仓故障转移决策后直接切换，未检查目标页签最近通过结果是否超过 30 秒；延迟探测调度器没有 `InvalidateTags`，自动/手动切换未失效共享延迟缓存。
-- 对齐：`failover` 新增 30 秒新鲜度检查（`backupFreshness`）：目标页签最近通过结果超过 30 秒或无时间戳时，先强制现网复测目标节点（single 节点 / selector 当前选中 / urltest 全部有效节点并重选），重新评估并回滚第一次决策副作用后再次决策，确认通过才切换；强制失败不切该备用，最多补测一次。`latencyprobe.Scheduler.InvalidateTags` 清除相关 `lastTested` / `latest` 并强制下一次 Tick 忽略旧内核历史重新现测；`failover.Options.OnSwitched` 自动切换成功后回调展开 tag，主程序接入自动切换与手动 selector 切换失效延迟缓存。多 WAN 切网按例外 H 不做。
+- 差异：本仓故障转移决策后直接切换，未检查目标页签最近通过结果是否超过 30 秒；延迟探测调度器没有 `InvalidateTags`，自动/手动切换未失效共享延迟缓存；真机 526 还暴露例行探测优先级、refresh 间隔内行为、urltest 选中成员复测/未确认判定、状态字段与时间戳覆盖等差异。
+- 对齐：`failover` 新增 30 秒新鲜度检查（`backupFreshness`）：目标页签（single / selector 选中 / urltest 选中成员）最近通过结果只看管理器 `NodeResult.At`，超过 30 秒或缺失时先 `force=true` + `critical` 强制现网复测，更新结果（旧时间戳不覆盖新结果）、回滚第一次决策副作用后再次决策，确认通过才切换；urltest 只 force 选中成员，强制通过不重复 reselect，强制失败允许 reselect；urltest 选中节点明确失败判 down；强制失败不切该备用，最多补测一次。`latencyprobe.Scheduler.InvalidateTags` 清共享 `latest` 并推进 `tagEpoch` 丢弃在途旧结果，不重置 `lastTested`/不强制提前探测（上游 526 实测）。另对齐：例行探测 priority background、复查轮 critical、手动 interactive；间隔内 `refresh` 只重排决策不探测；复查轮固定 10 秒；`status` 不输出 `recheckPending`，lane role 为 `backup-N`。`OnSwitched`/`ExpandTags` 接入自动切换与手动 selector 切换失效缓存。多 WAN 切网按例外 H 不做。
 - 边界：无新增 HTTP 端点，不改面板与其它 513 条目。
-- 验证：新增 failover 新鲜度/回调测试与 latencyprobe 失效强制重测测试；受影响包测试、`go vet ./...`、Linux amd64/arm64 后端构建、`git diff --check` 通过；真机对照待另行批准。
+- 验证：failover 新鲜度/回调/优先级/refresh/单调时间戳与 latencyprobe 缓存失效/在途丢弃测试通过；受影响包测试、`go vet ./...`、Linux amd64/arm64 后端构建、`git diff --check` 通过。2026-12-24 真机对照 `.5` 526 vs `.6` 最终构建（假 Clash API 经 SSH 反向隧道）：过期备用强制复测通过/失败、新鲜备用不强制、urltest 只复测选中成员/失败落拒绝、主节点恢复强制复测、切换后缓存失效不提前定时探测、间隔内 refresh 不探测全部一致；status 字段/role/priority 一致；测后两机基线恢复并校验一致。

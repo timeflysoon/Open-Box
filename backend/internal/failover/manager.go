@@ -675,7 +675,7 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 		gr.lastError = ""
 		gr.paused = ""
 		for tag, r := range results {
-			gr.nodes[tag] = r
+			gr.recordNode(tag, r)
 		}
 		if plan.manualRecheck && gr.manualRecheckAt.Equal(plan.manualAt) {
 			gr.manualRecheckAt = time.Time{}
@@ -703,7 +703,7 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 		})
 		return
 	}
-	assessed, parentNow := gr.assessLanes(ctx, m, proxies, plan, startedAt)
+	assessed, parentNow := gr.assessLanes(ctx, m, proxies, plan, startedAt, true)
 	if ctx.Err() != nil {
 		finish(func() {
 			if parent.Err() != nil {
@@ -753,6 +753,13 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 				}(it)
 			}
 			wg.Wait()
+			forcedPass := len(fresh) > 0
+			for _, r := range fresh {
+				if r.OK == nil || !*r.OK {
+					forcedPass = false
+					break
+				}
+			}
 			if ctx.Err() != nil {
 				finish(func() {
 					if parent.Err() != nil {
@@ -763,7 +770,7 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 			}
 			if !finish(func() {
 				for tag, r := range fresh {
-					gr.nodes[tag] = r
+					gr.recordNode(tag, r)
 				}
 			}) {
 				return
@@ -785,7 +792,18 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 				})
 				return
 			}
-			assessed, parentNow = gr.assessLanes(ctx, m, proxies, plan, startedAt)
+			// 强制复测通过时,只有目标本身是 urltest 页签才跳过重新评估里的 reselect；
+			// 目标是 single/selector 时其它自动页签仍按上游行为重新评估并 reselect。
+			allowReselect := true
+			if forcedPass && dec != nil {
+				for _, l := range g.Lanes {
+					if l.ID == dec.toLane && l.Mode == "urltest" {
+						allowReselect = false
+						break
+					}
+				}
+			}
+			assessed, parentNow = gr.assessLanes(ctx, m, proxies, plan, startedAt, allowReselect)
 			if ctx.Err() != nil {
 				finish(func() {
 					if parent.Err() != nil {
@@ -850,6 +868,15 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 		}
 		m.scheduleCloseFailedConnections(g, dec.reason, parentNow, switchedTo, plan, interval)
 	}
+}
+
+// recordNode 记一个节点的检测结果。513 真机对照(526):较旧时间戳的结果不能覆盖已有的更新结果
+// (内核 force=false 可能返回缓存里的旧测速时间，避免把刚强制复测过的新结果又冲掉)。
+func (gr *groupRT) recordNode(tag string, r NodeResult) {
+	if prev, ok := gr.nodes[tag]; ok && prev.At > r.At {
+		return
+	}
+	gr.nodes[tag] = r
 }
 
 // probeNode 占一个检测名额测一个节点。名额按 priority 分三档排队(与内核那三档同一套说法)。
@@ -938,12 +965,15 @@ func (gr *groupRT) plan(proxies map[string]ProxyState, at time.Time) (roundPlan,
 	}
 	candidatesOnly := inReject && manualAt.IsZero() && !gr.lastFullRoundAt.IsZero() && at.Sub(gr.lastFullRoundAt) < interval
 	gr.planFull = !candidatesOnly
+	// 526:整组盘点按间隔到期才真正发探测;refresh 等提前触发的决策轮沿用已有结果，
+	// 只有手动重测或拒绝态候选轮才无条件探测。
+	probeDue := !manualAt.IsZero() || recheck || gr.lastFullRoundAt.IsZero() || at.Sub(gr.lastFullRoundAt) >= interval
 	tags := []string{}
 	if candidatesOnly {
 		for t := range forced {
 			tags = append(tags, t)
 		}
-	} else {
+	} else if probeDue {
 		seen := map[string]bool{}
 		for _, l := range g.Lanes {
 			for _, t := range l.Valid {
@@ -961,8 +991,8 @@ func (gr *groupRT) plan(proxies map[string]ProxyState, at time.Time) (roundPlan,
 		manualRecheck: !manualAt.IsZero(),
 	}
 	for _, t := range tags {
-		// 优先级按上游 roundPlan:不带就是「力测 → critical、否则 interactive」,「重新检测」是 force + interactive
-		it := probeItem{tag: t, priority: "interactive"}
+		// 优先级按上游 526 roundPlan:例行检测 background,强制复查 critical,「重新检测」force + interactive
+		it := probeItem{tag: t, priority: "background"}
 		if !manualAt.IsZero() && !forced[t] {
 			it.force, it.since, it.priority = true, manualAt, "interactive"
 			p.probes = append(p.probes, it)
@@ -1403,7 +1433,8 @@ func (gr *groupRT) endRound(now time.Time, interval time.Duration, skip string, 
 // nextDelay 是下一轮隔多久(对齐上游 nextRoundDelay)。
 func (gr *groupRT) nextDelay(interval time.Duration) time.Duration {
 	if gr.recheckPending {
-		return min(recheckDelay, interval)
+		// 526:复查轮固定 10 秒后再跑，不随更短的组间隔缩短(真机 5s 间隔实测 10s)。
+		return recheckDelay
 	}
 	unconfirmed := false
 	for _, l := range gr.lanes {

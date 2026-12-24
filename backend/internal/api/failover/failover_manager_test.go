@@ -81,10 +81,9 @@ func TestManagerStatusCarriesRuntime(t *testing.T) {
 		Running bool
 		Probes  struct{ Background, Limit int }
 		Groups  []struct {
-			Status         string
-			InFlight       bool
-			RecheckPending bool
-			Lanes          []struct {
+			Status   string
+			InFlight bool
+			Lanes    []struct {
 				Health     string
 				FailStreak int
 			}
@@ -97,7 +96,7 @@ func TestManagerStatusCarriesRuntime(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 	g := st.Groups[0]
-	if g.Status != "failing" || !g.InFlight || !g.RecheckPending || g.Lanes[0].Health != "down" || g.Lanes[0].FailStreak != 2 {
+	if g.Status != "failing" || !g.InFlight || g.Lanes[0].Health != "down" || g.Lanes[0].FailStreak != 2 {
 		t.Fatalf("%+v", g)
 	}
 }

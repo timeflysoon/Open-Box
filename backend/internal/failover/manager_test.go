@@ -515,11 +515,11 @@ func TestMultiNodeLaneReselectsToPassingNode(t *testing.T) {
 
 func TestUnconfirmedLaneRetriesInTenSeconds(t *testing.T) {
 	e := newEnv(t, nil)
-	// 内核子组停在失败的 c1 上、重选也不生效:这轮「未确认」,10 秒后再看
+	// 内核子组停在失败的 c1 上、重选也不生效:513 真机对照(526)把这种未确认判为 down,10 秒后再看
 	e.k.setFail("c1")
 	e.k.reselectNoop = true
 	g := e.round(0)
-	if l2 := e.lane(g, "L2"); l2.Health != "unknown" {
+	if l2 := e.lane(g, "L2"); l2.Health != "down" {
 		t.Fatalf("%+v", l2)
 	}
 	if g.NextRoundAt == nil || *g.NextRoundAt-*g.LastRoundAt != 10000 {
@@ -718,7 +718,7 @@ func TestNoTestURLProbesNothing(t *testing.T) {
 	}
 }
 
-// 测速优先级按上游:例行检测是 interactive;复查轮(当前页签确认失败)整轮都是 critical(保流量)。
+// 测速优先级按上游 526:例行检测是 background;复查轮(当前页签确认失败)整轮都是 critical(保流量)。
 func TestProbePriorityFollowsUpstream(t *testing.T) {
 	e := newEnv(t, nil)
 	e.round()
@@ -726,8 +726,8 @@ func TestProbePriorityFollowsUpstream(t *testing.T) {
 		t.Fatal("准备:第一轮应测过节点")
 	}
 	for _, o := range e.k.opts {
-		if o.Priority != "interactive" {
-			t.Fatalf("例行检测应是 interactive:%+v", o)
+		if o.Priority != "background" {
+			t.Fatalf("例行检测应是 background:%+v", o)
 		}
 	}
 	e.k.setFail("a")
@@ -799,5 +799,33 @@ func TestLimiterCriticalFirst(t *testing.T) {
 	l.mu.Unlock()
 	if stillBg != 2 {
 		t.Fatalf("critical 应插到 background 前面,background 还剩 %d", stillBg)
+	}
+}
+
+func TestRefreshWithinIntervalDoesNotProbe(t *testing.T) {
+	e := newEnv(t, nil)
+	e.round(0) // 首轮测过全部节点
+	e.k.resetCalls()
+	e.m.Refresh() // 距上一轮整组盘点还不到 interval:只重排决策,不再发节点探测
+	g := e.round(0)
+	if len(e.k.calls()) != 0 {
+		t.Fatalf("间隔内 refresh 不该探测节点: %v", e.k.calls())
+	}
+	if g.Status != "ok" || g.LastRoundAt == nil {
+		t.Fatalf("%+v", g)
+	}
+}
+
+func TestOlderProbeResultDoesNotOverwriteNewer(t *testing.T) {
+	gr := &groupRT{nodes: map[string]NodeResult{}}
+	ok := true
+	gr.recordNode("a", NodeResult{OK: &ok, At: 200})
+	gr.recordNode("a", NodeResult{OK: &ok, At: 100})
+	if got := gr.nodes["a"].At; got != 200 {
+		t.Fatalf("旧时间戳结果不应覆盖新结果: %d", got)
+	}
+	gr.recordNode("a", NodeResult{OK: &ok, At: 300})
+	if got := gr.nodes["a"].At; got != 300 {
+		t.Fatalf("新结果应覆盖: %d", got)
 	}
 }

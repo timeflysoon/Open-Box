@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-func (gr *groupRT) assessLanes(ctx context.Context, m *Manager, proxies map[string]ProxyState, plan roundPlan, startedAt time.Time) ([]laneAssess, string) {
+func (gr *groupRT) assessLanes(ctx context.Context, m *Manager, proxies map[string]ProxyState, plan roundPlan, startedAt time.Time, allowReselect bool) ([]laneAssess, string) {
 	g := gr.g
 	m.mu.Lock()
 	nodes := make(map[string]NodeResult, len(gr.nodes))
@@ -41,7 +41,8 @@ func (gr *groupRT) assessLanes(ctx context.Context, m *Manager, proxies map[stri
 		}
 	}
 	// 2. 有节点通过的多节点页签:让内核按已有结果重选(不重新测),再读回它实际选中的
-	if needReselect {
+	//    513 真机对照(526):强制复测通过后的重新评估不再多发一次 reselect。
+	if needReselect && allowReselect {
 		for _, l := range g.Lanes {
 			if l.Mode != "urltest" || l.SubTag == nil || len(pres[l.ID].okNodes) == 0 {
 				continue
@@ -142,6 +143,9 @@ func (gr *groupRT) assessLanes(ctx context.Context, m *Manager, proxies map[stri
 			a.confirmed = &confirmed
 			if confirmed {
 				a.health = "up"
+			} else if r, has := nodes[a.kernelNow]; has && r.OK != nil && !*r.OK {
+				// 513 真机对照(526):内核实际选中的节点本轮明确失败，即使别的成员旧结果通过也算 down。
+				a.health = "down"
 			} else {
 				a.health = "unknown"
 			}

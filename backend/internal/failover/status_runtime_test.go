@@ -150,10 +150,13 @@ func TestStatusJSONShapeWithRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := raw["groups"].([]any)[0].(map[string]any)
-	for _, k := range []string{"manualRecheck", "recheckPending", "inFlight", "lastSwitch", "round", "lastRoundAt", "nextRoundAt", "lastError"} {
+	for _, k := range []string{"manualRecheck", "inFlight", "lastSwitch", "round", "lastRoundAt", "nextRoundAt", "lastError"} {
 		if _, ok := g[k]; !ok {
 			t.Errorf("缺少 %s", k)
 		}
+	}
+	if _, ok := g["recheckPending"]; ok {
+		t.Error("上游 526 的状态响应不含 recheckPending")
 	}
 	if g["lastSwitch"] != nil || g["round"] != nil {
 		t.Errorf("没有切换 / 没在测时是 null: %v %v", g["lastSwitch"], g["round"])

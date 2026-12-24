@@ -132,7 +132,7 @@ func TestBuildStatusShape(t *testing.T) {
 		t.Errorf("%+v", g)
 	}
 	l1, l2, l3 := g.Lanes[0], g.Lanes[1], g.Lanes[2]
-	if l1.Role != "primary" || l2.Role != "backup" || l2.Mode != "urltest" || l2.Manual || l1.Health != "unknown" {
+	if l1.Role != "primary" || l2.Role != "backup-1" || l2.Mode != "urltest" || l2.Manual || l1.Health != "unknown" {
 		t.Errorf("%+v %+v", l1, l2)
 	}
 	if l2.KernelNow == nil || *l2.KernelNow != "JP-02" || l1.KernelNow != nil {

@@ -3,6 +3,7 @@ package failover
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
 )
@@ -14,7 +15,7 @@ type LaneStatus struct {
 	ID         string                     `json:"id"`
 	Name       string                     `json:"name"`
 	Index      int                        `json:"index"`
-	Role       string                     `json:"role"` // primary / backup
+	Role       string                     `json:"role"` // primary / backup-1 / backup-2 …
 	Mode       string                     `json:"mode"`
 	Manual     bool                       `json:"manual,omitempty"`
 	Ref        *string                    `json:"ref"`
@@ -47,9 +48,9 @@ type GroupStatus struct {
 	Reorder       any      `json:"reorder"`
 	InFlight      bool     `json:"inFlight"`
 	Round         any      `json:"round"`
-	// ManualRecheck:点了「重新检测」还没做完;RecheckPending:已受理、还没轮到测
+	// ManualRecheck:点了「重新检测」还没做完;RecheckPending 是内部调度状态,上游 526 的状态响应不含该字段。
 	ManualRecheck  bool         `json:"manualRecheck"`
-	RecheckPending bool         `json:"recheckPending"`
+	RecheckPending bool         `json:"-"`
 	Settings       Settings     `json:"settings"`
 	Lanes          []LaneStatus `json:"lanes"`
 }
@@ -179,7 +180,7 @@ func BuildStatusWith(ctx context.Context, plan Plan, kernel KernelFunc, rt Runti
 		for _, l := range g.Lanes {
 			gs.LaneOrder = append(gs.LaneOrder, l.ID)
 			ls := LaneStatus{
-				ID: l.ID, Name: l.Name, Index: l.Index, Role: "backup", Mode: l.Mode, Manual: l.Mode == "selector",
+				ID: l.ID, Name: l.Name, Index: l.Index, Role: fmt.Sprintf("backup-%d", l.Index), Mode: l.Mode, Manual: l.Mode == "selector",
 				Ref: l.Ref, SubTag: l.SubTag, Members: l.Members, Valid: l.Valid, Health: "unknown",
 				Nodes: map[string]json.RawMessage{},
 			}
