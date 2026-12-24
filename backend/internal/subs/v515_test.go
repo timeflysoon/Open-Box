@@ -41,15 +41,33 @@ func dropTrigger(t *testing.T, st *store.Store, name string) {
 func TestLoginSealFailureReturnsError(t *testing.T) {
 	site := newFakeSite(t)
 	s, _, st := newLoginSvc(t, site)
+	ctx := context.Background()
+	res, err := s.Login(ctx, loginInput(site), "我的订阅", nil)
+	if err != nil {
+		t.Fatalf("登录只留 pending 明文密码,不应在登录阶段封存:%v", err)
+	}
 	makeTrigger(t, st, `CREATE TRIGGER fail_login_secret BEFORE INSERT ON app_storage
 		WHEN NEW.key = 'openbox/login-secret'
 		BEGIN SELECT RAISE(ABORT, 'boom'); END;`)
-	_, err := s.Login(context.Background(), loginInput(site), "我的订阅", nil)
+	name := "我的订阅"
+	_, err = s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}, AutoUpdate: map[string]any{"enabled": true}})
 	if err == nil || !strings.Contains(err.Error(), "保存登录密码失败") {
-		t.Fatalf("加密保存密码失败必须报错,得到 %v", err)
+		t.Fatalf("开启定期更新保存时加密密码失败必须报错,得到 %v", err)
 	}
-	if _, ok, _ := st.SettingRaw(loginKeyPrefix + "x"); ok {
-		t.Fatal("失败时不该留下登录会话")
+	if recs, nodes, derr := s.Dump(ctx); derr != nil || len(recs) != 0 || len(nodes) != 0 {
+		t.Fatalf("密码封存失败时订阅与节点应随事务回滚: recs=%v nodes=%v err=%v", recs, nodes, derr)
+	}
+	if _, ok, _ := st.SettingRaw(loginKeyPrefix + res.LoginID); ok {
+		t.Fatal("失败的保存不该留下登录会话")
+	}
+	dropTrigger(t, st, "fail_login_secret")
+	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}, AutoUpdate: map[string]any{"enabled": true}})
+	if err != nil || saved.NodeCount != 2 {
+		t.Fatalf("去掉故障后同一 pending 会话应可重试保存:%+v %v", saved, err)
+	}
+	raw, ok, err := st.SettingRaw(loginKeyPrefix + res.LoginID)
+	if err != nil || !ok || !strings.Contains(raw, "sealedPassword") || strings.Contains(raw, "pw123") {
+		t.Fatalf("重试成功后应落盘加密凭据: ok=%v raw=%q err=%v", ok, raw, err)
 	}
 }
 
@@ -68,7 +86,8 @@ func TestCreateLoginSessionRollsBackWithSubscription(t *testing.T) {
 		WHEN NEW.key = 'openbox/subscription-login/`+res.LoginID+`'
 		BEGIN SELECT RAISE(ABORT, 'boom'); END;`)
 	name := "我的订阅"
-	if _, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}}); err == nil {
+	auto := map[string]any{"enabled": true, "days": float64(1), "hour": float64(4)}
+	if _, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}, AutoUpdate: auto}); err == nil {
 		t.Fatal("登录凭据写入失败时 Create 应报错")
 	}
 	if recs, nodes, err := s.Dump(ctx); err != nil || len(recs) != 0 || len(nodes) != 0 {
@@ -79,7 +98,7 @@ func TestCreateLoginSessionRollsBackWithSubscription(t *testing.T) {
 	}
 	// 去掉故障后同一 pending 会话仍可重试保存。
 	dropTrigger(t, st, "fail_login_insert")
-	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}})
+	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}, AutoUpdate: auto})
 	if err != nil {
 		t.Fatalf("重试 Create 应成功: %v", err)
 	}
@@ -132,6 +151,251 @@ func TestUpdateLoginAutoUpdateRequiresSavedPassword(t *testing.T) {
 	if _, err := s.Update(ctx, "s1", Input{AutoSet: true, AutoUpdate: auto}); err != nil {
 		t.Fatalf("已有密码密文应允许开启定期更新: %v", err)
 	}
+	got, _ := s.List(ctx)
+	if len(got) != 1 || got[0].Account["hasSavedPassword"] != true {
+		t.Fatalf("有密码密文时列表 account.hasSavedPassword 应为 true:%+v", got[0].Account)
+	}
+}
+
+func TestPasswordSavedOnlyWhenAutoUpdateEnabled(t *testing.T) {
+	site := newFakeSite(t)
+	s, _, st := newLoginSvc(t, site)
+	ctx := context.Background()
+	res, err := s.Login(ctx, loginInput(site), "我的订阅", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Account.HasSavedPassword {
+		t.Fatal("登录 pending 阶段不应返回 hasSavedPassword=true")
+	}
+	if res.Account.At == 0 || res.Account.UserAgent != "clash.meta/1.19.20" {
+		t.Fatalf("账号应带 at 与 526 默认 UA:%+v", res.Account)
+	}
+	if _, ok, err := st.SettingRaw(loginSecretKey); err != nil || ok {
+		t.Fatalf("登录 pending 阶段不应提前创建密码密钥: ok=%v err=%v", ok, err)
+	}
+	s.login.mu.Lock()
+	pending := s.login.sessions[res.LoginID]
+	s.login.mu.Unlock()
+	if pending == nil || pending.sess.Password != "pw123" || pending.sess.SealedPassword != "" {
+		t.Fatalf("pending 会话应保留内存明文密码且不提前封存:%+v", pending)
+	}
+
+	name := "我的订阅"
+	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, ok, err := st.SettingRaw(loginKeyPrefix + res.LoginID)
+	if err != nil || !ok {
+		t.Fatalf("保存订阅后会话应落盘:%v %v", ok, err)
+	}
+	if strings.Contains(raw, "pw123") || strings.Contains(raw, "sealedPassword") || strings.Contains(raw, "passwordSealed") {
+		t.Fatalf("未开定期更新不应保存密码或密文:%s", raw)
+	}
+	recs, err := s.List(ctx)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("列表:%v %v", recs, err)
+	}
+	rec := recs[0]
+	if _, has := rec.Account["hasSavedPassword"]; has {
+		t.Fatalf("未保存密码时列表不应带 hasSavedPassword:%+v", rec.Account)
+	}
+	if rec.Account["at"] == nil {
+		t.Fatalf("记录账号应保存 at:%+v", rec.Account)
+	}
+	if rec.Usage == nil || rec.Usage.Upload == nil || *rec.Usage.Upload != 100 || rec.Usage.At == 0 {
+		t.Fatalf("登录来源账号用量应落入订阅记录并带 at:%+v", rec.Usage)
+	}
+	pv, err := s.Preview(ctx, Source{LoginID: res.LoginID}, name, nil)
+	if err != nil {
+		t.Fatalf("预览应成功:%v", err)
+	}
+	if pv.Account.HasSavedPassword {
+		t.Fatal("Preview 的 account 不应返回 hasSavedPassword=true")
+	}
+	if pv.Usage == nil || pv.Usage.Upload == nil || *pv.Usage.Upload != 100 {
+		t.Fatalf("登录来源预览应带回账号用量:%+v", pv.Usage)
+	}
+	_, err = s.Update(ctx, saved.ID, Input{AutoSet: true, AutoUpdate: map[string]any{"enabled": true, "days": float64(1), "hour": float64(4)}})
+	var ie *InputError
+	if !errors.As(err, &ie) || ie.Msg != "登录模式启用定期更新需要先填写密码并重新登录，以便本地保存用于自动刷新订阅链接" {
+		t.Fatalf("未保存密码时开启定期更新应被拦下:%v", err)
+	}
+
+	// 换一次登录,保存时直接开定期更新:此时才封存密码;列表显示 hasSavedPassword=true,
+	// 但 Preview 的 account 仍不带这个字段。
+	res2, err := s.Login(ctx, loginInput(site), name, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res2.LoginID},
+		AutoUpdate: map[string]any{"enabled": true, "days": float64(1), "hour": float64(4)}})
+	if err != nil {
+		t.Fatalf("开定期更新创建应成功:%v", err)
+	}
+	raw2, ok, err := st.SettingRaw(loginKeyPrefix + res2.LoginID)
+	if err != nil || !ok || !strings.Contains(raw2, "sealedPassword") || strings.Contains(raw2, "pw123") {
+		t.Fatalf("开定期更新保存后才应写入密文:%v %q %v", ok, raw2, err)
+	}
+	recs, _ = s.List(ctx)
+	found := false
+	for _, r := range recs {
+		if r.Account != nil && r.Account["id"] == res2.LoginID {
+			found = true
+			if r.Account["hasSavedPassword"] != true {
+				t.Fatalf("已保存密码的订阅列表应带 hasSavedPassword=true:%+v", r.Account)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("找不到第二次创建的订阅")
+	}
+	pv2, err := s.Preview(ctx, Source{LoginID: res2.LoginID}, name, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pv2.Account.HasSavedPassword {
+		t.Fatal("Preview 的 account 不返回 hasSavedPassword")
+	}
+	// 落盘的账号信息里也不固化 hasSavedPassword。
+	allRecs, _, err := s.loadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range allRecs {
+		if r.Account != nil && r.Account["id"] == res2.LoginID {
+			if _, has := r.Account["hasSavedPassword"]; has {
+				t.Fatalf("存储的账号信息不应带 hasSavedPassword:%+v", r.Account)
+			}
+		}
+	}
+}
+
+func TestRefreshAutoReloginPersistsURLAndAccountFallback(t *testing.T) {
+	site := newFakeSite(t)
+	s, gotURL, st := newLoginSvc(t, site)
+	ctx := context.Background()
+	res, err := s.Login(ctx, loginInput(site), "我的订阅", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "我的订阅"
+	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID},
+		AutoUpdate: map[string]any{"enabled": true, "days": float64(1), "hour": float64(4)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟重启:内存会话/缓存清空,从 SQLite 读回会话(只带密码密文),站点换了凭据和订阅地址。
+	s.login.mu.Lock()
+	delete(s.login.sessions, res.LoginID)
+	delete(s.login.accounts, res.LoginID)
+	s.login.mu.Unlock()
+	site.setToken("TOKEN-2")
+	site.setSubPath("/sub?token=new")
+	loginBefore, _ := site.counts()
+	out, err := s.Refresh(ctx, saved.ID, nil)
+	if err != nil {
+		t.Fatalf("自动重登刷新应成功:%v", err)
+	}
+	if out.Warning != "" || out.Degraded {
+		t.Fatalf("重登成功不应带降级告警:%+v", out)
+	}
+	if loginAfter, _ := site.counts(); loginAfter != loginBefore+1 {
+		t.Fatalf("应自动重新登录一次:%d -> %d", loginBefore, loginAfter)
+	}
+	if !strings.Contains(*gotURL, "token=new") {
+		t.Fatalf("刷新应使用站点新订阅地址:%q", *gotURL)
+	}
+	raw, _, _ := st.SettingRaw(loginKeyPrefix + res.LoginID)
+	if !strings.Contains(raw, "TOKEN-2") || !strings.Contains(raw, "sealedPassword") {
+		t.Fatalf("新凭据应随订阅事务落盘且保留密码密文:%s", raw)
+	}
+	recs, _ := s.List(ctx)
+	var rec Record
+	for _, r := range recs {
+		if r.ID == saved.ID {
+			rec = r
+		}
+	}
+	if !strings.Contains(rec.URL, "token=new") || len(rec.URLs) == 0 || rec.URLs[0] != rec.URL {
+		t.Fatalf("刷新后订阅地址应写回记录:%q %v", rec.URL, rec.URLs)
+	}
+	if rec.Account == nil || rec.Account["at"] == nil {
+		t.Fatalf("刷新后记录应带账号 at:%+v", rec.Account)
+	}
+	if rec.Usage == nil || rec.Usage.Upload == nil || *rec.Usage.Upload != 100 || rec.Usage.At == 0 {
+		t.Fatalf("刷新后记录应有账号用量与 at:%+v", rec.Usage)
+	}
+
+	// 重启后自动重登失败(站点拒绝密码登录),但现有会话凭据仍有效:
+	// 降级用已有登录状态刷新并给 526 告警,订阅地址继续随新元数据更新。
+	site.failLogin = true
+	site.setSubPath("/sub?token=new2")
+	s.login.mu.Lock()
+	delete(s.login.sessions, res.LoginID)
+	delete(s.login.accounts, res.LoginID)
+	s.login.mu.Unlock()
+	loginBefore, _ = site.counts()
+	out2, err := s.Refresh(ctx, saved.ID, nil)
+	if err != nil {
+		t.Fatalf("已有登录状态仍有效时应降级刷新成功:%v", err)
+	}
+	if out2.Warning != "自动登录失败（账号或密码错误），已降级使用已有登录状态刷新" || !out2.Degraded {
+		t.Fatalf("已有登录状态降级告警或 degraded 不对:%+v", out2)
+	}
+	if loginAfter, _ := site.counts(); loginAfter != loginBefore+1 {
+		t.Fatalf("应尝试自动重新登录一次:%d -> %d", loginBefore, loginAfter)
+	}
+	if !strings.Contains(*gotURL, "token=new2") {
+		t.Fatalf("已有登录状态刷新应使用最新订阅地址:%q", *gotURL)
+	}
+	recs, _ = s.List(ctx)
+	for _, r := range recs {
+		if r.ID == saved.ID && !strings.Contains(r.URL, "token=new2") {
+			t.Fatalf("降级已有登录状态刷新后地址应更新:%q", r.URL)
+		}
+	}
+}
+
+func TestRefreshNoSavedPasswordFailureKind(t *testing.T) {
+	site := newFakeSite(t)
+	s, _, _ := newLoginSvc(t, site)
+	ctx := context.Background()
+	res, err := s.Login(ctx, loginInput(site), "我的订阅", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "我的订阅"
+	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 未开定期更新 => 没有保存密码;旧凭据失效后只能按「站点登录刷新失败」降级,
+	// 不能写成「自动登录失败」。
+	site.setToken("TOKEN-X")
+	site.failLogin = true
+	s.login.mu.Lock()
+	delete(s.login.accounts, res.LoginID)
+	s.login.mu.Unlock()
+	loginBefore, _ := site.counts()
+	out, err := s.Refresh(ctx, saved.ID, nil)
+	if err != nil {
+		t.Fatalf("应降级上次订阅链接刷新:%v", err)
+	}
+	if out.Warning != "站点登录刷新失败（站点登录已失效,请在登录页重新登录），已降级使用上次订阅链接刷新节点" || !out.Degraded {
+		t.Fatalf("无保存密码时降级文案不对:%+v", out)
+	}
+	if loginAfter, _ := site.counts(); loginAfter != loginBefore {
+		t.Fatalf("没有保存密码不应尝试密码登录:%d -> %d", loginBefore, loginAfter)
+	}
+	s.fetch = func(context.Context, string, string) (*sub.Fetched, error) {
+		return nil, errors.New("fallback unreachable")
+	}
+	_, err = s.Refresh(ctx, saved.ID, nil)
+	if err == nil || !strings.Contains(err.Error(), "站点登录已失效,请在登录页重新登录；降级拉取上次订阅链接也失败") || strings.Contains(err.Error(), "自动登录失败") {
+		t.Fatalf("无保存密码两边都失败的错误不对:%v", err)
+	}
 }
 
 func TestLoginCacheIsolatedAcrossRelogin(t *testing.T) {
@@ -143,7 +407,7 @@ func TestLoginCacheIsolatedAcrossRelogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "我的订阅"
-	if _, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}}); err != nil {
+	if _, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}, AutoUpdate: map[string]any{"enabled": true}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Preview(ctx, Source{LoginID: res.LoginID}, name, nil); err != nil {
@@ -184,7 +448,7 @@ func TestLoginCacheIsolatedAcrossRelogin(t *testing.T) {
 	_ = loginAfter
 }
 
-func TestPreviewAutoLoginDegradesToLastMetadata(t *testing.T) {
+func TestPreviewDoesNotAutoReloginOrDegrade(t *testing.T) {
 	site := newFakeSite(t)
 	s, _, _ := newLoginSvc(t, site)
 	ctx := context.Background()
@@ -193,24 +457,22 @@ func TestPreviewAutoLoginDegradesToLastMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "我的订阅"
-	if _, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}}); err != nil {
+	if _, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}, AutoUpdate: map[string]any{"enabled": true}}); err != nil {
 		t.Fatal(err)
 	}
-	// 让 30 秒账号缓存失效(保留降级用的上次元数据),同时站点旧凭据失效且密码也登不上。
+	// 让 30 秒账号缓存失效,同时站点旧凭据失效且密码也登不上。
 	s.login.mu.Lock()
 	delete(s.login.accounts, res.LoginID)
 	s.login.mu.Unlock()
 	site.setToken("TOKEN-X")
 	site.failLogin = true
+	loginBefore, _ := site.counts()
 	pv, err := s.Preview(ctx, Source{LoginID: res.LoginID}, name, nil)
-	if err != nil {
-		t.Fatalf("自动登录失败应降级用已有登录状态刷新: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "站点登录已失效,请在登录页重新登录") {
+		t.Fatalf("预览不自动重登也不降级,应直接回站点登录已失效:%+v %v", pv, err)
 	}
-	if len(pv.Nodes) != 2 {
-		t.Fatalf("降级预览仍应返回节点: %+v", pv.Nodes)
-	}
-	if !strings.Contains(pv.Warning, "自动登录失败（") || !strings.Contains(pv.Warning, "已降级使用已有登录状态刷新") {
-		t.Fatalf("降级告警不对: %q", pv.Warning)
+	if loginAfter, _ := site.counts(); loginAfter != loginBefore {
+		t.Fatalf("预览不应尝试密码重新登录:%d -> %d", loginBefore, loginAfter)
 	}
 }
 
@@ -223,7 +485,7 @@ func TestRefreshLoginFallbackAndFailureMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "我的订阅"
-	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}})
+	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}, AutoUpdate: map[string]any{"enabled": true, "days": float64(1), "hour": float64(4)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,15 +498,22 @@ func TestRefreshLoginFallbackAndFailureMessages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("刷新降级应成功: %v", err)
 	}
-	if !strings.Contains(out.Warning, "自动登录失败（") || !strings.Contains(out.Warning, "已降级使用上次订阅链接刷新节点") {
+	if out.Warning != "自动登录失败（账号或密码错误），已降级使用上次订阅链接刷新节点" {
 		t.Fatalf("刷新降级文案不对: %q", out.Warning)
 	}
-	// 上次订阅链接也失败:报错同时带上两边原因。
+	if !out.Degraded {
+		t.Fatal("降级刷新应带 degraded=true")
+	}
+	// 上次订阅链接也失败:报错直接带原登录失败与降级失败,不重复塞中间的降级告警。
 	s.fetch = func(context.Context, string, string) (*sub.Fetched, error) {
 		return nil, errors.New("fallback unreachable")
 	}
-	if _, err := s.Refresh(ctx, saved.ID, nil); err == nil || !strings.Contains(err.Error(), "降级拉取上次订阅链接也失败") {
+	_, err = s.Refresh(ctx, saved.ID, nil)
+	if err == nil || !strings.Contains(err.Error(), "降级拉取上次订阅链接也失败") {
 		t.Fatalf("两次都失败应明确报错: %v", err)
+	}
+	if !strings.Contains(err.Error(), "账号或密码错误；降级拉取上次订阅链接也失败") || strings.Contains(err.Error(), "自动登录失败（") {
+		t.Fatalf("两边都失败的组合错误不应包含中间降级告警: %v", err)
 	}
 }
 
@@ -257,7 +526,7 @@ func TestRefreshRollsBackReloggedInSessionWhenPersistFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "我的订阅"
-	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}})
+	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}, AutoUpdate: map[string]any{"enabled": true, "days": float64(1), "hour": float64(4)}})
 	if err != nil {
 		t.Fatal(err)
 	}

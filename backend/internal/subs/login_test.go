@@ -208,8 +208,14 @@ func TestLoginReturnsPreviewAccountAndUsage(t *testing.T) {
 	if res.Account.ResetDays == nil || *res.Account.ResetDays != 5 {
 		t.Fatalf("重置天数不对:%+v", res.Account.ResetDays)
 	}
-	if !res.Account.HasSavedPassword {
-		t.Fatal("登录时密码应当加密存下来(定期更新要用),hasSavedPassword 应当为 true")
+	if res.Account.HasSavedPassword {
+		t.Fatal("刚登录的 pending 会话还没有加密保存密码,hasSavedPassword 不应为 true")
+	}
+	if res.Account.At == 0 {
+		t.Fatal("账号信息应当带抓取时间 at")
+	}
+	if res.Account.UserAgent != "clash.meta/1.19.20" {
+		t.Fatalf("默认登录 UA 应当对齐 526:%q", res.Account.UserAgent)
 	}
 	if res.Usage == nil || res.Usage.Upload == nil || *res.Usage.Upload != 100 ||
 		res.Usage.Download == nil || *res.Usage.Download != 200 ||
@@ -290,7 +296,7 @@ func TestCreateWithLoginIDStoresAccountAndRefreshes(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "我的订阅"
-	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}})
+	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}, AutoUpdate: map[string]any{"enabled": true, "days": float64(1), "hour": float64(4)}})
 	if err != nil {
 		t.Fatalf("用 loginId 保存应当成功:%v", err)
 	}
@@ -302,13 +308,19 @@ func TestCreateWithLoginIDStoresAccountAndRefreshes(t *testing.T) {
 	if rec.Account == nil || rec.Account["id"] != res.LoginID {
 		t.Fatalf("记录里应当记下账号信息:%+v", rec.Account)
 	}
+	if rec.Account["hasSavedPassword"] != true {
+		t.Fatalf("列表里的 account.hasSavedPassword 应当为 true:%+v", rec.Account)
+	}
+	if rec.Usage == nil || rec.Usage.Upload == nil || *rec.Usage.Upload != 100 || rec.Usage.At == 0 {
+		t.Fatalf("登录来源的账号用量应当存进订阅记录并带 at:%+v", rec.Usage)
+	}
 	if rec.loginIDOf() != res.LoginID {
 		t.Fatalf("记录应当认得自己的登录会话:%q", rec.loginIDOf())
 	}
 	if rec.NodeCount != 2 {
 		t.Fatalf("应当存下两个节点,实际 %d", rec.NodeCount)
 	}
-	// 创建订阅时才把 pending 会话在同一事务里落盘;密码不能明文。
+	// 创建订阅时才把 pending 会话在同一事务里落盘;开启定期更新时密码加密保存,不能明文。
 	raw, ok, err := st.SettingRaw(loginKeyPrefix + res.LoginID)
 	if err != nil || !ok {
 		t.Fatalf("创建订阅后会话应当落盘:%v %v", ok, err)
@@ -317,16 +329,17 @@ func TestCreateWithLoginIDStoresAccountAndRefreshes(t *testing.T) {
 		t.Fatal("会话里不能出现明文密码")
 	}
 	if !strings.Contains(raw, "sealedPassword") {
-		t.Fatalf("会话里应当有加密后的密码:%s", raw)
+		t.Fatalf("开启定期更新时会话里应当有加密后的密码:%s", raw)
 	}
 
 	// 30 秒内不重复问站点(上游 MS 的缓存口径)。
-	before, _ := site.counts()
+	beforeLogin, beforeSub := site.counts()
 	if _, err := s.Refresh(ctx, saved.ID, nil); err != nil {
 		t.Fatalf("登录来源应当能定期更新:%v", err)
 	}
-	if _, subAfter := site.counts(); subAfter != before {
-		t.Fatalf("30 秒内应当用缓存,不重复问站点:%d -> %d", before, subAfter)
+	afterLogin, afterSub := site.counts()
+	if afterSub != beforeSub || afterLogin != beforeLogin {
+		t.Fatalf("30 秒内应当用缓存,不重复问站点:login %d->%d sub %d->%d", beforeLogin, afterLogin, beforeSub, afterSub)
 	}
 
 	// 缓存过了之后:订阅地址重新向站点要,不是用记录里的旧快照。
@@ -335,11 +348,18 @@ func TestCreateWithLoginIDStoresAccountAndRefreshes(t *testing.T) {
 	if _, err := s.Refresh(ctx, saved.ID, nil); err != nil {
 		t.Fatalf("定期更新应当成功:%v", err)
 	}
-	if _, subAfter := site.counts(); subAfter <= before {
-		t.Fatalf("缓存过了应当重新问站点账号接口:%d -> %d", before, subAfter)
+	if _, subAfter := site.counts(); subAfter <= beforeSub {
+		t.Fatalf("缓存过了应当重新问站点账号接口:%d -> %d", beforeSub, subAfter)
 	}
 	if !strings.Contains(*gotURL, "token=def") {
 		t.Fatalf("定期更新应当用站点给的新地址,实际 %q", *gotURL)
+	}
+	recs, err = s.List(ctx)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("读取刷新后的订阅:%v %v", recs, err)
+	}
+	if !strings.Contains(recs[0].URL, "token=def") || recs[0].URLs[0] != recs[0].URL {
+		t.Fatalf("定期更新应当把新订阅地址写回记录:%+v", recs[0].URL)
 	}
 }
 
@@ -353,7 +373,7 @@ func TestRefreshRelogsInWhenCredentialExpired(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "我的订阅"
-	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}})
+	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID}, AutoUpdate: map[string]any{"enabled": true, "days": float64(1), "hour": float64(4)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,6 +422,12 @@ func TestRefreshFailsWhenCredentialExpiredAndNoPassword(t *testing.T) {
 	}
 	if !strings.Contains(res2.Warning, "站点登录刷新失败（") || !strings.Contains(res2.Warning, "已降级使用上次订阅链接刷新节点") {
 		t.Fatalf("降级告警文案不对:%q", res2.Warning)
+	}
+	if !res2.Degraded {
+		t.Fatal("降级刷新应带 degraded=true")
+	}
+	if strings.Contains(res2.Warning, "自动登录失败") {
+		t.Fatalf("没有自动重登失败时不应写成自动登录失败:%q", res2.Warning)
 	}
 	// 上次订阅链接也拉不到时明确返回两边失败原因,不能悄悄报成功。
 	s.fetch = func(context.Context, string, string) (*sub.Fetched, error) {

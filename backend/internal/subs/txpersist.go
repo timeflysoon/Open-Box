@@ -42,7 +42,14 @@ func (s *Service) persistTx(ctx context.Context, recs []Record, nodes map[string
 	}
 	var saved *savedLoginSession
 	if opt.session != nil && opt.session.sess != nil {
-		saved, err = s.saveLoginSessionInTx(ctx, tx, opt.session.sess)
+		sealPassword := false
+		for i := range recs {
+			if recs[i].loginIDOf() == opt.session.sess.ID && autoUpdateEnabled(recs[i].AutoUpdate) {
+				sealPassword = true
+				break
+			}
+		}
+		saved, err = s.saveLoginSessionInTx(ctx, tx, opt.session.sess, sealPassword)
 		if err != nil {
 			return err
 		}

@@ -215,10 +215,11 @@
 
 ## 18. 订阅登录事务、元数据缓存隔离与节点重名引用迁移（v0.1.515）
 
-- 登录会话状态：`subs.Service` 的 `loginState` 维护会话条目（`pending` 标记）、按 loginID 的内容签名+修订号绑定的账号/节点元数据缓存、同签名并发拉取去重表与最近成功元数据降级缓存。`Login` 只把新会话留在内存 pending；`Create/Update/Refresh` 经 `persistTx` 把订阅/节点、`openbox/subscription-login/<uuid>` 与会话相关写入放同一 `store.Tx` 提交，`persistTx` 依次执行业务校验（如定期更新密码）、`SaveMany` 订阅节点、`saveLoginSessionInTx` 合并落盘凭据、`migrateNodeReferencesTx` 迁移引用，再提交并刷新内存会话；失败整体回滚且不改缓存。
-- 登录凭据与降级：密码在登录时用 `login-secret` AES-256-GCM 封存，失败返回 `保存登录密码失败: %w`；已保存会话由 `finishReadResolved` 在只读路径重登变化时以独立小事务更新。`accountInfo` 以会话签名+修订号校验缓存，`installSessionInMemory` 在签名变化时推进修订号并清账号缓存，`rememberAccount` 拒绝旧修订号回填。预览登录失败且已有上次成功元数据时降级并返回 `自动登录失败（%s），已降级使用已有登录状态刷新`；`rebuild` 刷新登录来源失败时退回记录里上次订阅链接，按失败类型返回 `自动登录失败（%s），已降级使用上次订阅链接刷新节点` 或 `站点登录刷新失败（%s），已降级使用上次订阅链接刷新节点`，也失败时带 `；降级拉取上次订阅链接也失败:`。`Preview.Warning` 与 `SaveResult.Warning` 承载提示。
+- 登录会话状态：`subs.Service` 的 `loginState` 维护会话条目（`pending` 标记、仅内存明文 `Password`）、按 loginID 的内容签名+修订号绑定的账号/节点元数据缓存、同签名并发拉取去重表。`Login` 只把新会话留在内存 pending 且不封存密码；`Create/Update/Refresh` 经 `persistTx` 把订阅/节点、`openbox/subscription-login/<uuid>` 与会话相关写入放同一 `store.Tx` 提交，`persistTx` 依次执行业务校验（如定期更新密码）、`SaveMany` 订阅节点、`saveLoginSessionInTx` 合并落盘凭据（目标记录 `autoUpdate.enabled=true` 时才在事务内封存密码）、`migrateNodeReferencesTx` 迁移引用，再提交并刷新内存会话；失败整体回滚且不改缓存。
+- 登录凭据与降级：`saveLoginSessionInTx` 在事务内用 `loginKeyTx`/`sealPasswordWithKey` 封存密码，失败返回 `保存登录密码失败: %w`；未开启定期更新只保存授权信息不写密文。`accountInfo` 以会话签名+修订号校验缓存，`installSessionInMemory` 在凭据变化时推进修订号并清账号缓存（仅密码封存状态变化的 pending→保存转换保留并迁移缓存签名），`rememberAccount` 拒绝旧修订号回填。`Account` 带抓取时间毫秒 `at`；`hasSavedPassword` 只在 `List` 按当前会话密文现算。普通 `Preview` 不自动重登不降级，凭据失效直接返回站点错误；`loginResolvedRefresh` 专供刷新/慢更新：缓存过期且有密文时先自动重登并强拉账号元数据，失败退回现有会话成功时返回 `degraded:true` 与 `自动登录失败（%s），已降级使用已有登录状态刷新`，再失败由 `rebuild` 退回记录上次订阅链接并返回 `自动登录失败（%s）…` / `站点登录刷新失败（%s）…` + `已降级使用上次订阅链接刷新节点`，两边都失败错误带 `；降级拉取上次订阅链接也失败:` 但不含中间降级段。`resolved.usage` 用账号接口用量兜底，Refresh 写回新 URL、账号、用量与 UA。
 - 节点重名顶替：`computeDisplacedRenames` 以 `type/server/port/fields` 指纹配对同一订阅更新前后节点；旧节点被同名新节点顶替后改名为新 tag 时产生一步 `old→new` 映射（先精确同名同指纹配对，其余唯一指纹配对）。`migrateNodeReferencesTx` 在同一事务直接改原始存储 JSON：选择快照与待生效选择的值、组 `members` 与 failover `lanes[].members`（改名后去重）、档案的 chainProxies upstream、policy default、fallbackDefault、custom tabs/rules outbound、clientRoutes/servers outbound；不触碰其它字段与封存密文。任一读/校验/写失败回滚整个订阅保存。
 - 重名冲突：`nameConflict` 从档案链式代理（启用）、目标分流策略、兜底目标分流、节点组及内置直连/拒绝出站收集占用者标签，按创建/保存与更新/刷新返回 526 两套错误文案；`Update` 重拉提交前与 `Refresh` 使用同一检查。
+- 真机对照修正补充（2026-12-24）：`List` 动态补 `account.hasSavedPassword` 且存储 `accountMap` 清除该键，登录/预览响应不带该字段；默认登录 UA 与候选对齐 526 实测 `clash.meta/1.19.20` 等；`SaveResult.Degraded` 在有降级 warning 时置 true。
 
 ## 19. 自动重命名节点身份追踪与整池引用迁移（v0.1.516）
 

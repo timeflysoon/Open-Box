@@ -311,6 +311,8 @@ type resolved struct {
 	// rates 是站点给的节点倍率表(name → 倍率),只有登录来源有值(user/server/fetch);
 	// 拉下来的节点按原名对上它,面板在原名称后面显示「2×」。链接订阅没有这张表。
 	rates map[string]*int64
+	// usage 是登录来源账号接口给的用量;订阅响应头没带用量时用它兜底并随记录保存。
+	usage *sub.Usage
 	// 登录来源解析时带回的会话变化与降级告警:写入路径把它放进同一事务,
 	// 只读预览路径由 finishReadResolved 处理。
 	loginSess    *loginSession
@@ -678,6 +680,24 @@ func (s *Service) List(ctx context.Context) ([]Record, error) {
 	if recs == nil {
 		recs = []Record{}
 	}
+	// 526:列表里的 account.hasSavedPassword 按当前是否真有加密保存的密码现算;
+	// Login / Preview 的 account 不带这个字段,存储里的账号信息也不落这个字段。
+	for i := range recs {
+		id := recs[i].loginIDOf()
+		if id == "" || recs[i].Account == nil {
+			continue
+		}
+		cp := make(map[string]any, len(recs[i].Account)+1)
+		for k, v := range recs[i].Account {
+			cp[k] = v
+		}
+		if s.hasSavedLoginPassword(id) {
+			cp["hasSavedPassword"] = true
+		} else {
+			delete(cp, "hasSavedPassword")
+		}
+		recs[i].Account = cp
+	}
 	return recs, nil
 }
 
@@ -841,6 +861,9 @@ func (s *Service) previewResolved(ctx context.Context, r *resolved, name string,
 	res, usage, err := s.load(ctx, r)
 	if err != nil {
 		return nil, err
+	}
+	if usage == nil && r.usage != nil {
+		usage = cloneUsage(r.usage)
 	}
 	ap := apply(res.Nodes, parseRenameOpts(rename), name, nil)
 	report(ctx, Progress{Stage: "vetting", Nodes: len(ap.Nodes)})
@@ -1238,6 +1261,9 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if usage == nil && r.usage != nil {
+		usage = cloneUsage(r.usage)
+	}
 	ap := apply(res.Nodes, parseRenameOpts(in.Rename), name, takenTags(recs, nodes, ""))
 	report(ctx, Progress{Stage: "vetting", Nodes: len(ap.Nodes)})
 	dropped := s.vetApplied(ctx, &ap)
@@ -1302,7 +1328,9 @@ func accountMap(a *Account) map[string]any {
 	if a == nil {
 		return nil
 	}
-	raw, err := json.Marshal(a)
+	cp := *a
+	cp.HasSavedPassword = false // 只由列表接口按当前会话现算,不固化进记录
+	raw, err := json.Marshal(&cp)
 	if err != nil {
 		return nil
 	}
@@ -1586,7 +1614,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	report(ctx, Progress{Stage: "applying"})
 	changed := latest.Enabled != wasEnabled ||
 		(latest.Enabled && (!reflect.DeepEqual(beforeSnap, after) || latest.directKey() != wasDirect))
-	return &SaveResult{ID: latest.ID, Name: latest.Name, NodeCount: latest.NodeCount, Skipped: nonNilSkipped(latest.Skipped), Changed: changed, Warning: warn}, nil
+	return &SaveResult{ID: latest.ID, Name: latest.Name, NodeCount: latest.NodeCount, Skipped: nonNilSkipped(latest.Skipped), Changed: changed, Degraded: warn != "", Warning: warn}, nil
 }
 
 func autoUpdateEnabled(m map[string]any) bool {
@@ -1617,7 +1645,8 @@ func (s *Service) loginAutoUpdateGuard(latest Record, oldAuto map[string]any, in
 	if !validLoginID(id) {
 		return nil
 	}
-	if session != nil && session.sess != nil && session.sess.ID == id && session.sess.SealedPassword != "" {
+	if session != nil && session.sess != nil && session.sess.ID == id &&
+		(session.sess.SealedPassword != "" || session.sess.Password != "") {
 		return nil
 	}
 	return func(tx *store.Tx) error {
@@ -1706,7 +1735,7 @@ func (rec *Record) directKey() string {
 // 自动重新登录失败 -> 自动登录失败;会话缺失或站点账号接口刷新失败 -> 站点登录刷新失败。
 func loginRefreshFailureKind(err error) string {
 	var ale *autoLoginError
-	if errors.As(err, &ale) || isAuthExpired(err) {
+	if errors.As(err, &ale) {
 		return "自动登录失败"
 	}
 	return "站点登录刷新失败"
@@ -1728,7 +1757,7 @@ func (s *Service) rebuild(ctx context.Context, rec *Record, recs []Record, nodes
 		if override != nil && override.loginID == id {
 			r = override
 		} else {
-			r, err = s.loginResolvedStrict(ctx, id)
+			r, err = s.loginResolvedRefresh(ctx, id)
 		}
 		if err != nil {
 			fallback := rec.source()
@@ -1749,9 +1778,12 @@ func (s *Service) rebuild(ctx context.Context, rec *Record, recs []Record, nodes
 	res, usage, err := s.load(ctx, src)
 	if err != nil {
 		if loginErr != nil {
-			return nil, nil, "", fmt.Errorf("%s；%s；降级拉取上次订阅链接也失败:%w", loginErr.Error(), warn, err)
+			return nil, nil, "", fmt.Errorf("%s；降级拉取上次订阅链接也失败:%w", loginErr.Error(), err)
 		}
 		return nil, nil, "", err
+	}
+	if usage == nil && src.usage != nil {
+		usage = cloneUsage(src.usage)
 	}
 	ap := apply(res.Nodes, parseRenameOpts(rec.Rename), rec.Name, takenTags(recs, nodes, rec.ID))
 	report(ctx, Progress{Stage: "vetting", Nodes: len(ap.Nodes)})
@@ -1838,8 +1870,20 @@ func (s *Service) Refresh(ctx context.Context, id string, rename map[string]any)
 	latest.Format = rec.Format
 	latest.NodeCount = rec.NodeCount
 	latest.Skipped = rec.Skipped
+	latest.Content = rec.Content
+	latest.URL = rec.URL
+	latest.URLs = append([]string(nil), rec.URLs...)
+	latest.URLEntries = append([]URLEntry(nil), rec.URLEntries...)
+	if rec.Account != nil {
+		cp := make(map[string]any, len(rec.Account))
+		for k, v := range rec.Account {
+			cp[k] = v
+		}
+		latest.Account = cp
+	}
+	latest.UserAgent = rec.UserAgent
 	if rec.Usage != nil {
-		latest.Usage = rec.Usage
+		latest.Usage = cloneUsage(rec.Usage)
 	}
 	if err := s.nameConflict(after, latest.Name, "refresh"); err != nil {
 		return nil, err
@@ -1858,7 +1902,7 @@ func (s *Service) Refresh(ctx context.Context, id string, rename map[string]any)
 	s.bumpMod(id)
 	report(ctx, Progress{Stage: "applying"})
 	return &SaveResult{ID: latest.ID, Name: latest.Name, NodeCount: latest.NodeCount, Skipped: nonNilSkipped(latest.Skipped),
-		Changed: latest.Enabled && !reflect.DeepEqual(before, after), Warning: warn}, nil
+		Changed: latest.Enabled && !reflect.DeepEqual(before, after), Degraded: warn != "", Warning: warn}, nil
 }
 
 // Delete 删除订阅及其节点。

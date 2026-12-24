@@ -30,7 +30,9 @@ func sessionWriteFromResolved(r *resolved) *sessionWrite {
 // saveLoginSessionInTx 在订阅写入的同一个 SQLite 事务里落盘登录凭据。
 // 新会话(登录后还没保存)直接写入;已有会话按传入字段更新,空字段沿用已存的旧值,
 // 这样重登只改凭据时不会把密码密文/API 地址丢掉。内容没变时不重复写库。
-func (s *Service) saveLoginSessionInTx(ctx context.Context, tx *store.Tx, sess *loginSession) (*savedLoginSession, error) {
+// sealPassword:本次保存的订阅是否开启了定期更新;只有开启时才把 pending 的明文密码
+// 加密成密码密文落盘(对齐 526,不在登录时无条件保存密码)。
+func (s *Service) saveLoginSessionInTx(ctx context.Context, tx *store.Tx, sess *loginSession, sealPassword bool) (*savedLoginSession, error) {
 	if sess == nil || !validLoginID(sess.ID) {
 		return nil, fmt.Errorf("登录会话 id 无效")
 	}
@@ -66,6 +68,20 @@ func (s *Service) saveLoginSessionInTx(ctx context.Context, tx *store.Tx, sess *
 		if out.SealedPassword == "" {
 			out.SealedPassword = old.SealedPassword
 		}
+	}
+	if out.Password != "" {
+		if sealPassword {
+			key, kerr := s.loginKeyTx(tx)
+			if kerr != nil {
+				return nil, fmt.Errorf("保存登录密码失败:%w", kerr)
+			}
+			sealed, serr := sealPasswordWithKey(key, out.Password)
+			if serr != nil {
+				return nil, fmt.Errorf("保存登录密码失败:%w", serr)
+			}
+			out.SealedPassword = sealed
+		}
+		out.Password = ""
 	}
 	if out.Authorization == "" {
 		return nil, fmt.Errorf("登录凭据缺少授权信息")
@@ -135,7 +151,7 @@ func (s *Service) finishReadResolved(ctx context.Context, r *resolved) error {
 	if err != nil {
 		return fmt.Errorf("开启登录凭据事务失败: %w", err)
 	}
-	saved, err := s.saveLoginSessionInTx(ctx, tx, r.loginSess)
+	saved, err := s.saveLoginSessionInTx(ctx, tx, r.loginSess, false)
 	if err != nil {
 		_ = tx.Rollback()
 		return err
