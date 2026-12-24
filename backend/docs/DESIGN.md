@@ -258,3 +258,9 @@
 - 时序与状态：`plan` 在整组盘点间隔未到时（如间隔内 `POST /failover/refresh`）只产出决策轮不产出探测项；手动 recheck 与复查轮（`recheckPending`）照常探测，复查轮下一轮延迟固定 10 秒。例行探测 priority 为 `background`，强制/复查为 `critical`，手动重测 `interactive`。`/failover/status` 不序列化 `recheckPending`，lane `role` 为 `primary` / `backup-N`。
 - 延迟缓存失效：`latencyprobe.Scheduler.InvalidateTags(tags)` 删掉 `latest` 中成员（或命中组内成员）的共享结果，并推进这些成员的 `tagEpoch`；`Tick` 在探测前记录成员的 epoch，探测返回时 epoch 已变则丢弃该结果（不写 `latest`/延迟历史/`lastTested`）。不重置调度器自己的 `lastTested`，因此切换后不会让定时探测提前一轮（上游 526 实测一致）。`failover.Manager.ExpandTags` 把组/页签引用展开为组 tag + 页签有效节点；自动切换成功后 `Options.OnSwitched` 回调这些 tag，主程序接到 `latencyScheduler.InvalidateTags`；手动 selector 切换钩子同样展开并失效。
 - 边界：多 WAN 切网清理按例外 H 不做；无新增 HTTP 端点；不改面板。
+
+## 25. 连接页目标分流提示统一到右上角通知（v0.1.514）
+
+- 提示通道：`ConnectionTargetRoutingDialog` 的查询结果 `incomplete` 不再在命中列表内联渲染，改为 `showNotification({ content: 'connectionTargetRoutingIncomplete', key: 'target-routing-incomplete', type: 'alert-warning' })`；查询参数变化或 watch 清理时 `dismissNotification('target-routing-incomplete')`，弹窗卸载时同时关闭 `target-routing-incomplete` 与 `target-routing-error`。查询 / 保存 / 移除失败走 `notifyError`（`raw: true`、key `target-routing-error`、`alert-error`）；保存成功或需要待重启 / 未应用时按 `connectionTargetRoutingSaved` / `connectionTargetRoutingDeferred` 弹 success / warning toast；目标连通性测速异常由 `useTargetRoutingProbe` 弹 `target-routing-test` error toast。
+- 保留页内：查询中的 `connectionTargetRoutingLoading`、无命中 `connectionTargetRoutingNoMatches`、命中顺序说明 `connectionTargetRoutingMatchOrder` 与底部 `connectionTargetRoutingHint` 与上游 526 一致，仍为页内说明，不纳入 toast 收口。
+- 范围：纯前端通知行为，无后端 / API / 存储变化；不改面板源码（当前实现已与上游 526 一致）。

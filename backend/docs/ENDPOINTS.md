@@ -719,3 +719,7 @@
 ## 故障转移延迟缓存失效与 30 秒复测（v0.1.513，无新增 HTTP 端点）
 
 - 无新增或变更 HTTP 接口；内部行为：`/api/openbox/failover/status` 对应的故障转移管理器在决策切换前，若目标页签最近通过结果超过 30 秒（或缺少时间戳），先强制现网复测目标节点（single 唯一节点 / selector 当前选中 / urltest 当前选中成员）并重新决策后再切换，最多补测一次；复测失败不切该备用，urltest 选中成员明确失败判 down。自动切换成功与手动 selector 切换后调用 `latencyprobe.Scheduler.InvalidateTags` 清除相关节点共享结果缓存并推进代数（在途旧结果丢弃），不重置调度器 `lastTested`、不强制提前定时探测（多 WAN 切网按例外 H 不做）。状态响应移除 `recheckPending`，lane `role` 为 `primary` / `backup-N`；例行探测 priority `background`，复查轮固定 10 秒后再跑；间隔内 `refresh` 只重排决策不探测。
+
+## 连接页目标分流提示通知（v0.1.514，无新增 HTTP 端点）
+
+- 无新增或变更 HTTP 接口；连接页目标分流弹窗继续使用既有 `GET/POST/DELETE /api/openbox/profile/target-routing` 与目标连通性探测接口。前端把「部分规则集暂时无法核对」提示改为右上角 warning toast（key `target-routing-incomplete`），查询变化/卸载时关闭；错误、保存结果与测速错误继续使用 `target-routing-error` / `target-routing-test` 等右上角 toast，loading / 无命中 / 底部说明保留页内。

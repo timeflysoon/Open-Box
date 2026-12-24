@@ -1239,3 +1239,10 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 对齐：`failover` 新增 30 秒新鲜度检查（`backupFreshness`）：目标页签（single / selector 选中 / urltest 选中成员）最近通过结果只看管理器 `NodeResult.At`，超过 30 秒或缺失时先 `force=true` + `critical` 强制现网复测，更新结果（旧时间戳不覆盖新结果）、回滚第一次决策副作用后再次决策，确认通过才切换；urltest 只 force 选中成员，强制通过不重复 reselect，强制失败允许 reselect；urltest 选中节点明确失败判 down；强制失败不切该备用，最多补测一次。`latencyprobe.Scheduler.InvalidateTags` 清共享 `latest` 并推进 `tagEpoch` 丢弃在途旧结果，不重置 `lastTested`/不强制提前探测（上游 526 实测）。另对齐：例行探测 priority background、复查轮 critical、手动 interactive；间隔内 `refresh` 只重排决策不探测；复查轮固定 10 秒；`status` 不输出 `recheckPending`，lane role 为 `backup-N`。`OnSwitched`/`ExpandTags` 接入自动切换与手动 selector 切换失效缓存。多 WAN 切网按例外 H 不做。
 - 边界：无新增 HTTP 端点，不改面板与其它 513 条目。
 - 验证：failover 新鲜度/回调/优先级/refresh/单调时间戳与 latencyprobe 缓存失效/在途丢弃测试通过；受影响包测试、`go vet ./...`、Linux amd64/arm64 后端构建、`git diff --check` 通过。2026-12-24 真机对照 `.5` 526 vs `.6` 最终构建（假 Clash API 经 SSH 反向隧道）：过期备用强制复测通过/失败、新鲜备用不强制、urltest 只复测选中成员/失败落拒绝、主节点恢复强制复测、切换后缓存失效不提前定时探测、间隔内 refresh 不探测全部一致；status 字段/role/priority 一致；测后两机基线恢复并校验一致。
+
+## 2026-12-24 v0.1.514 连接页目标分流提示统一收口至右上角通知（追加，对齐 526，无代码差异）
+
+- 上游变化：v0.1.514（同步提交 `2d630551` 的 `ConnectionWorkspacePage` 资产对比）删除目标分流弹窗命中列表内的 `<p v-if="lookup.incomplete">`，改为右上角 `showNotification({ content: 'connectionTargetRoutingIncomplete', key: 'target-routing-incomplete', type: 'alert-warning' })`；查询变化 / 清理时关闭该通知，卸载时同时关闭 incomplete/error 通知。错误（key `target-routing-error`）、保存结果（`connectionTargetRoutingSaved` / `connectionTargetRoutingDeferred`）、目标连通性测速错误（key `target-routing-test`）继续走右上角 toast；loading / noMatches / hint 等说明保留页内。
+- 本地现状：`ConnectionTargetRoutingDialog.vue` 与 `useTargetRoutingProbe.ts` 已实现上述 toast 键、清理和错误/保存提示；三语 `connectionTargetRoutingIncomplete` 与上游 526 逐字一致；`panel/dist` 已含对应 toast 代码。行为由 `1c7d6236` 与 `9dce9527` 落地，本项无需改代码。
+- 边界：无新增或变更 HTTP 接口；不改面板源码、不改设备；不误改上游保留的页内说明。
+- 验证：只读比对上游 v0.1.514/526 面板资产、本地源码 / dist / 三语文案一致；本次仅补文档，`git diff --check` 通过。
