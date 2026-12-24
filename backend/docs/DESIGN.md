@@ -233,3 +233,7 @@
 - 生命周期钩子：安装/升级前校验真实架构、内存（≥210000KB）、存储（新装 256MB/已有 128MB），记录内核运行标记后停内核并等待 `sing-box/mihomo` 退出（≤15s），停面板；首次安装清理旧脚本安装的非 `data/`、`etc/` 文件，覆盖升级保留数据。安装/升级后修正权限、`openbox-panel version` 自检、缺失时写 `panel-port`（已有 `openbox.sqlite` 默认 2026，否则 3036）、刷新 LuCI/rpcd、离线只提示缺依赖、启用并启动面板、按运行标记 deploy 内核；卸载钩子带 `OPENBOX_FROM_OPKG=1` 调 `uninstall.sh`。
 - 脚本收尾：`install.sh` 新增 `--file`（与 `--direct/--mirror` 互斥，路径规范化/禁止包在安装目录内，可选 `.sha256`、gzip/`meta.json`/架构/完整包校验，跳过下载器和在线依赖，使用 `PACKAGE_PATH` 铺装，保留原包）；`cleanup_install_dl` 在 EXIT/INT/TERM 先冻结信号、清理半成品、终止 `_DW_ACTIVE_PID` 下载子进程并清理临时目录，INT/TERM 分别退出 130/143；`INSTALL_PARTIAL=1` 在解包前置位，解包中断同样由 `cleanup_partial_install` 清理本次铺下的文件（保留 `data/`）。`update.sh` 同样跟踪 `_DWP_ACTIVE_PID` 并在 cleanup 终止、probe 分支拆分 EXIT/INT/TERM，增加离线依赖提示分支。`uninstall.sh` 清理 `.update-tx`，包管理器回调时禁用 detach/交互询问，普通卸载同步清理 opkg/apk 登记状态（保留例外 F 的 netns cleanup）。
 - 发布：`build-package.sh` 在 `pack` 之后调用 `openwrtpkg`；`release-backend.yml` 校验并上传 `.ipk/.apk/.sha256`，合并到 release 资产并写入安装包清单；`backend.yml` 语法检查覆盖 install/update。
+
+## 21. Docker 首次安装失败清理残留容器（v0.1.512）
+
+- `docker/install.sh` 的 `cleanup()` 在安装未完成（`complete=0`）时统一清理 `$CONFIG.tmp`；若本次已执行 `docker run` 且同名容器带当前 `$DIR` 的 `com.openbox.install-dir` 标签，则 `docker rm -f` 删除失败的新容器；覆盖安装仍先删除新容器再恢复旧容器（重连原网络、rename、按原运行状态 start）并保留原配置与数据卷；首次安装删除成功输出「新容器未完成启动，已清理失败容器；配置与数据卷保留。」。`TEMP`、`.install.lock` 清理与退出码保持原行为。
