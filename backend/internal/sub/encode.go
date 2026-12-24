@@ -54,6 +54,8 @@ func EncodeLink(n Node) (string, error) {
 		return encodeWireguard(n, f)
 	case "snell":
 		return "", noLink("Snell 协议暂无通用分享链接格式，请通过订阅分享以 Clash 配置导出")
+	case "masque":
+		return "", noLink("MASQUE 协议暂无通用分享链接格式，请通过订阅分享以 Clash 配置导出")
 	}
 	return "", noLink("暂不支持为 %s 类型的节点生成分享链接", n.Type)
 }

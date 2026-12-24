@@ -322,6 +322,9 @@ func buildSingBox(nodes []sub.Node) ([]byte, error) {
 	outs := make([]any, 0, len(nodes))
 	eps := make([]any, 0)
 	for _, n := range nodes {
+		if sub.IsMihomoOnlyNode(n) {
+			continue
+		}
 		if n.Type == "wireguard" {
 			eps = append(eps, buildWireguardEndpoint(n))
 			continue
@@ -630,6 +633,9 @@ func clashProxy(n sub.Node) map[string]any {
 	fields := publicEmitFields(n)
 	typ := clashType(n.Type)
 	p := map[string]any{"name": n.Tag, "type": typ, "server": n.Server, "port": n.ServerPort}
+	if n.Type == "masque" {
+		masqueClashFields(p, fields)
+	}
 	for _, k := range []string{"password", "uuid", "flow", "username", "obfs"} {
 		if v, ok := fields[k]; ok && v != nil {
 			p[k] = v
@@ -803,6 +809,126 @@ func clashProxy(n sub.Node) map[string]any {
 		}
 	}
 	return p
+}
+
+func masqueClashFields(p, fields map[string]any) {
+	str := func(key string) string {
+		v, ok := fields[key]
+		if !ok || v == nil {
+			return ""
+		}
+		return strings.TrimSpace(fmt.Sprint(v))
+	}
+	for _, key := range []string{"private_key", "public_key", "ip", "ipv6", "uri"} {
+		if s := str(key); s != "" {
+			p[strings.ReplaceAll(key, "_", "-")] = s
+		}
+	}
+	if v, ok := fields["sni"]; ok && v != nil {
+		if s := sub.SanitizeTLSServerName(v); s != "" {
+			p["sni"] = s
+		}
+	}
+	network := str("network")
+	if network != "" {
+		p["network"] = network
+	}
+	if v, ok := fields["mtu"]; ok {
+		if n, ok := masqueExactInt(v); ok && n > 0 {
+			p["mtu"] = n
+		}
+	}
+	if network != "h3-l4-proxy" {
+		if v, ok := fields["udp"]; ok && v != nil {
+			p["udp"] = v
+		}
+	}
+	if v, ok := fields["handshake_timeout"]; ok {
+		if n, ok := masqueExactInt(v); ok && n >= 0 {
+			p["handshake-timeout"] = n
+		}
+	}
+	if v, ok := fields["skip_cert_verify"].(bool); ok {
+		p["skip-cert-verify"] = v
+	}
+	// 526 ToClashProxy 对 name_cert_verify 只识别 bool（解析端存的是 string，按上游现状会省略）。
+	if v, ok := fields["name_cert_verify"].(bool); ok {
+		p["name-cert-verify"] = v
+	}
+	if s := str("congestion_controller"); s != "" {
+		p["congestion-controller"] = s
+	}
+	if v, ok := fields["cwnd"]; ok {
+		if n, ok := masqueExactInt(v); ok && n >= 0 {
+			p["cwnd"] = n
+		}
+	}
+	if s := str("bbr_profile"); s != "" {
+		p["bbr-profile"] = s
+	}
+	if v, ok := fields["ip_stack"]; ok && v != nil {
+		switch x := v.(type) {
+		case map[string]any:
+			if len(x) > 0 {
+				p["ip-stack"] = x
+			}
+		case string:
+			if s := strings.TrimSpace(x); s != "" {
+				p["ip-stack"] = s
+			}
+		}
+	}
+	if v, ok := fields["remote_dns_resolve"].(bool); ok {
+		p["remote-dns-resolve"] = v
+	}
+	if v, ok := fields["dns"]; ok {
+		var list []string
+		switch x := v.(type) {
+		case []any:
+			for _, e := range x {
+				if s, ok := e.(string); ok && strings.TrimSpace(s) != "" {
+					list = append(list, strings.TrimSpace(s))
+				}
+			}
+		case []string:
+			for _, s := range x {
+				if s = strings.TrimSpace(s); s != "" {
+					list = append(list, s)
+				}
+			}
+		}
+		if len(list) > 0 {
+			p["dns"] = list
+		}
+	}
+}
+
+func masqueExactInt(v any) (int, bool) {
+	switch x := v.(type) {
+	case int:
+		return x, true
+	case int64:
+		return int(x), true
+	case float64:
+		n := int64(x)
+		if float64(n) != x {
+			return 0, false
+		}
+		return int(n), true
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return 0, false
+		}
+		for i := 0; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return 0, false
+			}
+		}
+		n, err := strconv.Atoi(s)
+		return n, err == nil
+	}
+	return 0, false
 }
 
 func parsePluginOpts(raw string) (map[string]string, map[string]bool) {

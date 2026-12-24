@@ -398,7 +398,7 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 		return nil, skip(ReasonUnsupportedTransport, "unsupported transport: "+netw)
 	}
 	switch typ {
-	case "ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls", "wireguard", "socks5", "http", "snell":
+	case "ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls", "wireguard", "socks5", "http", "snell", "masque":
 	default:
 		return nil, skip(ReasonUnsupportedType, "")
 	}
@@ -424,6 +424,13 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 				port, portOK = p, true
 			}
 		}
+	}
+	if typ == "masque" {
+		n, ok := parseExactIntValue(m["port"])
+		if !ok || n < 1 || n > 65535 {
+			return nil, skip(ReasonInvalid, "invalid masque port")
+		}
+		port, portOK = n, true
 	}
 	if !portOK || port < 1 || port > 65535 {
 		return nil, skip(ReasonInvalid, "invalid server_port: "+portText)
@@ -484,6 +491,8 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 			return nil, skip(ReasonInvalid, fmt.Sprintf(`time="%s" level=error msg="proxy 0: snell version %d not support UDP"`, ts, version))
 		}
 		fields = rawClashFields(m)
+	case "masque":
+		fields, err = clashMasque(m)
 	default:
 		// 511:未知协议跳过为 unsupported-type(只保留 snell)。
 		return nil, skip(ReasonUnsupportedType, "")

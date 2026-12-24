@@ -82,7 +82,8 @@ func localEntry(tag, format, path string) map[string]any {
 // (后三个是自研多带的,基线没有;warnings 记录装配时跳过了什么)。
 func BuildDetailed(args any) (map[string]any, error) {
 	get := func(k string) any { return jsx.Get(args, k) }
-	nodes := asList(get("nodes"))
+	rawNodes := asList(get("nodes"))
+	nodes := emit.SingBoxNodes(rawNodes)
 	profile := get("profile")
 	userGroups := get("userGroups")
 	subscriptions := asList(get("subscriptions"))
@@ -165,10 +166,11 @@ func BuildDetailed(args any) (map[string]any, error) {
 	}
 
 	// ---- 链式代理:核对过上游和环之后并进节点表 ----
-	chain, err := resolveChainNodes(get("chainNodes"), nodes, userGroups)
+	chain, err := resolveChainNodes(get("chainNodes"), rawNodes, userGroups)
 	if err != nil {
 		return nil, err
 	}
+	chain = emit.SingBoxNodes(chain)
 	allNodes := append(append([]any{}, nodes...), chain...)
 	wireguardNodes, outboundNodes := []any{}, []any{}
 	for _, n := range allNodes {

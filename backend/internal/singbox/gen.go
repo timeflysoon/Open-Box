@@ -257,6 +257,17 @@ func nodeJSON(cn subs.CatalogNode) (map[string]any, error) {
 
 // chainNodes 把档案里启用的链式代理解析成候选节点:tag = 名字,detour = 上游,chain = true。
 // 解析不了的跳过(core 还会再核对上游是否存在 / 成环)。
+func filterSingBoxNodeMaps(list []any) []any {
+	out := make([]any, 0, len(list))
+	for _, n := range list {
+		if m, ok := n.(map[string]any); ok && sub.IsMihomoOnlyNodeMap(m) {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
 func chainNodes(profile map[string]any) []any {
 	list, _ := profile["chainProxies"].([]any)
 	out := []any{}
@@ -422,6 +433,8 @@ func (g *Generator) BuildWith(ctx context.Context, o *Override) (*Built, error) 
 	if chains == nil {
 		chains = []any{}
 	}
+	nodes = filterSingBoxNodeMaps(nodes)
+	chains = filterSingBoxNodeMaps(chains)
 
 	var resolvers, subnets []string
 	if g.sys.Resolvers != nil {

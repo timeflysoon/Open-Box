@@ -27,7 +27,7 @@ func Proxies(nodes any) ([]any, error) {
 	for _, n := range list {
 		p, err := proxyOf(n)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", jsx.ToString(jsx.Get(n, "tag")), err)
+			return nil, fmt.Errorf("%s", formatNodeError(jsx.ToString(jsx.Get(n, "tag")), err))
 		}
 		out = append(out, p)
 	}
@@ -35,6 +35,9 @@ func Proxies(nodes any) ([]any, error) {
 }
 
 func proxyOf(node any) (map[string]any, error) {
+	if jsx.Get(node, "type") == "masque" {
+		return masqueProxy(node)
+	}
 	if jsx.Get(node, "type") == "wireguard" {
 		ep, err := emit.EmitEndpoint(node)
 		if err != nil {

@@ -34,7 +34,11 @@ func Compatibility(args any) []string {
 	check := func(n any) bool {
 		if _, err := proxyOf(n); err != nil {
 			tag := jsx.ToString(jsx.Get(n, "tag"))
-			problems = append(problems, fmt.Sprintf("节点「%s」Mihomo 不支持:%s", tag, err.Error()))
+			if _, ok := err.(*mihomoNodeError); ok {
+				problems = append(problems, formatNodeError(tag, err))
+			} else {
+				problems = append(problems, fmt.Sprintf("节点「%s」Mihomo 不支持:%s", tag, err.Error()))
+			}
 			return false
 		}
 		return true
