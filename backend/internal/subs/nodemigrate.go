@@ -1,95 +1,38 @@
 package subs
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/nodeidentity"
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 	"github.com/timeflysoon/Open-Box/backend/internal/sub"
 )
 
-// nodeStableFingerprint 用节点里不随改名变化的字段算稳定指纹:用于在同一次订阅写入前后
-// 识别「还是同一个节点」。tag / originalTag / region / rate / subscriptionId 都不算进去,
-// 否则改名规则一改就认不出旧节点了。
-func nodeStableFingerprint(n sub.Node) string {
-	payload := struct {
-		Type   string         `json:"type"`
-		Server string         `json:"server"`
-		Port   int            `json:"port"`
-		Fields map[string]any `json:"fields"`
-	}{Type: n.Type, Server: n.Server, Port: n.ServerPort, Fields: n.Fields}
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return ""
-	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:8])
+// computeDisplacedRenames 比较同一订阅更新前后的节点，返回「同一个物理节点换了 tag」的映射。
+// 516 起改用共享 nodeidentity：按订阅 + 稳定连接指纹分桶，结合 originalTag 与
+// autoRenameBase({seq}) 处理序号漂移/去重后缀，不误配手工改名节点。
+func computeDisplacedRenames(before, after []sub.Node) map[string]string {
+	return nodeidentity.Renames(before, after)
 }
 
-// computeDisplacedRenames 比较同一订阅更新前后的节点集,找出「同一个物理节点换了 tag」的映射。
-// 典型场景:刷新后新节点顶替了旧名字(如新来一个同名节点占了「A」),旧节点被去重成「A-2」;
-// 这时旧引用 A 应当迁到旧节点的新名字 A-2,而不是被新来的节点继承。
-// 映射只做一步替换(快照式),返回 nil 表示没有需要迁移的改名。
-func computeDisplacedRenames(before, after []sub.Node) map[string]string {
-	if len(before) == 0 || len(after) == 0 {
-		return nil
+// poolNodeList 把按订阅分组的节点池摊成带 subscriptionId 的节点列表（供身份映射分桶）。
+// 不改内存里的节点；订阅顺序稳定，桶内顺序保持解析后的原始顺序。
+func poolNodeList(recs []Record, nodes map[string][]sub.Node) []sub.Node {
+	out := make([]sub.Node, 0, len(nodes))
+	for _, r := range recs {
+		for _, n := range nodes[r.ID] {
+			n.SubscriptionID = r.ID
+			out = append(out, n)
+		}
 	}
-	oldFP := make([]string, len(before))
-	for i := range before {
-		oldFP[i] = nodeStableFingerprint(before[i])
-	}
-	newFP := make([]string, len(after))
-	for i := range after {
-		newFP[i] = nodeStableFingerprint(after[i])
-	}
-	usedNew := make([]bool, len(after))
-	matchedOld := make([]bool, len(before))
+	return out
+}
 
-	// 先配同名同指纹的节点:它们没有换名字,不产生迁移。
-	for i, o := range before {
-		if o.Tag == "" {
-			continue
-		}
-		for j, n := range after {
-			if usedNew[j] || n.Tag != o.Tag || newFP[j] != oldFP[i] {
-				continue
-			}
-			usedNew[j] = true
-			matchedOld[i] = true
-			break
-		}
-	}
-
-	renames := map[string]string{}
-	for i, o := range before {
-		if matchedOld[i] || o.Tag == "" {
-			continue
-		}
-		found := -1
-		for j := range after {
-			if usedNew[j] || newFP[j] != oldFP[i] {
-				continue
-			}
-			found = j
-			break
-		}
-		if found < 0 {
-			continue
-		}
-		usedNew[found] = true
-		if n := after[found]; n.Tag != "" && n.Tag != o.Tag {
-			if _, exists := renames[o.Tag]; !exists {
-				renames[o.Tag] = n.Tag
-			}
-		}
-	}
-	if len(renames) == 0 {
-		return nil
-	}
-	return renames
+// computePoolRenames 比较整份旧/新节点池的身份映射：除本次修改的订阅外，其它订阅里
+// 因重名去重/顶替发生改名的节点也一并迁移引用（516）。
+func computePoolRenames(oldRecs []Record, oldNodes map[string][]sub.Node, newRecs []Record, newNodes map[string][]sub.Node) map[string]string {
+	return nodeidentity.Renames(poolNodeList(oldRecs, oldNodes), poolNodeList(newRecs, newNodes))
 }
 
 // migrateNodeReferencesTx 在订阅/节点写入的同一个 SQLite 事务里迁移所有 main 已支持的节点名引用:

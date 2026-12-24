@@ -219,3 +219,9 @@
 - 登录凭据与降级：密码在登录时用 `login-secret` AES-256-GCM 封存，失败返回 `保存登录密码失败: %w`；已保存会话由 `finishReadResolved` 在只读路径重登变化时以独立小事务更新。`accountInfo` 以会话签名+修订号校验缓存，`installSessionInMemory` 在签名变化时推进修订号并清账号缓存，`rememberAccount` 拒绝旧修订号回填。预览登录失败且已有上次成功元数据时降级并返回 `自动登录失败（%s），已降级使用已有登录状态刷新`；`rebuild` 刷新登录来源失败时退回记录里上次订阅链接，按失败类型返回 `自动登录失败（%s），已降级使用上次订阅链接刷新节点` 或 `站点登录刷新失败（%s），已降级使用上次订阅链接刷新节点`，也失败时带 `；降级拉取上次订阅链接也失败:`。`Preview.Warning` 与 `SaveResult.Warning` 承载提示。
 - 节点重名顶替：`computeDisplacedRenames` 以 `type/server/port/fields` 指纹配对同一订阅更新前后节点；旧节点被同名新节点顶替后改名为新 tag 时产生一步 `old→new` 映射（先精确同名同指纹配对，其余唯一指纹配对）。`migrateNodeReferencesTx` 在同一事务直接改原始存储 JSON：选择快照与待生效选择的值、组 `members` 与 failover `lanes[].members`（改名后去重）、档案的 chainProxies upstream、policy default、fallbackDefault、custom tabs/rules outbound、clientRoutes/servers outbound；不触碰其它字段与封存密文。任一读/校验/写失败回滚整个订阅保存。
 - 重名冲突：`nameConflict` 从档案链式代理（启用）、目标分流策略、兜底目标分流、节点组及内置直连/拒绝出站收集占用者标签，按创建/保存与更新/刷新返回 526 两套错误文案；`Update` 重拉提交前与 `Refresh` 使用同一检查。
+
+## 19. 自动重命名节点身份追踪与整池引用迁移（v0.1.516）
+
+- 节点模式字段：`sub.Node.AutoRenameBase` 保存自动命名模板渲染到 `{seq}` 前的模式串（region/feature 已替换、含订阅名前缀、保留 `{seq}`）；`subs.rename.apply` 在自动分支且模板含 `{seq}` 时写入，手工 override / 关闭自动改名 / 无 `{seq}` 模板清空。去重 `-N` 只作用于最终 tag，由 `nodeidentity.MatchesAutoRenameBase` 在匹配时剥离。字段随 `sub.Node` JSON 进入存储、备份导入导出、Catalog 和客户端 `source.nodes`。
+- 身份模块：`internal/nodeidentity` 提供规范化连接指纹（类型/主机/端口/协议字段，排除名字/地区/倍率/订阅与密码/UUID 等凭据）、`StripOneDedupeSuffix`/`DedupeTagRoot`、`MatchesAutoRenameBase`、`Renames`。`Renames` 以 `(subscriptionId, fingerprint)` 分桶，桶内按原始名一致(100)、自动模式一致且两端 tag 匹配(80)、精确同名(60，要求原始名相同或双自动同模式)、去重根(20) 打分贪心配对；剩余同手动/同自动节点按顺序兜底；返回一步旧→新 tag 映射，手工节点不会被新自动编号节点误配。
+- 事务引用：`subs.Update` 慢路径/`Refresh` 在提交锁内捕获修改前整池，写回本次节点后再取整池，`computePoolRenames` 生成映射并交 `persistTx` 与订阅/节点/凭据同事务执行 515 `migrateNodeReferencesTx`；失败回滚保持所有引用和节点原样。客户端 `source.nodes` 透出模式字段供外部 JS/App 引擎按同一契约识别；main 无独立 JS 引擎副本，不新增 `proxyOutbound` 重映射。

@@ -1547,6 +1547,11 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	if err != nil {
 		return nil, err
 	}
+	oldRecsPool := append([]Record(nil), recs2...)
+	oldNodesPool := map[string][]sub.Node{}
+	for rid, ns := range nodes2 {
+		oldNodesPool[rid] = append([]sub.Node(nil), ns...)
+	}
 	i2 := indexOf(recs2, id)
 	if i2 < 0 {
 		return nil, ErrNotFound
@@ -1566,7 +1571,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	}
 	var renames map[string]string
 	if rebuild {
-		renames = computeDisplacedRenames(beforeSnap, after)
+		renames = computePoolRenames(oldRecsPool, oldNodesPool, recs2, nodes2)
 	}
 	validate := s.loginAutoUpdateGuard(latest, recSnap.AutoUpdate, in, sessionWrite)
 	report(ctx, Progress{Stage: "saving"})
@@ -1817,6 +1822,11 @@ func (s *Service) Refresh(ctx context.Context, id string, rename map[string]any)
 	if err != nil {
 		return nil, err
 	}
+	oldRecsPool := append([]Record(nil), recs2...)
+	oldNodesPool := map[string][]sub.Node{}
+	for rid, ns := range nodes2 {
+		oldNodesPool[rid] = append([]sub.Node(nil), ns...)
+	}
 	i2 := indexOf(recs2, id)
 	if i2 < 0 {
 		return nil, ErrNotFound
@@ -1840,7 +1850,7 @@ func (s *Service) Refresh(ctx context.Context, id string, rename map[string]any)
 	}
 	recs2[i2] = latest
 	nodes2[id] = after
-	renames := computeDisplacedRenames(before, after)
+	renames := computePoolRenames(oldRecsPool, oldNodesPool, recs2, nodes2)
 	report(ctx, Progress{Stage: "saving"})
 	if err := s.persistTx(ctx, recs2, nodes2, persistOptions{renames: renames, session: sessionWrite}); err != nil {
 		return nil, err

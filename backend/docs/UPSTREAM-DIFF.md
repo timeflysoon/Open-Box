@@ -1192,3 +1192,10 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 对齐：登录会话先存内存 pending（加密密码），`persistTx` 在单 SQLite 事务中原子提交订阅、节点、登录凭据（新会话/已有会话字段合并更新/重登变更）与节点改名引用迁移；`hasSavedLoginPasswordInTx` 在更新事务校验开启定期更新所需密码；`updateLoginSessionInTx` 语义由 `saveLoginSessionInTx` 合并更新承担；`accountInfo` 缓存按 `sessionSignature`+修订号隔离与并发去重，重登/保存/删除更新内存状态，失败回滚不改缓存；自动登录失败分别降级已有元数据/上次订阅链接并返回 526 文案与 `warning` 字段；`nameConflict` 对齐出站占用者标签与创建/更新两套原文；迁移覆盖 `selections`/`selections-pending`、组 `members` 与 `lanes[].members`、档案 chainProxies/policies/fallbackDefault/custom tabs/rules/clientRoutes/servers 的 outbound/upstream/default；节点顶替映射用稳定字段指纹一步同时替换，写入失败整体回滚。
 - 验证：新增 `internal/subs/v515_test.go` 及更新 `login_test.go`/`nameguard_test.go`；受影响测试包、`go vet ./...`、Linux amd64/arm64 构建通过（`internal/mihomo` 仅既有 Windows 路径/权限失败）；未修改 `.5/.6`。
 - 边界：未引入 526 的 `proxyOutbound`/登录 proxy 缓存字段、预览节点/快照缓存（属 512 未做功能）与备份登录凭据导入导出（517）；未移植 516 的持久节点身份追踪/自动序号漂移保护。
+
+## v0.1.516 自动重命名序号漂移节点身份追踪（对齐 526）
+
+- 差异（补齐前）：`sub.Node` 无 `autoRenameBase`，`subs.rename.apply` 不产出/清理自动命名模式，后续无法区分自动序号节点与手工改名节点；`subs/nodemigrate.go` 只对单订阅 before/after 用整份 Fields 的原始指纹贪心配对，无 `originalTag`/模式/去重根分桶规则，重复同指纹节点或重排时可能错配，也不覆盖整份节点池。
+- 对齐：新增 `internal/nodeidentity`：`Fingerprint` 规范化连接结构与协议字段并排除元数据/凭据；`StripOneDedupeSuffix` 仅剥 `-N`（N≥2 无前导零）、`DedupeTagRoot` 循环剥；`MatchesAutoRenameBase` 按 `{seq}` 切模式检查前后缀+纯数字并可逐层剥去重后缀；`Renames` 按 `(subscriptionId, fingerprint)` 分桶，桶内 priority `originalTag` 一致 > 自动模式一致 > 精确同名/去重根 > 同手动/同自动余项顺序兜底，自动/手工混合且原始名不同不兜底，返回一步 `oldTag→newTag`。`sub.Node` 加 `AutoRenameBase`，`apply` 按 526 模式生成并随备份/storage/client `source.nodes` 透传。`Update` 慢路径与 `Refresh` 用整份旧/新节点池 `computePoolRenames` 并复用 515 事务引用迁移。
+- 验证：新增 identity 向量测试与 `subs/v516_test.go`、扩展 `rename_test.go`；受影响包测试、`go vet ./...`、Linux amd64/arm64 构建通过（mihomo 仅既有 Windows 失败）；未修改 `.5/.6`。
+- 边界：未引入 `proxyOutbound` remap（512）；未新增 ClientCall/API；516 其它独立条目不在本项。

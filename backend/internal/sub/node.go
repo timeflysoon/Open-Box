@@ -40,6 +40,9 @@ var (
 type Node struct {
 	Tag         string `json:"tag"`
 	OriginalTag string `json:"originalTag,omitempty"`
+	// AutoRenameBase 是自动重命名使用的模式串(保留 {seq} 占位,如「香港-{seq}」):
+	// 序号漂移后靠它识别「还是同一个自动命名节点」;手工改名/关闭自动改名的节点为空。
+	AutoRenameBase string `json:"autoRenameBase,omitempty"`
 	// RegionCode 是改名时命中的地区所绑定的国家代码(ISO 3166-1 alpha-2),没命中为空;界面按它显示国旗。
 	RegionCode string `json:"regionCode,omitempty"`
 	// RegionName 是命中的地区条目的名字(如「香港」),节点组的动态关键词会同时匹配它;core 不读。

@@ -151,3 +151,48 @@ func TestHasKeywordBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyAutoRenameBase(t *testing.T) {
+	// 默认模板:保留 {seq} 的模式写进 AutoRenameBase,实际 tag 是补零后的序号。
+	a := run(t, nil, "", "HK-1")
+	if len(a.Nodes) != 1 || a.Nodes[0].Tag != "香港-01" || a.Nodes[0].AutoRenameBase != "香港-{seq}" {
+		t.Fatalf("默认自动命名: %+v", a.Nodes)
+	}
+	// 带 feature 和 region:模式里同样替换 region/feature,只留 {seq}。
+	a = run(t, nil, "", "HK IEPL 1")
+	if a.Nodes[0].Tag != "香港-IEPL-01" || a.Nodes[0].AutoRenameBase != "香港-IEPL-{seq}" {
+		t.Fatalf("feature 模式: %+v", a.Nodes[0])
+	}
+	// 订阅名前缀也写进模式(与最终 tag 的前缀一致)。
+	a = run(t, map[string]any{"usePrefix": true}, "破晓", "HK-1")
+	if a.Nodes[0].Tag != "破晓 | 香港-01" || a.Nodes[0].AutoRenameBase != "破晓 | 香港-{seq}" {
+		t.Fatalf("带前缀模式: %+v", a.Nodes[0])
+	}
+	// 关闭自动改名:只有前缀变化,不产生自动编号模式。
+	a = run(t, map[string]any{"enabled": false, "usePrefix": true}, "破晓", "HK-1")
+	if a.Nodes[0].Tag != "破晓 | HK-1" || a.Nodes[0].AutoRenameBase != "" {
+		t.Fatalf("关闭自动改名不应有 base: %+v", a.Nodes[0])
+	}
+	// 手工 override 的节点不产生模式(避免后续身份追踪误配)。
+	a = run(t, map[string]any{"overrides": map[string]any{"HK-1": "我的节点"}}, "", "HK-1")
+	if a.Nodes[0].Tag != "我的节点" || a.Nodes[0].AutoRenameBase != "" {
+		t.Fatalf("手工改名不应有 base: %+v", a.Nodes[0])
+	}
+	// 模板没有 {seq} 占位:没有自动序号可漂移,不写模式。
+	a = run(t, map[string]any{"template": "{region}-{feature}"}, "", "HK-1")
+	if a.Nodes[0].Tag != "香港" || a.Nodes[0].AutoRenameBase != "" {
+		t.Fatalf("无 {seq} 模板不应有 base: %+v", a.Nodes[0])
+	}
+	// 去重后缀只改最终 tag,模式仍保持 {seq};匹配时由 nodeidentity 剥 -N。
+	a = apply(mk("HK-1"), parseRenameOpts(nil), "", map[string]bool{"香港-01": true})
+	if a.Nodes[0].Tag != "香港-01-2" || a.Nodes[0].AutoRenameBase != "香港-{seq}" {
+		t.Fatalf("去重后 tag/base: %+v", a.Nodes[0])
+	}
+	// 预览路径(taken nil)不做去重,同样写模式;关闭改名时清空旧字段。
+	n := mk("HK-1")[0]
+	n.AutoRenameBase = "stale"
+	a = apply([]sub.Node{n}, parseRenameOpts(map[string]any{"enabled": false}), "", nil)
+	if a.Nodes[0].AutoRenameBase != "" {
+		t.Fatalf("关闭改名应清掉旧模式: %+v", a.Nodes[0])
+	}
+}

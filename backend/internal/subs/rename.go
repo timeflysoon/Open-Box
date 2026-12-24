@@ -347,6 +347,7 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 		}
 
 		tag := orig
+		autoBase := ""
 		if ov, ok := opts.overrides[orig]; ok {
 			tag = ov // 改过名的不参与序号编号
 		} else if opts.enabled {
@@ -380,14 +381,21 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 			key := label + "\x00" + keyFeature
 			seqs[key]++
 			seq := padSeq(seqs[key], opts.seqPad)
-			if t := renderTemplate(opts.template, label, feature, seq); t != "" {
+			pattern := renderTemplatePattern(opts.template, label, feature)
+			if t := strings.Replace(pattern, "{seq}", seq, 1); t != "" {
 				tag = t
+			}
+			if strings.Contains(pattern, "{seq}") {
+				autoBase = pattern
 			}
 		}
 		if prefix := strings.TrimSpace(subName); opts.usePrefix && prefix != "" {
 			mark := prefix + " | "
 			if !strings.HasPrefix(tag, mark) {
 				tag = mark + tag
+			}
+			if autoBase != "" && !strings.HasPrefix(autoBase, mark) {
+				autoBase = mark + autoBase
 			}
 		}
 		if dedup {
@@ -396,6 +404,7 @@ func apply(nodes []sub.Node, opts renameOpts, subName string, taken map[string]b
 		}
 		n.OriginalTag = orig
 		n.Tag = tag
+		n.AutoRenameBase = autoBase
 		n.RegionCode, n.RegionName = "", ""
 		code := ""
 		if region != nil {
@@ -460,15 +469,20 @@ func padSeq(n, pad int) string {
 // renderTemplate 把 {region} {feature} {seq} 代入模板。值为空的记号连同相邻的一个「-」去掉,
 // 免得出现「美国--01」。
 func renderTemplate(tpl, region, feature, seq string) string {
+	return strings.Replace(renderTemplatePattern(tpl, region, feature), "{seq}", seq, 1)
+}
+
+// renderTemplatePattern 渲染到 {seq} 之前的部分(保留 {seq} 占位),用作节点的
+// autoRenameBase:序号漂移后仍是同一个模式,可按前缀/后缀+数字识别同一自动命名节点。
+func renderTemplatePattern(tpl, region, feature string) string {
 	// 511:每个占位符只替换首次出现;只有 {feature} 为空时连相邻分隔符一起去掉;
-	// {region}/{seq} 为空直接替换为空,不裁剪模板空白。
+	// {region} 为空直接替换为空,不裁剪模板空白。
 	if feature == "" {
 		tpl = dropToken(tpl, "{feature}")
 	} else {
 		tpl = strings.Replace(tpl, "{feature}", feature, 1)
 	}
 	tpl = strings.Replace(tpl, "{region}", region, 1)
-	tpl = strings.Replace(tpl, "{seq}", seq, 1)
 	return tpl
 }
 
