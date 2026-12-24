@@ -700,4 +700,4 @@
 ## OpenWrt 离线安装包与安装脚本（v0.1.514、v0.1.515，无新增 HTTP 端点）
 
 - 发布产物新增 `open-box-<版本>-openwrt-<x64|arm64>.ipk`（opkg）与 `.apk`（apk）及各自 `.sha256`；包内钩子安装/升级时停旧服务等待内核退出，覆盖升级保留 `/opt/open-box/data`、`etc` 与已有 `data/panel-port`（无文件时旧库 2026/新装 3036），首次安装清理旧脚本文件；卸载走 `uninstall.sh` 并同步清理 opkg/apk 登记。
-- `sh install.sh --file <本地.tar.gz>`：跳过联网下载与在线依赖补齐，校验同目录 `.sha256`（若存在）、gzip/`meta.json`/架构/完整包内容，保留原安装包；`--file` 与 `--direct`/`--mirror` 互斥。下载或安装被 Ctrl+C/TERM 中断时终止下载子进程、清理半成品/临时目录并以 130/143 退出。`update.sh` 下载取消同样终止子进程，离线依赖只提示不联网。
+- `sh install.sh --file <本地.tar.gz>`：跳过联网下载与在线依赖补齐，校验同目录 `.sha256`（若存在）、gzip/`meta.json`/架构/完整包内容，保留原安装包；`--file` 与 `--direct`/`--mirror` 互斥。下载或安装被 Ctrl+C/TERM 中断时终止下载子进程、清理半成品（含解包中断时已铺下的文件）/临时目录并以 130/143 退出。`update.sh` 下载取消同样终止子进程，离线依赖只提示不联网。
