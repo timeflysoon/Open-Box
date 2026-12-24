@@ -705,3 +705,8 @@
 ## Docker 首次安装失败清理（v0.1.512，无新增 HTTP 端点）
 
 - `docker/install.sh` 在首次安装健康检查失败或安装未完成时删除本次创建且 `com.openbox.install-dir` 标签匹配当前 `$DIR` 的容器，清理 `$CONFIG.tmp` 与安装锁并保留配置/数据卷；覆盖安装失败仍恢复旧容器。无新增或变更 HTTP 接口。
+
+## 订阅代理出口字段与校验（v0.1.512，无新增 HTTP 端点）
+
+- `GET /api/openbox/subscriptions` 的订阅对象新增可选 `proxyOutbound`（非空才输出）；`POST /api/openbox/subscriptions`、`PATCH /api/openbox/subscriptions/{id}`、`POST /api/openbox/subscriptions/preview`、`POST /api/openbox/subscriptions/login`、`POST /api/openbox/subscriptions/node-share` 接受可选 `proxyOutbound`（字符串，trim 后最长 256 字，空串清除），类型/长度错误分别返回 `proxyOutbound must be a string` / `proxyOutbound length exceeds limit`。
+- 关闭 `directWebsite`（登录来源）或 `directSubscription` 时保存 / 预览 / 登录必须提供 `proxyOutbound`，否则 400 `关闭官网直连或订阅链接直连时必须选择代理出口`；出口不存在或停用返回 `代理出口「%s」不存在或已停用`；刷新 / 重建在出口缺失或失效时返回对应 512 文案。后台拉取与登录经所选出口临时本地代理，内核配置为关闭直连的订阅官网/订阅链接域名生成到 `proxyOutbound` 的路由规则；面板订阅卡片显示「无出口」胶囊并产生系统告警。

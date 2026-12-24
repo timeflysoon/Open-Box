@@ -16,6 +16,7 @@ import type {
   OpenboxKernelVersion,
   OpenboxServiceStatus,
   OpenboxSubscription,
+  OpenboxUserGroup,
 } from '@/api/openbox'
 
 export type AlertSeverity = 'error' | 'warning'
@@ -51,6 +52,10 @@ export interface AlertInputs {
   groupInfo?: Record<string, { type?: string; interval?: string }>
   subscriptions: OpenboxSubscription[]
   subscriptionsError?: string | null
+  // 订阅代理出口告警(512):当前节点组 / 可选节点清单是否已加载,以及清单本身。
+  managedOutbounds?: OpenboxUserGroup[]
+  availableNodeNames?: Set<string> | null
+  nodeGroupsLoaded?: boolean
   updateError?: string | null
   // 带宽测速的最近错误(后端 Status.LastError);有值时在铃铛里提示
   bandwidthLastError?: string | null
@@ -299,6 +304,45 @@ export const buildSystemAlerts = (
       input.now,
     ),
   )
+
+  // 10b. 订阅代理出口失效 / 未配置(512):关闭直连的订阅必须选可用出口
+  {
+    const groups = new Set(
+      (input.managedOutbounds ?? [])
+        .filter((g) => !g.kind && g.enabled !== false && g.name)
+        .map((g) => g.name.trim()),
+    )
+    const avail = input.availableNodeNames
+    const missing: Array<{ name: string; label: string }> = []
+    for (const sub of input.subscriptions) {
+      const hasSource = Boolean(sub.account || sub.url || sub.urls?.length || sub.urlEntries?.length)
+      if (!hasSource) continue
+      const need = (!!sub.account && sub.directWebsite === false) || sub.directSubscription === false
+      if (!need) continue
+      const outbound = sub.proxyOutbound?.trim() || ''
+      if (!outbound) {
+        missing.push({ name: sub.name, label: t('systemAlertSubscriptionProxyOutboundEmptyItem', { name: sub.name }) })
+        continue
+      }
+      if (input.nodeGroupsLoaded && !groups.has(outbound) && !(avail && avail.has(outbound))) {
+        missing.push({
+          name: sub.name,
+          label: t('systemAlertSubscriptionProxyOutboundMissingItem', { name: sub.name, outbound }),
+        })
+      }
+    }
+    if (missing.length > 0) {
+      warnings.push({
+        id: 'subscription-proxy-outbound',
+        severity: 'warning',
+        title: t('systemAlertSubscriptionProxyOutboundTitle'),
+        target: missing.map((x) => x.name).join(t('listSeparator')),
+        detail: t('systemAlertSubscriptionProxyOutboundDetail'),
+        items: missing.map((x) => x.label),
+        suggestion: t('systemAlertSubscriptionProxyOutboundSuggestion'),
+      })
+    }
+  }
 
   // 11. 带宽测速失败 / 目标限流暂缓(上游 v0.1.498/499)
   const bwErr = input.bandwidthLastError?.trim() ?? ''

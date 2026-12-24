@@ -33,6 +33,12 @@
               >{{ scoreInfo.score }}<span class="ml-0.5 text-xs font-normal">{{ $t('qualityPoints') }}</span></span>
               <!-- 订阅记的节点比运行中的内核加载的多(内核不支持的协议、或还没重启):给个提示,不说"内核里没有节点" -->
               <span
+                v-if="noProxyOutbound"
+                class="badge badge-error badge-soft badge-sm ml-1 shrink-0 whitespace-nowrap"
+                data-subscription-no-proxy-outbound
+                v-tip="$t('subscriptionNoProxyOutboundTip')"
+              >{{ $t('subscriptionNoProxyOutboundBadge') }}</span>
+              <span
                 v-if="unloadedCount > 0 && allProxies.length > 0"
                 v-tip="$t('subscriptionUnloadedNodesTip', { total: subscription.nodeCount, loaded: allProxies.length, unloaded: unloadedCount })"
                 class="badge badge-warning badge-outline badge-sm shrink-0 whitespace-nowrap"
@@ -234,6 +240,16 @@ const sourceKindKey = computed(() => {
   if (sub.account) return 'subscriptionTabLogin'
   if (sub.url || sub.urls?.length || sub.urlEntries?.length) return 'subscriptionTabSource'
   return 'subscriptionTabNodes'
+})
+
+// 关闭了官网直连或订阅链接直连,却没有配置可用代理出口:卡片上给「无出口」胶囊提示(512)。
+// 粘贴来源没有官网/订阅链接,不显示;没登录的订阅不看 directWebsite(没有官网地址)。
+const noProxyOutbound = computed(() => {
+  const sub = props.subscription
+  const login = Boolean(sub.account)
+  if (!login && !sub.url && !sub.urls?.length && !sub.urlEntries?.length) return false
+  const directOff = (login && sub.directWebsite === false) || sub.directSubscription === false
+  return directOff && !sub.proxyOutbound?.trim()
 })
 
 // 空了的原因:没有节点 / 没测速或都测不通被「隐藏不可用节点」藏光了(没写过滤词时只可能是这个) / 过滤词没匹配上

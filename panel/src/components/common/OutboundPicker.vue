@@ -14,7 +14,10 @@
       <span
         class="min-w-0 flex-1 truncate text-left"
         :class="{ 'text-base-content/40': !modelValue }"
-      >{{ modelValue || placeholder }}</span>
+      >{{ modelValue || placeholder }}<span
+        v-if="missing"
+        class="text-warning"
+      >{{ missingLabel }}</span></span>
       <span
         v-if="currentKind"
         class="text-base-content/50 shrink-0 text-xs"
@@ -73,6 +76,15 @@
           </button>
         </div>
         <ul class="min-h-0 flex-1 overflow-y-auto text-sm">
+          <li v-if="missing && match(modelValue)">
+            <div
+              class="bg-base-200 flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left"
+              data-active="true"
+              @click="choose(modelValue)"
+            >
+              <span class="min-w-0 flex-1 truncate">{{ modelValue }}<span class="text-warning">{{ missingLabel }}</span></span>
+            </div>
+          </li>
           <li v-if="showEmpty">
             <div
               class="hover:bg-base-200 flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left"
@@ -211,6 +223,8 @@ const props = defineProps<{
   placeholder?: string
   // 传了就在列表最前面多一行「不选」(选中后值为空),比如共享网络里的「不指定」
   emptyLabel?: string
+  // 当前值已不在候选里时显示的说明(如「（已删除）」);不传就不标
+  missingLabel?: string
 }>()
 const modelValue = defineModel<string>({ required: true })
 
@@ -221,8 +235,11 @@ const keyword = ref('')
 watch(open, (v) => {
   if (!v) return
   keyword.value = ''
-  // 打开时停在当前值所在的页签(内置直连 / 拒绝算节点)
-  tab.value = props.options.groups.includes(modelValue.value) ? 'groups' : 'nodes'
+  // 打开时停在当前值所在的页签(内置直连 / 拒绝算节点);当前值已不在候选里时按可用候选兜底
+  const cur = modelValue.value
+  if (props.options.groups.includes(cur)) tab.value = 'groups'
+  else if (props.options.builtin.includes(cur) || props.options.nodes.some((n) => n.name === cur)) tab.value = 'nodes'
+  else tab.value = !props.options.builtin.length && props.options.groups.length ? 'groups' : 'nodes'
   // 延迟数据来自内核的 clash API,设置页可能还没拉过
   if (!Object.keys(proxyMap.value).length) void fetchProxies().catch(() => {})
 })
@@ -301,6 +318,13 @@ const nodeSections = computed(() => {
 const visibleBuiltin = computed(() => props.options.builtin.filter((name) => match(name)))
 const groupItems = computed(() => props.options.groups.map((name) => ({ name })))
 const visibleGroups = computed(() => groupItems.value.filter((g) => match(g.name)))
+
+const missing = computed(() => {
+  const v = modelValue.value.trim()
+  if (!v || !props.missingLabel) return false
+  if (props.options.builtin.includes(v) || props.options.groups.includes(v)) return false
+  return !props.options.nodes.some((n) => n.name === v)
+})
 
 const currentKind = computed(() => {
   const v = modelValue.value

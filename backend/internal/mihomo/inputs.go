@@ -229,7 +229,11 @@ func Fingerprint(profile map[string]any, nodes, groups any, subs []map[string]an
 		}
 		pairs = append(pairs, []any{n.ID, item})
 	}
-	b, _ := json.Marshal([]any{x, nodes, groups, map[string]any{"domains": nonNil(hosts.Domains), "cidrs": nonNil(hosts.CIDRs)}, pairs})
+	payload := []any{x, nodes, groups, map[string]any{"domains": nonNil(hosts.Domains), "cidrs": nonNil(hosts.CIDRs)}, pairs}
+	if pr := CollectSubscriptionProxyRoutes(subs); len(pr) > 0 {
+		payload = append(payload, map[string]any{"subscriptionProxyRoutes": pr})
+	}
+	b, _ := json.Marshal(payload)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

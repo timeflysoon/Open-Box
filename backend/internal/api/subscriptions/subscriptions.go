@@ -219,6 +219,24 @@ func obj(raw map[string]any, k string) (m map[string]any, set bool, ok bool) {
 	return m, true, isObj
 }
 
+// parseOptionalProxyOutboundField 解析可选的 proxyOutbound：nil/缺省 = 没传，字符串按 trim 后返回，
+// 类型或长度不对返回给用户看的错误文案（对齐 512）。
+func parseOptionalProxyOutboundField(raw map[string]any) (*string, string) {
+	v, has := raw["proxyOutbound"]
+	if !has || v == nil {
+		return nil, ""
+	}
+	s, ok := v.(string)
+	if !ok {
+		return nil, "proxyOutbound must be a string"
+	}
+	s = strings.TrimSpace(s)
+	if len([]rune(s)) > 256 {
+		return nil, "proxyOutbound length exceeds limit"
+	}
+	return &s, ""
+}
+
 // parse 把原始 JSON 转成 subs.Input 和预览用的来源。
 func parse(w http.ResponseWriter, raw map[string]any, create bool) (subs.Input, subs.Source, bool) {
 	fail := func(msg string) (subs.Input, subs.Source, bool) {
@@ -315,6 +333,21 @@ func parse(w http.ResponseWriter, raw map[string]any, create bool) (subs.Input, 
 		default:
 			in.DirectNodes = &b
 		}
+	}
+	proxy, proxyErr := parseOptionalProxyOutboundField(raw)
+	if proxyErr != "" {
+		return fail(proxyErr)
+	}
+	in.ProxyOutbound = proxy
+	src.DirectWebsite, src.DirectSubscription, src.DirectNodes = in.DirectWebsite, in.DirectSubscription, in.DirectNodes
+	if proxy != nil {
+		src.ProxyOutbound = *proxy
+	}
+	if in.Source != nil {
+		cp := *in.Source
+		cp.DirectWebsite, cp.DirectSubscription, cp.DirectNodes = src.DirectWebsite, src.DirectSubscription, src.DirectNodes
+		cp.ProxyOutbound = src.ProxyOutbound
+		in.Source = &cp
 	}
 	if in.NodeDNS, in.NodeDNSSet, ok = obj(raw, "nodeDns"); !ok {
 		return fail("nodeDns must be an object")
@@ -466,9 +499,26 @@ func (h *handlers) create(w http.ResponseWriter, r *http.Request) {
 	st.result(h.withApplied(r.Context(), res))
 }
 
-func parsePreview(raw map[string]any) (subs.Input, subs.Source) {
+func parsePreview(raw map[string]any) (subs.Input, subs.Source, string) {
 	var in subs.Input
 	var src subs.Source
+	optBool := func(k string) *bool {
+		if b, ok := raw[k].(bool); ok {
+			return &b
+		}
+		return nil
+	}
+	src.DirectWebsite = optBool("directWebsite")
+	src.DirectSubscription = optBool("directSubscription")
+	src.DirectNodes = optBool("directNodes")
+	proxy, proxyErr := parseOptionalProxyOutboundField(raw)
+	if proxyErr != "" {
+		return in, src, proxyErr
+	}
+	in.ProxyOutbound = proxy
+	if proxy != nil {
+		src.ProxyOutbound = *proxy
+	}
 	optStr := func(k string) *string {
 		if v, ok := raw[k].(string); ok {
 			return &v
@@ -523,7 +573,7 @@ func parsePreview(raw map[string]any) (subs.Input, subs.Source) {
 		cp := src
 		in.Source = &cp
 	}
-	return in, src
+	return in, src, ""
 }
 
 func (h *handlers) preview(w http.ResponseWriter, r *http.Request) {
@@ -531,7 +581,11 @@ func (h *handlers) preview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	in, src := parsePreview(raw)
+	in, src, perr := parsePreview(raw)
+	if perr != "" {
+		httpx.Error(w, http.StatusBadRequest, perr)
+		return
+	}
 	name := ""
 	if in.Name != nil {
 		name = *in.Name
@@ -574,6 +628,20 @@ func (h *handlers) login(w http.ResponseWriter, r *http.Request) {
 	in.UserAgent = optStr("userAgent")
 	in.Username = optStr("username")
 	in.Password = optStr("password")
+	if b, ok := raw["directWebsite"].(bool); ok {
+		in.DirectWebsite = &b
+	}
+	if b, ok := raw["directSubscription"].(bool); ok {
+		in.DirectSubscription = &b
+	}
+	proxy, proxyErr := parseOptionalProxyOutboundField(raw)
+	if proxyErr != "" {
+		httpx.Error(w, http.StatusBadRequest, proxyErr)
+		return
+	}
+	if proxy != nil {
+		in.ProxyOutbound = *proxy
+	}
 	name := optStr("name")
 	rename, _, _ := obj(raw, "renameOptions")
 	if rename == nil {

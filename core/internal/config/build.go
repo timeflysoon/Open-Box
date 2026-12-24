@@ -328,10 +328,15 @@ func BuildDetailed(args any) (map[string]any, error) {
 	if strings.HasSuffix(rulesetDir, "/rulesets") {
 		geoCacheDir = rulesetDir[:strings.LastIndex(rulesetDir, "/")] + "/geo-cache"
 	}
+	var subProxyRoutes []routing.SubscriptionProxyRoute
+	for _, pr := range directhosts.CollectProxyRoutes(subscriptions) {
+		subProxyRoutes = append(subProxyRoutes, routing.SubscriptionProxyRoute{Outbound: pr.Outbound, Domains: pr.Domains, Cidrs: pr.Cidrs})
+	}
 	routeRaw, _ := routing.BuildRoute(jsx.Get(profile, "routing"), rulesetDir, routing.RouteOptions{
 		GeoCacheDir: geoCacheDir,
 		DNSMode:     dnsMode, DirectTag: b.Direct(), BlockTag: b.Block(), DirectHostSets: directHostSets, DirectHosts: inlineHosts,
-		RejectV6For: rejectV6For, RejectQuicFor: rejectQuicFor, TunCidrs: tunCidrs, DnsmasqTag: dnsmasqTag,
+		SubscriptionProxyRoutes: subProxyRoutes,
+		RejectV6For:             rejectV6For, RejectQuicFor: rejectQuicFor, TunCidrs: tunCidrs, DnsmasqTag: dnsmasqTag,
 		ClientRoutes: clientRoutes, KnownOutbounds: knownOutbounds, RuleLists: routing.ParseRuleLists(get("ruleLists")),
 		PreMatchBypass: autoRedirect && directBypass, DNSDirectInbound: admitTag,
 		GhfastDirect: jsx.Truthy(get("ghfastDirect")),

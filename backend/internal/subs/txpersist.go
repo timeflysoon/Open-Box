@@ -3,6 +3,7 @@ package subs
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 	"github.com/timeflysoon/Open-Box/backend/internal/sub"
@@ -37,21 +38,58 @@ func (s *Service) persistTx(ctx context.Context, recs []Record, nodes map[string
 			return err
 		}
 	}
+	if len(opt.renames) > 0 {
+		for i := range recs {
+			old := strings.TrimSpace(recs[i].ProxyOutbound)
+			if old == "" {
+				continue
+			}
+			if to, ok := opt.renames[old]; ok && to != "" && to != old {
+				recs[i].ProxyOutbound = to
+			}
+		}
+	}
 	if err := s.persistWith(tx, recs, nodes); err != nil {
 		return err
 	}
-	var saved *savedLoginSession
+	// 保存订阅时同步把订阅记录上的 proxyOutbound 写到对应登录会话，刷新/自动重登沿用同一出口。
+	sessionProxy := map[string]string{}
+	for i := range recs {
+		if id := recs[i].loginIDOf(); id != "" {
+			sessionProxy[id] = strings.TrimSpace(recs[i].ProxyOutbound)
+		}
+	}
+	var savedSessions []*savedLoginSession
 	if opt.session != nil && opt.session.sess != nil {
+		sess := opt.session.sess
+		if proxy, ok := sessionProxy[sess.ID]; ok && sess.ProxyOutbound != proxy {
+			cp := *sess
+			cp.ProxyOutbound = proxy
+			sess = &cp
+		}
 		sealPassword := false
 		for i := range recs {
-			if recs[i].loginIDOf() == opt.session.sess.ID && autoUpdateEnabled(recs[i].AutoUpdate) {
+			if recs[i].loginIDOf() == sess.ID && autoUpdateEnabled(recs[i].AutoUpdate) {
 				sealPassword = true
 				break
 			}
 		}
-		saved, err = s.saveLoginSessionInTx(ctx, tx, opt.session.sess, sealPassword)
+		saved, err := s.saveLoginSessionInTx(ctx, tx, sess, sealPassword)
 		if err != nil {
 			return err
+		}
+		savedSessions = append(savedSessions, saved)
+	}
+	for loginID, proxy := range sessionProxy {
+		if opt.session != nil && opt.session.sess != nil && opt.session.sess.ID == loginID {
+			continue
+		}
+		ss, err := s.updateLoginSessionProxyInTx(tx, loginID, proxy)
+		if err != nil {
+			return err
+		}
+		if ss != nil {
+			savedSessions = append(savedSessions, ss)
 		}
 	}
 	if len(opt.renames) > 0 {
@@ -63,7 +101,9 @@ func (s *Service) persistTx(ctx context.Context, recs []Record, nodes map[string
 		return err
 	}
 	committed = true
-	s.applySavedLoginSession(saved)
+	for _, ss := range savedSessions {
+		s.applySavedLoginSession(ss)
+	}
 	s.notify()
 	return nil
 }

@@ -7,15 +7,13 @@
 import type { SubscriptionProgress } from '@/api/openbox'
 
 // kind 决定「单条抓取」这一步用哪组词:
-//   preview = 正在检测订阅…   save = 正在拉取订阅…   login = 正在登录…   direct = 正在保存直连设置…
-export type ProgressKind = 'preview' | 'save' | 'login' | 'direct'
+//   preview = 正在检测订阅…   save = 正在拉取订阅…   login = 正在登录…
+export type ProgressKind = 'preview' | 'save' | 'login'
 
 const defaultKey = (kind: ProgressKind): string => {
   switch (kind) {
     case 'login':
       return 'subscriptionProgressLogin'
-    case 'direct':
-      return 'subscriptionProgressSavingDirect'
     case 'save':
       return 'subscriptionProgressSaving'
     default:
@@ -76,7 +74,7 @@ export const subscriptionProgressLabel = (
         ? t('subscriptionProgressVettingCount', { count: String(progress.nodes) })
         : t('subscriptionProgressVetting')
     case 'saving':
-      return t(kind === 'direct' ? 'subscriptionProgressSavingDirect' : 'subscriptionProgressSaving')
+      return t('subscriptionProgressSaving')
     case 'applying':
       return t('subscriptionProgressApplying')
     default:

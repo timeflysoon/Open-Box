@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"path"
@@ -114,6 +115,7 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/nodesharing"
 	"github.com/timeflysoon/Open-Box/backend/internal/nodeunlock"
 	"github.com/timeflysoon/Open-Box/backend/internal/nsprobe"
+	"github.com/timeflysoon/Open-Box/backend/internal/outboundproxy"
 	"github.com/timeflysoon/Open-Box/backend/internal/panelseed"
 	"github.com/timeflysoon/Open-Box/backend/internal/penetration"
 	"github.com/timeflysoon/Open-Box/backend/internal/policyentries"
@@ -1303,6 +1305,56 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		log.Warn("创建测速临时目录失败,节点测速、DNS 上游测试不可用", "dir", probeDir, "error", err)
 	}
 	probeRunner := &probe.Runner{Bin: cfg.SingBox, Dir: probeDir}
+	// sing-box 临时代理/探测用的当前配置:sing-box 在跑读已部署 config.json;mihomo 下优先按当前档案生成。
+	singBoxConfigForProbe := func(ctx context.Context) (map[string]any, error) {
+		if k, err := kernelOf(); err == nil && k == system.KernelMihomo {
+			if built, berr := gen.Build(ctx); berr == nil && built != nil && len(built.Config) > 0 {
+				return built.Config, nil
+			}
+		}
+		if raw, err := os.ReadFile(filepath.Join(cfg.ConfigDir, "config.json")); err == nil {
+			var m map[string]any
+			if json.Unmarshal(raw, &m) == nil && len(m) > 0 {
+				return m, nil
+			}
+		}
+		built, err := gen.Build(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return built.Config, nil
+	}
+	proxyURLResolver := controllerproxy.KernelResolver(cfg.ConfigDir, kernelOf)
+	proxySvc := outboundproxy.New(outboundproxy.Deps{
+		Controller: func() (string, string, error) {
+			t, err := proxyURLResolver()
+			return t.Addr, t.Secret, err
+		},
+		SingBox: cfg.SingBox, TmpDir: probeDir, SingBoxConfig: singBoxConfigForProbe,
+	})
+	subsSvc.SetProxySupport(subs.ProxySupport{
+		Validate: func(ctx context.Context, name string) error {
+			payload, err := groupsSvc.Get(ctx)
+			if err != nil {
+				return fmt.Errorf("读取代理出口列表失败: %w", err)
+			}
+			name = strings.TrimSpace(name)
+			for _, g := range payload.AvailableGroups {
+				if g == name {
+					return nil
+				}
+			}
+			for _, n := range payload.AvailableNodes {
+				if n.Name == name {
+					return nil
+				}
+			}
+			return fmt.Errorf("代理出口「%s」不存在或已停用", name)
+		},
+		Resolve: func(ctx context.Context, name string) (*url.URL, func(), error) {
+			return proxySvc.Resolve(ctx, name)
+		},
+	})
 	// 解锁检测服务与调度器(v0.1.514):手动解锁(node-info)与定时复测共用同一份账本。
 	unlockSvc := &nodeunlock.Service{
 		ProbesJobs:  nodeunlock.ProbesJobsVia(gen, probeRunner, 8*time.Second),
@@ -2029,6 +2081,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		if _, err := profileSvc.RenameGroupReferences(context.Background(), ren); err != nil {
 			log.Warn("组改名后同步档案引用失败", "error", err)
 		}
+		if _, err := subsSvc.RenameOutboundReferences(context.Background(), ren); err != nil {
+			log.Warn("组改名后同步订阅代理出口引用失败", "error", err)
+		}
 	})
 	kg := kernelgen.New(kernelgen.Deps{
 		Profiles: profileSvc, Groups: groupsSvc, Catalog: subsSvc, Lists: lists,
@@ -2177,25 +2232,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			return t.Addr, t.Secret, err
 		},
 		SingBox: cfg.SingBox, TmpDir: probeDir,
-		SingBoxConfig: func(ctx context.Context) (map[string]any, error) {
-			// sing-box 正在跑时直接读已部署的 config.json;mihomo 下优先按当前档案生成一份 sing-box 配置。
-			if k, err := kernelOf(); err == nil && k == system.KernelMihomo {
-				if built, berr := gen.Build(ctx); berr == nil && built != nil && len(built.Config) > 0 {
-					return built.Config, nil
-				}
-			}
-			if raw, err := os.ReadFile(filepath.Join(cfg.ConfigDir, "config.json")); err == nil {
-				var m map[string]any
-				if json.Unmarshal(raw, &m) == nil && len(m) > 0 {
-					return m, nil
-				}
-			}
-			built, err := gen.Build(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return built.Config, nil
-		},
+		SingBoxConfig: singBoxConfigForProbe,
 	})})
 
 	// DNS 域名过滤:设置读写、名单预览、下载名单并应用(应用 = 编规则集 + 走一次完整部署:校验 → 原子替换 → 重启 → 健康检查 → 失败回滚)。

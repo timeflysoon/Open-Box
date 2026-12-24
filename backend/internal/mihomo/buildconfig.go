@@ -340,10 +340,11 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 		return nil, err
 	}
 	policyDirectCIDRs := policyDirectPunchCIDRs(rmForRules, in.LocalSubnets)
+	subProxyRoutes := CollectSubscriptionProxyRoutes(in.Subscriptions)
 	rules, err := d.Compiler.TargetRules(ctx, RulesInput{
 		Routing: profile["routing"], Providers: kinds, RuleLists: in.RuleLists, Targets: model.Targets,
 		DirectDomains: hosts.Domains, DirectCIDRs: directCIDRs, TerminalRoutes: terminalRoutes,
-		PolicyDirectCIDRs: policyDirectCIDRs,
+		PolicyDirectCIDRs: policyDirectCIDRs, SubscriptionProxyRoutes: subProxyRoutes,
 	}, in.BaseCacheKey)
 	if err != nil {
 		return nil, err

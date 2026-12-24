@@ -89,6 +89,8 @@ type Record struct {
 	DirectWebsite      *bool `json:"directWebsite,omitempty"`
 	DirectSubscription *bool `json:"directSubscription,omitempty"`
 	DirectNodes        *bool `json:"directNodes,omitempty"`
+	// ProxyOutbound 是关闭官网直连或订阅链接直连时面板后台拉取/登录以及内核路由使用的代理出口名。
+	ProxyOutbound string `json:"proxyOutbound,omitempty"`
 	// KernelStale 是「本订阅有多少节点还没进已部署的内核配置」(上游 v0.1.499 的
 	// 「订阅节点尚未同步到内核」提示用)。不落盘,只在列表接口的响应里现算现给,
 	// 不进存储也不进 client bundle 的 source.subscriptions。
@@ -207,7 +209,8 @@ type Service struct {
 	recsDigest  string
 	nodesDigest string
 	revInit     bool
-	vet         Vetter // 内核节点校验;nil 表示不校验(测试/核心不可用)
+	vet         Vetter        // 内核节点校验;nil 表示不校验(测试/核心不可用)
+	proxy       *ProxySupport // 订阅代理出口校验与临时代理;nil 表示未装配(测试/核心不可用)
 }
 
 // NodeRejection 是内核校验不认的节点及原因。
@@ -279,7 +282,9 @@ func (s *Service) vetApplied(ctx context.Context, ap *Applied) []sub.Skipped {
 func New(st *store.Store, fetch Fetcher) *Service {
 	if fetch == nil {
 		client := sub.NewClient()
-		fetch = func(ctx context.Context, u, ua string) (*sub.Fetched, error) { return sub.Fetch(ctx, client, u, ua) }
+		fetch = func(ctx context.Context, u, ua string) (*sub.Fetched, error) {
+			return sub.Fetch(ctx, clientWithProxy(client, ProxyURLFromContext(ctx)), u, ua)
+		}
 	}
 	return &Service{st: st, fetch: fetch, now: time.Now, login: newLoginState(), log: slog.Default()}
 }
@@ -292,6 +297,11 @@ type Source struct {
 	Content    string
 	UserAgent  string
 	LoginID    string
+	// DirectWebsite / DirectSubscription / DirectNodes / ProxyOutbound 是预览/拉取时的直连与代理出口设置。
+	DirectWebsite      *bool
+	DirectSubscription *bool
+	DirectNodes        *bool
+	ProxyOutbound      string
 }
 
 // URLEntry 是一条订阅链接和它的开关;停用的链接保留在列表里,但不拉取。
@@ -319,6 +329,11 @@ type resolved struct {
 	loginChanged bool
 	loginPending bool
 	warning      string
+	// 直连开关与代理出口:预览/保存/刷新时按这份设置决定要不要经代理出口拉取。
+	directWebsite      bool
+	directSubscription bool
+	directNodes        bool
+	proxyOutbound      string
 }
 
 // resolveSource 把来源规整成能拉取的形态。只有 loginId 时走登录来源:凭据在服务端,
@@ -326,13 +341,19 @@ type resolved struct {
 // 与上游 normalizeSource 的判断一致。
 func (s *Service) resolveSource(ctx context.Context, src Source) (*resolved, error) {
 	if src.LoginID != "" && src.URL == "" && len(src.URLs) == 0 && len(src.URLEntries) == 0 && strings.TrimSpace(src.Content) == "" {
-		return s.loginResolved(ctx, src.LoginID)
+		r, err := s.loginResolved(ctx, src.LoginID, settingsFromSource(src))
+		if err != nil {
+			return nil, err
+		}
+		r.setSettings(settingsFromSource(src))
+		return r, nil
 	}
 	return normalizeSource(src)
 }
 
 func normalizeSource(s Source) (*resolved, error) {
 	r := &resolved{ua: strings.TrimSpace(s.UserAgent)}
+	r.setSettings(settingsFromSource(s))
 	if len(r.ua) > 200 {
 		return nil, bad("User-Agent 太长")
 	}
@@ -842,6 +863,12 @@ func summaries(nodes []sub.Node) []NodeSummary {
 // 模板名。main 早先拿全库节点名当占用,「修改订阅」里每个名字都会变成「名字 2」——那是保存时
 // 的规则,不该显示在这里。真正的重名处理仍在保存路径(apply 的 taken)。
 func (s *Service) Preview(ctx context.Context, src Source, name string, rename map[string]any) (*Preview, error) {
+	pctx, cleanup, err := s.prepareSourceProxy(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	ctx = pctx
 	if src.LoginID != "" {
 		report(ctx, Progress{Stage: "login", Host: hostOf(src.URL)})
 	}
@@ -884,6 +911,12 @@ func (s *Service) previewResolved(ctx context.Context, r *resolved, name string,
 
 // PreviewNodes 做与 Preview 相同的拉取、解析、改名过滤,但返回完整的节点(给测速用,不落盘)。
 func (s *Service) PreviewNodes(ctx context.Context, src Source, name string, rename map[string]any) ([]sub.Node, error) {
+	pctx, cleanup, err := s.prepareSourceProxy(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	ctx = pctx
 	r, err := s.resolveSource(ctx, src)
 	if err != nil {
 		return nil, err
@@ -951,6 +984,8 @@ type Input struct {
 	DirectWebsite      *bool
 	DirectSubscription *bool
 	DirectNodes        *bool
+	// ProxyOutbound:nil = 没传;空串 = 清除;非空 = 指定代理出口。
+	ProxyOutbound *string
 }
 
 func validateName(n string) (string, error) {
@@ -1187,6 +1222,18 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 	if in.UserAgent != nil {
 		src.UserAgent = *in.UserAgent
 	}
+	if in.DirectWebsite != nil {
+		src.DirectWebsite = in.DirectWebsite
+	}
+	if in.DirectSubscription != nil {
+		src.DirectSubscription = in.DirectSubscription
+	}
+	if in.DirectNodes != nil {
+		src.DirectNodes = in.DirectNodes
+	}
+	if in.ProxyOutbound != nil {
+		src.ProxyOutbound = *in.ProxyOutbound
+	}
 	if in.Name == nil {
 		return nil, bad("name is required")
 	}
@@ -1199,6 +1246,12 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 			return nil, err
 		}
 	}
+	pctx, cleanup, err := s.prepareSourceProxy(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	ctx = pctx
 	if src.LoginID != "" {
 		report(ctx, Progress{Stage: "login", Host: hostOf(src.URL)})
 	}
@@ -1237,7 +1290,8 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 		if in.BandwidthCheck != nil {
 			rec.BandwidthCheck = *in.BandwidthCheck
 		}
-		rec.DirectWebsite, rec.DirectSubscription, rec.DirectNodes = directFlag(in.DirectWebsite), directFlag(in.DirectSubscription), directFlag(in.DirectNodes)
+		rec.DirectWebsite, rec.DirectSubscription, rec.DirectNodes = directFlag(src.DirectWebsite), directFlag(src.DirectSubscription), directFlag(src.DirectNodes)
+		rec.ProxyOutbound = strings.TrimSpace(r.proxyOutbound)
 		rec.setSource(r)
 		nodes[rec.ID] = []sub.Node{}
 		recs = append(recs, rec)
@@ -1295,7 +1349,8 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 	if in.BandwidthCheck != nil {
 		rec.BandwidthCheck = *in.BandwidthCheck
 	}
-	rec.DirectWebsite, rec.DirectSubscription, rec.DirectNodes = directFlag(in.DirectWebsite), directFlag(in.DirectSubscription), directFlag(in.DirectNodes)
+	rec.DirectWebsite, rec.DirectSubscription, rec.DirectNodes = directFlag(src.DirectWebsite), directFlag(src.DirectSubscription), directFlag(src.DirectNodes)
+	rec.ProxyOutbound = strings.TrimSpace(r.proxyOutbound)
 	rec.setSource(r)
 	nodes[rec.ID] = ap.Nodes
 	recs = append(recs, rec)
@@ -1367,6 +1422,7 @@ func (rec *Record) loginIDOf() string {
 
 func (rec *Record) source() *resolved {
 	r := &resolved{content: rec.Content, ua: rec.UserAgent, account: accountFromMap(rec.Account)}
+	r.setSettings(settingsFromRecord(rec))
 	if a := r.account; a != nil {
 		r.loginID = a.ID
 	}
@@ -1481,6 +1537,10 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 			rec.Name = newName
 		}
 		applyUpdateScalars(&rec, in)
+		if _, verr := s.validateProxyConfig(ctx, settingsFromRecord(&rec), recordHasWebsite(&rec), recordHasURL(&rec)); verr != nil {
+			s.mu.Unlock()
+			return nil, verr
+		}
 		rec.UpdatedAt = s.now().UnixMilli()
 		recs[i] = rec
 		validate := s.loginAutoUpdateGuard(rec, oldAuto, in, nil)
@@ -1503,12 +1563,54 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	wasDirect := rec.directKey()
 	s.mu.Unlock()
 
+	candSettings := settingsFromRecord(&recSnap)
+	if in.DirectWebsite != nil {
+		candSettings.directWebsite = *in.DirectWebsite
+	}
+	if in.DirectSubscription != nil {
+		candSettings.directSubscription = *in.DirectSubscription
+	}
+	if in.DirectNodes != nil {
+		candSettings.directNodes = *in.DirectNodes
+	}
+	if in.ProxyOutbound != nil {
+		candSettings.proxyOutbound = strings.TrimSpace(*in.ProxyOutbound)
+	}
+	hasWebsite, hasURL := recordHasWebsite(&recSnap), recordHasURL(&recSnap)
+	if in.Source != nil {
+		hasWebsite, hasURL = sourceHasWebsite(*in.Source), sourceHasURL(*in.Source)
+	}
+	if _, verr := s.validateProxyConfig(ctx, candSettings, hasWebsite, hasURL); verr != nil {
+		return nil, verr
+	}
+	pctx, cleanup, perr := s.openProxy(ctx, candSettings, hasWebsite, hasURL, "")
+	if perr != nil {
+		return nil, perr
+	}
+	defer cleanup()
+	ctx = pctx
 	var resolvedNew *resolved
 	if in.Source != nil || in.UserAgent != nil {
 		src := Source{URLEntries: recSnap.source().entries, Content: recSnap.Content, UserAgent: recSnap.UserAgent}
+		src.DirectWebsite = &candSettings.directWebsite
+		src.DirectSubscription = &candSettings.directSubscription
+		src.DirectNodes = &candSettings.directNodes
+		src.ProxyOutbound = candSettings.proxyOutbound
 		if in.Source != nil {
 			src = *in.Source
 			src.UserAgent = recSnap.UserAgent
+			if in.DirectWebsite != nil {
+				src.DirectWebsite = in.DirectWebsite
+			}
+			if in.DirectSubscription != nil {
+				src.DirectSubscription = in.DirectSubscription
+			}
+			if in.DirectNodes != nil {
+				src.DirectNodes = in.DirectNodes
+			}
+			if in.ProxyOutbound != nil {
+				src.ProxyOutbound = *in.ProxyOutbound
+			}
 		}
 		if in.UserAgent != nil {
 			src.UserAgent = *in.UserAgent
@@ -1517,6 +1619,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 		if rerr != nil {
 			return nil, rerr
 		}
+		r.setSettings(candSettings)
 		resolvedNew = r
 	}
 	cand := recSnap
@@ -1685,6 +1788,9 @@ func applyUpdateScalars(rec *Record, in Input) {
 	if in.DirectNodes != nil {
 		rec.DirectNodes = directFlag(in.DirectNodes)
 	}
+	if in.ProxyOutbound != nil {
+		rec.ProxyOutbound = strings.TrimSpace(*in.ProxyOutbound)
+	}
 }
 
 // applyUpdateFieldsToLatest 在慢路径提交时把本次输入与拉取结果盖到最新记录上,
@@ -1728,7 +1834,7 @@ func (rec *Record) directKey() string {
 		}
 		return "1"
 	}
-	return on(rec.DirectWebsite) + on(rec.DirectSubscription) + on(rec.DirectNodes) + "|" + strings.Join(rec.source().urls, "\n")
+	return on(rec.DirectWebsite) + on(rec.DirectSubscription) + on(rec.DirectNodes) + "|" + strings.TrimSpace(rec.ProxyOutbound) + "|" + strings.Join(rec.source().urls, "\n")
 }
 
 // loginRefreshFailureKind 按 526 的两种降级告警归类:
@@ -1757,7 +1863,7 @@ func (s *Service) rebuild(ctx context.Context, rec *Record, recs []Record, nodes
 		if override != nil && override.loginID == id {
 			r = override
 		} else {
-			r, err = s.loginResolvedRefresh(ctx, id)
+			r, err = s.loginResolvedRefresh(ctx, id, settingsFromRecord(rec))
 		}
 		if err != nil {
 			fallback := rec.source()
@@ -1832,11 +1938,19 @@ func (s *Service) Refresh(ctx context.Context, id string, rename map[string]any)
 	}
 	before := append([]sub.Node(nil), nodes[id]...)
 	modAtStart := s.modSeqOf(id)
+	st := settingsFromRecord(&rec)
+	hasWebsite, hasURL := recordHasWebsite(&rec), recordHasURL(&rec)
 	s.mu.Unlock()
 
 	if rename != nil {
 		rec.Rename = rename
 	}
+	pctx, cleanup, perr := s.openProxy(ctx, st, hasWebsite, hasURL, fetchMissingProxyMessage(st, hasWebsite))
+	if perr != nil {
+		return nil, perr
+	}
+	defer cleanup()
+	ctx = pctx
 	after, sessionWrite, warn, err := s.rebuild(ctx, &rec, recs, nodes, nil)
 	if err != nil {
 		return nil, err

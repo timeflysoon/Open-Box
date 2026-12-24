@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
@@ -161,4 +162,37 @@ func (s *Service) finishReadResolved(ctx context.Context, r *resolved) error {
 	}
 	s.applySavedLoginSession(saved)
 	return nil
+}
+
+// updateLoginSessionProxyInTx 在订阅写入事务里同步登录会话的 proxyOutbound；
+// 会话还没落盘（pending）或已不存在时什么都不做。
+func (s *Service) updateLoginSessionProxyInTx(tx *store.Tx, loginID, proxy string) (*savedLoginSession, error) {
+	if !validLoginID(loginID) {
+		return nil, nil
+	}
+	key := loginKeyPrefix + loginID
+	raw, ok, err := tx.SettingRaw(key)
+	if err != nil {
+		return nil, fmt.Errorf("读取登录凭据失败: %w", err)
+	}
+	if !ok || raw == "" {
+		return nil, nil
+	}
+	var sess loginSession
+	if err := json.Unmarshal([]byte(raw), &sess); err != nil {
+		return nil, fmt.Errorf("读取登录凭据失败: %w", err)
+	}
+	proxy = strings.TrimSpace(proxy)
+	if strings.TrimSpace(sess.ProxyOutbound) == proxy {
+		return nil, nil
+	}
+	sess.ProxyOutbound = proxy
+	b, err := json.Marshal(&sess)
+	if err != nil {
+		return nil, fmt.Errorf("保存登录凭据失败: %w", err)
+	}
+	if err := tx.PutSettingRaw(key, string(b)); err != nil {
+		return nil, fmt.Errorf("保存登录凭据失败: %w", err)
+	}
+	return &savedLoginSession{sess: &sess, changed: true}, nil
 }

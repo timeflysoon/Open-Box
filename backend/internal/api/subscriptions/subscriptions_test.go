@@ -578,22 +578,26 @@ func TestDirectSwitchesStoredAndReportConfigChange(t *testing.T) {
 		t.Fatalf("511 列表应显式返回直连默认 true: %v", s)
 	}
 	n := e.calls.Load()
-	code, m := e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"directSubscription": false})
+	// 512:关闭订阅链接直连必须同时给代理出口
+	if code, m := e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"directSubscription": false}); code != 400 || m["error"] != "关闭官网直连或订阅链接直连时必须选择代理出口" {
+		t.Fatalf("关闭直连未选代理出口应 400: %d %v", code, m)
+	}
+	code, m := e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"directSubscription": false, "proxyOutbound": " 香港组 "})
 	if code != 200 || m["changed"] != true || e.calls.Load() != n {
 		t.Fatalf("改直连开关要标记配置变了、且不重新拉取: %d %v", code, m)
 	}
 	s = e.list(t)[0]
-	if s["directSubscription"] != false || s["directNodes"] != true {
-		t.Fatalf("511 列表应返回 false/true 三个布尔值: %v", s)
+	if s["directSubscription"] != false || s["directNodes"] != true || s["proxyOutbound"] != "香港组" {
+		t.Fatalf("列表应返回直连开关与 trim 后的 proxyOutbound: %v", s)
 	}
 	// 同一个值再设一次 → 没变
-	if _, m = e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"directSubscription": false}); m["changed"] != false {
+	if _, m = e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"directSubscription": false, "proxyOutbound": "香港组"}); m["changed"] != false {
 		t.Fatalf("没变就不该标记: %v", m)
 	}
-	// 设回 true → 回到默认(不再写出)
-	e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"directSubscription": true})
-	if v := e.list(t)[0]["directSubscription"]; v != true {
-		t.Fatal("设回开后列表应返回 directSubscription:true")
+	// 设回 true 并清空代理出口 → 回到默认(不再写出)
+	e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"directSubscription": true, "proxyOutbound": ""})
+	if v := e.list(t)[0]; v["directSubscription"] != true || v["proxyOutbound"] != nil {
+		t.Fatalf("设回开后列表应返回 directSubscription:true 且不带 proxyOutbound: %v", v)
 	}
 	if code, _ = e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"directNodes": "no"}); code != 400 {
 		t.Fatal("必须是布尔值")

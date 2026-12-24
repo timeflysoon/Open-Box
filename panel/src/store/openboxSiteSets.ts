@@ -78,6 +78,10 @@ export const managedOutbounds = ref<OpenboxUserGroup[]>([])
 export const nodeProviders = ref<Map<string, string>>(new Map())
 // 链式代理节点 → 它的前置上游节点(路由链上用来标出「前置」那一层)
 export const nodeUpstreams = ref<Map<string, string>>(new Map())
+// 可选节点清单(订阅节点 + 链式代理节点),订阅代理出口等选择器用。
+export const availableNodes = ref<Array<{ name: string; subscription: string; subscriptionId?: string; chain?: boolean; upstream?: string; region?: string }>>([])
+// 节点组 / 可选节点清单是否已经成功拉取过;没拉到时不做「出口已删除」判断。
+export const nodeGroupsLoaded = ref(false)
 
 export const loadOpenboxNodeGroups = async () => {
   try {
@@ -89,6 +93,15 @@ export const loadOpenboxNodeGroups = async () => {
     nodeUpstreams.value = new Map(
       (payload.availableNodes || []).filter((n) => n.upstream).map((n) => [n.name, n.upstream as string]),
     )
+    availableNodes.value = (payload.availableNodes || []).map((n) => ({
+      name: n.name,
+      subscription: n.subscription || '',
+      ...(n.subscriptionId ? { subscriptionId: n.subscriptionId } : {}),
+      ...(n.chain ? { chain: true } : {}),
+      ...(n.upstream ? { upstream: n.upstream } : {}),
+      ...(n.region ? { region: n.region } : {}),
+    }))
+    nodeGroupsLoaded.value = true
   } catch {
     // 拉不到就保持原样:代理页照内核给的顺序显示,只是没有图标
   }

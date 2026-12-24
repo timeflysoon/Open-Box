@@ -237,3 +237,10 @@
 ## 21. Docker 首次安装失败清理残留容器（v0.1.512）
 
 - `docker/install.sh` 的 `cleanup()` 在安装未完成（`complete=0`）时统一清理 `$CONFIG.tmp`；若本次已执行 `docker run` 且同名容器带当前 `$DIR` 的 `com.openbox.install-dir` 标签，则 `docker rm -f` 删除失败的新容器；覆盖安装仍先删除新容器再恢复旧容器（重连原网络、rename、按原运行状态 start）并保留原配置与数据卷；首次安装删除成功输出「新容器未完成启动，已清理失败容器；配置与数据卷保留。」。`TEMP`、`.install.lock` 清理与退出码保持原行为。
+
+## 22. 订阅代理出口、无出口提示与预览复用（v0.1.512）
+
+- 数据与校验：订阅记录新增 `proxyOutbound`（关闭官网直连或订阅链接直连时必填，否则空串清除）；后端对创建 / 更新 / PATCH / 预览 / 登录统一解析与校验（非字符串、超长、关闭直连未选、出口不存在/停用），错误文案与 512 对齐；刷新 / 重建在出口缺失或已删除时给出对应提示。
+- 后台拉取：`subs` 通过 `ProxySupport`（主程序装配校验与 `outboundproxy` 临时代理）在需要时把代理地址放入 context；`outboundproxy` 从运行中内核 Clash API 解析 `proxyOutbound` 当前叶子，使用 `probe.Subset` 摘出叶子及依赖启动仅监听 127.0.0.1 的临时 sing-box HTTP 代理，请求结束关闭并删除临时配置；默认订阅客户端与登录 provider 客户端按 context 代理克隆 Transport。登录会话持久化 `proxyOutbound`，事务写入时与订阅记录同步（`persistTx` / `updateLoginSessionProxyInTx`），会话签名与账号缓存按出口隔离，节点/节点组改名迁移订阅引用。
+- 双内核路由：`core/internal/directhosts.CollectProxyRoutes` 与 `mihomo.CollectSubscriptionProxyRoutes` 从关闭直连的订阅收集链接主机与官网 `account.url`/`apiOrigin`（含 IP）；`routing.BuildRoute` 在直连规则之后写入 `domain`/`ip_cidr` → `proxyOutbound` 规则，`mihomoTargetRules` 对应生成 `DOMAIN`/无域名 `IP-CIDR` 规则；未知/内置出口跳过。`singbox/pending` 指纹与 `mihomo.Fingerprint`（有出口路由时）纳入该配置，待重启判断与配置变化一致。
+- 面板：`AddSubscriptionDialog` 仅在 `sourceMode !== paste && ((login && !directWebsite) || !directSubscription)` 时显示代理出口选择器（启用用户组 + 可选节点，`missing-label` 标注已删除出口），预览 / 登录 / 保存 / 测速 / 分享前统一校验并切回来源页签提示；直连开关改为随表单保存、移除节点直连开关；保存时非粘贴来源传 `directSubscription`（登录另传 `directWebsite`）与 `proxyOutbound`（不需要时为空串）；`SubscriptionPreviewPanel` 合并直连与出口参数并受 `beforeSourceAction` 约束；`SubscriptionCard` 在关闭直连且无 `proxyOutbound` 时显示「无出口」胶囊；`systemAlerts` 汇总未配置 / 出口失效订阅告警；`OutboundPicker` 支持缺失标签；三语补齐 512 文案并移除旧直连即时保存键。

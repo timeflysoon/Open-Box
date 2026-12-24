@@ -275,7 +275,13 @@ const props = defineProps<{
   preview: OpenboxSubscriptionPreview | null
   overrides?: Record<string, string>
   // 测速要重新解析订阅,所以要把来源和当前规则一并带上
-  source?: { url?: string; urls?: string[]; urlEntries?: OpenboxSubscriptionUrlEntry[]; directSubscription?: boolean; content?: string; name?: string; loginId?: string; userAgent?: string } | null
+  source?: { url?: string; urls?: string[]; urlEntries?: OpenboxSubscriptionUrlEntry[]; directSubscription?: boolean; directWebsite?: boolean; proxyOutbound?: string; content?: string; name?: string; loginId?: string; userAgent?: string } | null
+  // 预览面板里的测速 / 分享复用弹窗当前直连与代理出口设置;粘贴来源不传。
+  directSubscription?: boolean
+  directWebsite?: boolean
+  proxyOutbound?: string
+  // 执行测速 / 分享前的校验(如代理出口必填、已删除);返回 false 时不发请求。
+  beforeSourceAction?: () => boolean
   renameOptions?: OpenboxRenameOptions
   // 这份订阅的节点域名专用解析;测速要按同样的解析重新拉订阅
   nodeDns?: OpenboxSubscriptionNodeDns | null
@@ -291,6 +297,19 @@ const emit = defineEmits<{
   toggleDisabled: [{ originalTag: string; disabled: boolean }]
   retry: []
 }>()
+
+// 复用同一份来源:把弹窗当前的直连开关和代理出口合并进去,测速 / 分享和预览 / 保存口径一致。
+const requestSource = computed(() => {
+  const src = props.source
+  if (!src) return null
+  return {
+    ...src,
+    ...(props.directSubscription !== undefined ? { directSubscription: props.directSubscription } : {}),
+    ...(props.directWebsite !== undefined ? { directWebsite: props.directWebsite } : {}),
+    ...(props.proxyOutbound ? { proxyOutbound: props.proxyOutbound } : {}),
+  }
+})
+const canRunSourceAction = () => !props.beforeSourceAction || props.beforeSourceAction()
 
 // 机场给的节点倍率(登录来源才有),按原名对齐
 const rateMap = computed(() => new Map((props.preview?.nodes || []).map((node) => [node.originalTag, node.rate])))
@@ -375,10 +394,11 @@ const notifyLatencyFailed = (originalTag: string, reason?: string) => {
   })
 }
 const testOne = async (originalTag: string) => {
-  if (!props.source || testing.value.has(originalTag)) return
+  const src = requestSource.value
+  if (!src || testing.value.has(originalTag) || !canRunSourceAction()) return
   testing.value = new Set(testing.value).add(originalTag)
   try {
-    const [result] = await testNodeLatency({ ...props.source, renameOptions: props.renameOptions, nodeDns: props.nodeDns, tags: [originalTag] })
+    const [result] = await testNodeLatency({ ...src, renameOptions: props.renameOptions, nodeDns: props.nodeDns, tags: [originalTag] })
     latency.value = { ...latency.value, [originalTag]: result }
     if (!result.ok) notifyLatencyFailed(originalTag, result.reason)
   } catch {
@@ -394,13 +414,14 @@ const testOne = async (originalTag: string) => {
 // 一键测速:一次请求把全部目标交给服务端,由它按固定并发跑完。逐个发请求会让路由器
 // 同时扛住几十条 HTTP 连接,得不偿失。
 const testAll = async () => {
-  if (testingAll.value || !props.source) return
+  const src = requestSource.value
+  if (testingAll.value || !src || !canRunSourceAction()) return
   const tags = (props.preview?.preview || []).map((row) => row.originalTag)
   if (!tags.length) return
 
   testingAll.value = true
   try {
-    const results = await testNodeLatency({ ...props.source, renameOptions: props.renameOptions, nodeDns: props.nodeDns, tags })
+    const results = await testNodeLatency({ ...src, renameOptions: props.renameOptions, nodeDns: props.nodeDns, tags })
     const next = { ...latency.value }
     tags.forEach((tag, i) => { next[tag] = results[i] })
     latency.value = next
@@ -440,7 +461,8 @@ onBeforeUnmount(() => {
 })
 
 const shareNode = async (entry: { originalTag: string; newTag: string }, index: number) => {
-  if (!props.source) return
+  const src = requestSource.value
+  if (!src || !canRunSourceAction()) return
   const occurrence = rows.value.slice(0, index).filter((row) => row.originalTag === entry.originalTag).length
   // 正在改名的那一行,分享的是还没提交的草稿(和输入框里看到的一致)
   const shown = editingTag.value === entry.originalTag ? draft.value : entry.newTag
@@ -453,7 +475,7 @@ const shareNode = async (entry: { originalTag: string; newTag: string }, index: 
   shareOpen.value = true
   try {
     const result = await shareSubscriptionNode({
-      ...props.source,
+      ...src,
       renameOptions: props.renameOptions,
       nodeDns: props.nodeDns,
       originalTag: entry.originalTag,

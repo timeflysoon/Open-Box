@@ -111,6 +111,18 @@ func MihomoTargetRules(args any) (*MihomoRulesResult, error) {
 		return out
 	}
 	policyDirectCIDRs := strs("policyDirectCidrs")
+	type subProxyRoute struct {
+		Outbound string   `json:"outbound"`
+		Domains  []string `json:"domains"`
+		CIDRs    []string `json:"cidrs"`
+	}
+	var subProxyRoutes []subProxyRoute
+	if raw := jsx.Get(args, "subscriptionProxyRoutes"); !jsx.Nullish(raw) {
+		b, _ := json.Marshal(raw)
+		if err := json.Unmarshal(b, &subProxyRoutes); err != nil {
+			return nil, fmt.Errorf("subscriptionProxyRoutes: %w", err)
+		}
+	}
 	var terminals []terminalRoute
 	if raw := jsx.Get(args, "terminalRoutes"); !jsx.Nullish(raw) {
 		b, _ := json.Marshal(raw)
@@ -218,6 +230,20 @@ func MihomoTargetRules(args any) (*MihomoRulesResult, error) {
 		// 511 的 mihomo.yaml 对 v4/v6 一律写 IP-CIDR(含 /128),并把网段规整到网络地址;
 		// 462/自研此前对 v6 写 IP-CIDR6、保留 74.125.250.129/24 这样的主机位。
 		direct = append(direct, ipOnlyRule("IP-CIDR,"+normalizeCIDR(c)+",no-resolve", dt))
+	}
+	// 订阅代理出口(512):关闭官网直连或订阅链接直连的域名走订阅指定的 proxyOutbound。
+	for _, pr := range subProxyRoutes {
+		target, ok := targetOf(pr.Outbound)
+		if !ok || pr.Outbound == "direct" || pr.Outbound == "block" {
+			continue
+		}
+		t := encodeTarget(target)
+		for _, d := range pr.Domains {
+			direct = append(direct, "DOMAIN,"+d+","+t)
+		}
+		for _, c := range pr.CIDRs {
+			direct = append(direct, ipOnlyRule("IP-CIDR,"+normalizeCIDR(c)+",no-resolve", t))
+		}
 	}
 
 	// 终端分流:严格的排最前,其余跟在直连后面

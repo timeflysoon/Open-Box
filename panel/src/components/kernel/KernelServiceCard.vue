@@ -315,6 +315,7 @@ import {
 import { refreshUpdateInfo, updateInfo } from '@/composables/openboxUpdate'
 import { kernelVersionText } from '@/helper/kernelVersionText'
 import { DARK_THEME, theme } from '@/store/settings'
+import { availableNodes, loadOpenboxNodeGroups, managedOutbounds, nodeGroupsLoaded } from '@/store/openboxSiteSets'
 import logoUrl from '@/assets/logo.png'
 import {
   ArrowTopRightOnSquareIcon,
@@ -358,7 +359,8 @@ const bandwidthLastError = ref<string | null>(null)
 const bandwidthCooldownUntil = ref<number>(0)
 
 const loadAlertSources = async () => {
-  const [fo, subs, bw] = await Promise.allSettled([
+  const [, fo, subs, bw] = await Promise.allSettled([
+    loadOpenboxNodeGroups(),
     fetchFailoverStatus(),
     fetchSubscriptions(),
     fetchBandwidthStatus(),
@@ -412,6 +414,8 @@ const alertGroupStats = computed(() => {
   return { members, info }
 })
 
+const availableNodeNamesForAlerts = computed(() => new Set(availableNodes.value.map((n) => n.name)))
+
 const { alerts, hasErrorAlert } = useSystemAlerts(() => ({
   serviceStatus: props.status,
   kernelVersion: props.kernelVersion,
@@ -420,6 +424,9 @@ const { alerts, hasErrorAlert } = useSystemAlerts(() => ({
   groupInfo: alertGroupStats.value.info,
   subscriptions: subscriptionsForAlerts.value,
   subscriptionsError: subscriptionsError.value,
+  managedOutbounds: managedOutbounds.value,
+  availableNodeNames: availableNodeNamesForAlerts.value,
+  nodeGroupsLoaded: nodeGroupsLoaded.value,
   bandwidthLastError: bandwidthLastError.value,
   bandwidthCooldownUntil: bandwidthCooldownUntil.value || null,
   container: props.status?.container ?? null,

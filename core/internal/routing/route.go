@@ -21,6 +21,13 @@ type DirectHosts struct {
 	Cidrs   []string
 }
 
+// SubscriptionProxyRoute 是关闭官网直连 / 订阅链接直连的订阅域名要走的代理出口（512）。
+type SubscriptionProxyRoute struct {
+	Outbound string
+	Domains  []string
+	Cidrs    []string
+}
+
 // RouteOptions 是 buildRoute 的 options。
 type RouteOptions struct {
 	DNSMode string // 空 = hijack
@@ -35,6 +42,8 @@ type RouteOptions struct {
 	// 订阅和节点站点直连:部署的配置用两份本地规则集(DirectHostSets),直接给地址的(DirectHosts,测试)照旧写进规则
 	DirectHosts    *DirectHosts
 	DirectHostSets *DirectHostSets
+	// 关闭直连的订阅官网/订阅链接域名走 proxyOutbound（512）。
+	SubscriptionProxyRoutes []SubscriptionProxyRoute
 	// 出口此刻是代理线路的规则前面插 v6 / UDP 443 的 reject;nil = 不插
 	RejectV6For   func(tag string) bool
 	RejectQuicFor func(tag string) bool
@@ -442,6 +451,27 @@ func BuildRoute(routing any, rulesetDir string, o RouteOptions) (map[string]any,
 			rule["ip_cidr"] = dh.Cidrs
 		}
 		rules = append(rules, rule)
+	}
+
+	// 订阅代理出口(512):关闭官网直连或订阅链接直连的域名走订阅指定的 proxyOutbound,排在直连之后、订阅加速域名之前。
+	for _, pr := range o.SubscriptionProxyRoutes {
+		outbound := strings.TrimSpace(pr.Outbound)
+		if outbound == "" || outbound == directTag || outbound == blockTag {
+			continue
+		}
+		if known != nil && !known[outbound] {
+			continue
+		}
+		rule := map[string]any{"outbound": outbound}
+		if len(pr.Domains) > 0 {
+			rule["domain"] = pr.Domains
+		}
+		if len(pr.Cidrs) > 0 {
+			rule["ip_cidr"] = pr.Cidrs
+		}
+		if len(rule) > 1 {
+			rules = append(rules, rule)
+		}
 	}
 
 	// 订阅加速域名(上游 v0.1.509 写死):排在订阅/节点直连之后、所有站点集之前,顺序与 511 一致

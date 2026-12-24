@@ -213,11 +213,11 @@ func directForNodes(profile map[string]any) bool {
 // 开着时相反:地址变了要么换出站、要么重写直连规则集,两样都由在线更新收掉(见 hotapply)。
 func subFingerprint(r subs.Record, direct bool) subInput {
 	if !direct {
-		return subInput{ID: r.ID, Name: r.Name, NodeDNS: r.NodeDNS}
+		return subInput{ID: r.ID, Name: r.Name, NodeDNS: r.NodeDNS, ProxyOutbound: r.ProxyOutbound}
 	}
 	return subInput{ID: r.ID, Name: r.Name, URL: r.URL, URLs: r.URLs, NodeDNS: r.NodeDNS,
 		URLEntries: r.URLEntries, DirectWebsite: r.DirectWebsite,
-		DirectSubscription: r.DirectSubscription, DirectNodes: r.DirectNodes}
+		DirectSubscription: r.DirectSubscription, DirectNodes: r.DirectNodes, ProxyOutbound: r.ProxyOutbound}
 }
 
 // subFingerprintNoDNS 是明细分组用的同一份输入,但不带 nodeDns:节点专用 DNS 有自己的明细码
@@ -270,6 +270,8 @@ type subInput struct {
 	DirectWebsite      *bool           `json:"directWebsite,omitempty"`
 	DirectSubscription *bool           `json:"directSubscription,omitempty"`
 	DirectNodes        *bool           `json:"directNodes,omitempty"`
+	// ProxyOutbound 影响关闭直连的订阅域名走哪个代理出口(512)。
+	ProxyOutbound string `json:"proxyOutbound,omitempty"`
 }
 
 // ComputeFingerprint 按原因分组算指纹。同样的输入永远得到同样的结果(map 键由 encoding/json 排序)。

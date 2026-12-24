@@ -1218,3 +1218,10 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 差异：`docker/install.sh` 的 `cleanup()` 只在 `complete=0 && old_name` 非空时恢复旧容器；首次安装失败不删除新建容器、不清理 `CONFIG.tmp`。上游 512 起（延续至 526）在 `complete=0` 时清理 `CONFIG.tmp`，删除带本安装目录标签的新容器，首次安装删除成功提示「新容器未完成启动，已清理失败容器；配置与数据卷保留。」；覆盖安装仍恢复旧容器。另含 `${command}`/`${NAME}` 花括号对齐。
 - 对齐：`docker/install.sh` 逐字对齐上游 526；仅此文件变化，其余 `docker/` 文件与 526 相同；`scripts/build-docker.sh` 差异属 522 后续项。
 - 验证：`sh -n`、与上游 526 `cmp` 一致；无 Docker 运行时，fake docker 沙箱 27 项断言 + SIGTERM 清理通过（首次失败清理/首次成功/覆盖失败恢复/覆盖成功删旧/中断清理）；真实 Docker 运行时未实测。
+
+## 2026-12-24 v0.1.512 订阅代理出口、无出口胶囊与预览复用（追加，对齐 526）
+
+- 差异：本仓无 `proxyOutbound` 字段、关闭直连必填与出口校验、面板后台经代理出口拉取 / 登录、双内核订阅域名代理路由、订阅卡片「无出口」胶囊、系统告警与预览面板直连/出口复用；弹窗仍保留节点直连开关和直连即时保存。
+- 对齐：后端 `subs` / `api/subscriptions` / `login` 增加 `proxyOutbound` 解析（`proxyOutbound must be a string`、`proxyOutbound length exceeds limit`）、关闭直连必填（`关闭官网直连或订阅链接直连时必须选择代理出口`）、出口存在校验（`代理出口「%s」不存在或已停用`）与刷新缺失/失效文案；新增 `internal/outboundproxy` 用运行中内核 Clash API 解析叶子并起临时 sing-box HTTP 代理，拉取 / 登录经 context 注入，登录会话与账号缓存绑定代理出口并随事务同步，节点/组改名迁移引用。双内核新增订阅代理出口路由（core `CollectProxyRoutes` / `BuildRoute`、mihomo `CollectSubscriptionProxyRoutes` / `mihomoTargetRules`），待重启指纹纳入 `proxyOutbound`。面板新增代理出口选择器（条件显示、缺失标签、必填/失效校验）、保存载荷与预览/测速/分享参数透传、`SubscriptionPreviewPanel` 复用直连/出口设置并校验、`SubscriptionCard`「无出口」胶囊、`systemAlerts` 订阅代理出口告警、`OutboundPicker` `missingLabel`、三语 512 文案；弹窗移除节点直连开关与直连即时保存，直连开关随表单保存。
+- 边界：不引入多 WAN `wanExit` 页签/WAN 告警（例外 H）、`previewToken` / 一次性订阅缓存（512 独立项）及已完成的 512 事务化保存等其它条目。
+- 验证：Go 受影响包与 core 全量测试、mihomo 目标用例、`go vet ./...`、Linux amd64/arm64 backend/core 构建、面板 type-check/build（630 gz）、`git diff --check` 通过；真机对照待批准后执行（当前未改设备）。

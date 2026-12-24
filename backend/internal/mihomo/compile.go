@@ -247,6 +247,8 @@ type RulesInput struct {
 	// PolicyDirectCIDRs 是启用目标分流里手写的 ipCidr(526):mihomo 的 GEOIP,lan 直连规则要排除它们,
 	// 否则显式 IP 规则会被内网直连抢先命中,地址落到别的出口。
 	PolicyDirectCIDRs []string
+	// SubscriptionProxyRoutes 是订阅代理出口(512):关闭直连的订阅官网/订阅链接域名走指定出口。
+	SubscriptionProxyRoutes []SubscriptionProxyRoute
 }
 
 // RulesModel 是 mihomoTargetRules 的返回:规则文本和各段的起点下标(分段见 core/internal/routing/mihomo_rules.go)。
@@ -352,9 +354,10 @@ func (c *Compiler) TargetRules(ctx context.Context, in RulesInput, baseKey strin
 		"sections": true,
 	}
 	body["policyDirectCidrs"] = in.PolicyDirectCIDRs
+	body["subscriptionProxyRoutes"] = in.SubscriptionProxyRoutes
 	var key string
 	if baseKey != "" {
-		key = digest([]byte(baseKey), canonical([]any{in.Providers, in.RuleLists, in.DirectCIDRs, in.TerminalRoutes, in.PolicyDirectCIDRs}))
+		key = digest([]byte(baseKey), canonical([]any{in.Providers, in.RuleLists, in.DirectCIDRs, in.TerminalRoutes, in.PolicyDirectCIDRs, in.SubscriptionProxyRoutes}))
 	} else {
 		key = digest(canonical(body))
 	}

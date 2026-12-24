@@ -99,6 +99,10 @@ type LoginInput struct {
 	UserAgent string
 	Username  string
 	Password  string
+	// DirectWebsite / DirectSubscription / ProxyOutbound 是登录时随表单带的直连与代理出口设置。
+	DirectWebsite      *bool
+	DirectSubscription *bool
+	ProxyOutbound      string
 }
 
 // LoginResult 是登录成功的结果:预览本身 + loginId + 账号(上游 a.post("/login") 的响应)。
@@ -166,6 +170,8 @@ type loginSession struct {
 	Password string `json:"-"`
 	// SealedPassword 是加密后的登录密码;定期更新用它自动重新登录。
 	SealedPassword string `json:"sealedPassword,omitempty"`
+	// ProxyOutbound 是保存订阅时写入的代理出口,账号元数据缓存指纹与刷新路径按它区分。
+	ProxyOutbound string `json:"proxyOutbound,omitempty"`
 }
 
 // accountData 是上游 MS 的返回:账号信息、用量、订阅地址。
@@ -375,7 +381,17 @@ func (s *Service) Login(ctx context.Context, in LoginInput, name string, rename 
 	if err != nil {
 		return nil, bad("%s", err.Error())
 	}
-	sess := &loginSession{ID: newLoginID(), URL: site, UserAgent: ua, Username: username, Password: in.Password}
+	st := proxySettings{directWebsite: boolOn(in.DirectWebsite), directSubscription: boolOn(in.DirectSubscription), directNodes: true, proxyOutbound: strings.TrimSpace(in.ProxyOutbound)}
+	if _, verr := s.validateProxyConfig(ctx, st, true, true); verr != nil {
+		return nil, verr
+	}
+	pctx, cleanup, perr := s.openProxy(ctx, st, true, true, "")
+	if perr != nil {
+		return nil, perr
+	}
+	defer cleanup()
+	ctx = pctx
+	sess := &loginSession{ID: newLoginID(), URL: site, UserAgent: ua, Username: username, Password: in.Password, ProxyOutbound: st.proxyOutbound}
 	report(ctx, Progress{Stage: "login", Host: hostOf(site)})
 	data, err := s.loginAndFetch(ctx, sess, in.Password)
 	if err != nil {
@@ -387,7 +403,7 @@ func (s *Service) Login(ctx context.Context, in LoginInput, name string, rename 
 	s.rememberAccount(sess.ID, sessionSignature(sess), s.sessionRev(sess.ID), data)
 
 	// 直接拿刚解析好的来源做预览(上游 CS 里预览走的是同一份 MS 结果),倍率表随来源一起带上。
-	pv, err := s.previewResolved(ctx, &resolved{
+	pvResolved := &resolved{
 		urls:    []string{data.URL},
 		entries: []URLEntry{{URL: data.URL, Enabled: true}},
 		ua:      ua,
@@ -395,7 +411,9 @@ func (s *Service) Login(ctx context.Context, in LoginInput, name string, rename 
 		loginID: sess.ID,
 		rates:   data.Rates,
 		usage:   cloneUsage(data.Usage),
-	}, name, rename)
+	}
+	pvResolved.setSettings(st)
+	pv, err := s.previewResolved(ctx, pvResolved, name, rename)
 	if err != nil {
 		// 登录成了但订阅拉不下来:这份 pending 凭据没人用,清掉内存态。
 		s.forgetSession(sess.ID)
@@ -477,7 +495,8 @@ func (s *Service) providerAPI(ctx context.Context, sess *loginSession, path stri
 		req.Header.Set("Authorization", sess.Authorization)
 	}
 	// 上游 redirect: "manual" —— 重定向一律不当成功,让用户填最终地址。
-	client := *s.login.client
+	base := clientWithProxy(s.login.client, ProxyURLFromContext(ctx))
+	client := *base
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
 	if err != nil {
@@ -736,7 +755,8 @@ func (s *Service) guessAPIURL(ctx context.Context, site string) string {
 	}
 	req.Header.Set("User-Agent", DefaultLoginUA)
 	req.Header.Set("Accept", "text/html,application/javascript,application/json")
-	client := *s.login.client
+	base := clientWithProxy(s.login.client, ProxyURLFromContext(ctx))
+	client := *base
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
 	if err != nil {
@@ -830,17 +850,19 @@ func (s *Service) sessionEntry(loginID string) (*loginSession, bool, error) {
 // loginResolved 把 loginId 换成「订阅地址 + 账号信息」,给预览 / 保存 / 更新用。
 // 普通路径只使用现有会话和 30 秒元数据缓存:站点凭据失效时直接把原错误交回调用方,
 // 不在预览/保存里偷偷重新登录;定期刷新(loginResolvedRefresh)才有自动重登与降级。
-func (s *Service) loginResolved(ctx context.Context, loginID string) (*resolved, error) {
+func (s *Service) loginResolved(ctx context.Context, loginID string, st proxySettings) (*resolved, error) {
 	sess, pending, err := s.sessionEntry(loginID)
 	if err != nil {
 		return nil, err
 	}
-	data, err := s.accountInfo(ctx, sess, false)
+	cp := *sess
+	cp.ProxyOutbound = strings.TrimSpace(st.proxyOutbound)
+	data, err := s.accountInfo(ctx, &cp, false)
 	if err != nil {
 		return nil, err
 	}
-	r := resolvedFromLogin(sess, data)
-	r.loginSess = sess
+	r := resolvedFromLogin(&cp, data, st)
+	r.loginSess = &cp
 	r.loginPending = pending
 	return r, nil
 }
@@ -850,25 +872,28 @@ func (s *Service) loginResolved(ctx context.Context, loginID string) (*resolved,
 //   - 缓存过期且本地有加密保存的密码时,先尝试自动重新登录并强制拉一份新账号元数据;
 //   - 自动登录失败则退回现有登录状态重新拉元数据,成功时给出「已降级使用已有登录状态刷新」告警;
 //   - 现有登录状态也失效时把自动登录错误交给上层,由上层降级用上次订阅链接。
-func (s *Service) loginResolvedRefresh(ctx context.Context, loginID string) (*resolved, error) {
+func (s *Service) loginResolvedRefresh(ctx context.Context, loginID string, st proxySettings) (*resolved, error) {
 	sess, pending, err := s.sessionEntry(loginID)
 	if err != nil {
 		return nil, err
 	}
-	if data := s.cachedAccount(sess.ID, sessionSignature(sess), s.sessionRev(sess.ID)); data != nil {
-		r := resolvedFromLogin(sess, data)
-		r.loginSess, r.loginPending = sess, pending
+	cp := *sess
+	cp.ProxyOutbound = strings.TrimSpace(st.proxyOutbound)
+	if data := s.cachedAccount(cp.ID, sessionSignature(&cp), s.sessionRev(cp.ID)); data != nil {
+		r := resolvedFromLogin(&cp, data, st)
+		r.loginSess, r.loginPending = &cp, pending
 		return r, nil
 	}
 	var autoErr error
-	if sess.SealedPassword != "" {
-		fresh, rerr := s.relogin(ctx, sess)
+	if cp.SealedPassword != "" {
+		fresh, rerr := s.relogin(ctx, &cp)
 		if rerr == nil {
+			fresh.ProxyOutbound = strings.TrimSpace(st.proxyOutbound)
 			data, derr := s.accountInfo(ctx, fresh, true)
 			if derr != nil {
 				return nil, derr
 			}
-			r := resolvedFromLogin(fresh, data)
+			r := resolvedFromLogin(fresh, data, st)
 			r.loginSess = fresh
 			r.loginChanged = true
 			r.loginPending = pending
@@ -876,13 +901,13 @@ func (s *Service) loginResolvedRefresh(ctx context.Context, loginID string) (*re
 		}
 		autoErr = rerr
 	}
-	data, derr := s.accountInfo(ctx, sess, true)
+	data, derr := s.accountInfo(ctx, &cp, true)
 	if derr == nil {
-		r := resolvedFromLogin(sess, data)
+		r := resolvedFromLogin(&cp, data, st)
 		if autoErr != nil {
 			r.warning = fmt.Sprintf("自动登录失败（%s），已降级使用已有登录状态刷新", autoErr.Error())
 		}
-		r.loginSess = sess
+		r.loginSess = &cp
 		r.loginPending = pending
 		return r, nil
 	}
@@ -892,12 +917,12 @@ func (s *Service) loginResolvedRefresh(ctx context.Context, loginID string) (*re
 	return nil, derr
 }
 
-func resolvedFromLogin(sess *loginSession, data *accountData) *resolved {
+func resolvedFromLogin(sess *loginSession, data *accountData, st proxySettings) *resolved {
 	ua := sess.UserAgent
 	if ua == "" {
 		ua = DefaultLoginUA
 	}
-	return &resolved{
+	r := &resolved{
 		urls:    []string{data.URL},
 		entries: []URLEntry{{URL: data.URL, Enabled: true}},
 		ua:      ua,
@@ -906,6 +931,8 @@ func resolvedFromLogin(sess *loginSession, data *accountData) *resolved {
 		rates:   data.Rates,
 		usage:   cloneUsage(data.Usage),
 	}
+	r.setSettings(st)
+	return r
 }
 
 func cloneUsage(u *sub.Usage) *sub.Usage {
@@ -974,7 +1001,7 @@ func sessionSignature(sess *loginSession) string {
 		return ""
 	}
 	h := sha256.New()
-	for _, part := range []string{sess.ID, sess.URL, sess.APIURL, sess.UserAgent, sess.Username, sess.Authorization, sess.SealedPassword} {
+	for _, part := range []string{sess.ID, sess.URL, sess.APIURL, sess.UserAgent, sess.Username, sess.Authorization, sess.SealedPassword, sess.ProxyOutbound} {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}
@@ -1026,7 +1053,8 @@ func sameLoginCredentialsExceptSecret(a, b *loginSession) bool {
 		return false
 	}
 	return a.ID == b.ID && a.URL == b.URL && a.APIURL == b.APIURL &&
-		a.UserAgent == b.UserAgent && a.Username == b.Username && a.Authorization == b.Authorization
+		a.UserAgent == b.UserAgent && a.Username == b.Username && a.Authorization == b.Authorization &&
+		a.ProxyOutbound == b.ProxyOutbound
 }
 
 // installSessionInMemory 更新内存会话;若会话内容(签名)变了就推进修订号并丢掉旧账号缓存,
