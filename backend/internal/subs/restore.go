@@ -169,18 +169,23 @@ func cleanRecord(r Record, nodeCount int, now int64) (Record, error) {
 }
 
 // planRestore 把整理好的文件内容和现有数据合成恢复之后的订阅和节点(纯计算)。
-func planRestore(mode RestoreMode, curRecs []Record, curNodes map[string][]sub.Node, recs []Record, byID map[string][]sub.Node) ([]Record, map[string][]sub.Node, int) {
+// reserved 是非节点出站占用的名字(节点组/链式代理/目标分流/内置直连拒绝),
+// 追加时导入节点与 reserved 冲突也要像重名一样加后缀。
+func planRestore(mode RestoreMode, curRecs []Record, curNodes map[string][]sub.Node, recs []Record, byID map[string][]sub.Node, reserved map[string]bool) ([]Record, map[string][]sub.Node, int) {
 	if mode == RestoreReplace {
 		return recs, byID, 0
 	}
-	// 追加:id 冲突换新 id;节点名与现有节点(或文件里别的节点)冲突的改名。
+	// 追加:id 冲突换新 id;节点名与现有节点、文件里别的节点或 reserved 名冲突的改名。
 	usedID := make(map[string]bool, len(curRecs))
 	for _, r := range curRecs {
 		usedID[r.ID] = true
 	}
 	existing := takenTags(curRecs, curNodes, "")
-	blocked := make(map[string]bool, len(existing))
+	blocked := make(map[string]bool, len(existing)+len(reserved))
 	for k := range existing {
+		blocked[k] = true
+	}
+	for k := range reserved {
 		blocked[k] = true
 	}
 	for _, ns := range byID { // 文件里的名字也先占住,改名时不会撞上它们
@@ -207,7 +212,7 @@ func planRestore(mode RestoreMode, curRecs []Record, curNodes map[string][]sub.N
 		usedID[r.ID] = true
 		ns := make([]sub.Node, 0, len(byID[oldID]))
 		for _, n := range byID[oldID] {
-			if existing[n.Tag] {
+			if existing[n.Tag] || reserved[n.Tag] {
 				n.Tag = unique(n.Tag, nil, blocked)
 				blocked[n.Tag] = true
 				renamed++
@@ -242,7 +247,7 @@ func (s *Service) CheckRestore(_ context.Context, in RestoreInput) (*RestoreResu
 	if err != nil {
 		return nil, err
 	}
-	outRecs, outNodes, renamed := planRestore(in.Mode, curRecs, curNodes, recs, byID)
+	outRecs, outNodes, renamed := planRestore(in.Mode, curRecs, curNodes, recs, byID, s.reservedNonNodeNames())
 	return s.summary(outRecs, outNodes, len(recs), renamed), nil
 }
 
@@ -273,7 +278,7 @@ func (s *Service) restoreWith(ctx context.Context, st store.Backend, in RestoreI
 	if err != nil {
 		return nil, err
 	}
-	outRecs, outNodes, renamed := planRestore(in.Mode, curRecs, curNodes, recs, byID)
+	outRecs, outNodes, renamed := planRestore(in.Mode, curRecs, curNodes, recs, byID, s.reservedNonNodeNamesWith(st))
 	if err := s.persistWith(st, outRecs, outNodes); err != nil {
 		return nil, err
 	}

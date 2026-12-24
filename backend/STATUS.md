@@ -596,3 +596,10 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 本地现状：`ConnectionTargetRoutingDialog.vue` 已有 `INCOMPLETE_KEY = 'target-routing-incomplete'`、incomplete warning toast 与 watch 清理，`notifyError` / 保存结果提示已统一到 `showNotification`；`useTargetRoutingProbe.ts` 卸载时关闭 incomplete/error，测速异常弹 `target-routing-test` toast；三语 `connectionTargetRoutingIncomplete` 与上游 526 逐字一致；`panel/dist/assets/ConnectionsPage-C_rAV-Hd.js` 已含对应 toast 代码。该行为已由早期 `1c7d6236`（错误提示改 toast）与 `9dce9527`（对齐 526 目标连通性探测时收口 incomplete）落地。
 - 边界：无后端 / API 改动，不改面板源码，不改 `.5`/`.6` 设备；不误改上游保留的 loading / noMatches / hint 内联说明。
 - 验证：只读预检比对上游 v0.1.514 与 526 面板资产、本地源码 / 构建产物及三语文案一致；本次仅补文档，`git diff --check` 通过。
+
+## 2026-12-24 v0.1.516 节点池与通用连接采集边界修复（对齐 526，多 WAN 除外）
+
+- 范围：按 `backend/docs/ALIGNMENT.md` 例外 H 只做 v0.1.516 通用部分，多 WAN 出口摘要不做；无新增 HTTP 端点，不改面板与设备。
+- 节点池边界：新增 `subs.activePoolNodes`，对齐上游 526 `kernel.ActiveNodes`：跳过 `subscriptionId` 缺失/空串的节点（`loadNodesWith` 的 `""` 分组）与停用订阅的节点，保留 `subscriptionId` 非空但找不到订阅记录的孤立节点；顺序按订阅记录顺序，其后按 `nodeOrder` / 剩余 id 排序。`PoolNodes`、`Catalog`、`CatalogTx` 统一复用该结果；`takenTags` 纳入孤立节点；`nameguard` 抽出 `outboundOwnersWith` / `reservedNonNodeNamesWith` 以支持事务内读取（避免 `RestoreTx` 写事务期间读主库死锁）；`RestoreAppend` 导入节点与 reserved 非节点出站名（节点组、链式代理、目标分流/兜底、内置直连/拒绝）冲突时按上游 `%s-%d` 后缀改名并计入 `Renamed`；新增 `dedupeNodeTagsWithReserved`。
+- 连接采集边界：`traffic.Collector.Tick` 跳过 `chains` 为空或首项为空的连接（对齐上游 `TrafficCollector` 在 `resolveLeafByte` 前跳过），不再写入节点/终端/目标统计，也不再把「未知」节点行计入连接数；内核累计总量增量仍照记；有效链但来源/域名为空仍归一为「未知」。`nodequality.Tick` 已有空 chains / 直连 / 不在目录节点的跳过逻辑。
+- 验证：新增 `subs/v516_boundary_test.go`（活跃节点池含孤立节点、跳过停用/空与缺失 subscriptionId；reserved 名去重；RestoreAppend reserved 名后缀）与 `traffic` 空 chains/空首项跳过、缺来源/域名仍归未知用例；更新既有 `TestCollector` 期望。`go test ./internal/subs ./internal/traffic ./internal/backup ./internal/api/subscriptions ./internal/kernelgen ./internal/nodegroups ./internal/nodequality ./internal/singbox ./internal/hotapply ./internal/nameguard`、`go vet ./...`、Linux amd64/arm64 `openbox-backend` 构建、`git diff --check` 通过。

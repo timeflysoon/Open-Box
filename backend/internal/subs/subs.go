@@ -753,11 +753,10 @@ func (s *Service) PoolNodes(ctx context.Context) ([]sub.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := []sub.Node{}
-	for _, r := range recs {
-		if r.Enabled {
-			out = append(out, nodes[r.ID]...)
-		}
+	active := s.activePoolNodes(recs, nodes)
+	out := make([]sub.Node, 0, len(active))
+	for _, cn := range active {
+		out = append(out, cn.Node)
 	}
 	return out, nil
 }
@@ -770,7 +769,82 @@ type CatalogNode struct {
 	Node             sub.Node
 }
 
-// Catalog 返回全部订阅(含停用的)和已启用订阅的节点,按订阅顺序。
+// activePoolNodes 返回当前活跃节点池,对齐上游 526 kernel.ActiveNodes 的边界:
+//   - 跳过 subscriptionId 缺失/空串的节点(空 id 在 loadNodesWith 里归到 "" 分组);
+//   - 跳过停用订阅的节点;
+//   - 保留 subscriptionId 非空但已找不到对应订阅记录的孤立节点(不丢数据);
+//   - 顺序按订阅记录顺序,其后按孤立订阅原出现顺序(nodeOrder)与剩余 id 排序。
+func (s *Service) activePoolNodes(recs []Record, nodes map[string][]sub.Node) []CatalogNode {
+	recByID := make(map[string]*Record, len(recs))
+	disabled := make(map[string]bool, len(recs))
+	for i := range recs {
+		r := &recs[i]
+		if r.ID == "" {
+			continue
+		}
+		if _, ok := recByID[r.ID]; !ok {
+			recByID[r.ID] = r
+		}
+		if !r.Enabled {
+			disabled[r.ID] = true
+		}
+	}
+	out := []CatalogNode{}
+	seen := map[string]bool{}
+	add := func(id string, rec *Record) {
+		if id == "" || seen[id] || disabled[id] {
+			return
+		}
+		seen[id] = true
+		for _, n := range nodes[id] {
+			cn := CatalogNode{SubscriptionID: id, Node: n}
+			if rec != nil {
+				cn.SubscriptionName, cn.BandwidthCheck = rec.Name, rec.BandwidthCheck
+			}
+			out = append(out, cn)
+		}
+	}
+	for i := range recs {
+		r := &recs[i]
+		if r.ID == "" {
+			continue
+		}
+		if !r.Enabled {
+			seen[r.ID] = true
+			continue
+		}
+		add(r.ID, r)
+	}
+	s.orderMu.Lock()
+	order := append([]string(nil), s.nodeOrder...)
+	s.orderMu.Unlock()
+	for _, id := range order {
+		if id == "" {
+			continue
+		}
+		if _, isRec := recByID[id]; isRec {
+			continue
+		}
+		add(id, nil)
+	}
+	rest := make([]string, 0, len(nodes))
+	for id := range nodes {
+		if id == "" || seen[id] {
+			continue
+		}
+		if _, isRec := recByID[id]; isRec {
+			continue
+		}
+		rest = append(rest, id)
+	}
+	sort.Strings(rest)
+	for _, id := range rest {
+		add(id, nil)
+	}
+	return out
+}
+
+// Catalog 返回全部订阅(含停用的)和活跃节点池(启用订阅 + 孤立节点),按订阅顺序。
 func (s *Service) Catalog(ctx context.Context) ([]Record, []CatalogNode, error) {
 	return s.catalogWith(s.st)
 }
@@ -788,25 +862,26 @@ func (s *Service) catalogWith(st store.Backend) ([]Record, []CatalogNode, error)
 	if recs == nil {
 		recs = []Record{}
 	}
-	out := []CatalogNode{}
-	for _, r := range recs {
-		if !r.Enabled {
-			continue
-		}
-		for _, n := range nodes[r.ID] {
-			out = append(out, CatalogNode{SubscriptionID: r.ID, SubscriptionName: r.Name, BandwidthCheck: r.BandwidthCheck, Node: n})
-		}
-	}
-	return recs, out, nil
+	return recs, s.activePoolNodes(recs, nodes), nil
 }
 
 func takenTags(recs []Record, nodes map[string][]sub.Node, exceptID string) map[string]bool {
 	t := map[string]bool{}
+	inRec := make(map[string]bool, len(recs))
 	for _, r := range recs {
+		inRec[r.ID] = true
 		if r.ID == exceptID {
 			continue
 		}
 		for _, n := range nodes[r.ID] {
+			t[n.Tag] = true
+		}
+	}
+	for id, ns := range nodes {
+		if inRec[id] {
+			continue
+		}
+		for _, n := range ns {
 			t[n.Tag] = true
 		}
 	}

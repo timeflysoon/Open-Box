@@ -615,3 +615,24 @@ func unique(tag string, used, taken map[string]bool) string {
 		}
 	}
 }
+
+// dedupeNodeTagsWithReserved 对齐上游 526 configapi.DedupeNodeTagsWithReserved:
+// 节点池重建/恢复时,节点 tag 与已用 tag 或 reserved(非节点出站名)冲突就追加 -2/-3 后缀。
+// 原节点顺序不变,只改冲突项的 tag。
+func dedupeNodeTagsWithReserved(nodes []sub.Node, reserved map[string]bool) []sub.Node {
+	if len(nodes) == 0 {
+		return nodes
+	}
+	used := make(map[string]bool, len(nodes))
+	out := make([]sub.Node, len(nodes))
+	for i, n := range nodes {
+		tag := n.Tag
+		if used[tag] || reserved[tag] {
+			tag = unique(tag, used, reserved)
+		}
+		used[tag] = true
+		n.Tag = tag
+		out[i] = n
+	}
+	return out
+}

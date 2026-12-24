@@ -395,7 +395,7 @@ func TestCollector(t *testing.T) {
 				conn("a", "192.168.1.5", "a.com", 110, 990, "x", "其他"),
 				{ID: "b", Upload: 5, Download: 20, Chains: []string{"直连", "其他"}, Source: "192.168.1.6", DestIP: "9.9.9.9"},
 			}},
-			// 2:a 关了(消失),b 涨了 1 / 2;新连接 c 没有来源和出站链
+			// 2:a 关了(消失),b 涨了 1 / 2;新连接 c 没有出站链(516 边界:跳过不记入未知)
 			{UploadTotal: 1056, DownloadTotal: 9330, DirectTags: tags, Conns: []singbox.KernelConn{
 				{ID: "b", Upload: 6, Download: 22, Chains: []string{"直连", "其他"}, Source: "192.168.1.6", DestIP: "9.9.9.9"},
 				conn("c", "", "", 3, 3),
@@ -452,11 +452,21 @@ func TestCollector(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, _ = s.DayView("2026-10-28", 0, nil, true)
-	if r.Total.Up != 56 || r.Total.Conns != 2 {
-		t.Errorf("第 2 次: %+v", r.Total)
+	if r.Total.Up != 56 || r.Total.Conns != 1 {
+		t.Errorf("第 2 次(空 chains 连接不计数): %+v", r.Total)
 	}
-	if n, h, cl := byKey(r.Nodes), byKey(r.Hosts), byKey(r.Clients); n[unknown].Up != 3 || h[unknown].Up != 3 || cl[unknown].Up != 3 || n["直连"].Up != 6 {
-		t.Errorf("未知的归一: %+v %+v %+v", r.Nodes, r.Hosts, r.Clients)
+	n, h, cl := byKey(r.Nodes), byKey(r.Hosts), byKey(r.Clients)
+	if _, ok := n[unknown]; ok {
+		t.Errorf("空 chains 连接不应进节点未知行: %+v", r.Nodes)
+	}
+	if _, ok := h[unknown]; ok {
+		t.Errorf("空 chains 连接不应进目标未知行: %+v", r.Hosts)
+	}
+	if _, ok := cl[unknown]; ok {
+		t.Errorf("空 chains 连接不应进终端未知行: %+v", r.Clients)
+	}
+	if n["直连"].Up != 6 || n["直连"].Down != 22 {
+		t.Errorf("有效连接统计不对: %+v", r.Nodes)
 	}
 
 	if err := step(3); err == nil {
@@ -473,7 +483,7 @@ func TestCollector(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, _ = s.DayView("2026-10-28", 0, nil, true)
-	if r.Total.Up != 56+2 || r.Total.Down != 330+3 || r.Total.Conns != 3 {
+	if r.Total.Up != 56+2 || r.Total.Down != 330+3 || r.Total.Conns != 2 {
 		t.Errorf("内核重启: %+v", r.Total)
 	}
 	if err := step(6); err != nil {
@@ -484,6 +494,46 @@ func TestCollector(t *testing.T) {
 	}
 	if len(errs) != 0 {
 		t.Errorf("OnError: %v", errs)
+	}
+}
+
+// 516 连接采集边界:空 chains / 空首项连接跳过;有效链但缺来源/域名仍归一为「未知」。
+func TestCollectorSkipsConnectionsWithoutChains(t *testing.T) {
+	s, ck, _ := newStore(t, at("2026-10-28", 10, 0))
+	src := &fakeSource{errs: []error{nil, nil}, snaps: []singbox.KernelSnapshot{
+		{UploadTotal: 0, DownloadTotal: 0},
+		{UploadTotal: 12, DownloadTotal: 34, Conns: []singbox.KernelConn{
+			{ID: "no-chain", Upload: 1, Download: 2, Chains: nil, Source: "192.168.1.5", Host: "a.com"},
+			{ID: "blank-chain", Upload: 2, Download: 3, Chains: []string{""}, Source: "192.168.1.5", Host: "a.com"},
+			{ID: "valid", Upload: 9, Download: 29, Chains: []string{"node", "grp"}},
+		}},
+	}}
+	c := &Collector{Source: src.get, Store: s, Now: ck.Now}
+	ctx := context.Background()
+	if err := c.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ck.t = at("2026-10-28", 10, 1)
+	if err := c.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := s.DayView("2026-10-28", 0, nil, true)
+	if r.Total.Up != 12 || r.Total.Down != 34 || r.Total.Conns != 1 {
+		t.Fatalf("总量应保留、连接数只计有效连接: %+v", r.Total)
+	}
+	byKey := func(rows []Row) map[string]Row {
+		m := map[string]Row{}
+		for _, x := range rows {
+			m[x.Key] = x
+		}
+		return m
+	}
+	n, h, cl := byKey(r.Nodes), byKey(r.Hosts), byKey(r.Clients)
+	if len(n) != 1 || n["node"].Up != 9 || n["node"].Down != 29 {
+		t.Fatalf("节点统计不对: %+v", r.Nodes)
+	}
+	if len(h) != 1 || h[unknown].Up != 9 || len(cl) != 1 || cl[unknown].Up != 9 {
+		t.Fatalf("缺来源/域名应归一未知: hosts=%+v clients=%+v", r.Hosts, r.Clients)
 	}
 }
 

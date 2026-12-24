@@ -1246,3 +1246,10 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 本地现状：`ConnectionTargetRoutingDialog.vue` 与 `useTargetRoutingProbe.ts` 已实现上述 toast 键、清理和错误/保存提示；三语 `connectionTargetRoutingIncomplete` 与上游 526 逐字一致；`panel/dist` 已含对应 toast 代码。行为由 `1c7d6236` 与 `9dce9527` 落地，本项无需改代码。
 - 边界：无新增或变更 HTTP 接口；不改面板源码、不改设备；不误改上游保留的页内说明。
 - 验证：只读比对上游 v0.1.514/526 面板资产、本地源码 / dist / 三语文案一致；本次仅补文档，`git diff --check` 通过。
+
+## 2026-12-24 v0.1.516 节点池与通用连接采集边界修复（追加，对齐 526，多 WAN 除外）
+
+- 差异（补齐前）：本地 `PoolNodes` / `Catalog` 只遍历启用订阅记录，丢弃 `subscriptionId` 非空但无订阅记录的孤立节点，空/缺失 `subscriptionId` 与停用订阅边界未统一；`RestoreAppend` 只按已有节点名去重，不避让 reserved 非节点出站名；`traffic.Collector.Tick` 把空 `chains` 连接归入「未知」节点统计，造成后台周期采集波动。
+- 对齐：新增 `subs.activePoolNodes` 对齐上游 `kernel.ActiveNodes`（跳过空/缺失 `subscriptionId` 与停用订阅，保留非空孤立节点，按订阅顺序 + 孤立节点顺序）；`PoolNodes` / `Catalog` / `CatalogTx` 复用；`takenTags` 纳入孤立节点；`nameguard` 抽出可传入事务的 `outboundOwnersWith` / `reservedNonNodeNamesWith`；`RestoreAppend` 与 reserved 名冲突按 `%s-%d` 后缀改名；新增 `dedupeNodeTagsWithReserved`。`traffic.Collector.Tick` 跳过空 `chains` / 空首项连接（对齐上游 `TrafficCollector` 在 `resolveLeafByte` 前跳过），累计总量仍按内核计数器记录；空来源/域名仍归「未知」。
+- 边界：多 WAN 出口摘要按例外 H 不做；无新增 HTTP 端点；不改面板与其它 516 条目（节点身份追踪已完成）。
+- 验证：新增 subs 活跃节点池/孤立节点/空 subscriptionId/reserved 名用例与 traffic 空 chains/空首项/空来源域名用例，更新既有 `TestCollector`；受影响包测试、`go vet ./...`、Linux amd64/arm64 构建、`git diff --check` 通过；未修改 `.5/.6`。

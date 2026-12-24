@@ -78,6 +78,11 @@ func (c *Collector) Tick(ctx context.Context) error {
 	}
 	for _, k := range snap.Conns {
 		seen[k.ID] = [2]int64{k.Upload, k.Download}
+		// 516:没有出站链(或链首为空)的连接不参与节点/终端/目标统计；上游
+		// TrafficCollector 在解析叶子前就跳过这类边界连接，避免「未知」行随周期波动。
+		if len(k.Chains) == 0 || k.Chains[0] == "" {
+			continue
+		}
 		prev, old := c.seen[k.ID]
 		it := Item{Client: k.Source, Node: leaf(k.Chains), Host: k.Host, Up: k.Upload - prev[0], Down: k.Download - prev[1]}
 		if !old {

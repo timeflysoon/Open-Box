@@ -264,3 +264,9 @@
 - 提示通道：`ConnectionTargetRoutingDialog` 的查询结果 `incomplete` 不再在命中列表内联渲染，改为 `showNotification({ content: 'connectionTargetRoutingIncomplete', key: 'target-routing-incomplete', type: 'alert-warning' })`；查询参数变化或 watch 清理时 `dismissNotification('target-routing-incomplete')`，弹窗卸载时同时关闭 `target-routing-incomplete` 与 `target-routing-error`。查询 / 保存 / 移除失败走 `notifyError`（`raw: true`、key `target-routing-error`、`alert-error`）；保存成功或需要待重启 / 未应用时按 `connectionTargetRoutingSaved` / `connectionTargetRoutingDeferred` 弹 success / warning toast；目标连通性测速异常由 `useTargetRoutingProbe` 弹 `target-routing-test` error toast。
 - 保留页内：查询中的 `connectionTargetRoutingLoading`、无命中 `connectionTargetRoutingNoMatches`、命中顺序说明 `connectionTargetRoutingMatchOrder` 与底部 `connectionTargetRoutingHint` 与上游 526 一致，仍为页内说明，不纳入 toast 收口。
 - 范围：纯前端通知行为，无后端 / API / 存储变化；不改面板源码（当前实现已与上游 526 一致）。
+
+## 26. 节点池与连接采集边界修复（v0.1.516）
+
+- 节点池活跃边界：`subs.activePoolNodes` 对齐上游 `kernel.ActiveNodes`。按订阅记录顺序输出启用订阅节点；停用订阅的 id 先占位跳过；`loadNodesWith` 归到 `""` 分组（缺失/空 `subscriptionId`）的节点不进入活跃池；`subscriptionId` 非空但没有订阅记录的孤立节点按 `nodeOrder` 原出现顺序（剩余按 id 排序）保留。`PoolNodes`、`Catalog`、`CatalogTx` 复用同一结果；`takenTags` 也纳入非记录分组的节点，避免改名撞上孤立节点。
+- reserved 非节点出站名：`nameguard.outboundOwnersWith` 从给定 `store.Backend`（支持事务 tx）读取档案/节点组，收集链式代理（启用）、目标分流策略、兜底分流、节点组与内置「直连」「拒绝」；`reservedNonNodeNamesWith` 返回名字集合。`RestoreAppend` 将 reserved 名加入占位集合，导入节点 tag 与已有节点或 reserved 名冲突时用 `unique` 追加 `-2/-3` 并计入 `Renamed`；`dedupeNodeTagsWithReserved` 提供同口径的池去重辅助（用于冲突节点 tag 与 reserved/已用 tag 后缀化）。保存/更新/刷新仍保留既有 `nameConflict` 错误文案。
+- 连接采集边界：`traffic.Collector.Tick` 在读取连接增量前跳过 `len(Chains)==0 || Chains[0]==""` 的连接，仅更新其已见字节基线而不计入节点/终端/目标项与连接数；内核累计总量（含短连接）仍按计数器增量记录。`Source`/`Host` 为空的有效链连接仍归一为「未知」。`nodequality.Tick` 已跳过空 chains / 直连 / 不在目录的节点。
