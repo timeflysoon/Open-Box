@@ -1,0 +1,87 @@
+#!/bin/sh
+set -eu
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+[ "${IPKG_NO_SCRIPT:-}" = "1" ] && exit 0
+
+INSTALL_ROOT="/opt/open-box"
+CORE_MARKER="/tmp/.openbox-ipk-core-was-running"
+
+RAW_ARCH=$(uname -m 2>/dev/null || true)
+case "$RAW_ARCH" in
+  @@ARCH_CASE@@) ;;
+  *)
+    echo "[open-box] 错误:架构不匹配:本包适用于 @@ARCH_LABEL@@，当前设备为 ${RAW_ARCH:-未知}。请改用 @@OTHER_ARCH@@ 安装包。" >&2
+    exit 1
+    ;;
+esac
+
+if [ -r /proc/meminfo ]; then
+  _mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || true)
+  case "$_mem_kb" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ "$_mem_kb" -lt 210000 ]; then
+        echo "[open-box] 错误:内存不足:检测到约 $((_mem_kb / 1024))MB，Open-Box 至少需要 256MB 内存。" >&2
+        exit 1
+      fi
+      ;;
+  esac
+fi
+
+_df_dir="$INSTALL_ROOT"
+while [ ! -d "$_df_dir" ] && [ "$_df_dir" != "/" ]; do
+  _df_dir=$(dirname -- "$_df_dir")
+done
+[ -d "$_df_dir" ] || _df_dir="/"
+_free_kb=$(df -Pk "$_df_dir" 2>/dev/null | awk 'END { print $4 }' || true)
+if [ -x "$INSTALL_ROOT/bin/openbox-panel" ]; then
+  _min_kb=$((128 * 1024))
+  _min_mb=128
+else
+  _min_kb=$((256 * 1024))
+  _min_mb=256
+fi
+case "$_free_kb" in
+  ''|*[!0-9]*) ;;
+  *)
+    if [ "$_free_kb" -lt "$_min_kb" ]; then
+      echo "[open-box] 错误:可用存储不足:检测到约 $((_free_kb / 1024))MB，至少需要 ${_min_mb}MB 可用空间。请清理存储后重试。" >&2
+      exit 1
+    fi
+    ;;
+esac
+
+rm -f "$CORE_MARKER" 2>/dev/null || true
+if [ -x /etc/init.d/openbox ] && /etc/init.d/openbox status 2>/dev/null | grep -q running; then
+  printf '1\n' > "$CORE_MARKER" 2>/dev/null || true
+  /etc/init.d/openbox stop >/dev/null 2>&1 || true
+  if command -v pidof >/dev/null 2>&1; then
+    _ob_w=0
+    while [ "$_ob_w" -lt 15 ]; do
+      pidof sing-box >/dev/null 2>&1 || pidof mihomo >/dev/null 2>&1 || break
+      sleep 1
+      _ob_w=$((_ob_w + 1))
+    done
+  fi
+fi
+if [ -x /etc/init.d/openbox-panel ]; then
+  /etc/init.d/openbox-panel stop >/dev/null 2>&1 || true
+fi
+
+# 首次以软件包接管此前通过 install.sh 安装的旧文件时，先清理非托管程序文件(保留 data/ 与 etc/)，
+# 避免 LuCI 上传安装(不带 --force-overwrite)因已有文件冲突失败，同时保留已有运行配置供内核恢复。
+@@FRESH_CLEANUP_COND@@
+  if [ -d "$INSTALL_ROOT" ]; then
+    for _ob_e in "$INSTALL_ROOT"/* "$INSTALL_ROOT"/.[!.]*; do
+      [ -e "$_ob_e" ] || [ -L "$_ob_e" ] || continue
+      _ob_b=$(basename -- "$_ob_e")
+      [ "$_ob_b" = "data" ] || [ "$_ob_b" = "etc" ] && continue
+      rm -rf -- "$_ob_e" 2>/dev/null || true
+    done
+  fi
+  rm -f /etc/init.d/openbox /etc/init.d/openbox-panel 2>/dev/null || true
+  [ -L /usr/bin/open-box ] && rm -f /usr/bin/open-box 2>/dev/null || true
+  rm -f /www/luci-static/resources/view/openbox/main.js /www/luci-static/resources/view/openbox/status.js 2>/dev/null || true
+  rm -f /usr/share/luci/menu.d/luci-app-openbox.json /usr/share/rpcd/acl.d/luci-app-openbox.json 2>/dev/null || true
+fi
+exit 0

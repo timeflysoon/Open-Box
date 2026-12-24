@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+[ "${OPENBOX_SKIP_OPKG_PRERM:-0}" = "1" ] && exit 0
+
+rm -f /tmp/.openbox-ipk-core-was-running 2>/dev/null || true
+
+if [ -x /opt/open-box/uninstall.sh ]; then
+  OPENBOX_FROM_OPKG=1 sh /opt/open-box/uninstall.sh || true
+else
+  if [ -x /etc/init.d/openbox-panel ]; then
+    /etc/init.d/openbox-panel stop >/dev/null 2>&1 || true
+    /etc/init.d/openbox-panel disable >/dev/null 2>&1 || true
+  fi
+  if [ -x /etc/init.d/openbox ]; then
+    /etc/init.d/openbox stop >/dev/null 2>&1 || true
+    /etc/init.d/openbox disable >/dev/null 2>&1 || true
+  fi
+  rm -rf /tmp/luci-*cache* 2>/dev/null || true
+fi
+exit 0

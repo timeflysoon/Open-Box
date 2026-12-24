@@ -1098,6 +1098,7 @@ download_with_progress() {
   return 1
 }
 
+_DWP_ACTIVE_PID=""
 download_with_progress_once() {
   _dwp_url="$1"
   _dwp_out="$2"
@@ -1118,6 +1119,7 @@ download_with_progress_once() {
     wget) env http_proxy="$_dwp_px" https_proxy="$_dwp_px" HTTP_PROXY="$_dwp_px" HTTPS_PROXY="$_dwp_px" all_proxy="" ALL_PROXY="" no_proxy="$_dwp_np" wget -q -T 20 -O "$_dwp_out" "$_dwp_url" & ;;
   esac
   _dwp_pid=$!
+  _DWP_ACTIVE_PID="$_dwp_pid"
   _dwp_elapsed=0
   _dwp_low=0
   _dwp_b1=0
@@ -1129,6 +1131,7 @@ download_with_progress_once() {
   while kill -0 "$_dwp_pid" 2>/dev/null; do
     if cancel_requested; then
       openbox_kill_pid "$_dwp_pid"
+      _DWP_ACTIVE_PID=""
       rm -f "$_dwp_out"
       info "收到取消请求,已终止下载并清理。"
       STATUS_SPEED=""
@@ -1155,6 +1158,7 @@ download_with_progress_once() {
       DL_FAIL_REASON="首字节停滞超过${OPENBOX_DL_CONNECT_SECS}s"
       warn "下载停滞(${DL_FAIL_REASON}),终止当前连接..."
       openbox_kill_pid "$_dwp_pid"
+      _DWP_ACTIVE_PID=""
       rm -f "$_dwp_out"
       STATUS_SPEED=""
       return 1
@@ -1169,6 +1173,7 @@ download_with_progress_once() {
         DL_FAIL_REASON="持续低速(<$((OPENBOX_DL_MIN_SPEED / 1024))KB/s达${OPENBOX_DL_LOW_SECS}s)"
         warn "下载过慢(${DL_FAIL_REASON}),终止当前连接..."
         openbox_kill_pid "$_dwp_pid"
+        _DWP_ACTIVE_PID=""
         rm -f "$_dwp_out"
         STATUS_SPEED=""
         return 1
@@ -1177,6 +1182,7 @@ download_with_progress_once() {
   done
   _dwp_rc=0
   wait "$_dwp_pid" || _dwp_rc=$?
+  _DWP_ACTIVE_PID=""
   STATUS_SPEED=""
   if [ "$_dwp_rc" -ne 0 ]; then
     rm -f "$_dwp_out"
@@ -1690,7 +1696,9 @@ if [ -n "$PROBE_CHANNEL" ]; then
     echo "fail 无法创建临时目录"
     exit 0
   }
-  trap 'safe_rm_rf "$TMP_DL"' EXIT INT TERM
+  trap 'safe_rm_rf "$TMP_DL"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 
   PROBE_START_MS=$(now_ms)
   # 探测沿用已运行内核的下载入口；只读 status / socket，不启动服务或刷新 DNS。
@@ -2369,6 +2377,18 @@ ensure_dependencies() {
   elif command -v apk >/dev/null 2>&1; then _dep_pm=apk; _dep_verb="apk add"
   elif command -v apt-get >/dev/null 2>&1; then _dep_pm=apt-get; _dep_verb="apt-get install -y --no-install-recommends"; export DEBIAN_FRONTEND=noninteractive
   fi
+  if [ "${OPENBOX_OFFLINE_DEPS:-0}" = "1" ]; then
+    warn "离线安装模式跳过在线补齐依赖，当前缺少系统依赖:${_dep_missing# }。"
+    for _d in $_dep_missing; do
+      _dep_pkg=$(dep_pkg "$_d")
+      if [ -z "$_dep_pkg" ]; then
+        warn "仍缺 ${_d}:$(dep_effect "$_d")。这个内核模块应随系统内核自带，请检查内核配置(modprobe ${_d#kmod-} 的报错)。"
+      else
+        warn "仍缺 ${_d}:$(dep_effect "$_d")。联网后可按需执行:${_dep_pm:-opkg} update && ${_dep_verb:-opkg install} ${_dep_pkg}"
+      fi
+    done
+    return 0
+  fi
   if [ -z "$_dep_pm" ]; then
     warn "缺少系统依赖:${_dep_missing# };没找到 opkg / apk / apt-get,请自行安装。"
   else
@@ -2529,6 +2549,11 @@ OLD_VERSION=$(sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' "$INSTALL_ROOT/meta.
 # 无论脚本在哪一步退出都不留半成品。
 STAGE_DIR=""
 cleanup() {
+  trap '' INT TERM
+  if [ -n "${_DWP_ACTIVE_PID:-}" ]; then
+    openbox_kill_pid "$_DWP_ACTIVE_PID" 2>/dev/null || true
+    _DWP_ACTIVE_PID=""
+  fi
   [ "${CORE_HELPERS_READY:-0}" != "1" ] || restore_core_if_suspended || true
   safe_rm_rf "$TMP_DL"
   [ -n "$STAGE_DIR" ] && safe_rm_rf "$STAGE_DIR"

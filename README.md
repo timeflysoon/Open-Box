@@ -144,6 +144,17 @@ curl -fsSL https://gh-proxy.com/raw.githubusercontent.com/liandu2024/Open-Box/ma
 
 安装要求：OpenWrt（21.02 及更早的固件太老装不了，请先升级到 OpenWrt 24 以上）、x86_64 或 aarch64、至少 512MB 存储空间和 512MB 内存。安装 / 升级脚本会检查并尝试用 opkg 或 apk 补齐系统依赖（kmod-tun、kmod-nft-queue、kmod-nft-nat、kmod-veth、ip-full、ca-bundle）；软件源不通时只提示、不中断，可稍后按提示手动安装，设 `OPENBOX_SKIP_DEPS=1` 可跳过这一步。安装完成后，用浏览器打开脚本提示的 `http://<路由器局域网 IP>:<面板端口>` 地址，首次访问设置管理密码。
 
+#### 离线安装（OpenWrt 网页直传软件包 / 本地包安装）
+
+- **OpenWrt / iStoreOS 网页直传安装**：从 Releases 下载对应架构的离线包——OpenWrt 24 / iStoreOS 24 及之前（`opkg`）使用 `open-box-<版本>-openwrt-x64.ipk` / `open-box-<版本>-openwrt-arm64.ipk`；OpenWrt 25 及以上（`apk`）使用 `open-box-<版本>-openwrt-x64.apk` / `open-box-<版本>-openwrt-arm64.apk`（不要和安卓客户端 `open-box-android-*.apk` 混淆；若网页上传提示 `UNTRUSTED signature`，可 SSH 执行 `apk add --allow-untrusted <文件路径>`）。在路由器后台「系统 → 软件包 → 上传软件包」选择安装；全程不联网，自动校验架构、停止旧服务并等待内核退出，覆盖升级保留 `/opt/open-box/data`、`etc` 和已有面板端口（新装默认 3036，无 `panel-port` 的旧数据默认 2026）。
+- **SSH 离线安装（256 MB 低内存 OpenWrt 或 Debian / Ubuntu）**：将对应架构完整 `.tar.gz`（可选连同同名 `.sha256`）和 `install.sh` 传到机器后执行：
+
+```sh
+sh install.sh --file /opt/open-box-<版本>-linux-<架构>.tar.gz
+```
+
+脚本跳过联网下载与软件源更新，校验本地 `.sha256`（若存在）、压缩包、架构与完整性，且不会删除原安装包。
+
 安装完成后，用浏览器打开 `http://<路由器 LAN 地址>:<面板端口>`（安装脚本结束时会打印这个地址），**首次打开时设置面板密码**。以后忘了密码不用重装，见下面的[忘记面板密码](#忘记面板密码)。
 
 ### Debian / Ubuntu

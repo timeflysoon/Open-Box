@@ -12,7 +12,8 @@
 # 规则库:versions.env 的 INCLUDE_GEODATA=1 时,既没编也没传会直接失败——以前是静默跳过,
 # 于是「开关打开了包还是不带规则库」(真机踩过:装完 geodata/ 空的,国内直连等分流不生效)。
 #
-# 产出:<outdir>/openbox-<版本>-linux-<架构>.tar.gz 与 SHA256SUMS。
+# 产出:<outdir>/openbox-<版本>-linux-<架构>.tar.gz、SHA256SUMS,以及 OpenWrt 离线包
+# open-box-<版本>-openwrt-<x64|arm64>.{ipk,apk} 与各自的 .sha256。
 #
 # 目录布局跟 /opt/open-box 走(见 scripts/install.sh)。包里的 openwrt/ 与 debian/
 # 是同步来的上游脚本(内核服务、LuCI、安装辅助),install.sh 从包里取它们;我们自己的后端服务脚本
@@ -241,11 +242,16 @@ else
       -singbox-version "$SINGBOX_BUILD_VERSION" ) || die "打包失败"
 fi
 
+info "生成 OpenWrt 离线安装包(.ipk / .apk)"
+( cd "$REPO/backend" && go run ./packaging/openwrtpkg \
+    -root "$STAGE" -version "$VERSION" -arch "$ARCH" -out "$OUT" \
+    -built-at "$BUILT_AT" -modes "$MODES" ) || die "OpenWrt 离线包打包失败"
+
 if [ "$KEEP_STAGING" = 1 ]; then
   info "暂存目录保留在 $STAGE"
 else
   ( cd "$OUT" && rm -rf ".staging-$ARCH" )
 fi
 
-info "完成:$OUT/openbox-$VERSION-linux-$ARCH.tar.gz"
-ls -l "$OUT"/*.tar.gz "$OUT"/SHA256SUMS 2>/dev/null >&2 || true
+info "完成:$OUT/openbox-$VERSION-linux-$ARCH.tar.gz + OpenWrt .ipk/.apk"
+ls -l "$OUT"/*.tar.gz "$OUT"/*.ipk "$OUT"/*.apk "$OUT"/*.sha256 "$OUT"/SHA256SUMS 2>/dev/null >&2 || true

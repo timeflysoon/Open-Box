@@ -341,6 +341,16 @@ jobs:
           fi
           echo "文件数:$(wc -l < /tmp/files.txt)"
 
+          # OpenWrt 离线安装包(.ipk/.apk)与侧车校验文件必须一起产出且可校验。
+          ipks=(pkg/*.ipk)
+          apks=(pkg/*.apk)
+          [ "${#ipks[@]}" -eq 1 ] && [ -s "${ipks[0]}" ] || { echo "缺少 OpenWrt .ipk 安装包" >&2; exit 1; }
+          [ "${#apks[@]}" -eq 1 ] && [ -s "${apks[0]}" ] || { echo "缺少 OpenWrt .apk 安装包" >&2; exit 1; }
+          for _p in "${ipks[0]}" "${apks[0]}"; do
+            [ -s "$_p.sha256" ] || { echo "缺少 ${_p}.sha256" >&2; exit 1; }
+          done
+          ( cd pkg && sha256sum -c ./*.ipk.sha256 ./*.apk.sha256 )
+
       # 体积门禁 + 内核构建标签(M6 第四节、第五节)。阈值与基线在
       # backend/packaging/size-baseline.json(字节),标签在 versions.env。
       # 脚本独立可跑,本地复现 CI 结论用同一条命令:
@@ -362,6 +372,10 @@ jobs:
           name: openbox-linux-${{ matrix.arch }}
           path: |
             pkg/*.tar.gz
+            pkg/*.ipk
+            pkg/*.apk
+            pkg/*.ipk.sha256
+            pkg/*.apk.sha256
             pkg/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
@@ -393,6 +407,7 @@ jobs:
           cat dist/*/SHA256SUMS | sort -k2 > SHA256SUMS
           # 包挪到当前目录,合并后的 SHA256SUMS 才对得上(里面写的是不带目录的文件名)
           mv dist/*/*.tar.gz .
+          mv dist/*/*.ipk dist/*/*.apk dist/*/*.ipk.sha256 dist/*/*.apk.sha256 .
           rm -rf dist
           cat SHA256SUMS
           # 合并后必须两个架构都在,且每行都能对上文件
@@ -416,7 +431,7 @@ jobs:
             test -s "$s.sh"
             sha256sum "$s.sh" > "$s.sh.sha256"
           done
-          ls -l ./*.tar.gz ./*.sh ./*.sha256 SHA256SUMS
+          ls -l ./*.tar.gz ./*.ipk ./*.apk ./*.sh ./*.sha256 SHA256SUMS
 
       # 上游格式的资产别名。update.sh 照搬上游取法时用的是
       #   open-box-<版本>-linux-<架构>.tar.gz(带版本号)或 open-box-linux-<架构>.tar.gz(稳定名),
@@ -535,6 +550,10 @@ jobs:
             echo '```'
             echo "openbox-${version}-linux-amd64.tar.gz"
             echo "openbox-${version}-linux-arm64.tar.gz"
+            echo "open-box-${version}-openwrt-x64.ipk"
+            echo "open-box-${version}-openwrt-arm64.ipk"
+            echo "open-box-${version}-openwrt-x64.apk"
+            echo "open-box-${version}-openwrt-arm64.apk"
             echo "SHA256SUMS"
             echo '```'
             echo ""
@@ -566,6 +585,8 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             *.tar.gz
+            *.ipk
+            *.apk
             *.sh
             *.sha256
             SHA256SUMS

@@ -1,0 +1,124 @@
+#!/bin/sh
+set -eu
+umask 022
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+[ "${IPKG_NO_SCRIPT:-}" = "1" ] && exit 0
+
+INSTALL_ROOT="/opt/open-box"
+CORE_MARKER="/tmp/.openbox-ipk-core-was-running"
+
+RAW_ARCH=$(uname -m 2>/dev/null || true)
+case "$RAW_ARCH" in
+  @@ARCH_CASE@@) ;;
+  *)
+    echo "[open-box] 错误:架构不匹配:本包适用于 @@ARCH_LABEL@@，当前设备为 ${RAW_ARCH:-未知}。请改用 @@OTHER_ARCH@@ 安装包。" >&2
+    exit 1
+    ;;
+esac
+
+chmod 0755 /etc/init.d/openbox /etc/init.d/openbox-panel 2>/dev/null || true
+chmod 0755 "$INSTALL_ROOT/bin/"* "$INSTALL_ROOT/openwrt/bin/open-box" "$INSTALL_ROOT/uninstall.sh" "$INSTALL_ROOT/update.sh" 2>/dev/null || true
+chmod 0644 /www/luci-static/resources/view/openbox/*.js /usr/share/luci/menu.d/luci-app-openbox.json /usr/share/rpcd/acl.d/luci-app-openbox.json 2>/dev/null || true
+
+if [ ! -x "$INSTALL_ROOT/bin/openbox-panel" ]; then
+  echo "[open-box] 错误:缺少面板程序 $INSTALL_ROOT/bin/openbox-panel。" >&2
+  exit 1
+fi
+if ! _smoke=$("$INSTALL_ROOT/bin/openbox-panel" version 2>&1); then
+  echo "[open-box] 错误:面板程序无法运行:${_smoke}" >&2
+  exit 1
+fi
+case "$_smoke" in
+  "openbox-panel "*) ;;
+  *)
+    echo "[open-box] 错误:面板程序自检输出异常:${_smoke}" >&2
+    exit 1
+    ;;
+esac
+
+mkdir -p "$INSTALL_ROOT/data"
+PANEL_PORT=$(cat "$INSTALL_ROOT/data/panel-port" 2>/dev/null | tr -dc '0-9' || true)
+if [ -z "$PANEL_PORT" ]; then
+  if [ -f "$INSTALL_ROOT/data/openbox.sqlite" ]; then
+    # v0.1.216 及更早版本无 panel-port 文件，默认使用 2026；升级接管时保持原端口。
+    PANEL_PORT=2026
+  else
+    PANEL_PORT=3036
+  fi
+  printf '%s\n' "$PANEL_PORT" > "$INSTALL_ROOT/data/panel-port"
+fi
+
+_busy=""
+if command -v ss >/dev/null 2>&1; then
+  _busy=$(ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | sed 's/.*[:.]//' | grep -x "$PANEL_PORT" | head -n 1 || true)
+elif command -v netstat >/dev/null 2>&1; then
+  _busy=$(netstat -ltn 2>/dev/null | awk 'NR>1 {print $4}' | sed 's/.*[:.]//' | grep -x "$PANEL_PORT" | head -n 1 || true)
+fi
+if [ -n "$_busy" ]; then
+  echo "[open-box] 警告:面板端口 ${PANEL_PORT} 似乎已被其它程序占用；安装完成后可在 LuCI → 服务 → Open-Box → 修改端口 或执行 open-box port <新端口> 更换。" >&2
+fi
+
+if [ -f "$INSTALL_ROOT/openwrt/bin/luci-compat.sh" ]; then
+  . "$INSTALL_ROOT/openwrt/bin/luci-compat.sh"
+  openbox_install_luci_compat "$INSTALL_ROOT" || echo "[open-box] 警告:无法同步 Lua LuCI 兼容入口，请直接访问 Open-Box 面板。" >&2
+fi
+
+rm -rf /tmp/luci-*cache* 2>/dev/null || true
+if [ -x /etc/init.d/rpcd ]; then
+  /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+fi
+
+_missing=""
+[ -e /dev/net/tun ] || { modprobe tun >/dev/null 2>&1 && [ -e /dev/net/tun ]; } || _missing="$_missing kmod-tun"
+[ -d /sys/module/nft_queue ] || modprobe nft_queue >/dev/null 2>&1 || _missing="$_missing kmod-nft-queue"
+[ -d /sys/module/nft_redir ] || modprobe nft_redir >/dev/null 2>&1 || _missing="$_missing kmod-nft-nat"
+[ -d /sys/module/veth ] || modprobe veth >/dev/null 2>&1 || _missing="$_missing kmod-veth"
+ip netns list >/dev/null 2>&1 || _missing="$_missing ip-full"
+[ -s /etc/ssl/certs/ca-certificates.crt ] || _missing="$_missing ca-bundle"
+if [ -n "$_missing" ]; then
+  echo "[open-box] 提示:当前系统缺少以下可选或内核依赖:${_missing}（不影响面板启动；联网后可按需安装）。"
+fi
+
+_conflicts=""
+for _svc in openclash nikki passwall passwall2 shadowsocksr homeproxy; do
+  [ -x "/etc/init.d/$_svc" ] && _conflicts="$_conflicts $_svc"
+done
+if [ -n "$_conflicts" ]; then
+  echo "[open-box] 警告:检测到可能冲突的代理插件:${_conflicts}，启用 Open-Box 内核前请先停用它们。" >&2
+fi
+
+/etc/init.d/openbox-panel enable >/dev/null 2>&1 || echo "[open-box] 警告:设置面板开机自启失败。" >&2
+/etc/init.d/openbox-panel start >/dev/null 2>&1 || echo "[open-box] 警告:面板启动返回非零状态，请稍后到 LuCI → 服务 → Open-Box 检查。" >&2
+
+if [ -f "$CORE_MARKER" ]; then
+  rm -f "$CORE_MARKER"
+  if [ -f "$INSTALL_ROOT/data/openbox.sqlite" ]; then
+    _ob_deployed=0
+    for _ob_try in 1 2 3; do
+      _ob_dout=$( (cd / && OPENBOX_ROOT="$INSTALL_ROOT" ZASHBOARD_DB_PATH="$INSTALL_ROOT/data/openbox.sqlite" "$INSTALL_ROOT/bin/openbox-panel" deploy) 2>&1 ) && { _ob_deployed=1; break; }
+      case "$_ob_dout" in
+        *"database is locked"*) sleep 2 ;;
+        *) break ;;
+      esac
+    done
+    if [ "$_ob_deployed" != "1" ]; then
+      /etc/init.d/openbox start >/dev/null 2>&1 || echo "[open-box] 警告:升级前运行中的内核自动恢复失败，请在面板或 LuCI 中手动启动。" >&2
+    fi
+  else
+    /etc/init.d/openbox start >/dev/null 2>&1 || echo "[open-box] 警告:升级前运行中的内核自动恢复失败，请在面板或 LuCI 中手动启动。" >&2
+  fi
+fi
+
+LAN_IP=""
+if command -v uci >/dev/null 2>&1; then
+  LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | tr ' ' '\n' | head -n 1 | cut -d/ -f1 || true)
+fi
+if [ -z "$LAN_IP" ] && command -v ip >/dev/null 2>&1; then
+  LAN_IP=$(ip -4 -o addr show br-lan 2>/dev/null | awk '{ print $4 }' | cut -d/ -f1 | head -n 1 || true)
+fi
+[ -n "$LAN_IP" ] || LAN_IP="<路由器IP>"
+
+VERSION=$(sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' "$INSTALL_ROOT/meta.json" 2>/dev/null | head -n 1 || true)
+echo "[open-box] 安装完成(${VERSION:-unknown})，面板地址: http://${LAN_IP}:${PANEL_PORT}"
+echo "[open-box] 首次打开面板请设置管理密码；如需在 LuCI 菜单看到「服务 → Open-Box」，请刷新浏览器页面（如提示无权限，重新登录 LuCI 即可）。"
+exit 0
