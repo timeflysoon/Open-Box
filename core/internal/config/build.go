@@ -42,6 +42,16 @@ func asList(v any) []any {
 	return []any{}
 }
 
+func anyStrings(list []any) []string {
+	out := make([]string, 0, len(list))
+	for _, v := range list {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func strsToAny(s []string) []any {
 	out := make([]any, len(s))
 	for i, v := range s {
@@ -328,6 +338,8 @@ func BuildDetailed(args any) (map[string]any, error) {
 	if strings.HasSuffix(rulesetDir, "/rulesets") {
 		geoCacheDir = rulesetDir[:strings.LastIndex(rulesetDir, "/")] + "/geo-cache"
 	}
+	localSubnets := asList(get("localSubnets"))
+	localSubnetList := anyStrings(localSubnets)
 	var subProxyRoutes []routing.SubscriptionProxyRoute
 	for _, pr := range directhosts.CollectProxyRoutes(subscriptions) {
 		subProxyRoutes = append(subProxyRoutes, routing.SubscriptionProxyRoute{Outbound: pr.Outbound, Domains: pr.Domains, Cidrs: pr.Cidrs})
@@ -340,6 +352,7 @@ func BuildDetailed(args any) (map[string]any, error) {
 		ClientRoutes: clientRoutes, KnownOutbounds: knownOutbounds, RuleLists: routing.ParseRuleLists(get("ruleLists")),
 		PreMatchBypass: autoRedirect && directBypass, DNSDirectInbound: admitTag,
 		GhfastDirect: jsx.Truthy(get("ghfastDirect")),
+		LocalSubnets: localSubnetList,
 	})
 	route := toAny(routeRaw).(map[string]any)
 	if len(filtering.Sets) > 0 {
@@ -368,7 +381,6 @@ func BuildDetailed(args any) (map[string]any, error) {
 	if v6InTun {
 		tunAddress = []any{TunV4, TunV6}
 	}
-	localSubnets := asList(get("localSubnets"))
 	holes := []any{TunV4Net, TunV6Net}
 	if autoRedirect && dnsMode == "hijack" {
 		holes = append(append([]any{}, localSubnets...), TunV4Net, TunV6Net)
@@ -413,6 +425,9 @@ func BuildDetailed(args any) (map[string]any, error) {
 				holes = append(holes, h)
 			}
 		}
+	}
+	for _, h := range routing.PrivatePolicyPunchCIDRs(jsx.Get(profile, "routing"), localSubnetList) {
+		holes = append(holes, h)
 	}
 	routeExclude := ipx.SubtractCidrs(excludeBase, holes)
 	if autoRedirect {

@@ -49,10 +49,20 @@ func rtOut(match, out string) string {
 
 func rtFlag(tag string) string { return `{"rule_set":["` + tag + `"]}` }
 
+// rtPrivPunch:有私网策略分流时,ip_is_private 直连要挖掉这些策略 CIDR(520)。
+func rtPrivPunch(cidrs ...string) string {
+	b, _ := json.Marshal(cidrs)
+	return rtAnd(`"outbound":"direct"`, `{"ip_is_private":true}`, `{"ip_cidr":`+string(b)+`,"invert":true}`)
+}
+
 // rtRules:默认骨架(hijack)——sniff、两条接管、pre、ip_is_private、NTP、post。
 // pre 里开头那几条骨架规则(dnsmasq 改写、tun 防回环)之后插「另一个内核假 IP 池」的拒绝,
 // 再接前置自定义分流(见 route.go:它排在 tun 防回环之后、前置自定义分流之前)。
 func rtRules(pre []string, post ...string) string {
+	return rtRulesPriv(rtPriv, pre, post...)
+}
+
+func rtRulesPriv(priv string, pre []string, post ...string) string {
 	parts := []string{rtSniff, rtProto, rtIn}
 	head := 0
 	for head < len(pre) {
@@ -66,7 +76,7 @@ func rtRules(pre []string, post ...string) string {
 	parts = append(parts, pre[:head]...)
 	parts = append(parts, rtForeign)
 	parts = append(parts, pre[head:]...)
-	parts = append(parts, rtPriv, rtNTP)
+	parts = append(parts, priv, rtNTP)
 	parts = append(parts, post...)
 	return rtList(parts...)
 }
@@ -232,8 +242,8 @@ func TestBuildRoutePolicies(t *testing.T) {
 			routing: rtPolicies(`{"id":"p-x","name":"X","rulesets":["geosite-netflix"],"domain":["a.example"]}`),
 			rules:   rtRules(nil, `{"rule_set":["geosite-netflix"],"outbound":"X"}`, `{"domain":["a.example"],"outbound":"X"}`), tags: []string{"geosite-netflix"}},
 		{name: "只有 ip_cidr:logical AND,带「没有域名」前提",
-			routing: rtPolicies(`{"id":"p-x","name":"X","ipCidr":["10.0.0.0/8","fd00::/8"]}`),
-			rules:   rtRules(nil, rtAnd(`"outbound":"X"`, `{"ip_cidr":["10.0.0.0/8","fd00::/8"]}`, g))},
+			routing: rtPolicies(`{"id":"p-x","name":"X","ipCidr":["1.0.0.0/8","2001:db8::/32"]}`),
+			rules:   rtRules(nil, rtAnd(`"outbound":"X"`, `{"ip_cidr":["1.0.0.0/8","2001:db8::/32"]}`, g))},
 		{name: "只有 geoip 规则集:看 IP 的那份", routing: rtPolicies(`{"id":"p-x","name":"X","rulesets":["geoip-cn"]}`),
 			rules: rtRules(nil, rtAnd(`"outbound":"X"`, `{"rule_set":["geoip-cn"]}`, g)), tags: []string{"geoip-cn"}},
 		{name: "域名与 IP 都有:域名那份在前;两份各自再按规则集 / 条件拆开,IP 那两条各带前提",
@@ -300,7 +310,7 @@ func TestBuildRouteRejects(t *testing.T) {
 			rules: rtRules(nil, append(append(rtFlips(media, rtFlag(flMedia), false, true, true), mediaRoute), fb6, fbQ)...)},
 		{name: "站点集按 IP 判的规则:拒绝规则同样带「没有域名」前提,路由本身也是 AND",
 			routing: ipPol, o: both,
-			rules: rtRules(nil, append(append(rtFlips(ipMatch, rtFlag(flMedia), true, true, true), rtAnd(`"outbound":"流媒体"`, ipMatch, rtG)), fb6, fbQ)...)},
+			rules: rtRulesPriv(rtPrivPunch("10.0.0.0/8"), nil, append(append(rtFlips(ipMatch, rtFlag(flMedia), true, true, true), rtAnd(`"outbound":"流媒体"`, ipMatch, rtG)), fb6, fbQ)...)},
 		{name: "兜底改名后开关不变(还是兜底的固定开关)", routing: `{"fallbackName":"兜底","policies":[` + rtMedia + `]}`, o: v6Only, final: "兜底",
 			rules: rtRules(nil, append(append(rtFlips(media, rtFlag(flMedia), false, true, false), mediaRoute), fb6)...)},
 

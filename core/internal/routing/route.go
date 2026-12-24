@@ -56,6 +56,9 @@ type RouteOptions struct {
 	RuleLists        ruleLists
 	// 首包预判放行(「直连不进内核」开着、有 nft 重定向时才写)
 	PreMatchBypass bool
+	// LocalSubnets 是本机局域网网段;策略/目标覆写里与私网重叠的 CIDR 要从私网直连规则里挖掉,
+	// 但这些本机网段要保护,不能被挖走。
+	LocalSubnets []string
 }
 
 // tagSet 是保序去重的集合(JS 的 Set 按插入顺序迭代,规则集清单的顺序要和它一致)。
@@ -435,7 +438,14 @@ func BuildRoute(routing any, rulesetDir string, o RouteOptions) (map[string]any,
 		}
 	}
 
-	rules = append(rules, map[string]any{"ip_is_private": true, "outbound": directTag})
+	if punch := privatePolicyPunchCIDRs(conf, o.LocalSubnets); len(punch) > 0 {
+		rules = append(rules, andRule([]map[string]any{
+			{"ip_is_private": true},
+			{"ip_cidr": punch, "invert": true},
+		}, map[string]any{"outbound": directTag}))
+	} else {
+		rules = append(rules, map[string]any{"ip_is_private": true, "outbound": directTag})
+	}
 	// NTP 对时直连(GitHub #156):UDP 123 一律直连;排在前置自定义分流后面,真要经节点对时可以在那里写一条端口 123
 	rules = append(rules, map[string]any{"network": "udp", "port": []int{123}, "outbound": directTag})
 

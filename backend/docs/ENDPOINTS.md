@@ -737,3 +737,7 @@
 
 - 无新增或变更 HTTP 接口。订阅解析（含 base64 订阅、Clash、sing-box endpoints）新增 `wireguard://` / `wg://` 分享链接：节点字段为 `private_key`、`peer_public_key`、`local_address`、可选 `pre_shared_key`、可选 `mtu`；非法链接在预览/导入的 `skipped` 中类型为 `wireguard`、原因为 `invalid`。节点分享（`POST /api/openbox/subscriptions/node-share`）与公开 `/sub/<token>` 的链接输出在 WireGuard query 中增加 `mtu`；公开分享 sing-box 输出 endpoint 增加 `mtu`，Mihomo 代理输出增加 `mtu`；Clash 分享输出保持上游 520 的 private-key/public-key/ip 口径。
 - 诊断脱敏（`GET /api/openbox/diagnostics` 的分享链接替换）补充 `wg://` 前缀；`reserved` 字段在 520/526 分享链接与内核输出中不解析、不输出，仅随既有 `Node.Fields` 存储与指纹保留。
+
+## 私网策略 CIDR 分流与 TUN 排除（v0.1.520，无新增 HTTP 端点）
+
+- 无新增或变更 HTTP 接口。`GET /api/openbox/config/preview` 与部署生成的 sing-box 配置中，启用目标分流的 `ipCidr` 及 IP 目标覆写若与私网段重叠，会从 `ip_is_private` 直连规则中挖掉（写为 logical AND 加 `ip_cidr` + `invert:true`），并把对应 punch CIDR 从 TUN `route_exclude_address` 排除表中挖出，使这些私网地址进入策略分流；本机 `localSubnets`、TUN 网段、回环、链路本地与组播保持受保护。Mihomo `mihomoTargetRules` 的 `GEOIP,lan` 直连规则同步改为 `AND((GEOIP,lan,no-resolve),(NOT,IP-CIDR punch)...)`，由 core 根据 `routing` 与 `localSubnets` 内部计算，不再接收旧 `policyDirectCidrs` 字段。

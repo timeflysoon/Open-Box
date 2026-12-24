@@ -46,7 +46,7 @@ func TestMihomoRulesLayout(t *testing.T) {
 		"AND,((NOT,((DOMAIN-REGEX,^.+$))),(IP-CIDR,1.2.3.0/24,no-resolve)),REJECT",
 		"RULE-SET,geosite-netflix,~openbox~aGssMQ",
 		// [7,15) 内网 / NTP / 订阅节点直连 + 非严格按 IP 的终端
-		"GEOIP,lan,DIRECT,no-resolve",
+		"AND,((GEOIP,lan,no-resolve),(NOT,((IP-CIDR,10.9.0.0/16,no-resolve)))),DIRECT",
 		"AND,((NETWORK,udp),(DST-PORT,123)),DIRECT",
 		"DOMAIN,ghfast.top,DIRECT",
 		"DOMAIN,gh-proxy.com,DIRECT",
@@ -176,7 +176,7 @@ func TestMihomoRulesSkipsTerminalWithUnknownOutbound(t *testing.T) {
 // 526: 启用目标分流里手写的 ipCidr 要从内网直连规则里排除,让显式 IP 规则先命中
 // (否则 10.x 这种内网段会被 GEOIP,lan DIRECT 抢先放走,走代理/其他出口的分流失效)。
 func TestMihomoRulesPolicyDirectCIDRs(t *testing.T) {
-	args := `{"routing":{"policies":[{"name":"国内","default":"direct","ipCidr":["10.10.0.0/16"]},{"name":"海外","default":"proxy","ipCidr":["10.20.0.0/16"]}],"fallbackDefault":"direct"},"providers":{},"ruleLists":{},"targets":{"direct":"DIRECT","国内":"国内","海外":"海外","其他":"其他"},"policyDirectCidrs":["10.10.0.0/16","10.20.0.0/16"]}`
+	args := `{"routing":{"policies":[{"name":"国内","default":"direct","ipCidr":["10.10.0.0/16"]},{"name":"海外","default":"proxy","ipCidr":["10.20.0.0/16"]}],"fallbackDefault":"direct"},"providers":{},"ruleLists":{},"targets":{"direct":"DIRECT","国内":"国内","海外":"海外","其他":"其他"}}`
 	r, err := MihomoTargetRules(mustJSON(t, args))
 	if err != nil {
 		t.Fatal(err)
@@ -189,6 +189,6 @@ func TestMihomoRulesPolicyDirectCIDRs(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("缺少排除 policyDirectCidrs 的 lan 规则:\n%s", strings.Join(r.Rules, "\n"))
+		t.Fatalf("缺少排除策略私网 CIDR 的 lan 规则:\n%s", strings.Join(r.Rules, "\n"))
 	}
 }

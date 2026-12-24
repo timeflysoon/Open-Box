@@ -110,7 +110,7 @@ func MihomoTargetRules(args any) (*MihomoRulesResult, error) {
 		}
 		return out
 	}
-	policyDirectCIDRs := strs("policyDirectCidrs")
+	policyDirectCIDRs := privatePolicyPunchCIDRs(conf, strs("localSubnets"))
 	type subProxyRoute struct {
 		Outbound string   `json:"outbound"`
 		Domains  []string `json:"domains"`

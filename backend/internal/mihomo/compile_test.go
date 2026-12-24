@@ -263,8 +263,13 @@ func TestCompilerTargetRulesCache(t *testing.T) {
 	if fc.calls.Load() != n+1 {
 		t.Errorf("directCIDRs 变了应重新调")
 	}
-	c.TargetRules(context.Background(), in, "B2")
+	in.LocalSubnets = []string{"192.168.2.0/24"}
+	c.TargetRules(context.Background(), in, "B")
 	if fc.calls.Load() != n+2 {
+		t.Errorf("localSubnets 变了应重新调")
+	}
+	c.TargetRules(context.Background(), in, "B2")
+	if fc.calls.Load() != n+3 {
 		t.Errorf("baseKey 变了应重新调")
 	}
 }

@@ -40,3 +40,8 @@ func NativeBypassPlan(routing any, opts any) BypassPlan { return bypassPlan(rout
 
 // ParseRuleLists:部署时的规则集形状表(ruleLists)→ 内部形态。
 func ParseRuleLists(v any) ruleLists { return parseRuleLists(v) }
+
+// PrivatePolicyPunchCIDRs 对应 privatePolicyPunchCIDRs(入参是原始 routing),给 config 装配 TUN 排除洞用。
+func PrivatePolicyPunchCIDRs(routing any, localSubnets []string) []string {
+	return privatePolicyPunchCIDRs(normalizeRouting(routing), localSubnets)
+}

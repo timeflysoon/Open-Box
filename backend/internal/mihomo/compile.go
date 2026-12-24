@@ -244,9 +244,9 @@ type RulesInput struct {
 	DirectDomains  any
 	DirectCIDRs    any
 	TerminalRoutes any
-	// PolicyDirectCIDRs 是启用目标分流里手写的 ipCidr(526):mihomo 的 GEOIP,lan 直连规则要排除它们,
-	// 否则显式 IP 规则会被内网直连抢先命中,地址落到别的出口。
-	PolicyDirectCIDRs []string
+	// LocalSubnets 是本机局域网网段;core 据此计算策略/目标覆写私网段要从 GEOIP,lan 直连规则里排除的部分,
+	// 并保护本机 LAN/TUN/回环/链路本地/组播。
+	LocalSubnets []string
 	// SubscriptionProxyRoutes 是订阅代理出口(512):关闭直连的订阅官网/订阅链接域名走指定出口。
 	SubscriptionProxyRoutes []SubscriptionProxyRoute
 }
@@ -353,11 +353,11 @@ func (c *Compiler) TargetRules(ctx context.Context, in RulesInput, baseKey strin
 		"directDomains": in.DirectDomains, "directCIDRs": in.DirectCIDRs, "terminalRoutes": in.TerminalRoutes,
 		"sections": true,
 	}
-	body["policyDirectCidrs"] = in.PolicyDirectCIDRs
+	body["localSubnets"] = in.LocalSubnets
 	body["subscriptionProxyRoutes"] = in.SubscriptionProxyRoutes
 	var key string
 	if baseKey != "" {
-		key = digest([]byte(baseKey), canonical([]any{in.Providers, in.RuleLists, in.DirectCIDRs, in.TerminalRoutes, in.PolicyDirectCIDRs, in.SubscriptionProxyRoutes}))
+		key = digest([]byte(baseKey), canonical([]any{in.Providers, in.RuleLists, in.DirectCIDRs, in.TerminalRoutes, in.LocalSubnets, in.SubscriptionProxyRoutes}))
 	} else {
 		key = digest(canonical(body))
 	}

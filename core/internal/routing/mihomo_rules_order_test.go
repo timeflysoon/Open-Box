@@ -12,7 +12,7 @@ import (
 // "configuration file ... test is successful"(TestMihomoRulesRealKernel)。
 // 这里再钉住几个具体位置,避免以后改拼接顺序时悄悄破坏语义:
 //   - 严格终端那条 SRC-IP-CIDR 必须排在所有前置自定义之前
-//   - GEOIP,LAN 必须早于 NTP,也早于节点直连
+//   - 内网直连(含私网策略挖洞的 AND 规则)必须早于 NTP,也早于节点直连
 //   - 站点集的 RULE-SET 必须晚于上面所有段
 //   - MATCH 必须是最后一条
 func TestMihomoRulesSectionOrder(t *testing.T) {
@@ -30,7 +30,7 @@ func TestMihomoRulesSectionOrder(t *testing.T) {
 	}
 	strict := idx("SRC-IP-CIDR,192.168.1.10/32,Proxy")
 	custom := idx("DOMAIN-SUFFIX,x.com,Proxy")
-	lan := idx("GEOIP,lan,")
+	lan := idx("AND,((GEOIP,lan,no-resolve)")
 	ntp := idx("AND,((NETWORK,udp),(DST-PORT,123))")
 	nodeDomain := idx("DOMAIN,node.example.com,")
 	policy := idx("DOMAIN,a.example.com,")
@@ -47,7 +47,7 @@ func TestMihomoRulesSectionOrder(t *testing.T) {
 		t.Errorf("自定义应排在「内网直连」之前: %d vs %d", custom, lan)
 	}
 	if !(lan < ntp) {
-		t.Errorf("GEOIP,LAN 应早于 NTP: %d vs %d", lan, ntp)
+		t.Errorf("内网直连应早于 NTP: %d vs %d", lan, ntp)
 	}
 	if !(ntp < nodeDomain) {
 		t.Errorf("NTP 应早于节点直连: %d vs %d", ntp, nodeDomain)
