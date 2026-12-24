@@ -87,12 +87,19 @@ func TestPreviewTokenAPIReuseCreateAndUpdate(t *testing.T) {
 	if e.calls.Load() != 3 {
 		t.Fatalf("更新复用预览快照不应再拉取，实际 %d", e.calls.Load())
 	}
-	// token 已消费：同一 token 再次更新应回退正常拉取
+	// token 已消费但规则/来源都没变：再次保存不应重新拉取（面板保存总会带 renameOptions）
 	code, um = e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{
 		"name": "新名", "renameOptions": rename2, "previewToken": ptoken,
 	})
+	if code != 200 || e.calls.Load() != 3 {
+		t.Fatalf("规则未变再次保存不应重新拉取: %d %v calls=%d", code, um, e.calls.Load())
+	}
+	// 改名规则真的变了且 token 已消费：回退正常拉取
+	code, um = e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{
+		"name": "新名", "renameOptions": rename, "previewToken": ptoken,
+	})
 	if code != 200 || e.calls.Load() != 4 {
-		t.Fatalf("已消费 token 应触发重新拉取: %d %v calls=%d", code, um, e.calls.Load())
+		t.Fatalf("已消费 token 且规则变化应触发重新拉取: %d %v calls=%d", code, um, e.calls.Load())
 	}
 
 	// 无效 token 静默回退；创建里非字符串 token 忽略

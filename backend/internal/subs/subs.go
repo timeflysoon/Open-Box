@@ -887,7 +887,7 @@ func (s *Service) PreviewWithToken(ctx context.Context, src Source, name string,
 	}
 	st.proxyOutbound = proxyName
 	src.ProxyOutbound = proxyName
-	fp := s.previewFingerprint(ctx, src, name, rename)
+	fp := s.previewFingerprint(ctx, src)
 	if snap := s.peekPreviewSnapshot(fp, previewToken); snap != nil {
 		r := cloneResolved(snap.resolved)
 		r.setSettings(st)
@@ -1307,7 +1307,7 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 	}
 	st.proxyOutbound = proxyName
 	src.ProxyOutbound = proxyName
-	fp := s.previewFingerprint(ctx, src, name, in.Rename)
+	fp := s.previewFingerprint(ctx, src)
 	snap := s.peekPreviewSnapshot(fp, in.PreviewToken)
 	var r *resolved
 	if snap != nil {
@@ -1607,8 +1607,10 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 		newName = n
 		nameChanged = n != rec.Name
 	}
-	// 慢路径:来源 / UserAgent / 改名选项变化,或带前缀时改名,可能需要网络拉取。
-	needSlow := in.Source != nil || in.UserAgent != nil || in.Rename != nil ||
+	// 慢路径:来源 / UserAgent / 改名选项真的变了,或带前缀时改名,可能需要网络拉取。
+	// 面板保存时总会带 renameOptions;规则没变时不该因此重新拉订阅(一次性订阅会被重复消耗)。
+	renameChanged := in.Rename != nil && !reflect.DeepEqual(rec.Rename, in.Rename)
+	needSlow := in.Source != nil || in.UserAgent != nil || renameChanged ||
 		(nameChanged && parseRenameOpts(rec.Rename).usePrefix)
 	if !needSlow {
 		wasEnabled := rec.Enabled
@@ -1616,6 +1618,9 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 		oldAuto := rec.AutoUpdate
 		if in.Name != nil {
 			rec.Name = newName
+		}
+		if in.Rename != nil {
+			rec.Rename = in.Rename
 		}
 		applyUpdateScalars(&rec, in)
 		proxyName, verr := s.validateProxyConfig(ctx, settingsFromRecord(&rec), recordHasWebsite(&rec), recordHasURL(&rec))
@@ -1628,7 +1633,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 		recs[i] = rec
 		var tokenSnap *previewSnapshot
 		if strings.TrimSpace(in.PreviewToken) != "" {
-			fp := s.previewFingerprint(ctx, updateFingerprintSource(&rec, in, settingsFromRecord(&rec)), rec.Name, rec.Rename)
+			fp := s.previewFingerprint(ctx, updateFingerprintSource(&rec, in, settingsFromRecord(&rec)))
 			tokenSnap = s.peekPreviewSnapshot(fp, in.PreviewToken)
 		}
 		validate := s.loginAutoUpdateGuard(rec, oldAuto, in, nil)
@@ -1676,15 +1681,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 		return nil, verr
 	}
 	candSettings.proxyOutbound = proxyName
-	fpName := recSnap.Name
-	if in.Name != nil {
-		fpName = newName
-	}
-	fpRename := recSnap.Rename
-	if in.Rename != nil {
-		fpRename = in.Rename
-	}
-	fp := s.previewFingerprint(ctx, updateFingerprintSource(&recSnap, in, candSettings), fpName, fpRename)
+	fp := s.previewFingerprint(ctx, updateFingerprintSource(&recSnap, in, candSettings))
 	snap := s.peekPreviewSnapshot(fp, in.PreviewToken)
 	var resolvedNew *resolved
 	var preloaded *previewSnapshot
@@ -1749,7 +1746,9 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	}
 	if in.Rename != nil {
 		cand.Rename = in.Rename
-		rebuild = true
+		if renameChanged {
+			rebuild = true
+		}
 	}
 	if nameChanged && parseRenameOpts(cand.Rename).usePrefix {
 		rebuild = true

@@ -167,33 +167,17 @@ func (s *Service) deletePreviewSnapshot(token string) {
 // ---- 指纹 ----
 
 type previewFingerprintDoc struct {
-	Mode               string         `json:"mode"`
-	URLs               []string       `json:"urls,omitempty"`
-	URLEntries         []URLEntry     `json:"urlEntries,omitempty"`
-	Content            string         `json:"content,omitempty"`
-	LoginID            string         `json:"loginId,omitempty"`
-	HasLogin           bool           `json:"hasLogin,omitempty"`
-	UserAgent          string         `json:"ua,omitempty"`
-	DirectSubscription bool           `json:"directSub"`
-	DirectWebsite      bool           `json:"directWebsite"`
-	ProxyOutbound      string         `json:"proxyOutbound,omitempty"`
-	Source             string         `json:"source,omitempty"`
-	PrefixName         string         `json:"prefixName"`
-	Rename             map[string]any `json:"renameOptions,omitempty"`
-}
-
-func previewRenameValue(rename map[string]any) map[string]any {
-	if rename == nil {
-		return nil
-	}
-	out := make(map[string]any, len(rename))
-	for k, v := range rename {
-		if k == "prefix" {
-			continue
-		}
-		out[k] = v
-	}
-	return out
+	Mode               string     `json:"mode"`
+	URLs               []string   `json:"urls,omitempty"`
+	URLEntries         []URLEntry `json:"urlEntries,omitempty"`
+	Content            string     `json:"content,omitempty"`
+	LoginID            string     `json:"loginId,omitempty"`
+	HasLogin           bool       `json:"hasLogin,omitempty"`
+	UserAgent          string     `json:"ua,omitempty"`
+	DirectSubscription bool       `json:"directSub"`
+	DirectWebsite      bool       `json:"directWebsite"`
+	ProxyOutbound      string     `json:"proxyOutbound,omitempty"`
+	Source             string     `json:"source,omitempty"`
 }
 
 func canonicalPreviewURLs(src Source) ([]URLEntry, []string) {
@@ -230,26 +214,24 @@ func isLoginOnlySource(src Source) bool {
 		strings.TrimSpace(src.Content) == ""
 }
 
-// previewFingerprint 对应上游 previewSnapshotFingerprint:来源与直连/代理设置 + 启用前缀时的名称
-// + renameOptions（不含 prefix）。任何一项变化都让旧 token 失效，回退正常拉取。
-func (s *Service) previewFingerprint(ctx context.Context, src Source, name string, rename map[string]any) string {
+// previewFingerprint 对应上游预览快照复用口径：只按「会不会改变拉取结果」的来源与设置计算，
+// 来源（URL / URLs / 规范化 URL entries / trim 后 content / loginId / UA）、
+// directSubscription / 代理出口（登录来源另含 directWebsite 与会话站点/UA）变化才失效；
+// 改名规则与启用前缀时的名称不参与（快照存的是改名前的原始解析结果，复用时按当前规则重新改名）。
+func (s *Service) previewFingerprint(ctx context.Context, src Source) string {
 	_ = ctx
 	st := settingsFromSource(src)
 	doc := previewFingerprintDoc{
 		DirectSubscription: st.directSubscription,
-		DirectWebsite:      st.directWebsite,
+		DirectWebsite:      true,
 		ProxyOutbound:      strings.TrimSpace(st.proxyOutbound),
-		PrefixName:         "",
-		Rename:             previewRenameValue(rename),
-	}
-	if parseRenameOpts(rename).usePrefix {
-		doc.PrefixName = strings.TrimSpace(name)
 	}
 	if isLoginOnlySource(src) {
 		id := strings.TrimSpace(src.LoginID)
 		doc.Mode = "login"
 		doc.LoginID = id
 		doc.HasLogin = true
+		doc.DirectWebsite = st.directWebsite
 		// 登录会话被换掉（同一 id 的站点/UA 变化）也要让旧快照失效；读内存/库里的会话即可，不联网。
 		if sess, _, err := s.sessionEntry(id); err == nil && sess != nil {
 			doc.Source = sess.URL + "\x00" + sess.UserAgent
@@ -288,8 +270,8 @@ func loginFingerprintSource(loginID string, st proxySettings) Source {
 	}
 }
 
-func (s *Service) previewFingerprintForLogin(ctx context.Context, loginID string, st proxySettings, name string, rename map[string]any) string {
-	return s.previewFingerprint(ctx, loginFingerprintSource(loginID, st), name, rename)
+func (s *Service) previewFingerprintForLogin(ctx context.Context, loginID string, st proxySettings) string {
+	return s.previewFingerprint(ctx, loginFingerprintSource(loginID, st))
 }
 
 // updateFingerprintSource 取更新请求的「有效来源」:显式来源优先，否则沿用记录里的来源；

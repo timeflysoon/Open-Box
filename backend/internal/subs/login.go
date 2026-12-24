@@ -415,7 +415,7 @@ func (s *Service) Login(ctx context.Context, in LoginInput, name string, rename 
 		return nil, err
 	}
 	if pv.Warning == "" && pvResolved.warning == "" {
-		fp := s.previewFingerprintForLogin(ctx, sess.ID, st, name, rename)
+		fp := s.previewFingerprintForLogin(ctx, sess.ID, st)
 		pv.PreviewToken = s.cachePreviewSnapshot(fp, pvResolved, res, usage)
 	}
 	pv.Account = data.Account
