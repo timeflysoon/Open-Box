@@ -1490,6 +1490,7 @@ subscriptionNoProxyOutboundTip: '已关闭官网直连或订阅链接直连，�
   groupDanglingMembers: '分组「{group}」引用的「{members}」既不是节点也不是分组,写进配置时会被忽略',
   subscriptionResetNames: '恢复默认名称',
   subscriptionRenameCountrySearch: '搜索国家/地区',
+  iconFillName: '带入名称',
   geoEntriesLink: '详情',
   geoEntriesSearch: '在这个分类里搜索域名或 IP',
   geoEntriesCount: '共 {total} 条',

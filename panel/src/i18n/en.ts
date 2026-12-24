@@ -1544,6 +1544,7 @@ subscriptionNoProxyOutboundTip: 'Direct website or direct subscription URL is of
     'Group "{group}" references "{members}", which is neither a node nor a group; it will be ignored in the config',
   subscriptionResetNames: 'Reset names',
   subscriptionRenameCountrySearch: 'Search country/region',
+  iconFillName: 'Use name',
   geoEntriesLink: 'Details',
   geoEntriesSearch: 'Search domains or IPs in this category',
   geoEntriesCount: '{total} entries',

@@ -150,6 +150,7 @@
                 clearable
                 globes
                 brands
+                :fill-name="builtinDraft.name"
                 :placeholder="$t('groupIconNone')"
               />
             </div>
@@ -197,6 +198,7 @@
                   clearable
                   globes
                   brands
+                  :fill-name="draft.name"
                   :placeholder="$t('groupIconNone')"
                 />
               </div>
@@ -604,6 +606,7 @@
                       clearable
                       globes
                       brands
+                      :fill-name="activeLane.name"
                       :placeholder="$t('groupIconLabel')"
                     />
                   </div>

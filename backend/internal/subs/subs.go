@@ -211,6 +211,9 @@ type Service struct {
 	revInit     bool
 	vet         Vetter        // 内核节点校验;nil 表示不校验(测试/核心不可用)
 	proxy       *ProxySupport // 订阅代理出口校验与临时代理;nil 表示未装配(测试/核心不可用)
+
+	cacheMu      sync.Mutex
+	previewCache *previewSnapshotCache
 }
 
 // NodeRejection 是内核校验不认的节点及原因。
@@ -841,6 +844,9 @@ type Preview struct {
 	DetectedNodeDNS map[string]any `json:"detectedNodeDns,omitempty"`
 	// Warning 是登录来源降级刷新等不改结果但需要提示的信息(526 降级文案)。
 	Warning string `json:"warning,omitempty"`
+	// PreviewToken 是预览快照的一次性复用凭证(上游 512):保存 / 再次预览同来源同设置时带上，
+	// 后端命中快照就不再拉一次订阅；不落盘，也不出现在订阅列表里。
+	PreviewToken string `json:"previewToken,omitempty"`
 }
 
 func names(list []string) []map[string]any {
@@ -867,13 +873,39 @@ func summaries(nodes []sub.Node) []NodeSummary {
 // 模板名。main 早先拿全库节点名当占用,「修改订阅」里每个名字都会变成「名字 2」——那是保存时
 // 的规则,不该显示在这里。真正的重名处理仍在保存路径(apply 的 taken)。
 func (s *Service) Preview(ctx context.Context, src Source, name string, rename map[string]any) (*Preview, error) {
-	pctx, cleanup, proxyName, err := s.prepareSourceProxy(ctx, src)
+	return s.PreviewWithToken(ctx, src, name, rename, "")
+}
+
+// PreviewWithToken 是带预览快照 token 的 Preview(上游 512):来源、直连/代理出口、启用前缀时
+// 的名称与改名规则都没变时直接复用快照，不再拉一次订阅；token 无效时照常拉取并签发新 token。
+func (s *Service) PreviewWithToken(ctx context.Context, src Source, name string, rename map[string]any, previewToken string) (*Preview, error) {
+	st := settingsFromSource(src)
+	hasWebsite, hasURL := sourceHasWebsite(src), sourceHasURL(src)
+	proxyName, err := s.validateProxyConfig(ctx, st, hasWebsite, hasURL)
+	if err != nil {
+		return nil, err
+	}
+	st.proxyOutbound = proxyName
+	src.ProxyOutbound = proxyName
+	fp := s.previewFingerprint(ctx, src, name, rename)
+	if snap := s.peekPreviewSnapshot(fp, previewToken); snap != nil {
+		r := cloneResolved(snap.resolved)
+		r.setSettings(st)
+		pv, err := s.previewFromResult(ctx, r, snap.result, snap.usage, name, rename)
+		if err != nil {
+			return nil, err
+		}
+		if pv.Warning == "" && r.warning == "" {
+			pv.PreviewToken = s.cachePreviewSnapshot(fp, r, snap.result, snap.usage)
+		}
+		return pv, nil
+	}
+	pctx, cleanup, err := s.openProxy(ctx, st, hasWebsite, hasURL, "")
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
 	ctx = pctx
-	src.ProxyOutbound = proxyName
 	if src.LoginID != "" {
 		report(ctx, Progress{Stage: "login", Host: hostOf(src.URL)})
 	}
@@ -884,16 +916,29 @@ func (s *Service) Preview(ctx context.Context, src Source, name string, rename m
 	if err := s.finishReadResolved(ctx, r); err != nil {
 		return nil, err
 	}
-	return s.previewResolved(ctx, r, name, rename)
-}
-
-// previewResolved 是 Preview 的内核:来源已经解析好时直接用它(登录成功后紧接着的那次预览
-// 就是这么来的,省掉一次重复的账号接口调用,也能把倍率表一起带上)。
-func (s *Service) previewResolved(ctx context.Context, r *resolved, name string, rename map[string]any) (*Preview, error) {
-	res, usage, err := s.load(ctx, r)
+	pv, res, usage, err := s.previewResolved(ctx, r, name, rename)
 	if err != nil {
 		return nil, err
 	}
+	if pv.Warning == "" && r.warning == "" {
+		pv.PreviewToken = s.cachePreviewSnapshot(fp, r, res, usage)
+	}
+	return pv, nil
+}
+
+// previewResolved 是 Preview 的内核:来源已经解析好时直接用它(登录成功后紧接着的那次预览
+// 就是这么来的,省掉一次重复的账号接口调用,也能把倍率表一起带上)。同时返回原始解析结果与
+// 用量，供预览快照缓存后续复用时跳过拉取。
+func (s *Service) previewResolved(ctx context.Context, r *resolved, name string, rename map[string]any) (*Preview, *sub.Result, *sub.Usage, error) {
+	res, usage, err := s.load(ctx, r)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	pv, err := s.previewFromResult(ctx, r, res, usage, name, rename)
+	return pv, res, usage, err
+}
+
+func (s *Service) previewFromResult(ctx context.Context, r *resolved, res *sub.Result, usage *sub.Usage, name string, rename map[string]any) (*Preview, error) {
 	if usage == nil && r.usage != nil {
 		usage = cloneUsage(r.usage)
 	}
@@ -992,6 +1037,8 @@ type Input struct {
 	DirectNodes        *bool
 	// ProxyOutbound:nil = 没传;空串 = 清除;非空 = 指定代理出口。
 	ProxyOutbound *string
+	// PreviewToken 是预览响应带回的快照凭证;只在创建 / 更新时用于复用预览结果，不落盘。
+	PreviewToken string
 }
 
 func validateName(n string) (string, error) {
@@ -1252,19 +1299,34 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 			return nil, err
 		}
 	}
-	pctx, cleanup, proxyName, err := s.prepareSourceProxy(ctx, src)
-	if err != nil {
-		return nil, err
+	st := settingsFromSource(src)
+	hasWebsite, hasURL := sourceHasWebsite(src), sourceHasURL(src)
+	proxyName, verr := s.validateProxyConfig(ctx, st, hasWebsite, hasURL)
+	if verr != nil {
+		return nil, verr
 	}
-	defer cleanup()
-	ctx = pctx
+	st.proxyOutbound = proxyName
 	src.ProxyOutbound = proxyName
-	if src.LoginID != "" {
-		report(ctx, Progress{Stage: "login", Host: hostOf(src.URL)})
-	}
-	r, err := s.resolveSource(ctx, src)
-	if err != nil {
-		return nil, err
+	fp := s.previewFingerprint(ctx, src, name, in.Rename)
+	snap := s.peekPreviewSnapshot(fp, in.PreviewToken)
+	var r *resolved
+	if snap != nil {
+		r = cloneResolved(snap.resolved)
+		r.setSettings(st)
+	} else {
+		pctx, cleanup, perr := s.openProxy(ctx, st, hasWebsite, hasURL, "")
+		if perr != nil {
+			return nil, perr
+		}
+		defer cleanup()
+		ctx = pctx
+		if src.LoginID != "" {
+			report(ctx, Progress{Stage: "login", Host: hostOf(src.URL)})
+		}
+		r, err = s.resolveSource(ctx, src)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := validateRename(in.Rename); err != nil {
 		return nil, err
@@ -1277,7 +1339,15 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, usage, err := s.load(ctx, r)
+	reused := snap != nil
+	var res *sub.Result
+	var usage *sub.Usage
+	if reused {
+		res = cloneSubResult(snap.result)
+		usage = cloneUsage(snap.usage)
+	} else {
+		res, usage, err = s.load(ctx, r)
+	}
 	if err != nil {
 		if r.content != "" || len(r.urls) == 0 {
 			return nil, err
@@ -1365,6 +1435,9 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 	report(ctx, Progress{Stage: "saving"})
 	if err := s.persistTx(ctx, recs, nodes, persistOptions{session: sessionWriteFromResolved(r)}); err != nil {
 		return nil, err
+	}
+	if reused {
+		s.deletePreviewSnapshot(in.PreviewToken)
 	}
 	report(ctx, Progress{Stage: "applying"})
 	return &SaveResult{ID: rec.ID, Name: rec.Name, NodeCount: rec.NodeCount, Skipped: nonNilSkipped(skipped), Changed: rec.Enabled, Warning: r.warning}, nil
@@ -1553,11 +1626,19 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 		rec.ProxyOutbound = proxyName
 		rec.UpdatedAt = s.now().UnixMilli()
 		recs[i] = rec
+		var tokenSnap *previewSnapshot
+		if strings.TrimSpace(in.PreviewToken) != "" {
+			fp := s.previewFingerprint(ctx, updateFingerprintSource(&rec, in, settingsFromRecord(&rec)), rec.Name, rec.Rename)
+			tokenSnap = s.peekPreviewSnapshot(fp, in.PreviewToken)
+		}
 		validate := s.loginAutoUpdateGuard(rec, oldAuto, in, nil)
 		report(ctx, Progress{Stage: "saving"})
 		if err := s.persistTx(ctx, recs, nodes, persistOptions{validate: validate}); err != nil {
 			s.mu.Unlock()
 			return nil, err
+		}
+		if tokenSnap != nil {
+			s.deletePreviewSnapshot(in.PreviewToken)
 		}
 		s.bumpMod(id)
 		report(ctx, Progress{Stage: "applying"})
@@ -1595,44 +1676,64 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 		return nil, verr
 	}
 	candSettings.proxyOutbound = proxyName
-	pctx, cleanup, perr := s.openProxy(ctx, candSettings, hasWebsite, hasURL, "")
-	if perr != nil {
-		return nil, perr
+	fpName := recSnap.Name
+	if in.Name != nil {
+		fpName = newName
 	}
-	defer cleanup()
-	ctx = pctx
+	fpRename := recSnap.Rename
+	if in.Rename != nil {
+		fpRename = in.Rename
+	}
+	fp := s.previewFingerprint(ctx, updateFingerprintSource(&recSnap, in, candSettings), fpName, fpRename)
+	snap := s.peekPreviewSnapshot(fp, in.PreviewToken)
 	var resolvedNew *resolved
-	if in.Source != nil || in.UserAgent != nil {
-		src := Source{URLEntries: recSnap.source().entries, Content: recSnap.Content, UserAgent: recSnap.UserAgent}
-		src.DirectWebsite = &candSettings.directWebsite
-		src.DirectSubscription = &candSettings.directSubscription
-		src.DirectNodes = &candSettings.directNodes
-		src.ProxyOutbound = candSettings.proxyOutbound
-		if in.Source != nil {
-			src = *in.Source
-			src.UserAgent = recSnap.UserAgent
-			if in.DirectWebsite != nil {
-				src.DirectWebsite = in.DirectWebsite
-			}
-			if in.DirectSubscription != nil {
-				src.DirectSubscription = in.DirectSubscription
-			}
-			if in.DirectNodes != nil {
-				src.DirectNodes = in.DirectNodes
-			}
-			if in.ProxyOutbound != nil {
-				src.ProxyOutbound = *in.ProxyOutbound
-			}
+	var preloaded *previewSnapshot
+	if snap != nil {
+		preloaded = snap
+		if in.Source != nil || in.UserAgent != nil || recSnap.loginIDOf() != "" {
+			r := cloneResolved(snap.resolved)
+			r.setSettings(candSettings)
+			resolvedNew = r
 		}
-		if in.UserAgent != nil {
-			src.UserAgent = *in.UserAgent
+	} else {
+		pctx, cleanup, perr := s.openProxy(ctx, candSettings, hasWebsite, hasURL, "")
+		if perr != nil {
+			return nil, perr
 		}
-		r, rerr := s.resolveSource(ctx, src)
-		if rerr != nil {
-			return nil, rerr
+		defer cleanup()
+		ctx = pctx
+		if in.Source != nil || in.UserAgent != nil {
+			src := Source{URLEntries: recSnap.source().entries, Content: recSnap.Content, UserAgent: recSnap.UserAgent}
+			src.DirectWebsite = &candSettings.directWebsite
+			src.DirectSubscription = &candSettings.directSubscription
+			src.DirectNodes = &candSettings.directNodes
+			src.ProxyOutbound = candSettings.proxyOutbound
+			if in.Source != nil {
+				src = *in.Source
+				src.UserAgent = recSnap.UserAgent
+				if in.DirectWebsite != nil {
+					src.DirectWebsite = in.DirectWebsite
+				}
+				if in.DirectSubscription != nil {
+					src.DirectSubscription = in.DirectSubscription
+				}
+				if in.DirectNodes != nil {
+					src.DirectNodes = in.DirectNodes
+				}
+				if in.ProxyOutbound != nil {
+					src.ProxyOutbound = *in.ProxyOutbound
+				}
+			}
+			if in.UserAgent != nil {
+				src.UserAgent = *in.UserAgent
+			}
+			r, rerr := s.resolveSource(ctx, src)
+			if rerr != nil {
+				return nil, rerr
+			}
+			r.setSettings(candSettings)
+			resolvedNew = r
 		}
-		r.setSettings(candSettings)
-		resolvedNew = r
 	}
 	cand := recSnap
 	rebuild := false
@@ -1662,7 +1763,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	if rebuild {
 		token = s.beginRefresh(id)
 		var rerr error
-		after, sessionWrite, warn, rerr = s.rebuild(ctx, &cand, recsSnap, nodesSnap, resolvedNew)
+		after, sessionWrite, warn, rerr = s.rebuild(ctx, &cand, recsSnap, nodesSnap, resolvedNew, preloaded)
 		if rerr != nil {
 			return nil, rerr
 		}
@@ -1722,6 +1823,9 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	report(ctx, Progress{Stage: "saving"})
 	if err := s.persistTx(ctx, recs2, nodes2, persistOptions{renames: renames, session: sessionWrite, validate: validate}); err != nil {
 		return nil, err
+	}
+	if preloaded != nil {
+		s.deletePreviewSnapshot(in.PreviewToken)
 	}
 	s.bumpMod(id)
 	oldLogin := recSnap.loginIDOf()
@@ -1864,7 +1968,7 @@ func loginRefreshFailureKind(err error) string {
 // rebuild 按记录里保存的来源重新拉取 / 解析 / 改名,更新 rec 的格式、用量、节点数、skipped。
 // 登录来源解析失败时按 526 降级用记录里上次订阅链接继续拉取,并返回告警文案;
 // 登录会话的重登变更作为 sessionWrite 返回,由调用方和订阅写入放进同一个事务提交。
-func (s *Service) rebuild(ctx context.Context, rec *Record, recs []Record, nodes map[string][]sub.Node, override *resolved) ([]sub.Node, *sessionWrite, string, error) {
+func (s *Service) rebuild(ctx context.Context, rec *Record, recs []Record, nodes map[string][]sub.Node, override *resolved, preloaded *previewSnapshot) ([]sub.Node, *sessionWrite, string, error) {
 	src := rec.source()
 	var sw *sessionWrite
 	var warn string
@@ -1895,12 +1999,20 @@ func (s *Service) rebuild(ctx context.Context, rec *Record, recs []Record, nodes
 			warn = r.warning
 		}
 	}
-	res, usage, err := s.load(ctx, src)
-	if err != nil {
-		if loginErr != nil {
-			return nil, nil, "", fmt.Errorf("%s；降级拉取上次订阅链接也失败:%w", loginErr.Error(), err)
+	var res *sub.Result
+	var usage *sub.Usage
+	if preloaded != nil {
+		res = cloneSubResult(preloaded.result)
+		usage = cloneUsage(preloaded.usage)
+	} else {
+		var err error
+		res, usage, err = s.load(ctx, src)
+		if err != nil {
+			if loginErr != nil {
+				return nil, nil, "", fmt.Errorf("%s；降级拉取上次订阅链接也失败:%w", loginErr.Error(), err)
+			}
+			return nil, nil, "", err
 		}
-		return nil, nil, "", err
 	}
 	if usage == nil && src.usage != nil {
 		usage = cloneUsage(src.usage)
@@ -1965,7 +2077,7 @@ func (s *Service) Refresh(ctx context.Context, id string, rename map[string]any)
 	}
 	defer cleanup()
 	ctx = pctx
-	after, sessionWrite, warn, err := s.rebuild(ctx, &rec, recs, nodes, nil)
+	after, sessionWrite, warn, err := s.rebuild(ctx, &rec, recs, nodes, nil, nil)
 	if err != nil {
 		return nil, err
 	}

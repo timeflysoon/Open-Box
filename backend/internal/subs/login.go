@@ -245,14 +245,7 @@ func validLoginID(id string) bool { return loginIDRe.MatchString(id) }
 
 // newLoginID 生成登录会话 id。上游用 randomUUID(),前端按 UUID 认(loginId 会被写进
 // account.id,面板拿它判断「还是不是上一次登录的那份」),所以不能用订阅 id 的 16 位十六进制。
-func newLoginID() string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	h := hex.EncodeToString(b)
-	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
-}
+func newLoginID() string { return newUUID() }
 
 // normalizeLoginURL 对齐上游 dI:没写协议补 https;只收 http / https,不带账号密码;
 // 清掉 query 和 hash;路径去掉结尾的 /api/v1... 再补一个斜杠。
@@ -404,20 +397,26 @@ func (s *Service) Login(ctx context.Context, in LoginInput, name string, rename 
 
 	// 直接拿刚解析好的来源做预览(上游 CS 里预览走的是同一份 MS 结果),倍率表随来源一起带上。
 	pvResolved := &resolved{
-		urls:    []string{data.URL},
-		entries: []URLEntry{{URL: data.URL, Enabled: true}},
-		ua:      ua,
-		account: data.Account,
-		loginID: sess.ID,
-		rates:   data.Rates,
-		usage:   cloneUsage(data.Usage),
+		urls:         []string{data.URL},
+		entries:      []URLEntry{{URL: data.URL, Enabled: true}},
+		ua:           ua,
+		account:      data.Account,
+		loginID:      sess.ID,
+		rates:        data.Rates,
+		usage:        cloneUsage(data.Usage),
+		loginSess:    sess,
+		loginPending: true,
 	}
 	pvResolved.setSettings(st)
-	pv, err := s.previewResolved(ctx, pvResolved, name, rename)
+	pv, res, usage, err := s.previewResolved(ctx, pvResolved, name, rename)
 	if err != nil {
 		// 登录成了但订阅拉不下来:这份 pending 凭据没人用,清掉内存态。
 		s.forgetSession(sess.ID)
 		return nil, err
+	}
+	if pv.Warning == "" && pvResolved.warning == "" {
+		fp := s.previewFingerprintForLogin(ctx, sess.ID, st, name, rename)
+		pv.PreviewToken = s.cachePreviewSnapshot(fp, pvResolved, res, usage)
 	}
 	pv.Account = data.Account
 	return &LoginResult{Preview: pv, LoginID: sess.ID, Account: data.Account}, nil

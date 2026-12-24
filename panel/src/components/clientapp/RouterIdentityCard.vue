@@ -17,6 +17,7 @@
               globes
               brands
               icon-only
+              :fill-name="form.name"
               :placeholder="$t('serverInfoIconNone')"
               :placeholder-flag="defaultIcon"
               @update:model-value="onIcon"

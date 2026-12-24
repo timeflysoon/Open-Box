@@ -1191,7 +1191,7 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 差异（补齐前）：`Login` 立即 `sealPassword`+`saveSession` 非事务写库，密码加密失败只记 WARN 继续，预览失败清理失败也只记日志；`Create/Update/Refresh` 的订阅+节点保存不含登录凭据；登录 meta 缓存只按 loginID 存 30 秒，不校验会话凭据/URL/UA 变化，重登后并发旧结果可回填；自动重登失败直接报错、无 526 降级文案；`Update` 不检查节点与非节点出站重名、无开启定期更新的已存密码校验；节点刷新/重命名后不迁移组、档案或选择快照里的旧节点名引用。
 - 对齐：登录会话先存内存 pending（加密密码），`persistTx` 在单 SQLite 事务中原子提交订阅、节点、登录凭据（新会话/已有会话字段合并更新/重登变更）与节点改名引用迁移；`hasSavedLoginPasswordInTx` 在更新事务校验开启定期更新所需密码；`updateLoginSessionInTx` 语义由 `saveLoginSessionInTx` 合并更新承担；`accountInfo` 缓存按 `sessionSignature`+修订号隔离与并发去重，重登/保存/删除更新内存状态，失败回滚不改缓存；自动登录失败分别降级已有元数据/上次订阅链接并返回 526 文案与 `warning` 字段；`nameConflict` 对齐出站占用者标签与创建/更新两套原文；迁移覆盖 `selections`/`selections-pending`、组 `members` 与 `lanes[].members`、档案 chainProxies/policies/fallbackDefault/custom tabs/rules/clientRoutes/servers 的 outbound/upstream/default；节点顶替映射用稳定字段指纹一步同时替换，写入失败整体回滚。
 - 验证：新增 `internal/subs/v515_test.go` 及更新 `login_test.go`/`nameguard_test.go`；受影响测试包、`go vet ./...`、Linux amd64/arm64 构建通过（`internal/mihomo` 仅既有 Windows 路径/权限失败）；未修改 `.5/.6`。
-- 边界：未引入 526 的 `proxyOutbound`/登录 proxy 缓存字段、预览节点/快照缓存（属 512 未做功能）与备份登录凭据导入导出（517）；未移植 516 的持久节点身份追踪/自动序号漂移保护。
+- 边界：未引入 526 的 `proxyOutbound`/登录 proxy 缓存字段、预览节点/快照缓存（属 512 条目，后已由后续 512 小节实现）与备份登录凭据导入导出（517）；未移植 516 的持久节点身份追踪/自动序号漂移保护。
 
 ## v0.1.516 自动重命名序号漂移节点身份追踪（对齐 526）
 
@@ -1223,5 +1223,12 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 
 - 差异：本仓无 `proxyOutbound` 字段、关闭直连必填与出口校验、面板后台经代理出口拉取 / 登录、双内核订阅域名代理路由、订阅卡片「无出口」胶囊、系统告警与预览面板直连/出口复用；弹窗仍保留节点直连开关和直连即时保存。
 - 对齐：后端 `subs` / `api/subscriptions` / `login` 增加 `proxyOutbound` 解析（`proxyOutbound must be a string`、超 128 rune `proxyOutbound length exceeds limit`）、关闭直连且对应来源存在时必填（`关闭官网直连或订阅链接直连时必须选择代理出口`）与出口校验（`代理出口「%s」已不存在或已停用，请重新选择`）；直连开着时允许保存任意非空出口不校验存在性，粘贴来源忽略并清空 `proxyOutbound`、不要求出口，URL 来源 `directWebsite=false` 但无账号不要求出口；列表不再为新记录默认补 `directNodes:true`。新增 `internal/outboundproxy` 用运行中内核 Clash API 解析叶子并起临时 sing-box HTTP 代理，拉取 / 登录经 context 注入；回环主机跳过代理；实际经代理请求失败返回 `failed to fetch subscription: <Go error>`（直连仍 curl 格式）；登录会话与账号缓存绑定代理出口并随事务同步，节点/组改名迁移引用。双内核新增订阅代理出口路由（core `CollectProxyRoutes` / `BuildRoute`、mihomo `CollectSubscriptionProxyRoutes` / `mihomoTargetRules`），待重启指纹只在有来源且直连关闭时纳入相关字段。sing-box 规则热换代经 `GET /openbox/runtime` 探测与 `PUT /openbox/outbounds` `runtime.routeRules`/`runtime.dnsRules` 应用，写回 `config.json`，`applied.changed` 不计规则热换代；热更新 `Build` 复用 `FixProxyDetour`；配置已一致但 `nodes` 待重启残留时由 `RecordNodes` 清掉。面板新增代理出口选择器（条件显示、缺失标签、必填/失效校验）、保存载荷与预览/测速/分享参数透传、`SubscriptionPreviewPanel` 复用直连/出口设置并校验、`SubscriptionCard`「无出口」胶囊、`systemAlerts` 订阅代理出口告警、`OutboundPicker` `missingLabel`、三语 512 文案；弹窗移除节点直连开关与直连即时保存，直连开关随表单保存。
-- 边界：不引入多 WAN `wanExit` 页签/WAN 告警（例外 H）、`previewToken` / 一次性订阅缓存（512 独立项）及已完成的 512 事务化保存等其它条目。
+- 边界：不引入多 WAN `wanExit` 页签/WAN 告警（例外 H）；`previewToken` / 一次性订阅缓存与 #1082 图标填名属同 512 后续条目（已由下节实现）；不含已完成的 512 事务化保存等其它条目。
 - 验证：Go 受影响包与 core 全量测试、mihomo 目标用例、`go vet ./...`、Linux amd64/arm64 backend/core 构建、面板 type-check/build（630 gz）、`git diff --check` 通过。2026-12-24 真机对照 `.5` 526 vs `.6` 新构建：41 标签 28 SAME（全部 `proxyOutbound` 校验 / 文案 / 持久化 / 预览 / 登录 / URL 代理拉取与回环跳过 / 双内核路由 / `pendingRestart` / 内核配置与 `applied.changed:0`）；DIFF 仅 `previewToken`（独立项）、`rec_*` 既有记录形状差异（`content` 末尾换行、`format:unknown`、`fetchError`/`urlEntries`/`usage`/`enabled`、PATCH 更新 `updatedAt`，非本项引入）与 `status.uptimeSeconds`。测后两机基线已恢复并校验一致。
+
+## 2026-12-24 v0.1.512 一次性订阅预览快照与图标填名按钮（#1082，追加，对齐 526）
+
+- 差异：本仓预览 / 登录响应无 `previewToken`，预览与保存重复拉取订阅；`CountrySelect` 无 `fillName`「带入名称」按钮，各图标选择器未传名称。
+- 对齐：后端 `subs` 新增进程内预览快照缓存（15 分钟、最多 16 条），指纹覆盖来源、直连 / 代理出口、启用前缀时的名称与 `renameOptions`（不含 `prefix`）；预览 / 登录无 warning 时返回 UUID v4 `previewToken`，预览 / 创建 / 更新接受可选字符串 `previewToken`（非字符串忽略），命中跳过拉取与临时代理，失效 / 过期 / 不匹配静默回退；创建 / 更新成功提交后消费，失败保留；预览复用签发新 token；登录快照保留 pending 会话以便保存事务封存密码；token 不落盘、列表不输出；`node-share` / `PreviewNodes` 不复用。面板新增 token 流转（按来源 + 直连 + 代理出口记录，预览 / 登录 / 保存复用，粘贴来源未变时不带，保存后清理）；`CountrySelect` 新增 `fillName` 与「带入名称」按钮（空名称禁用，填入搜索框，联网页签立即搜索），接入路由器标识、站点集、测试站点、节点组与故障转移页签；三语 `iconFillName`（带入名称 / Use name / 帶入名稱）。
+- 边界：不新增 HTTP 端点；不改 `node-share` / `PreviewNodes` 与其它 512 条目。
+- 验证：新增后端缓存 / API 测试、受影响包测试、`go vet ./...`、Linux amd64/arm64 后端构建、面板 type-check/build（630 gz）与 `git diff --check` 通过；真机对照待另行批准。

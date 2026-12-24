@@ -339,6 +339,9 @@ func parse(w http.ResponseWriter, raw map[string]any, create bool) (subs.Input, 
 		return fail(proxyErr)
 	}
 	in.ProxyOutbound = proxy
+	if pt, ok := raw["previewToken"].(string); ok {
+		in.PreviewToken = pt
+	}
 	src.DirectWebsite, src.DirectSubscription, src.DirectNodes = in.DirectWebsite, in.DirectSubscription, in.DirectNodes
 	if proxy != nil {
 		src.ProxyOutbound = *proxy
@@ -515,6 +518,9 @@ func parsePreview(raw map[string]any) (subs.Input, subs.Source, string) {
 	if proxy != nil {
 		src.ProxyOutbound = *proxy
 	}
+	if pt, ok := raw["previewToken"].(string); ok {
+		in.PreviewToken = pt
+	}
 	optStr := func(k string) *string {
 		if v, ok := raw[k].(string); ok {
 			return &v
@@ -587,7 +593,7 @@ func (h *handlers) preview(w http.ResponseWriter, r *http.Request) {
 		name = *in.Name
 	}
 	if !acceptsNDJSON(r) {
-		res, err := h.s.Preview(r.Context(), src, name, in.Rename)
+		res, err := h.s.PreviewWithToken(r.Context(), src, name, in.Rename, in.PreviewToken)
 		if err != nil {
 			h.fail(w, err, "预览订阅失败")
 			return
@@ -596,7 +602,7 @@ func (h *handlers) preview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := newStream(w)
-	res, err := h.s.Preview(subs.WithProgress(r.Context(), st.progress), src, name, in.Rename)
+	res, err := h.s.PreviewWithToken(subs.WithProgress(r.Context(), st.progress), src, name, in.Rename, in.PreviewToken)
 	if err != nil {
 		st.fail(err, "预览订阅失败")
 		return

@@ -1491,6 +1491,7 @@ subscriptionNoProxyOutboundTip: '已關閉官網直連或訂閱連結直連，�
   groupDanglingMembers: '分組「{group}」引用的「{members}」既不是節點也不是分組,寫進設定時會被忽略',
   subscriptionResetNames: '恢復預設名稱',
   subscriptionRenameCountrySearch: '搜尋國家/地區',
+  iconFillName: '帶入名稱',
   geoEntriesLink: '詳情',
   geoEntriesSearch: '在這個分類裡搜尋網域或 IP',
   geoEntriesCount: '共 {total} 條',

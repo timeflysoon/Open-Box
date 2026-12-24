@@ -33,8 +33,29 @@
         class="app-popover border-base-content/10 z-[1000] flex flex-col rounded-lg border p-2 shadow-lg"
         :style="style"
       >
-        <!-- 搜索框用全局那个 TextInput(带清除按钮),和别处的搜索长一样 -->
+        <!-- 搜索框用全局那个 TextInput(带清除按钮),和别处的搜索长一样。
+             给了 fill-name 时右侧多一个「带入名称」按钮:把名称填进搜索框,省得手打。 -->
+        <div
+          v-if="hasFillName"
+          class="join w-full"
+        >
+          <TextInput
+            v-model="keyword"
+            class="join-item min-w-0 flex-1"
+            :placeholder="searchPlaceholder"
+            clearable
+          />
+          <button
+            type="button"
+            class="btn btn-sm join-item shrink-0 font-normal"
+            :disabled="!fillNameValue"
+            @click.stop="fillFromName"
+          >
+            {{ $t('iconFillName') }}
+          </button>
+        </div>
         <TextInput
+          v-else
           v-model="keyword"
           :placeholder="searchPlaceholder"
           clearable
@@ -353,12 +374,16 @@ const props = defineProps<{
   iconOnly?: boolean
   // 没选时,占位文字前面显示的图标代码
   placeholderFlag?: string
+  // 512:给了就在搜索框右侧显示「带入名称」按钮，点了把名称填进搜索框（空名称时禁用）
+  fillName?: string
 }>()
 
 const emit = defineEmits<{ 'update:modelValue': [string] }>()
 
 const { t, locale } = useI18n()
 const keyword = ref('')
+const hasFillName = computed(() => props.fillName !== undefined)
+const fillNameValue = computed(() => (props.fillName || '').trim())
 
 const { open, triggerRef, panelRef, style, toggle, close } = useAnchoredDropdown({
   // 多了两栏联网搜索,窗口宽一点才排得下六个页签
@@ -561,6 +586,20 @@ const scheduleSearch = () => {
   debounceTimer = window.setTimeout(() => void runSearch(), 350)
 }
 
+// 「带入名称」:把名称填进搜索框；联网页签里立即搜（不走 350ms 防抖），和上游一致。
+// 关键词已经等于名称时再点一次，联网页签里重跑一次搜索。
+let fillSearchImmediate = false
+const fillFromName = () => {
+  const name = fillNameValue.value
+  if (!name) return
+  if (keyword.value === name) {
+    if (open.value && props.brands && online.value) void runSearch()
+    return
+  }
+  if (online.value) fillSearchImmediate = true
+  keyword.value = name
+}
+
 watch([category, keyword, open], () => {
   if (!open.value) return
   if (!online.value) {
@@ -569,6 +608,12 @@ watch([category, keyword, open], () => {
     onlineItems.value = []
     resultTotal.value = 0
     searched.value = ''
+    return
+  }
+  if (fillSearchImmediate) {
+    fillSearchImmediate = false
+    window.clearTimeout(debounceTimer)
+    void runSearch()
     return
   }
   // 切到联网那一栏、或者改了关键词:都重新搜

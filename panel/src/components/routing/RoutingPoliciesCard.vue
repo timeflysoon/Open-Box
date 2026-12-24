@@ -236,6 +236,7 @@
                 clearable
                 globes
                 brands
+                :fill-name="fallbackDraft.name"
                 :placeholder="$t('groupIconNone')"
               />
             </div>
@@ -336,6 +337,7 @@
                   clearable
                   globes
                   brands
+                  :fill-name="draft.name"
                   :placeholder="$t('groupIconNone')"
                 />
               </div>

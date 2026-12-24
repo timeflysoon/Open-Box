@@ -803,6 +803,9 @@ const effectiveRenameOptions = computed<OpenboxRenameOptions>(() => ({
 }))
 
 const preview = ref<OpenboxSubscriptionPreview | null>(null)
+// 512:预览快照 token 按「来源 + 直连 + 代理出口」记；同来源再次预览 / 保存时带上，后端不再拉一次订阅
+const previewToken = ref('')
+const previewTokenKey = ref('')
 const previewing = ref(false)
 const previewErrorMessage = ref('')
 const previewProgress = ref<SubscriptionProgress | null>(null)
@@ -856,6 +859,37 @@ const sourceUnchanged = computed(() => {
   return clean(urlEntries.value) === clean(initialUrls())
 })
 
+// 预览快照的复用范围：来源（去掉名字，名字只在启用前缀时由后端指纹单独纳入）+ 直连 + 代理出口。
+// 上游 ktBundleForNestedUyq 同口径；来源或直连/出口变了就不带旧 token。
+const previewSourceKey = () => {
+  const src = effectiveSource.value
+  if (!src) return ''
+  const { name: _name, ...source } = src
+  return JSON.stringify({
+    mode: sourceMode.value,
+    source,
+    directSub: sourceMode.value !== 'paste' ? directSubscription.value : true,
+    directWebsite: sourceMode.value === 'login' ? directWebsite.value : true,
+    proxyOutbound: proxyOutboundNeeded.value ? proxyOutbound.value.trim() : '',
+  })
+}
+const cachedPreviewToken = () => {
+  const key = previewSourceKey()
+  return key && previewTokenKey.value === key ? previewToken.value : ''
+}
+const clearPreviewToken = () => {
+  previewToken.value = ''
+  previewTokenKey.value = ''
+}
+const rememberPreviewToken = (result: OpenboxSubscriptionPreview | null | undefined, key: string) => {
+  if (result?.previewToken && !result.degraded && !result.warning && key) {
+    previewToken.value = result.previewToken
+    previewTokenKey.value = key
+  } else if (key && previewTokenKey.value === key) {
+    clearPreviewToken()
+  }
+}
+
 // 订阅 DNS 解析填错不在这里拦:上游是允许点保存的,点了才跳到来源分区把出错的那段展开
 // (见 handleSave),这样「为什么不能存」有话说,而不是一个灰掉的按钮。
 const canSave = computed(
@@ -872,6 +906,8 @@ const runPreviewNow = async () => {
   if (!validateProxyOutbound()) return
 
   const seq = ++previewSeq
+  const key = previewSourceKey()
+  const reuseToken = cachedPreviewToken()
   previewing.value = true
   previewErrorMessage.value = ''
   previewProgress.value = null
@@ -884,6 +920,7 @@ const runPreviewNow = async () => {
       ...(sourceMode.value === 'login' ? { directWebsite: directWebsite.value } : {}),
       ...(proxyOutboundNeeded.value ? { proxyOutbound: proxyOutbound.value.trim() } : {}),
       renameOptions: effectiveRenameOptions.value,
+      ...(reuseToken ? { previewToken: reuseToken } : {}),
     }, {
       onProgress: (progress) => {
         if (seq === previewSeq) previewProgress.value = progress
@@ -891,6 +928,7 @@ const runPreviewNow = async () => {
     })
     if (seq !== previewSeq) return
     preview.value = result
+    rememberPreviewToken(result, key)
     // 账号信息跟着预览一起回来,但「密码已存在服务端」只认真正登录过的那一次
     // (上游只把 loginPasswordFresh 放在登录成功里置位):否则占位符会说谎,
     // 定期更新那道「要自动登录就必须有密码」的闸也会被放行。
@@ -903,6 +941,7 @@ const runPreviewNow = async () => {
     if (seq !== previewSeq) return
     const message = error instanceof Error ? error.message : String(error)
     preview.value = null
+    if (previewTokenKey.value === key) clearPreviewToken()
     previewErrorMessage.value = t('subscriptionPreviewFailed', { message })
     // 上游把预览失败弹成通知(zeMutableRegistryV2qa5 的 catch);面板里那条常驻提示也留着,
     // 免得提示一闪而过、用户对着报错改地址时没有对照。
@@ -928,6 +967,7 @@ watch(
       debouncedPreview.cancel()
       previewSeq += 1 // invalidate any in-flight response
       preview.value = null
+      clearPreviewToken()
       previewErrorMessage.value = ''
       previewing.value = false
       return
@@ -945,6 +985,7 @@ const runLogin = async () => {
   const seq = ++loginSeq
   loggingIn.value = true
   loginId.value = ''
+  clearPreviewToken()
   try {
     const result = await loginSubscription({
       ...loginForm,
@@ -963,6 +1004,7 @@ const runLogin = async () => {
     loginPasswordFresh.value = true
     loginForm.password = ''
     preview.value = result
+    rememberPreviewToken(result, previewSourceKey())
     previewErrorMessage.value = ''
     // 登录拿到的一定是新站点的数据,原文 dns 段的解析器可以放心预填(上游第三个参数传 true)
     await maybeFillDetectedNodeDns(result.detectedNodeDns)
@@ -1031,6 +1073,7 @@ const resetForm = () => {
   loginSeq += 1
   loggingIn.value = false
   preview.value = null
+  clearPreviewToken()
   previewing.value = false
   previewErrorMessage.value = ''
   saving.value = false
@@ -1112,6 +1155,10 @@ const handleSave = async () => {
     }
     // 保存哪一路由当前模式决定,和预览用的是同一个来源;编辑时来源没动过就不发,
     // 让服务端沿用记录里的(见 sourceUnchanged)
+    // 512:同来源同设置的预览 token 一并带上,后端命中快照就不再拉一次订阅;
+    // 编辑粘贴来源且内容未变时与上游一致不带 token(服务端直接用已存内容解析,不联网)。
+    const token = cachedPreviewToken()
+    const sendToken = token && !(sourceMode.value === 'paste' && sourceUnchanged.value) ? token : ''
     const payload = {
       ...(sourceUnchanged.value ? {} : (effectiveSource.value || {})),
       name: effectiveName.value,
@@ -1132,6 +1179,7 @@ const handleSave = async () => {
             proxyOutbound: proxyOutboundNeeded.value ? proxyOutbound.value.trim() : '',
           }
         : {}),
+      ...(sendToken ? { previewToken: sendToken } : {}),
     }
     const res = props.subscription
       ? await updateSubscription(props.subscription.id, payload, {
@@ -1144,6 +1192,10 @@ const handleSave = async () => {
             saveProgress.value = progress
           },
         })
+    if (sendToken) {
+      if (previewToken.value === sendToken) clearPreviewToken()
+      if (preview.value?.previewToken === sendToken) preview.value = { ...preview.value, previewToken: undefined }
+    }
     emit('saved')
     isOpen.value = false
     notifySubscriptionSaved(res.changed, 'saved', res.skipped, res.applied)

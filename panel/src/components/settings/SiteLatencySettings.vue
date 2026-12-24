@@ -54,6 +54,7 @@
           :model-value="site.icon"
           globes
           brands
+          :fill-name="siteIconLabel(site, locale)"
           :placeholder="$t('groupIconNone')"
           @update:model-value="updateIcon(index, $event)"
         />
