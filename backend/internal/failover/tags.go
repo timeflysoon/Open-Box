@@ -183,6 +183,42 @@ func (m *Manager) RefreshForTags(tags []string) int {
 	return n
 }
 
+// ExpandTags 把组 / 页签引用 tag 展开成组 tag 与相关页签的有效节点 tag(513 延迟缓存失效用)。
+// 切换后主程序拿它去清 latencyprobe 的共享结果缓存；保留原 tags，去重且忽略空串。
+func (m *Manager) ExpandTags(tags []string) []string {
+	if len(tags) == 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(tags)+4)
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	for _, t := range tags {
+		add(t)
+	}
+	for _, id := range m.order {
+		gr := m.groups[id]
+		if gr == nil || !GroupContainsAnyTag(gr.g, tags) {
+			continue
+		}
+		add(gr.g.Tag)
+		for _, l := range gr.g.Lanes {
+			for _, v := range l.Valid {
+				add(v)
+			}
+		}
+	}
+	return out
+}
+
 // cancelRoundLocked 作废进行中的一轮并记日志(调用方持锁)。
 func (m *Manager) cancelRoundLocked(gr *groupRT, why string) {
 	if gr == nil {

@@ -1232,3 +1232,10 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 对齐：后端 `subs` 新增进程内预览快照缓存（15 分钟、最多 16 条），指纹只覆盖来源（URL / URLs / 规范化 URL entries / trim 后 content / loginId / UA）与 `directSubscription` / `proxyOutbound`（登录来源另含 `directWebsite` 与会话站点/UA），改名规则与前缀名不参与（保存原始解析结果、复用时按当前规则重新改名），普通来源忽略 `directWebsite`；预览 / 登录无 warning 时返回 UUID v4 `previewToken`，预览 / 创建 / 更新接受可选字符串 `previewToken`（非字符串忽略），命中跳过拉取与临时代理，失效 / 过期 / 不匹配静默回退；创建 / 更新成功提交后消费，失败保留；预览复用签发新 token；登录快照保留 pending 会话以便保存事务封存密码；token 不落盘、列表不输出；`node-share` / `PreviewNodes` 不复用；`Update` 仅在来源 / UA / 改名规则确实变化或启用前缀时改名才重建，规则未变的 PATCH 不重复拉取。面板新增 token 流转（按来源 + 直连 + 代理出口记录，预览 / 登录 / 保存复用，粘贴来源未变时不带，保存后清理）；`CountrySelect` 新增 `fillName` 与「带入名称」按钮（空名称禁用，填入搜索框，联网页签立即搜索），接入路由器标识、站点集、测试站点、节点组与故障转移页签；三语 `iconFillName`（带入名称 / Use name / 帶入名稱）。
 - 边界：不新增 HTTP 端点；不改 `node-share` / `PreviewNodes` 与其它 512 条目。
 - 验证：新增后端缓存 / API 测试、受影响包测试、`go vet ./...`、Linux amd64/arm64 后端构建、面板 type-check/build（630 gz）与 `git diff --check` 通过。2026-12-24 真机对照 `.5` 526 vs `.6` 新构建（假一次性订阅/假登录站点经 SSH 反向隧道）：52 项 API 检查 + 6 项登录专项全部通过（`previewToken` UUID、带 token 预览/创建/更新不二次拉取、改名/前缀复用原始快照重新改名、无效/非字符串 token 回退、来源/UA/代理出口/登录 directWebsite 变化重新拉取、成功消费失败保留、规则未变 PATCH 不拉取、列表无 token）；两机面板分块 `fill-name` 计数一致（2/6/4/2）、三语 `iconFillName` 逐字一致、`.6` 资源哈希与本地 dist 一致；测后两机基线已恢复并校验一致（未做浏览器 DOM 交互对照）。
+
+## 2026-12-24 v0.1.513 故障转移延迟缓存失效与备用页签 30 秒复测（追加，对齐 526）
+
+- 差异：本仓故障转移决策后直接切换，未检查目标页签最近通过结果是否超过 30 秒；延迟探测调度器没有 `InvalidateTags`，自动/手动切换未失效共享延迟缓存。
+- 对齐：`failover` 新增 30 秒新鲜度检查（`backupFreshness`）：目标页签最近通过结果超过 30 秒或无时间戳时，先强制现网复测目标节点（single 节点 / selector 当前选中 / urltest 全部有效节点并重选），重新评估并回滚第一次决策副作用后再次决策，确认通过才切换；强制失败不切该备用，最多补测一次。`latencyprobe.Scheduler.InvalidateTags` 清除相关 `lastTested` / `latest` 并强制下一次 Tick 忽略旧内核历史重新现测；`failover.Options.OnSwitched` 自动切换成功后回调展开 tag，主程序接入自动切换与手动 selector 切换失效延迟缓存。多 WAN 切网按例外 H 不做。
+- 边界：无新增 HTTP 端点，不改面板与其它 513 条目。
+- 验证：新增 failover 新鲜度/回调测试与 latencyprobe 失效强制重测测试；受影响包测试、`go vet ./...`、Linux amd64/arm64 后端构建、`git diff --check` 通过；真机对照待另行批准。

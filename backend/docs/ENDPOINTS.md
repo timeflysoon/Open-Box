@@ -715,3 +715,7 @@
 
 - `POST /api/openbox/subscriptions/preview` 与 `POST /api/openbox/subscriptions/login` 成功响应新增可选 `previewToken`（UUID v4；仅预览 / 登录无 `warning`、`degraded` 时签发）；`POST /api/openbox/subscriptions/preview`、`POST /api/openbox/subscriptions`、`PATCH /api/openbox/subscriptions/{id}` 接受可选字符串 `previewToken`（非字符串按未传忽略；无效 / 过期 / 指纹不匹配时静默回退正常拉取）。
 - 快照为进程内缓存：15 分钟 TTL、最多 16 条，按来源（URL / URLs / 规范化 URL entries / trim 后 content / loginId / UA）与 `directSubscription` / `proxyOutbound`（登录来源另含 `directWebsite` 与会话站点 / UA；普通 URL/粘贴来源忽略 `directWebsite`）匹配；改名规则与启用前缀时的名称不参与匹配，命中时按当前名称 / 改名规则对原始解析结果重新改名。命中时预览 / 创建 / 更新跳过网络拉取与临时代理，创建 / 更新成功提交后消费 token（失败不消费），预览复用签发新 token；登录快照保留 pending 会话供保存事务封存密码。`PATCH` 仅在来源 / UA / 改名规则确实变化（或启用前缀时改名）才重建拉取，规则未变的保存不重复拉取。`previewToken` 不落盘、订阅列表与备份不输出；`node-share` 与测速的预览节点不复用快照。
+
+## 故障转移延迟缓存失效与 30 秒复测（v0.1.513，无新增 HTTP 端点）
+
+- 无新增或变更 HTTP 接口；内部行为：`/api/openbox/failover/status` 对应的故障转移管理器在决策切换前，若目标页签最近通过结果超过 30 秒（或缺少时间戳），先强制现网复测目标节点并重新决策后再切换，最多补测一次；复测失败不切该备用。自动切换成功与手动 selector 切换后调用 `latencyprobe.Scheduler.InvalidateTags` 清除相关组/节点共享延迟缓存并强制下一次 Tick 重新探测（多 WAN 切网按例外 H 不做）。

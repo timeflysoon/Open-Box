@@ -30,8 +30,10 @@ type fakeKernel struct {
 	all          map[string][]string
 	selErr       error
 	fail         map[string]bool // 节点 → 测不通(内核回 503)
+	failForce    map[string]bool // 节点 → 强制测(force=true)时测不通
 	infra        map[string]bool // 节点 → 测速基础设施出问题(OK=null)
-	delays       []string        // 测过的节点(按顺序)
+	delayAt      func(name string, force bool) (int64, bool)
+	delays       []string // 测过的节点(按顺序)
 	urls         []string
 	opts         []DelayOptions
 	selects      [][2]string
@@ -45,10 +47,11 @@ type fakeKernel struct {
 
 func newKernel() *fakeKernel {
 	return &fakeKernel{
-		sel:   map[string]string{"G": "a", "sub2": "c1"},
-		all:   map[string][]string{"G": {"a", "b", "sub2", "reject"}, "sub2": {"c1", "c2"}},
-		fail:  map[string]bool{},
-		infra: map[string]bool{},
+		sel:       map[string]string{"G": "a", "sub2": "c1"},
+		all:       map[string][]string{"G": {"a", "b", "sub2", "reject"}, "sub2": {"c1", "c2"}},
+		fail:      map[string]bool{},
+		failForce: map[string]bool{},
+		infra:     map[string]bool{},
 	}
 }
 
@@ -98,7 +101,8 @@ func (k *fakeKernel) Delay(ctx context.Context, name string, o DelayOptions) Del
 		k.maxFlight = k.inflight
 	}
 	blk := k.block
-	infra, bad := k.infra[name], k.fail[name]
+	infra, bad := k.infra[name], k.fail[name] || (o.Force && k.failForce[name])
+	delayAt := k.delayAt
 	k.mu.Unlock()
 	defer func() { k.mu.Lock(); k.inflight--; k.mu.Unlock() }()
 	if blk != nil {
@@ -110,6 +114,11 @@ func (k *fakeKernel) Delay(ctx context.Context, name string, o DelayOptions) Del
 		}
 	}
 	at := time.Now().UnixMilli()
+	if delayAt != nil {
+		if v, ok := delayAt(name, o.Force); ok {
+			at = v
+		}
+	}
 	if !infra && !bad {
 		ok, d := true, 50
 		return DelayResult{OK: &ok, Delay: &d, At: at}
@@ -167,6 +176,21 @@ func (k *fakeKernel) setFail(names ...string) {
 	}
 }
 
+func (k *fakeKernel) setDelayAt(fn func(name string, force bool) (int64, bool)) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.delayAt = fn
+}
+
+func (k *fakeKernel) setForceFail(names ...string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.failForce = map[string]bool{}
+	for _, n := range names {
+		k.failForce[n] = true
+	}
+}
+
 func (k *fakeKernel) setInfra(names ...string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -181,6 +205,11 @@ func (k *fakeKernel) calls() []string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return append([]string(nil), k.delays...)
+}
+func (k *fakeKernel) delayOpts() []DelayOptions {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return append([]DelayOptions(nil), k.opts...)
 }
 func (k *fakeKernel) resetCalls() {
 	k.mu.Lock()

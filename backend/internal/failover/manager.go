@@ -47,6 +47,8 @@ const (
 	recheckDelay = 10 * time.Second
 	// 已经切到兜底拒绝时多久再看一次(上游 REJECT_RETRY_MS)
 	rejectRetry = 60 * time.Second
+	// 513:选定备用页签前，目标最近一次通过结果超过 30 秒就先强制现网复测再切。
+	backupFreshness = 30 * time.Second
 	// 内核读不到 / 父组和映射对不上时多久再看一次
 	skipRetry = 10 * time.Second
 	// 配置一变各组首轮错开多少
@@ -154,6 +156,9 @@ type Options struct {
 	// CloseFailedConnections 在 mihomo 内核下切换成功后异步清理旧出站上的失败连接;
 	// nil 或非 mihomo 时跳过。失败只记日志,不影响切换结果与下次调度。
 	CloseFailedConnections func(ctx context.Context, req FailedConnectionsRequest) error
+	// OnSwitched 在自动切换成功后调用(513):主程序用来失效旧延迟缓存、刷新探测。
+	// tags 已展开为组 / 旧新目标与相关页签的有效节点 tag。
+	OnSwitched func(ctx context.Context, tags []string)
 }
 
 type laneRT struct {
@@ -220,6 +225,7 @@ type Manager struct {
 	persistMihomo    func(ctx context.Context, group, target string) error
 	persistSelection func(ctx context.Context, group, target string) error
 	closeConns       func(ctx context.Context, req FailedConnectionsRequest) error
+	onSwitched       func(ctx context.Context, tags []string)
 
 	// testHookBeforeSwitch 仅供单测稳定复现「决策已算出、还没拿到 switchMu」的并发作废窗口。
 	testHookBeforeSwitch func()
@@ -253,8 +259,8 @@ func NewManager(o Options) *Manager {
 		k: o.Kernel, now: now, lim: newLimiter(n), groups: map[string]*groupRT{},
 		store: o.Store, logfFn: o.Logf, isMihomo: o.IsMihomo,
 		persistMihomo: o.PersistMihomo, persistSelection: o.PersistSelection,
-		closeConns: o.CloseFailedConnections,
-		saved:      map[string]persistedGroup{},
+		closeConns: o.CloseFailedConnections, onSwitched: o.OnSwitched,
+		saved: map[string]persistedGroup{},
 	}
 	m.saved = m.loadPersistedState()
 	return m
@@ -711,15 +717,95 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 	// 进入切换前必须持有 switchMu,并在锁内重新确认这一轮仍属于当前计划 / 当前 seq:
 	// 旧轮次即使已经算完决策,只要在这期间被 Refresh/Recheck/SetPlan/手动切换作废,就绝不再发 Select。
 	var dec *decision
+	var preDecide decideState
 	at := m.now()
 	ok = finish(func() {
 		gr.applyAssess(assessed)
 		gr.curKnown = true
 		gr.curRef = parentNow
+		preDecide = gr.snapshotDecideState()
 		dec = gr.decide(parentNow, plan.recheck, at)
 	})
 	if !ok {
 		return
+	}
+	// 513:决策要切到的目标页签最近一次通过结果超过 30 秒（或只有旧缓存结果）时，先强制现网复测
+	// 目标页签会用到的节点，重新判定健康并再次决策，确认仍通过才真正切换；最多补测这一轮。
+	if dec != nil && dec.toLane != "" && dec.toRef != "" && dec.toRef != parentNow && plan.url != "" {
+		var forceItems []probeItem
+		m.mu.Lock()
+		if m.isCurrentLocked(gr, seq) {
+			forceItems = gr.staleTargetProbes(dec.toLane, proxies, m.now())
+		}
+		m.mu.Unlock()
+		if len(forceItems) > 0 {
+			fresh := map[string]NodeResult{}
+			var mu sync.Mutex
+			var wg sync.WaitGroup
+			for _, it := range forceItems {
+				wg.Add(1)
+				go func(it probeItem) {
+					defer wg.Done()
+					r := m.probeNode(ctx, it, plan, func() {})
+					mu.Lock()
+					fresh[it.tag] = r
+					mu.Unlock()
+				}(it)
+			}
+			wg.Wait()
+			if ctx.Err() != nil {
+				finish(func() {
+					if parent.Err() != nil {
+						gr.inFlight, gr.round = false, nil
+					}
+				})
+				return
+			}
+			if !finish(func() {
+				for tag, r := range fresh {
+					gr.nodes[tag] = r
+				}
+			}) {
+				return
+			}
+			proxies, err = m.k.Proxies(ctx)
+			if err != nil {
+				finish(func() {
+					gr.paused = "kernel"
+					gr.lastError = "读不到内核的当前状态(内核没在运行?): " + clip(err.Error())
+					gr.endRound(m.now(), interval, "kernel", false)
+				})
+				return
+			}
+			if !finish(nil) || ctx.Err() != nil {
+				finish(func() {
+					if parent.Err() != nil {
+						gr.inFlight, gr.round = false, nil
+					}
+				})
+				return
+			}
+			assessed, parentNow = gr.assessLanes(ctx, m, proxies, plan, startedAt)
+			if ctx.Err() != nil {
+				finish(func() {
+					if parent.Err() != nil {
+						gr.inFlight, gr.round = false, nil
+					}
+				})
+				return
+			}
+			at = m.now()
+			ok = finish(func() {
+				gr.restoreDecideState(preDecide)
+				gr.applyAssess(assessed)
+				gr.curKnown = true
+				gr.curRef = parentNow
+				dec = gr.decide(parentNow, plan.recheck, at)
+			})
+			if !ok {
+				return
+			}
+		}
 	}
 	var selErr error
 	var switchedTo string
@@ -759,6 +845,9 @@ func (m *Manager) runRound(parent context.Context, gr *groupRT, seq int) {
 		return
 	}
 	if switchedTo != "" && dec != nil {
+		if m.onSwitched != nil {
+			m.onSwitched(ctx, m.ExpandTags([]string{g.Tag, parentNow, switchedTo}))
+		}
 		m.scheduleCloseFailedConnections(g, dec.reason, parentNow, switchedTo, plan, interval)
 	}
 }

@@ -251,3 +251,9 @@
 - API：`POST /api/openbox/subscriptions/preview`、`POST /api/openbox/subscriptions`、`PATCH /api/openbox/subscriptions/{id}` 读取可选字符串 `previewToken`（非字符串按未传忽略，不报 400）；预览与登录响应带 `previewToken`（omitempty，UUID v4）；token 不落库，订阅列表与备份不包含。
 - 面板：`OpenboxSubscriptionPreview` 增加 `previewToken` / `warning` / `degraded`；`AddSubscriptionDialog` 用 `previewSourceKey`（模式 + 去名来源 + 直连 + 代理出口）记录 `previewToken`，同 key 预览请求带 token，登录结果写入 token，保存时同 key 带 token（编辑粘贴来源且 `sourceUnchanged` 时不带），保存成功后清 token 与预览上的 token，预览失败清除同 key token。
 - 图标填名：`CountrySelect` 新增 `fillName?: string`，`fillName !== undefined` 时搜索框包在 `.join.w-full` 里并追加 `btn btn-sm join-item` 按钮 `iconFillName`（`fillName.trim()` 为空时 disabled）；点击把 trim 后的名称填入 `keyword`，联网页签立即搜索（跳过 350ms 防抖），同名再次点击在联网页签重搜；接入 `RouterIdentityCard`（路由器名）、`RoutingPoliciesCard`（兜底 / 自定义站点集名）、`SiteLatencySettings`（`siteIconLabel`）、`NodeGroupsPanel`（内置 / 自定义节点组名、故障转移页签名）。三语键 `iconFillName` 对齐上游：`带入名称` / `Use name` / `帶入名稱`。
+
+## 24. 故障转移延迟缓存失效与备用页签 30 秒复测（v0.1.513）
+
+- 30 秒新鲜度：`failover` 在 `runRound` 的 `decide` 选出目标页签后调用 `staleTargetProbes`，按 `single`（唯一节点）、`selector`（内核当前选中节点）、`urltest`（通过节点）检查 `gr.nodes` / 内核 `Latest` 的时间戳；全部超过 `backupFreshness = 30s` 或缺失时，以 `Force:true`、`critical` 优先级强制复测目标页签会用到的节点（urltest 全部有效节点），更新节点结果、重新读取 proxies、重新 `assessLanes`，并用 `snapshotDecideState` / `restoreDecideState` 回滚第一次 `decide` 的 `failStreak` / `upSince` / `primaryUpSince` / `reorder` 副作用后再次 `decide`；最多补测一次，复测失败则不切到该目标。
+- 延迟缓存失效：`latencyprobe.Scheduler.InvalidateTags(tags)` 清 `lastTested` 中组或成员命中的项、清 `latest` 中成员命中的项，并写入 `forced`；`Tick` 遇到 `forced` 组/成员跳过 interval 与内核历史/共享缓存检查，强制排入现测；探测得到有效结果后清除成员标记，错误/未知保留待下次重试。`failover.Manager.ExpandTags` 把组/页签引用展开为组 tag + 页签有效节点；自动切换成功后 `Options.OnSwitched` 回调这些 tag，主程序接到 `latencyScheduler.InvalidateTags`；手动 selector 切换钩子同样展开并失效。
+- 边界：多 WAN 切网清理按例外 H 不做；无新增 HTTP 端点；不改面板。

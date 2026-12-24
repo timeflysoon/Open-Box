@@ -2282,6 +2282,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			}
 			return failover.CloseFailedConnectionsHTTP(ctx, t.Addr, t.Secret, req)
 		},
+		// 513:自动切换成功后失效旧延迟缓存，下一次自动组探测不再复用切换前的旧结果。
+		OnSwitched: func(_ context.Context, tags []string) {
+			latencyScheduler.InvalidateTags(tags)
+		},
 	})
 	if p, err := failover.LoadPlan(failoverPlanPath); err != nil {
 		log.Warn("读不到故障转移计划,检测管理器先不管任何组", "error", err)
@@ -3352,6 +3356,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			if choice != "" {
 				tags = append(tags, choice)
 			}
+			// 513:手动切换同样失效相关旧延迟缓存，后续自动组探测不复用切换前结果。
+			latencyScheduler.InvalidateTags(failoverMgr.ExpandTags(tags))
 			failoverMgr.RefreshForTags(tags)
 		}()
 		// 内核已经切换成功:立即把选择写入快照并保留同值待生效保护(进行中的热更新旧结果不能覆盖),

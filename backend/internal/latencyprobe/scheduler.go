@@ -89,6 +89,7 @@ type Scheduler struct {
 	registrations map[string]map[string]time.Duration // key -> owner -> interval
 	latest        map[string]Outcome                  // key -> 最近一次有效结果
 	lastTested    map[string]time.Time                // "group\0member" -> 上次发起时刻
+	forced        map[string]bool                     // tag/member -> 失效后下一次 Tick 必须重新探测
 	done          []time.Time                         // 最近 3 分钟完成的探测时刻
 	active        int
 	busy          bool
@@ -113,6 +114,7 @@ func New(o Options) *Scheduler {
 		registrations: map[string]map[string]time.Duration{},
 		latest:        map[string]Outcome{},
 		lastTested:    map[string]time.Time{},
+		forced:        map[string]bool{},
 	}
 }
 
@@ -188,24 +190,33 @@ func (s *Scheduler) Tick(ctx context.Context) {
 		if interval <= 0 {
 			interval = defaultInterval
 		}
+		groupForced := s.forced[g.Tag]
+		if groupForced {
+			delete(s.forced, g.Tag)
+		}
 		for _, member := range g.Members {
 			key := coordKey(member, g.URL, g.Expected)
-			own := s.lastTested[g.Tag+"\x00"+member]
-			observed := kernelLatest[member]
-			if shared, ok := s.latest[key]; ok && shared.At.After(observed) {
-				observed = shared.At
-			}
-			since := own
-			if since.IsZero() {
-				since = observed
-			}
-			if !since.IsZero() && now.Sub(since) < interval {
-				continue
-			}
-			if shared, ok := s.latest[key]; ok && !shared.At.IsZero() {
-				age := now.Sub(shared.At)
-				if age >= 0 && age < s.intervalForLocked(key, interval) {
+			if groupForced || s.forced[member] {
+				// 513:切换后失效过的节点/组不再按旧缓存或旧 kernel 历史跳过，下一次 Tick 必须现测。
+				s.forced[member] = true
+			} else {
+				own := s.lastTested[g.Tag+"\x00"+member]
+				observed := kernelLatest[member]
+				if shared, ok := s.latest[key]; ok && shared.At.After(observed) {
+					observed = shared.At
+				}
+				since := own
+				if since.IsZero() {
+					since = observed
+				}
+				if !since.IsZero() && now.Sub(since) < interval {
 					continue
+				}
+				if shared, ok := s.latest[key]; ok && !shared.At.IsZero() {
+					age := now.Sub(shared.At)
+					if age >= 0 && age < s.intervalForLocked(key, interval) {
+						continue
+					}
 				}
 			}
 			uk := member + "\x00" + keyURL(g.URL, g.Expected)
@@ -273,6 +284,7 @@ func (s *Scheduler) Tick(ctx context.Context) {
 				if old, ok := s.latest[key]; !ok || !out.At.Before(old.At) {
 					s.latest[key] = out
 				}
+				delete(s.forced, u.member)
 				in := latencyhistory.Input{Name: u.member, Time: out.At.UTC().Format(time.RFC3339Nano), URL: u.url, Expected: u.expected}
 				if out.OK {
 					in.Delay = out.Delay
@@ -369,6 +381,44 @@ func (s *Scheduler) Observe(member, rawURL, expected string, out Outcome) {
 	key := coordKey(member, rawURL, expected)
 	if old, ok := s.latest[key]; !ok || !out.At.Before(old.At) {
 		s.latest[key] = out
+	}
+}
+
+// InvalidateTags 在故障转移切换 / 手动切换后失效相关 tag 的共享延迟缓存(513):
+// 清掉这些组/节点的最近结果与上次发起时刻，并标记下一次 Tick 必须重新现测，
+// 即使内核历史里还留着切换前的旧测速记录也不能再拿来跳过探测。
+func (s *Scheduler) InvalidateTags(tags []string) {
+	if len(tags) == 0 {
+		return
+	}
+	set := map[string]bool{}
+	for _, raw := range tags {
+		if t := strings.TrimSpace(raw); t != "" {
+			set[t] = true
+		}
+	}
+	if len(set) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.forced == nil {
+		s.forced = map[string]bool{}
+	}
+	for t := range set {
+		s.forced[t] = true
+	}
+	for k := range s.lastTested {
+		group, member, ok := strings.Cut(k, "\x00")
+		if set[group] || (ok && set[member]) || set[k] {
+			delete(s.lastTested, k)
+		}
+	}
+	for key := range s.latest {
+		member, _, _ := strings.Cut(key, "\x00")
+		if set[member] {
+			delete(s.latest, key)
+		}
 	}
 }
 
