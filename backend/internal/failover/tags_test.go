@@ -118,3 +118,25 @@ func TestGroupContainsAnyTag(t *testing.T) {
 		t.Fatal("派生组应按 sourceGroupId 命中")
 	}
 }
+
+func TestManualLaneInPlanSkipsDerivedGroups(t *testing.T) {
+	plan := tagsPlan()
+	derived := Group{ID: "uf:g2", Tag: "__uf:derived", Derived: true, Lanes: []Lane{
+		{ID: "L0", Mode: "selector", Ref: sp("__fo:uf:g2:L0"), SubTag: sp("__fo:uf:g2:L0"), Valid: []string{"a", "b"}},
+	}}
+	plan = append(plan, derived)
+	if !ManualLaneInPlan(plan, "__fo:g1:L2") {
+		t.Fatal("普通组手动 selector 页签应识别")
+	}
+	if ManualLaneInPlan(plan, "__fo:g1:L1") {
+		t.Fatal("自动 urltest 页签不算手动页签")
+	}
+	if ManualLaneInPlan(plan, "__fo:uf:g2:L0") {
+		t.Fatal("派生组的手动页签不应放行")
+	}
+	m := NewManager(Options{Kernel: &noopKernel{}})
+	m.SetPlan(plan)
+	if m.IsManualLane("__fo:uf:g2:L0") {
+		t.Fatal("Manager.IsManualLane 应跳过派生组")
+	}
+}

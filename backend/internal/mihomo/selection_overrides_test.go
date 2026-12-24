@@ -254,3 +254,19 @@ func TestSetChoiceWritesSnapshotAndPending(t *testing.T) {
 		t.Fatalf("旧热更新不能覆盖 SetChoice: %+v", res)
 	}
 }
+
+func TestSetChoiceKeepsFailoverManualLane(t *testing.T) {
+	ss, _ := newSelectionStore(t)
+	if err := ss.SetChoice("__fo:f:m", "m2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ss.Get()["__fo:f:m"]; got != "m2" {
+		t.Fatalf("快照应保留手动页签选择: %v", ss.Get())
+	}
+	if got := ss.GetPending()["__fo:f:m"]; got != "m2" {
+		t.Fatalf("待生效应保留手动页签选择: %v", ss.GetPending())
+	}
+	if got := ss.Effective()["__fo:f:m"]; got != "m2" {
+		t.Fatalf("有效选择应保留手动页签选择: %v", ss.Effective())
+	}
+}

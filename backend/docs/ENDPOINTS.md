@@ -728,3 +728,7 @@
 
 - 无新增或变更 HTTP 接口。内部节点池 `PoolNodes` / `Catalog` / `CatalogTx` 的活跃节点集合按上游 526 边界包含非空 `subscriptionId` 的孤立节点、排除空/缺失 `subscriptionId` 与停用订阅节点；`RestoreAppend` 对与 reserved 非节点出站名冲突的导入节点自动追加 `-2/-3` 后缀并计入 `restore.renamed`。
 - 流量采集接口（`/api/openbox/traffic/*` 与节点质量使用时长/流量）不再统计 `chains` 为空或首项为空的连接，避免「未知」节点行随采样波动；内核累计总量仍按连接快照总量增量记录，有效链但缺来源/域名的连接仍归「未知」。
+
+## 故障转移手动页签切换与已选节点保持（v0.1.520，无新增 HTTP 端点）
+
+- 无新增或变更 HTTP 接口。`PUT /api/controller/proxies/{tag}` 对故障转移内部手动选择页签（`__fo:<groupID>:<laneID>`，计划或节点组存储中 `mode=selector`/`manual:true`）放行并保持已选节点；`__fo:reject`、自动 urltest 子组、`__uf:`、`__ob:` 仍返回 403 `不允许直接切换内部保留出站`。手动页签选择继续写入 `selections` 快照/待生效区并在部署或热更新后由选择迁移恢复；`__fo:` 不再被内部选择过滤剔除。

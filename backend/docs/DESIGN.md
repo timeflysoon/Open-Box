@@ -270,3 +270,8 @@
 - 节点池活跃边界：`subs.activePoolNodes` 对齐上游 `kernel.ActiveNodes`。按订阅记录顺序输出启用订阅节点；停用订阅的 id 先占位跳过；`loadNodesWith` 归到 `""` 分组（缺失/空 `subscriptionId`）的节点不进入活跃池；`subscriptionId` 非空但没有订阅记录的孤立节点按 `nodeOrder` 原出现顺序（剩余按 id 排序）保留。`PoolNodes`、`Catalog`、`CatalogTx` 复用同一结果；`takenTags` 也纳入非记录分组的节点，避免改名撞上孤立节点。
 - reserved 非节点出站名：`nameguard.outboundOwnersWith` 从给定 `store.Backend`（支持事务 tx）读取档案/节点组，收集链式代理（启用）、目标分流策略、兜底分流、节点组与内置「直连」「拒绝」；`reservedNonNodeNamesWith` 返回名字集合。`RestoreAppend` 将 reserved 名加入占位集合，导入节点 tag 与已有节点或 reserved 名冲突时用 `unique` 追加 `-2/-3` 并计入 `Renamed`；`dedupeNodeTagsWithReserved` 提供同口径的池去重辅助（用于冲突节点 tag 与 reserved/已用 tag 后缀化）。保存/更新/刷新仍保留既有 `nameConflict` 错误文案。
 - 连接采集边界：`traffic.Collector.Tick` 在读取连接增量前跳过 `len(Chains)==0 || Chains[0]==""` 的连接，仅更新其已见字节基线而不计入节点/终端/目标项与连接数；内核累计总量（含短连接）仍按计数器增量记录。`Source`/`Host` 为空的有效链连接仍归一为「未知」。`nodequality.Tick` 已跳过空 chains / 直连 / 不在目录的节点。
+
+## 27. 故障转移内置手动页签切换与已选节点保持（v0.1.520）
+
+- 手动页签白名单：`failover.ManualLaneInPlan(plan, tag)` 只认非 `Derived` 组中 `mode=selector` 且 `subTag == tag` 的页签；`Manager.IsManualLane` 复用同一规则。`controllerproxy` 的 PUT `/proxies/<tag>` 拦截回调先用管理器当前计划判断，未命中时依次回退 `config.meta.json` 的 `failover` 计划（`manualLaneInConfigMeta`）与节点组存储里的 `manual:true` 页签（`manualLaneInGroups`，tag 形如 `__fo:<groupID>:<laneID>`）。`__fo:reject`、自动 urltest 页签、`__uf:`、`__ob:` 仍返回 403。
+- 已选节点保持与还原：手动页签 PUT 成功后 `OnSelectorSwitch` 仍通过 `SelectionsStore.SetChoice` 写入快照与待生效保护、触发 `hotSvc.Request()` 热更新；`ApplySelections` 对 `__fo:` select 组正常把选中节点放到首位，`selectors.ParseSingBox/ParseMihomo` 只跳过 `__uf:`，部署/热更新后的 `Migrate` 可恢复手动页签选中节点；`withoutInternalSelections` 只剔除 `__uf:`，保留 `__fo:` 选择。

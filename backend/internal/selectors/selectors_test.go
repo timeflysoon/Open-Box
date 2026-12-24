@@ -160,3 +160,41 @@ func TestParseSkipsUnlockDerivedGroups(t *testing.T) {
 		t.Fatalf("normal mihomo selector missing: %v", gotm)
 	}
 }
+
+// 520:故障转移手动页签的内部 selector(__fo:...)要参与选择解析与恢复;只跳过 __uf: 解锁派生组。
+func TestParseAndMigrateFailoverManualLane(t *testing.T) {
+	sb := ParseSingBox(map[string]any{"outbounds": []any{
+		map[string]any{"type": "selector", "tag": "__fo:f:m", "outbounds": []any{"m1", "m2"}},
+		map[string]any{"type": "selector", "tag": "__uf:all-auto:x", "outbounds": []any{"n1"}},
+	}})
+	if !reflect.DeepEqual(sb["__fo:f:m"], []string{"m1", "m2"}) {
+		t.Fatalf("sing-box 手动页签 selector 应保留: %v", sb)
+	}
+	if _, has := sb["__uf:all-auto:x"]; has {
+		t.Fatalf("sing-box __uf: 派生组应跳过: %v", sb)
+	}
+	mh := ParseMihomo(map[string]any{"proxy-groups": []any{
+		map[string]any{"name": "__fo:f:m", "type": "select", "proxies": []any{"m1", "m2"}},
+		map[string]any{"name": "__uf:all-auto:x", "type": "select", "proxies": []any{"n1"}},
+	}})
+	if !reflect.DeepEqual(mh["__fo:f:m"], []string{"m1", "m2"}) {
+		t.Fatalf("mihomo 手动页签 select 应保留: %v", mh)
+	}
+	if _, has := mh["__uf:all-auto:x"]; has {
+		t.Fatalf("mihomo __uf: 派生组应跳过: %v", mh)
+	}
+
+	var putBody string
+	do := func(_ context.Context, method, path string, body []byte) (int, []byte, error) {
+		if method == http.MethodGet {
+			return 200, []byte(`{"proxies":{"__fo:f:m":{"now":"m1"}}}`), nil
+		}
+		putBody = string(body)
+		return 204, nil, nil
+	}
+	applied, err := Migrate(context.Background(), map[string][]string{"__fo:f:m": {"m1", "m2"}},
+		map[string]any{"__fo:f:m": "m2"}, do)
+	if err != nil || applied["__fo:f:m"] != "m2" || putBody != `{"name":"m2"}` {
+		t.Fatalf("手动页签选择应恢复: applied=%v body=%q err=%v", applied, putBody, err)
+	}
+}

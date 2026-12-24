@@ -108,6 +108,26 @@ func GroupContainsAnyTag(g Group, tags []string) bool {
 	return false
 }
 
+// ManualLaneInPlan 判断 tag 是否是给定故障转移计划里某个手动选择页签的子组:
+// mode=selector 且 subTag 精确匹配;派生组(derived)与自动 urltest / 单节点页签都不算。
+// 主程序在管理器计划未命中时也会拿 config.meta / groups 里的计划复用同一判定(520)。
+func ManualLaneInPlan(plan Plan, tag string) bool {
+	if tag == "" {
+		return false
+	}
+	for _, g := range plan {
+		if g.Derived {
+			continue
+		}
+		for _, l := range g.Lanes {
+			if l.Mode == "selector" && l.SubTag != nil && *l.SubTag == tag {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // IsManualLane 判断 tag 是否是当前计划里某个故障转移组的手动选择页签子组(mode=selector,且 subTag 匹配)。
 // 自动 urltest 页签、单节点页签、派生组等都不算。
 func (m *Manager) IsManualLane(tag string) bool {
@@ -118,7 +138,7 @@ func (m *Manager) IsManualLane(tag string) bool {
 	defer m.mu.Unlock()
 	for _, id := range m.order {
 		gr := m.groups[id]
-		if gr == nil {
+		if gr == nil || gr.g.Derived {
 			continue
 		}
 		for _, l := range gr.g.Lanes {

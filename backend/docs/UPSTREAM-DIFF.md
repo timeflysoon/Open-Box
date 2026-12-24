@@ -1253,3 +1253,10 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 对齐：新增 `subs.activePoolNodes` 对齐上游 `kernel.ActiveNodes`（跳过空/缺失 `subscriptionId` 与停用订阅，保留非空孤立节点，按订阅顺序 + 孤立节点顺序）；`PoolNodes` / `Catalog` / `CatalogTx` 复用；`takenTags` 纳入孤立节点；`nameguard` 抽出可传入事务的 `outboundOwnersWith` / `reservedNonNodeNamesWith`；`RestoreAppend` 与 reserved 名冲突按 `%s-%d` 后缀改名；新增 `dedupeNodeTagsWithReserved`。`traffic.Collector.Tick` 跳过空 `chains` / 空首项连接（对齐上游 `TrafficCollector` 在 `resolveLeafByte` 前跳过），累计总量仍按内核计数器记录；空来源/域名仍归「未知」。
 - 边界：多 WAN 出口摘要按例外 H 不做；无新增 HTTP 端点；不改面板与其它 516 条目（节点身份追踪已完成）。
 - 验证：新增 subs 活跃节点池/孤立节点/空 subscriptionId/reserved 名用例与 traffic 空 chains/空首项/空来源域名用例，更新既有 `TestCollector`；受影响包测试、`go vet ./...`、Linux amd64/arm64 构建、`git diff --check` 通过；未修改 `.5/.6`。
+
+## 2026-12-24 v0.1.520 故障转移内置手动页签切换与已选节点保持（追加，对齐 526）
+
+- 上游差异：v0.1.520 二进制对比 519 新增 `engine.IsFailoverLaneTag`、`proxy.(*ControllerProxy).isForbiddenInternalSwitch`、`server.(*App).isFailoverManualLane`，且 `applySelectionsToMihomoModel` 去掉 519 对 `__fo:` 的特殊跳过（只保留 `__uf:` 跳过），使手动页签的选中节点能写入/还原 mihomo 模型。本地 36ba008e 已实现主拦截放行与选择快照/恢复；本项补识别边界与测试。
+- 对齐：新增 `failover.ManualLaneInPlan`（仅 `mode=selector` 且 `subTag` 匹配、跳过 `Derived`），`Manager.IsManualLane` 跳过派生组；主程序拦截回调在管理器计划未命中时回退解析 `config.meta.json` 的 `failover` 计划与节点组存储 `manual:true` 的 `__fo:<groupID>:<laneID>`；其余内部保留出站仍返回 403。`ApplySelections` / `ParseSingBox` / `ParseMihomo` / `SelectionsStore` / `withoutInternalSelections` 均保留 `__fo:` 手动页签选择、跳过 `__uf:`。
+- 边界：不改面板、无新增 HTTP 端点；不改设备。
+- 验证：新增 failover/主程序/selectors/mihomo 回归测试；受影响包测试、mihomo 目标用例、`go vet ./...`、Linux amd64/arm64 构建、`git diff --check` 通过；`internal/mihomo` 全量仅既有 Windows 路径/权限用例失败。

@@ -3339,8 +3339,22 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 按当前内核选配置文件:设备跑 mihomo 时读 mihomo.yaml(否则代理页 / 连接页 / 实时流量整片 502)
 	controllerHandler := controllerproxy.New(controllerproxy.KernelResolver(cfg.ConfigDir,
 		func() (string, error) { return system.ReadRouterKernel(cfg.RouterKernelFile()) }))
+	// 520:手动页签判定以管理器当前计划为准;管理器计划还没载入(升级/恢复后 failover.json
+	// 暂缺)时退回 config.meta 的 failover 计划与节点组存储里的 manual 页签,避免误拦手动页签。
+	isManualLane := func(tag string) bool {
+		if failoverMgr.IsManualLane(tag) {
+			return true
+		}
+		if manualLaneInConfigMeta(cfg.ConfigDir, tag) {
+			return true
+		}
+		if groups, err := groupsSvc.GroupsForReserve(context.Background()); err == nil {
+			return manualLaneInGroups(groups, tag)
+		}
+		return false
+	}
 	controllerHandler.OnForbiddenSelectorSwitch(func(method, tag string) bool {
-		return failover.InternalSwitchForbidden(method, tag, failoverMgr.IsManualLane)
+		return failover.InternalSwitchForbidden(method, tag, isManualLane)
 	}).OnSelectorSwitchBefore(func(_ context.Context, group, choice string) {
 		// 用户手动切换出站之前先取消命中的故障转移轮次(并等待进行中的 Select 收尾),
 		// 这样旧轮次的自动切换不会在用户 PUT 之后把选择改回去。
@@ -4187,6 +4201,56 @@ func readMetaMap(dir string) map[string]any {
 		return nil
 	}
 	return m
+}
+
+// manualLaneInConfigMeta 从 config.meta.json 的 failover 计划识别手动选择页签(520 fallback)。
+func manualLaneInConfigMeta(dir, tag string) bool {
+	meta := readMetaMap(dir)
+	if meta == nil {
+		return false
+	}
+	raw, ok := meta["failover"]
+	if !ok || raw == nil {
+		return false
+	}
+	plan, err := failover.ParsePlan(raw)
+	if err != nil {
+		return false
+	}
+	return failover.ManualLaneInPlan(plan, tag)
+}
+
+// manualLaneInGroups 从节点组存储(规范化后的 groups)里识别 manual:true 的故障转移页签:
+// core 给手动页签生成的内部 selector tag 是 __fo:<groupID>:<laneID>。
+func manualLaneInGroups(groups []any, tag string) bool {
+	for _, item := range groups {
+		g, _ := item.(map[string]any)
+		if g == nil {
+			continue
+		}
+		if derived, _ := g["derived"].(bool); derived {
+			continue
+		}
+		id, _ := g["id"].(string)
+		if id == "" {
+			continue
+		}
+		lanes, _ := g["lanes"].([]any)
+		for _, li := range lanes {
+			l, _ := li.(map[string]any)
+			if l == nil {
+				continue
+			}
+			if manual, _ := l["manual"].(bool); !manual {
+				continue
+			}
+			laneID, _ := l["id"].(string)
+			if laneID != "" && "__fo:"+id+":"+laneID == tag {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // mergedFirstLayer 组装写进新元数据的 firstLayer:

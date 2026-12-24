@@ -279,3 +279,20 @@ func TestCompilerTargetRulesErrors(t *testing.T) {
 		t.Errorf("形状不对应报错")
 	}
 }
+
+// 520:手动故障转移页签(__fo:)的已选节点要套进 mihomo select 模型(上游 520 去掉对 __fo: 的跳过)。
+func TestApplySelectionsAppliesFailoverManualLane(t *testing.T) {
+	m := GroupsModel{
+		Groups: []map[string]any{
+			{"name": "__fo:f:m", "type": "select", "proxies": []any{"m1", "m2"}},
+		},
+		First: map[string]string{"__fo:f:m": "m1"},
+	}
+	got := m.ApplySelections(map[string]any{"__fo:f:m": "m2"})
+	if !reflect.DeepEqual(got.Groups[0]["proxies"], []any{"m2", "m1"}) || got.First["__fo:f:m"] != "m2" {
+		t.Fatalf("手动页签选择未套用: group=%v first=%v", got.Groups[0]["proxies"], got.First)
+	}
+	if m.Groups[0]["proxies"].([]any)[0] != "m1" {
+		t.Fatal("原模型不应被修改")
+	}
+}
