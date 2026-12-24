@@ -63,6 +63,7 @@ func TestRedactValueShapes(t *testing.T) {
 func TestScrubString(t *testing.T) {
 	cases := map[string]string{
 		"vless://uuid@host:443?security=tls#名字":                     "[分享链接已脱敏]",
+		"wg://priv@host:51820?publickey=PUB#W":                      "[分享链接已脱敏]",
 		"见 trojan://pw@x.com:1#a 这条":                                "见 [分享链接已脱敏] 这条",
 		"https://sub.example.com/api/v1/client/subscribe?token=abc": "https://sub.example.com/…",
 		"https://example.com/":                                      "https://example.com",

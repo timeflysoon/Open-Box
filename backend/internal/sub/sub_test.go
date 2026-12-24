@@ -187,7 +187,7 @@ func TestBadPortsAndTagFallback(t *testing.T) {
 func TestFormatsAndBase64(t *testing.T) {
 	lines := "ss://" + b64("aes-128-gcm:a") + "@1.1.1.1:1#a\n\n# 注释\r\ntrojan://p@2.2.2.2:2#b\nwireguard://x@3.3.3.3:3#w\n"
 	res, err := Parse([]byte(lines))
-	if err != nil || res.Format != FormatLinks || len(res.Nodes) != 2 || len(res.Skipped) != 1 || res.Skipped[0].Reason != ReasonUnsupportedType || res.Skipped[0].Name != "w" {
+	if err != nil || res.Format != FormatLinks || len(res.Nodes) != 2 || len(res.Skipped) != 1 || res.Skipped[0].Reason != ReasonInvalid || res.Skipped[0].Type != "wireguard" || res.Skipped[0].Name != "w" {
 		t.Fatalf("%+v err=%v", res, err)
 	}
 	for _, enc := range []func(string) string{

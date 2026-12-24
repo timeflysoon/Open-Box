@@ -862,6 +862,9 @@ func clashWireguard(m map[string]any) map[string]any {
 	if v := cstr(m, "preshared-key", "pre-shared-key", "preshared_key"); v != "" {
 		f["pre_shared_key"] = v
 	}
+	if n, ok := positiveInt(m["mtu"]); ok {
+		f["mtu"] = n
+	}
 	return f
 }
 

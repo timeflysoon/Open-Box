@@ -232,7 +232,7 @@ func TestClashTLSAndNormalization(t *testing.T) {
   - {name: fallback, type: vless, server: b.com, port: 443, uuid: u, tls: true, network: ws, ws-opts: {headers: {Host: host.example}}}
   - {name: reality, type: vless, server: c.com, port: 443, uuid: u, tls: true, reality-opts: {public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA, short-id: "not-hex"}}
   - {name: hy, type: hysteria2, server: d.com, port: 443, password: p, ports: "50000-59999", hop-interval: 30, skip-cert-verify: true}
-  - {name: wg, type: wireguard, server: e.com, port: 51820, private-key: priv, public-key: pub, ip: "10.0.0.1/32", ipv6: "fd00::1/128"}
+  - {name: wg, type: wireguard, server: e.com, port: 51820, private-key: priv, public-key: pub, ip: "10.0.0.1/32", ipv6: "fd00::1/128", mtu: 1420}
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +254,7 @@ func TestClashTLSAndNormalization(t *testing.T) {
 		t.Fatalf("hy=%+v", hy)
 	}
 	wg := clashByName(t, res, "wg").Fields
-	if wg["private_key"] != "priv" || wg["peer_public_key"] != "pub" || !reflect.DeepEqual(wg["local_address"], []any{"10.0.0.1/32", "fd00::1/128"}) {
+	if wg["private_key"] != "priv" || wg["peer_public_key"] != "pub" || wg["mtu"] != 1420 || !reflect.DeepEqual(wg["local_address"], []any{"10.0.0.1/32", "fd00::1/128"}) {
 		t.Fatalf("wg=%+v", wg)
 	}
 }

@@ -360,7 +360,35 @@ func buildWireguardEndpoint(n sub.Node) map[string]any {
 	if v, ok := f["private_key"]; ok {
 		out["private_key"] = v
 	}
+	if mtu, ok := publicWireguardMTU(f["mtu"]); ok {
+		out["mtu"] = mtu
+	}
 	return out
+}
+
+func publicWireguardMTU(v any) (int, bool) {
+	switch x := v.(type) {
+	case int:
+		if x > 0 {
+			return x, true
+		}
+	case int64:
+		if x > 0 && x <= int64(^uint(0)>>1) {
+			return int(x), true
+		}
+	case float64:
+		if x > 0 && x <= float64(1<<53) && x == float64(int64(x)) {
+			return int(x), true
+		}
+	case string:
+		s := strings.TrimSpace(x)
+		if s != "" {
+			if n, err := strconv.Atoi(s); err == nil && n > 0 {
+				return n, true
+			}
+		}
+	}
+	return 0, false
 }
 
 func wireguardPrefix(s string) string {

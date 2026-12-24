@@ -45,6 +45,8 @@ func parseLink(line string) (*Node, *Skipped) {
 		n, err = parseTUIC(line)
 	case "anytls":
 		n, err = parseAnyTLS(line)
+	case "wireguard", "wg":
+		n, err = parseWireguard(line)
 	case "socks", "socks5", "socks5h":
 		n, err = parseSocks(line, "5")
 	case "socks4", "socks4a":
@@ -56,6 +58,8 @@ func parseLink(line string) (*Node, *Skipped) {
 	switch scheme {
 	case "hysteria2", "hy2":
 		skipType = "hysteria2"
+	case "wireguard", "wg":
+		skipType = "wireguard"
 	case "socks", "socks5", "socks5h", "socks4", "socks4a":
 		skipType = "socks"
 	}

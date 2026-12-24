@@ -348,6 +348,9 @@ func wireguard(ep map[string]any, node any) map[string]any {
 	if v, ok := ep["private_key"]; ok {
 		p["private-key"] = v
 	}
+	if v, ok := ep["mtu"]; ok {
+		p["mtu"] = v
+	}
 	if peers, ok := ep["peers"].([]any); ok && len(peers) > 0 {
 		if peer, ok := peers[0].(map[string]any); ok {
 			if v, ok := peer["public_key"]; ok {

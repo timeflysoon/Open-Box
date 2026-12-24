@@ -39,6 +39,11 @@ func EmitEndpoint(node any) (map[string]any, error) {
 		}
 	}
 	out := map[string]any{"type": "wireguard", "system": false, "address": addrs, "peers": []any{peer}}
+	if v := jsx.Get(f, "mtu"); jsx.Truthy(v) {
+		if n := jsx.ToNumber(v); jsx.IsFinite(n) {
+			out["mtu"] = n
+		}
+	}
 	set(out, "tag", jsx.Get(node, "tag"))
 	set(out, "private_key", jsx.Get(f, "private_key"))
 	return out, nil

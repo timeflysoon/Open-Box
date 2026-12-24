@@ -156,6 +156,9 @@ func parseSingBoxEndpoints(doc map[string]any, res *Result) {
 		if psk, ok := peer["pre_shared_key"]; ok && psk != nil && psk != "" {
 			fields["pre_shared_key"] = psk
 		}
+		if mtu, ok := m["mtu"]; ok {
+			fields["mtu"] = mtu
+		}
 		n := newNode("wireguard", tag, server, port, fields)
 		n.OriginalTag = n.Tag
 		res.Nodes = append(res.Nodes, *n)

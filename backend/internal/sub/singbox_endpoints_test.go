@@ -9,7 +9,7 @@ func TestSingBoxWireGuardEndpoints(t *testing.T) {
 		t.Fatalf("endpoints-only err=%v", err)
 	}
 	cfg := `{"outbounds":[],"endpoints":[{"type":"wireguard","tag":"WG","address":["10.0.0.2/32"],
-	  "private_key":"PRIV=","peers":[{"address":"wg.com","port":51820,"public_key":"PUB=","pre_shared_key":"PSK="}]},
+	  "private_key":"PRIV=","mtu":1420,"peers":[{"address":"wg.com","port":51820,"public_key":"PUB=","pre_shared_key":"PSK="}]},
 	  {"type":"wireguard","tag":"bad","peers":[{"port":0}]}]}`
 	res, err := Parse([]byte(cfg))
 	if err != nil {
@@ -22,7 +22,7 @@ func TestSingBoxWireGuardEndpoints(t *testing.T) {
 	if n.Tag != "WG" || n.OriginalTag != "WG" || n.Type != "wireguard" || n.Server != "wg.com" || n.ServerPort != 51820 {
 		t.Fatalf("%+v", n)
 	}
-	if n.Fields["private_key"] != "PRIV=" || n.Fields["peer_public_key"] != "PUB=" || n.Fields["pre_shared_key"] != "PSK=" {
+	if n.Fields["private_key"] != "PRIV=" || n.Fields["peer_public_key"] != "PUB=" || n.Fields["pre_shared_key"] != "PSK=" || n.Fields["mtu"] != float64(1420) {
 		t.Fatalf("fields=%+v", n.Fields)
 	}
 	if a, ok := n.Fields["local_address"].([]any); !ok || len(a) != 1 || a[0] != "10.0.0.2/32" {

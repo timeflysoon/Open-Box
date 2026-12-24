@@ -1260,3 +1260,11 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 对齐：新增 `failover.ManualLaneInPlan`（仅 `mode=selector` 且 `subTag` 匹配、跳过 `Derived`），`Manager.IsManualLane` 跳过派生组；主程序拦截回调在管理器计划未命中时回退解析 `config.meta.json` 的 `failover` 计划与节点组存储 `manual:true` 的 `__fo:<groupID>:<laneID>`；其余内部保留出站仍返回 403。`ApplySelections` / `ParseSingBox` / `ParseMihomo` / `SelectionsStore` / `withoutInternalSelections` 均保留 `__fo:` 手动页签选择、跳过 `__uf:`。
 - 边界：不改面板、无新增 HTTP 端点；不改设备。
 - 验证：新增 failover/主程序/selectors/mihomo 回归测试；受影响包测试、mihomo 目标用例、`go vet ./...`、Linux amd64/arm64 构建、`git diff --check` 通过；`internal/mihomo` 全量仅既有 Windows 路径/权限用例失败。
+
+## 2026-12-24 v0.1.520 WireGuard 分享链接解析与 PSK/MTU 适配（追加，对齐 526）
+
+- 上游差异：v0.1.520 二进制对比 519，`engine.parseShare`（31456→35648）新增 `wireguard://` / `wg://` 解析：私钥取最后一个 `@` 前并 unescape/TrimSpace；主机端口必填 1..65535；query key 小写化；公钥别名 `publickey/public_key/public-key/peer_public_key` 必填；地址别名 `address/ip/local_address/local-address/ipv6` 按逗号拆分、`netip` 校验去重；PSK 别名 `presharedkey/pre_shared_key/pre-shared-key/psk`；`mtu` 纯数字正整数；tag 回退 fragment/remarks/remark。`engine.parseSubscription`（12256→12288）把 `wg` 归一为 `wireguard`。520/526 的 `reserved` 只出现在 `canonicalFingerprintPeers`/`NodeFingerprint` 字段表，未在分享链接、Clash、sing-box endpoint、`engine.endpoint`、`mihomoProxy`、`NodeToShareLink` 中读取或输出。
+- 本地差异（补齐前）：`startsWithShareLink` 不含 `wireguard`/`wg`；`parseLink` 无对应分支（按 unsupported-type 跳过）；Clash/sing-box endpoint 解析、链接编码、sing-box/Mihomo 发射与公开分享 endpoint 均缺 `mtu`；`diagnostics.shareLinkRe` 不含 `wg`。
+- 对齐：新增 `backend/internal/sub/wireguard.go`；`parse.go`/`links.go` 接入两协议并归一跳过类型；`encode.go`、`clash.go`、`singbox.go`、`core/internal/emit/endpoint.go`、`core/internal/mihomo/proxies.go`、`backend/internal/subshare/public.go` 补 `mtu`；`diagnostics/redact.go` 补 `wg`。`Node.Fields` 任意 JSON map 原样持久化/备份/指纹，`reserved` 保持既有存储与指纹行为。
+- 边界：按严格 526 范围不扩展 `reserved` 链接解析或内核透传；无新增/变更 HTTP 接口；不改面板与设备。
+- 验证：新增/更新 sub、subshare、diagnostics、core emit、mihomo 测试；受影响包测试、`go vet ./...`、Linux amd64/arm64 backend/core 构建、`git diff --check` 通过（`internal/mihomo` 全量仅既有 Windows 路径/权限用例失败）。

@@ -452,6 +452,9 @@ func encodeWireguard(n Node, f map[string]any) (string, error) {
 	}
 	q := &query{}
 	q.add("address", strings.Join(flist(f, "local_address"), ","))
+	if n, ok := positiveInt(f["mtu"]); ok {
+		q.add("mtu", strconv.Itoa(n))
+	}
 	q.add("presharedkey", fstr(f, "pre_shared_key"))
 	q.add("publickey", fstr(f, "peer_public_key"))
 	return "wireguard://" + url.PathEscape(priv) + "@" + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil

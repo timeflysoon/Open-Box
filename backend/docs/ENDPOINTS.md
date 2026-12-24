@@ -732,3 +732,8 @@
 ## 故障转移手动页签切换与已选节点保持（v0.1.520，无新增 HTTP 端点）
 
 - 无新增或变更 HTTP 接口。`PUT /api/controller/proxies/{tag}` 对故障转移内部手动选择页签（`__fo:<groupID>:<laneID>`，计划或节点组存储中 `mode=selector`/`manual:true`）放行并保持已选节点；`__fo:reject`、自动 urltest 子组、`__uf:`、`__ob:` 仍返回 403 `不允许直接切换内部保留出站`。手动页签选择继续写入 `selections` 快照/待生效区并在部署或热更新后由选择迁移恢复；`__fo:` 不再被内部选择过滤剔除。
+
+## WireGuard 分享链接与 MTU（v0.1.520，无新增 HTTP 端点）
+
+- 无新增或变更 HTTP 接口。订阅解析（含 base64 订阅、Clash、sing-box endpoints）新增 `wireguard://` / `wg://` 分享链接：节点字段为 `private_key`、`peer_public_key`、`local_address`、可选 `pre_shared_key`、可选 `mtu`；非法链接在预览/导入的 `skipped` 中类型为 `wireguard`、原因为 `invalid`。节点分享（`POST /api/openbox/subscriptions/node-share`）与公开 `/sub/<token>` 的链接输出在 WireGuard query 中增加 `mtu`；公开分享 sing-box 输出 endpoint 增加 `mtu`，Mihomo 代理输出增加 `mtu`；Clash 分享输出保持上游 520 的 private-key/public-key/ip 口径。
+- 诊断脱敏（`GET /api/openbox/diagnostics` 的分享链接替换）补充 `wg://` 前缀；`reserved` 字段在 520/526 分享链接与内核输出中不解析、不输出，仅随既有 `Node.Fields` 存储与指纹保留。

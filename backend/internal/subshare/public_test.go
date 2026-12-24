@@ -3,6 +3,7 @@ package subshare
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -46,6 +47,37 @@ func TestPublicServeBase64AndSingBox(t *testing.T) {
 	}
 	if _, err := p.Serve(context.Background(), "bad-token-bad-token-bad-token-bad", "base64", "10.0.0.1"); err != ErrPublicNotFound {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestPublicSingBoxWireguardMTU(t *testing.T) {
+	nodes := []sub.Node{{Tag: "WG", Type: "wireguard", Server: "wg.example.com", ServerPort: 51820, Fields: map[string]any{
+		"private_key": "PRIV", "peer_public_key": "PUB", "pre_shared_key": "PSK",
+		"local_address": []any{"10.0.0.2"}, "mtu": 1420,
+	}}}
+	sb, err := buildSingBox(nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(sb, &doc); err != nil {
+		t.Fatal(err)
+	}
+	ep := doc["endpoints"].([]any)[0].(map[string]any)
+	if ep["mtu"] != float64(1420) {
+		t.Fatalf("mtu=%#v body=%s", ep["mtu"], sb)
+	}
+	peer := ep["peers"].([]any)[0].(map[string]any)
+	if peer["pre_shared_key"] != "PSK" {
+		t.Fatalf("peer=%+v", peer)
+	}
+	nodes[0].Fields["mtu"] = 0
+	sb, err = buildSingBox(nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(sb), `"mtu"`) {
+		t.Fatalf("mtu=0 不应输出:%s", sb)
 	}
 }
 

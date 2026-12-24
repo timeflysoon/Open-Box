@@ -47,6 +47,8 @@ var vectors = []struct{ name, node, want string }{
 		`{"name":"t","type":"trojan","server":"s","port":443,"password":"pw","udp":true,"dialer-proxy":"up"}`},
 	{"wireguard", `{"type":"wireguard","tag":"w","server":"2.2.2.2","server_port":51820,"fields":{"private_key":"O5qhQv76RKq4OrHAkJ9pKf1TZWuJXsL8DkfUEupiulQ=","peer_public_key":"ABfep3cPfs/3qzwgUGVGEp6Wveui9US7jlQU63l4YSI=","pre_shared_key":"Iz7fpYyEhHcS6RFXJTOQfcRnccKvAizqB2a0ItRPMeU=","local_address":["10.0.0.2","fd00::2/128"]}}`,
 		`{"name":"w","type":"wireguard","udp":true,"server":"2.2.2.2","port":51820,"private-key":"O5qhQv76RKq4OrHAkJ9pKf1TZWuJXsL8DkfUEupiulQ=","public-key":"ABfep3cPfs/3qzwgUGVGEp6Wveui9US7jlQU63l4YSI=","pre-shared-key":"Iz7fpYyEhHcS6RFXJTOQfcRnccKvAizqB2a0ItRPMeU=","allowed-ips":["0.0.0.0/0","::/0"],"ip":"10.0.0.2","ipv6":"fd00::2"}`},
+	{"wireguard-mtu", `{"type":"wireguard","tag":"w","server":"2.2.2.2","server_port":51820,"fields":{"private_key":"priv","peer_public_key":"pub","local_address":["10.0.0.2/32"],"mtu":1420}}`,
+		`{"name":"w","type":"wireguard","udp":true,"server":"2.2.2.2","port":51820,"private-key":"priv","public-key":"pub","mtu":1420,"allowed-ips":["0.0.0.0/0","::/0"],"ip":"10.0.0.2"}`},
 }
 
 func norm(t *testing.T, s string) string {

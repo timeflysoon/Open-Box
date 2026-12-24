@@ -46,7 +46,7 @@ func sensitiveKey(k string) bool {
 }
 
 var (
-	shareLinkRe = regexp.MustCompile(`(?i)\b(vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|wireguard|socks5?|anytls|naive\+https|juicity|mieru)://[^\s"'<>]+`)
+	shareLinkRe = regexp.MustCompile(`(?i)\b(vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|wireguard|wg|socks5?|anytls|naive\+https|juicity|mieru)://[^\s"'<>]+`)
 	urlRe       = regexp.MustCompile(`(?i)\bhttps?://[^\s"'<>]+`)
 	pemRe       = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]+-----.*?(-----END [A-Z ]+-----|$)`)
 )

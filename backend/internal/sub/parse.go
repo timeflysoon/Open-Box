@@ -72,7 +72,7 @@ func startsWithShareLink(text string) bool {
 			return false
 		}
 		switch strings.ToLower(ln[:i]) {
-		case "ss", "ssr", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls", "socks", "socks5", "socks5h", "socks4", "socks4a":
+		case "ss", "ssr", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls", "wireguard", "wg", "socks", "socks5", "socks5h", "socks4", "socks4a":
 			return true
 		}
 		return false
