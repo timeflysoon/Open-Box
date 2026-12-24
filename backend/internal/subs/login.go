@@ -495,7 +495,11 @@ func (s *Service) providerAPI(ctx context.Context, sess *loginSession, path stri
 		req.Header.Set("Authorization", sess.Authorization)
 	}
 	// 上游 redirect: "manual" —— 重定向一律不当成功,让用户填最终地址。
-	base := clientWithProxy(s.login.client, ProxyURLFromContext(ctx))
+	proxyURL := ProxyURLFromContext(ctx)
+	if proxyURL != nil && isLoopbackHost(endpoint) {
+		proxyURL = nil
+	}
+	base := clientWithProxy(s.login.client, proxyURL)
 	client := *base
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
@@ -755,7 +759,11 @@ func (s *Service) guessAPIURL(ctx context.Context, site string) string {
 	}
 	req.Header.Set("User-Agent", DefaultLoginUA)
 	req.Header.Set("Accept", "text/html,application/javascript,application/json")
-	base := clientWithProxy(s.login.client, ProxyURLFromContext(ctx))
+	proxyURL := ProxyURLFromContext(ctx)
+	if proxyURL != nil && isLoopbackHost(site) {
+		proxyURL = nil
+	}
+	base := clientWithProxy(s.login.client, proxyURL)
 	client := *base
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)

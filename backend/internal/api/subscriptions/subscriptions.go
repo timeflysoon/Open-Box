@@ -231,7 +231,7 @@ func parseOptionalProxyOutboundField(raw map[string]any) (*string, string) {
 		return nil, "proxyOutbound must be a string"
 	}
 	s = strings.TrimSpace(s)
-	if len([]rune(s)) > 256 {
+	if len([]rune(s)) > 128 {
 		return nil, "proxyOutbound length exceeds limit"
 	}
 	return &s, ""
@@ -421,10 +421,6 @@ func (h *handlers) list(w http.ResponseWriter, r *http.Request) {
 		if recs[i].DirectSubscription == nil {
 			v := true
 			recs[i].DirectSubscription = &v
-		}
-		if recs[i].DirectNodes == nil {
-			v := true
-			recs[i].DirectNodes = &v
 		}
 	}
 	// KernelStale 不落盘、也不进 bundle(Record 里 json:"-");列表响应现算后显式带回显式 0。

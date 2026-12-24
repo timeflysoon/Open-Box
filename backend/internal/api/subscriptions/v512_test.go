@@ -33,14 +33,14 @@ func TestProxyOutboundParseAndValidation(t *testing.T) {
 	if code, m := e.do("POST", "/api/openbox/subscriptions", map[string]any{"name": "x", "url": "https://a/1", "proxyOutbound": 123}); code != 400 || m["error"] != "proxyOutbound must be a string" {
 		t.Fatalf("非字符串 proxyOutbound 应 400: %d %v", code, m)
 	}
-	long := strings.Repeat("长", 257)
+	long := strings.Repeat("a", 129)
 	if code, m := e.do("POST", "/api/openbox/subscriptions", map[string]any{"name": "x", "url": "https://a/1", "proxyOutbound": long}); code != 400 || m["error"] != "proxyOutbound length exceeds limit" {
 		t.Fatalf("超长 proxyOutbound 应 400: %d %v", code, m)
 	}
 	if code, m := e.do("POST", "/api/openbox/subscriptions", map[string]any{"name": "x", "url": "https://a/1", "directSubscription": false}); code != 400 || m["error"] != "关闭官网直连或订阅链接直连时必须选择代理出口" {
 		t.Fatalf("关闭订阅直连未选代理出口应 400: %d %v", code, m)
 	}
-	if code, m := e.do("POST", "/api/openbox/subscriptions", map[string]any{"name": "x", "url": "https://a/1", "directSubscription": false, "proxyOutbound": "不存在"}); code != 400 || m["error"] != "代理出口「不存在」不存在或已停用" {
+	if code, m := e.do("POST", "/api/openbox/subscriptions", map[string]any{"name": "x", "url": "https://a/1", "directSubscription": false, "proxyOutbound": "不存在"}); code != 400 || m["error"] != "代理出口「不存在」已不存在或已停用，请重新选择" {
 		t.Fatalf("不存在的代理出口应 400: %d %v", code, m)
 	}
 	code, m := e.do("POST", "/api/openbox/subscriptions", map[string]any{"name": "x", "url": "https://a/1", "directSubscription": false, "proxyOutbound": " 香港组 "})
@@ -78,8 +78,11 @@ func TestProxyOutboundUpdateAndNodeShare(t *testing.T) {
 	e.pages["https://a/1"] = links("A")
 	id := e.create(t, "订阅", "https://a/1", nil)
 
-	if code, m := e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"proxyOutbound": "不存在"}); code != 400 || m["error"] != "代理出口「不存在」不存在或已停用" {
-		t.Fatalf("PATCH 无效代理出口应 400: %d %v", code, m)
+	if code, m := e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"proxyOutbound": "不存在"}); code != 200 || m["changed"] != true {
+		t.Fatalf("直连开着时 PATCH 未知代理出口应保存: %d %v", code, m)
+	}
+	if code, m := e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"directSubscription": false, "proxyOutbound": "不存在"}); code != 400 || m["error"] != "代理出口「不存在」已不存在或已停用，请重新选择" {
+		t.Fatalf("关闭直连时 PATCH 无效代理出口应 400: %d %v", code, m)
 	}
 	code, m := e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"directSubscription": false, "proxyOutbound": "香港组"})
 	if code != 200 || m["changed"] != true {

@@ -143,57 +143,112 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 	}
 	total := plan.Total()
 
+	routeChanged, dnsChanged, runtimeAllowed := hotswap.RuntimeRuleUpdate(deployed, fresh)
+	wantRuntime := runtimeAllowed && (routeChanged || dnsChanged)
+	oldRouteRules := sectionRules(deployed, "route")
+	oldDNSRules := sectionRules(deployed, "dns")
+	newRouteRules := sectionRules(fresh, "route")
+	newDNSRules := sectionRules(fresh, "dns")
+
 	var (
-		next          = deployed
-		do            Doer
-		secret        string
-		configWritten bool
+		next           = deployed
+		do             Doer
+		secret         string
+		configWritten  bool
+		runtimeApplied bool
 	)
-	if total > 0 {
-		next = hotswap.WithOutbounds(deployed, fresh)
-		data, err := json.Marshal(next)
-		if err != nil {
-			return Result{OK: false, Reason: "generate", Message: "序列化配置失败:" + err.Error()}
-		}
-		if err := s.Check(ctx, data); err != nil {
-			return Result{OK: false, Reason: "validate", Message: "sing-box 校验未通过:" + err.Error()}
-		}
-		addr, sec, err := s.Controller()
-		if err != nil {
-			return Result{OK: false, Reason: "kernel", Message: err.Error()}
-		}
-		secret = sec
-		do = s.Do
-		if do == nil {
-			do = DoHTTP(addr, secret)
-		}
-		status, resp, err := do(ctx, http.MethodPut, "/openbox/outbounds", plan.Body(), secret)
-		if err != nil {
-			return Result{OK: false, Reason: "kernel", Message: "内核接口不通:" + err.Error()}
-		}
-		// 老内核(tcp12 及以前)没有这个接口:只能重启
-		if status == http.StatusNotFound {
-			return Result{OK: false, Reason: "kernel-old", Message: "内核版本太老,不支持在线替换节点"}
-		}
-		if status < 200 || status >= 300 {
-			// 409 / 400:内核核对没过,什么都没动;500:建到一半失败,前面的已经换了 —— 两种都留给重启收拾,
-			// 配置文件不动(运行中的配置和新的还是不一样,「待重启」会提示)
-			return Result{OK: false, Reason: "kernel-error", Message: kernelMessage(resp, status)}
-		}
-		if deploying != nil && deploying() {
-			// 部署刚好开始了:它会按同一批输入重写 config.json,这次不写(内核里的出站已经是新的,
-			// 盘上那份交给部署;它部署成功时会整份记指纹,不会留下「待重启」)
-			return Result{OK: true, Changed: total}
-		}
-		if err := s.WriteConfig(data); err != nil {
-			// 内核已经换了、盘上写不回去:尝试把内核恢复成应用前的出站,避免运行态与磁盘分叉。
-			if rerr := s.rollbackOutbounds(ctx, do, secret, fresh, deployed); rerr != nil {
-				return Result{OK: false, Reason: "error", RollbackFailed: true,
-					Message: "配置文件写不回去:" + err.Error() + ";内核回滚失败:" + rerr.Error()}
+	if total > 0 || wantRuntime {
+		if wantRuntime {
+			addr, sec, cerr := s.Controller()
+			if cerr != nil {
+				return Result{OK: false, Reason: "kernel", Message: cerr.Error()}
 			}
-			return Result{OK: false, Reason: "error", RolledBack: true, Message: "配置文件写不回去:" + err.Error()}
+			secret = sec
+			do = s.Do
+			if do == nil {
+				do = DoHTTP(addr, secret)
+			}
+			// 老内核没有 /openbox/runtime 或 rules 不为 1:不冒充规则热换代,按原路径只换出站。
+			st, body, rerr := do(ctx, http.MethodGet, "/openbox/runtime", nil, secret)
+			supported := false
+			if rerr == nil && st >= 200 && st < 300 {
+				var cap struct {
+					Rules int `json:"rules"`
+				}
+				if json.Unmarshal(body, &cap) == nil && cap.Rules >= 1 {
+					supported = true
+				}
+			}
+			if !supported {
+				wantRuntime = false
+			}
 		}
-		configWritten = true
+		if total > 0 || wantRuntime {
+			if total > 0 {
+				next = hotswap.WithOutbounds(deployed, fresh)
+			}
+			if wantRuntime {
+				next = hotswap.WithRuntimeRules(next, fresh, routeChanged, dnsChanged)
+			}
+			data, err := json.Marshal(next)
+			if err != nil {
+				return Result{OK: false, Reason: "generate", Message: "序列化配置失败:" + err.Error()}
+			}
+			if err := s.Check(ctx, data); err != nil {
+				return Result{OK: false, Reason: "validate", Message: "sing-box 校验未通过:" + err.Error()}
+			}
+			if do == nil {
+				addr, sec, cerr := s.Controller()
+				if cerr != nil {
+					return Result{OK: false, Reason: "kernel", Message: cerr.Error()}
+				}
+				secret = sec
+				do = s.Do
+				if do == nil {
+					do = DoHTTP(addr, secret)
+				}
+			}
+			body := plan.Body()
+			if wantRuntime {
+				body = plan.BodyWithRuntime(newRouteRules, newDNSRules)
+			}
+			status, resp, err := do(ctx, http.MethodPut, "/openbox/outbounds", body, secret)
+			if err != nil {
+				return Result{OK: false, Reason: "kernel", Message: "内核接口不通:" + err.Error()}
+			}
+			// 老内核(tcp12 及以前)没有这个接口:只能重启
+			if status == http.StatusNotFound {
+				return Result{OK: false, Reason: "kernel-old", Message: "内核版本太老,不支持在线替换节点"}
+			}
+			if status < 200 || status >= 300 {
+				// 409 / 400:内核核对没过,什么都没动;500:建到一半失败,前面的已经换了 —— 两种都留给重启收拾,
+				// 配置文件不动(运行中的配置和新的还是不一样,「待重启」会提示)
+				return Result{OK: false, Reason: "kernel-error", Message: kernelMessage(resp, status)}
+			}
+			if wantRuntime {
+				var rr struct {
+					Runtime *bool `json:"runtime"`
+				}
+				if json.Unmarshal(resp, &rr) == nil && rr.Runtime != nil && !*rr.Runtime {
+					return Result{OK: false, Reason: "kernel-error", Message: "内核未确认规则热加载"}
+				}
+				runtimeApplied = true
+			}
+			if deploying != nil && deploying() {
+				// 部署刚好开始了:它会按同一批输入重写 config.json,这次不写(内核里的出站已经是新的,
+				// 盘上那份交给部署;它部署成功时会整份记指纹,不会留下「待重启」)
+				return Result{OK: true, Changed: total}
+			}
+			if err := s.WriteConfig(data); err != nil {
+				// 内核已经换了、盘上写不回去:尝试把内核恢复成应用前的出站/规则,避免运行态与磁盘分叉。
+				if rerr := s.rollbackOutboundsAndRules(ctx, do, secret, fresh, deployed, oldRouteRules, oldDNSRules, runtimeApplied); rerr != nil {
+					return Result{OK: false, Reason: "error", RollbackFailed: true,
+						Message: "配置文件写不回去:" + err.Error() + ";内核回滚失败:" + rerr.Error()}
+				}
+				return Result{OK: false, Reason: "error", RolledBack: true, Message: "配置文件写不回去:" + err.Error()}
+			}
+			configWritten = true
+		}
 	}
 
 	oldEntry := ""
@@ -218,10 +273,10 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 				reason += ";DNS 回滚失败:" + rerr.Error()
 			}
 		}
-		if total == 0 {
+		if total == 0 && !runtimeApplied {
 			return Result{OK: false, Reason: "error", RolledBack: entryChanged || dnsApplied, Message: reason}
 		}
-		if rerr := s.rollbackOutbounds(ctx, do, secret, fresh, deployed); rerr != nil {
+		if rerr := s.rollbackOutboundsAndRules(ctx, do, secret, fresh, deployed, oldRouteRules, oldDNSRules, runtimeApplied); rerr != nil {
 			return Result{OK: false, Reason: "error", RollbackFailed: true,
 				Message: reason + ";内核回滚失败:" + rerr.Error()}
 		}
@@ -285,7 +340,24 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		s.SyncPlan(ctx, built.Failover)
 	}
 
-	if total == 0 && len(nodeDirect) == 0 && !entryChanged && !dnsApplied {
+	if total == 0 && len(nodeDirect) == 0 && !entryChanged && !dnsApplied && !runtimeApplied {
+		// 运行中的配置已经和本次输入一致(比如多订阅共享同一条代理路由,只改了其中一个订阅的
+		// 直连开关/代理出口,生成的规则没变):如果「待重启」还挂着 nodes,把它清掉;没挂就
+		// 什么都不做(不白写一次记录)。规则确实变了但没走成 runtime 时不能清。
+		if !routeChanged && !dnsChanged && track != nil {
+			if pt, ok := track.(interface {
+				Pending(context.Context) (singbox.PendingRestart, error)
+			}); ok {
+				if pr, err := pt.Pending(ctx); err == nil && pr.Pending {
+					for _, r := range pr.Reasons {
+						if r == singbox.ReasonNodes {
+							_ = track.RecordNodes(ctx)
+							break
+						}
+					}
+				}
+			}
+		}
 		return Result{OK: true}
 	}
 	// 内核里的出站已经是新的(或者节点直连的名单已经写进规则集):把「节点」这一组记成已应用。
@@ -308,6 +380,49 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		Created: plan.Created, Replaced: plan.Replaced, Removed: plan.Remove,
 		NodeDirect: nodeDirect,
 	}
+}
+
+func sectionRules(cfg map[string]any, section string) any {
+	m, _ := cfg[section].(map[string]any)
+	if m == nil {
+		return []any{}
+	}
+	if r, ok := m["rules"]; ok && r != nil {
+		return r
+	}
+	return []any{}
+}
+
+// rollbackOutboundsAndRules 按 reverse plan 回滚出站，并在本次做过 runtime 规则热换代时一并恢复旧规则。
+func (s *SingBoxSwap) rollbackOutboundsAndRules(ctx context.Context, do Doer, secret string, current, target map[string]any, oldRouteRules, oldDNSRules any, runtimeApplied bool) error {
+	if do == nil {
+		return fmt.Errorf("没有内核控制接口")
+	}
+	plan, err := hotswap.PlanOutboundUpdate(current, target)
+	if err != nil {
+		return fmt.Errorf("无法规划回滚:%w", err)
+	}
+	if !runtimeApplied {
+		if plan.Total() == 0 {
+			return nil
+		}
+		status, resp, err := do(ctx, http.MethodPut, "/openbox/outbounds", plan.Body(), secret)
+		if err != nil {
+			return err
+		}
+		if status < 200 || status >= 300 {
+			return fmt.Errorf("%s", kernelMessage(resp, status))
+		}
+		return nil
+	}
+	status, resp, err := do(ctx, http.MethodPut, "/openbox/outbounds", plan.BodyWithRuntime(oldRouteRules, oldDNSRules), secret)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("%s", kernelMessage(resp, status))
+	}
+	return nil
 }
 
 // rollbackOutbounds 用 reverse plan 把内核出站从 current 恢复回 target。

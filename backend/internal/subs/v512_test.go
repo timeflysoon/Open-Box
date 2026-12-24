@@ -55,7 +55,7 @@ func TestV512ProxyOutboundFetchAndPersistence(t *testing.T) {
 	if _, err := s.Create(ctx, Input{Name: &name, Source: &Source{URL: "https://a.test/sub", DirectSubscription: v512Bool(false), ProxyOutbound: ""}}); err == nil || err.Error() != "关闭官网直连或订阅链接直连时必须选择代理出口" {
 		t.Fatalf("关闭直连未选出口应报必填: %v", err)
 	}
-	if _, err := s.Create(ctx, Input{Name: &name, Source: &Source{URL: "https://a.test/sub", DirectSubscription: v512Bool(false), ProxyOutbound: "不存在"}}); err == nil || err.Error() != "代理出口「不存在」不存在或已停用" {
+	if _, err := s.Create(ctx, Input{Name: &name, Source: &Source{URL: "https://a.test/sub", DirectSubscription: v512Bool(false), ProxyOutbound: "不存在"}}); err == nil || err.Error() != "代理出口「不存在」已不存在或已停用，请重新选择" {
 		t.Fatalf("不存在的出口应报错: %v", err)
 	}
 	if len(gotProxy) != 0 || atomic.LoadInt32(resolved) != 0 {
@@ -74,6 +74,39 @@ func TestV512ProxyOutboundFetchAndPersistence(t *testing.T) {
 	recs, err := s.List(ctx)
 	if err != nil || len(recs) != 1 || recs[0].ProxyOutbound != "香港组" || recs[0].DirectSubscription == nil || *recs[0].DirectSubscription {
 		t.Fatalf("记录应保存 trim 后的 proxyOutbound 与直连开关: %+v %v", recs, err)
+	}
+
+	// 直连开着时允许保存未知出口名(真正用到时再校验);粘贴来源忽略 proxyOutbound
+	gotProxy = nil
+	other := "直连开"
+	if _, err := s.Create(ctx, Input{Name: &other, Source: &Source{URL: "https://a.test/sub2", ProxyOutbound: "不存在"}}); err != nil {
+		t.Fatalf("直连开着时未知出口应允许保存: %v", err)
+	}
+	recs, err = s.List(ctx)
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("应有两条订阅: %+v %v", recs, err)
+	}
+	found := false
+	for _, r := range recs {
+		if r.Name == "直连开" {
+			found = r.ProxyOutbound == "不存在" && (r.DirectSubscription == nil || *r.DirectSubscription)
+		}
+	}
+	if !found {
+		t.Fatalf("直连开着时应保存 proxyOutbound: %+v", recs)
+	}
+	paste := "粘贴"
+	if _, err := s.Create(ctx, Input{Name: &paste, Source: &Source{Content: clashYAML, DirectSubscription: v512Bool(false), ProxyOutbound: "所有-手动"}}); err != nil {
+		t.Fatalf("粘贴来源应忽略 proxyOutbound 并成功: %v", err)
+	}
+	recs, err = s.List(ctx)
+	if err != nil || len(recs) != 3 {
+		t.Fatalf("应有三条订阅: %+v %v", recs, err)
+	}
+	for _, r := range recs {
+		if r.Name == "粘贴" && r.ProxyOutbound != "" {
+			t.Fatalf("粘贴来源不应保存 proxyOutbound: %+v", r)
+		}
 	}
 
 	// 预览也按同样的设置走代理,且不影响落盘
@@ -98,14 +131,28 @@ func TestV512ProxyOutboundFetchAndPersistence(t *testing.T) {
 	if changed, err := s.RenameOutboundReferences(ctx, map[string]string{"香港组": "香港新组"}); err != nil || !changed {
 		t.Fatalf("改名迁移应成功: changed=%v err=%v", changed, err)
 	}
-	if recs, _ := s.List(ctx); len(recs) != 1 || recs[0].ProxyOutbound != "香港新组" {
+	recs, err = s.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found = false
+	for _, r := range recs {
+		if r.ID == saved.ID {
+			found = r.ProxyOutbound == "香港新组"
+		}
+	}
+	if !found {
 		t.Fatalf("proxyOutbound 应随组改名迁移: %+v", recs)
 	}
 	recs2, nodes2, err := s.loadAll()
 	if err != nil {
 		t.Fatal(err)
 	}
-	recs2[0].ProxyOutbound = "香港组"
+	for i := range recs2 {
+		if recs2[i].ID == saved.ID {
+			recs2[i].ProxyOutbound = "香港组"
+		}
+	}
 	if err := s.persist(recs2, nodes2); err != nil {
 		t.Fatal(err)
 	}
@@ -122,14 +169,22 @@ func TestV512ProxyOutboundFetchAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recs[0].ProxyOutbound = ""
+	for i := range recs {
+		if recs[i].ID == saved.ID {
+			recs[i].ProxyOutbound = ""
+		}
+	}
 	if err := s.persist(recs, nodes); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Refresh(ctx, saved.ID, nil); err == nil || err.Error() != "已关闭订阅链接直连，但未配置可用代理出口，请编辑订阅选择代理出口" {
 		t.Fatalf("缺失出口刷新应报 512 文案: %v", err)
 	}
-	recs[0].ProxyOutbound = "已删除"
+	for i := range recs {
+		if recs[i].ID == saved.ID {
+			recs[i].ProxyOutbound = "已删除"
+		}
+	}
 	if err := s.persist(recs, nodes); err != nil {
 		t.Fatal(err)
 	}
@@ -175,8 +230,9 @@ func TestV512LoginUsesProxyAndStoresSessionProxy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("带代理出口登录应成功: %v", err)
 	}
-	if atomic.LoadInt32(&hits) == 0 || atomic.LoadInt32(resolved) == 0 {
-		t.Fatalf("登录站点请求应经临时代理: hits=%d resolved=%d", hits, resolved)
+	// 回环站点不走临时代理(与上游 526 一致),但带代理出口登录仍会解析并启动一次代理。
+	if atomic.LoadInt32(&hits) != 0 || atomic.LoadInt32(resolved) == 0 {
+		t.Fatalf("回环站点不应经代理请求: hits=%d resolved=%d", hits, atomic.LoadInt32(resolved))
 	}
 
 	name := "登录订阅"
@@ -199,4 +255,24 @@ func TestV512LoginUsesProxyAndStoresSessionProxy(t *testing.T) {
 		t.Fatalf("登录会话 proxyOutbound 应同步更新: ok=%v raw=%s err=%v", ok, raw, err)
 	}
 	_ = gotURL
+}
+
+func TestClientWithProxyForNonLoopback(t *testing.T) {
+	var seen string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.URL.String()
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer proxy.Close()
+	pu, _ := url.Parse(proxy.URL)
+	c := clientWithProxy(http.DefaultClient, pu)
+	resp, err := c.Get("http://example.invalid/sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if seen != "http://example.invalid/sub" {
+		t.Fatalf("非回环请求应走代理: %q", seen)
+	}
 }

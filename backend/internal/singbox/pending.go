@@ -212,12 +212,23 @@ func directForNodes(profile map[string]any) bool {
 // 改它们不该提示重启 —— 上游的待重启比的是配置文件本身,这种改动在那里根本比不出来。
 // 开着时相反:地址变了要么换出站、要么重写直连规则集,两样都由在线更新收掉(见 hotapply)。
 func subFingerprint(r subs.Record, direct bool) subInput {
+	// 粘贴来源没有官网/订阅链接:直连开关与 proxyOutbound 不影响内核配置,不进指纹。
+	hasSource := strings.TrimSpace(r.URL) != "" || len(r.URLs) > 0 || len(r.URLEntries) > 0 || r.Account != nil
+	if !hasSource {
+		return subInput{ID: r.ID, Name: r.Name, NodeDNS: r.NodeDNS}
+	}
+	proxy := ""
+	websiteOff := r.Account != nil && r.DirectWebsite != nil && !*r.DirectWebsite
+	subOff := r.DirectSubscription != nil && !*r.DirectSubscription
+	if r.ProxyOutbound != "" && (websiteOff || subOff) {
+		proxy = r.ProxyOutbound
+	}
 	if !direct {
-		return subInput{ID: r.ID, Name: r.Name, NodeDNS: r.NodeDNS, ProxyOutbound: r.ProxyOutbound}
+		return subInput{ID: r.ID, Name: r.Name, NodeDNS: r.NodeDNS, ProxyOutbound: proxy}
 	}
 	return subInput{ID: r.ID, Name: r.Name, URL: r.URL, URLs: r.URLs, NodeDNS: r.NodeDNS,
 		URLEntries: r.URLEntries, DirectWebsite: r.DirectWebsite,
-		DirectSubscription: r.DirectSubscription, DirectNodes: r.DirectNodes, ProxyOutbound: r.ProxyOutbound}
+		DirectSubscription: r.DirectSubscription, DirectNodes: r.DirectNodes, ProxyOutbound: proxy}
 }
 
 // subFingerprintNoDNS 是明细分组用的同一份输入,但不带 nodeDns:节点专用 DNS 有自己的明细码

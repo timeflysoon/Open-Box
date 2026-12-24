@@ -80,6 +80,18 @@ func NewClient() *http.Client {
 	}
 }
 
+func clientUsesProxy(c *http.Client, req *http.Request) bool {
+	if c == nil || req == nil {
+		return false
+	}
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok || tr == nil || tr.Proxy == nil {
+		return false
+	}
+	u, err := tr.Proxy(req)
+	return err == nil && u != nil
+}
+
 // Usage 是响应头 subscription-userinfo 里的用量;缺的字段为 nil(前端当 null)。
 type Usage struct {
 	Upload   *int64 `json:"upload"`
@@ -118,6 +130,9 @@ func Fetch(ctx context.Context, client *http.Client, rawURL, userAgent string) (
 	req.Header.Set("Accept", "*/*")
 	resp, err := client.Do(req)
 	if err != nil {
+		if clientUsesProxy(client, req) {
+			return nil, fetchErr("failed to fetch subscription: %v", err)
+		}
 		if ctx.Err() != nil {
 			return nil, fetchErr("拉取订阅已取消或超时(%s)", u.Hostname())
 		}

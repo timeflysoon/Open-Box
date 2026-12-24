@@ -398,3 +398,115 @@ func RestartReasons(deployed, fresh map[string]any) []string {
 	}
 	return out
 }
+
+// RuntimeRuleUpdate 判断两份配置是否只有可在线热换代的规则变化（sing-box 内核
+// PUT /openbox/outbounds 的 runtime.routeRules / dnsRules，GET /openbox/runtime rules:1）。
+// allowed 为假表示 route/dns 里除 rules 之外的字段或别的顶层段也变了，只能重启。
+func RuntimeRuleUpdate(deployed, fresh map[string]any) (routeChanged, dnsChanged, allowed bool) {
+	routeChanged = Canonical(ruleListOf(deployed, "route")) != Canonical(ruleListOf(fresh, "route"))
+	dnsChanged = Canonical(ruleListOf(deployed, "dns")) != Canonical(ruleListOf(fresh, "dns"))
+	allowed = true
+	keys := map[string]bool{}
+	for k := range deployed {
+		keys[k] = true
+	}
+	for k := range fresh {
+		keys[k] = true
+	}
+	for _, k := range sortedKeys(keys) {
+		switch k {
+		case "outbounds", "endpoints":
+			continue
+		case "route":
+			if Canonical(withoutKey(deployed[k], "rules")) != Canonical(withoutKey(fresh[k], "rules")) {
+				allowed = false
+			}
+		case "dns":
+			if Canonical(withoutKey(deployed[k], "rules")) != Canonical(withoutKey(fresh[k], "rules")) {
+				allowed = false
+			}
+		default:
+			if Canonical(deployed[k]) != Canonical(fresh[k]) {
+				allowed = false
+			}
+		}
+	}
+	return routeChanged, dnsChanged, allowed
+}
+
+func ruleListOf(cfg map[string]any, section string) any {
+	m, _ := cfg[section].(map[string]any)
+	if m == nil {
+		return []any{}
+	}
+	r, ok := m["rules"]
+	if !ok || r == nil {
+		return []any{}
+	}
+	return r
+}
+
+func withoutKey(v any, key string) map[string]any {
+	m, _ := v.(map[string]any)
+	out := make(map[string]any, len(m))
+	for k, x := range m {
+		if k == key {
+			continue
+		}
+		out[k] = x
+	}
+	return out
+}
+
+// WithRuntimeRules 在 deployed 基础上换入 fresh 的 route.rules / dns.rules（以及出站计划），
+// 其余未允许热更新的段落保持 deployed 原样。
+func WithRuntimeRules(deployed, fresh map[string]any, routeRules, dnsRules bool) map[string]any {
+	raw, _ := json.Marshal(deployed)
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		out = make(map[string]any, len(deployed))
+		for k, v := range deployed {
+			out[k] = v
+		}
+	}
+	if routeRules {
+		setRules(out, "route", ruleListOf(fresh, "route"))
+	}
+	if dnsRules {
+		setRules(out, "dns", ruleListOf(fresh, "dns"))
+	}
+	return out
+}
+
+func setRules(cfg map[string]any, section string, rules any) {
+	m, _ := cfg[section].(map[string]any)
+	if m == nil {
+		m = map[string]any{}
+	}
+	raw, _ := json.Marshal(m)
+	var cp map[string]any
+	if json.Unmarshal(raw, &cp) != nil || cp == nil {
+		cp = m
+	}
+	cp["rules"] = rules
+	cfg[section] = cp
+}
+
+// BodyWithRuntime 是带 runtime.routeRules / dnsRules 的 PUT /openbox/outbounds 请求体。
+func (p Plan) BodyWithRuntime(routeRules, dnsRules any) []byte {
+	body := struct {
+		Endpoints []any    `json:"endpoints"`
+		Outbounds []any    `json:"outbounds"`
+		Remove    []string `json:"remove"`
+		Runtime   struct {
+			RouteRules any `json:"routeRules"`
+			DNSRules   any `json:"dnsRules"`
+		} `json:"runtime"`
+	}{
+		Endpoints: nonNil(p.Endpoints), Outbounds: nonNil(p.Outbounds), Remove: nonNilStrings(p.Remove),
+	}
+	body.Runtime.RouteRules = routeRules
+	body.Runtime.DNSRules = dnsRules
+	b, _ := json.Marshal(body)
+	return b
+}

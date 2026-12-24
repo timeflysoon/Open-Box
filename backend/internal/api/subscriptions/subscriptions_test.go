@@ -574,8 +574,11 @@ func TestDirectSwitchesStoredAndReportConfigChange(t *testing.T) {
 	e.pages["https://a/1"] = links("A")
 	id := e.create(t, "直连", "https://a/1", nil)
 	s := e.list(t)[0]
-	if s["directSubscription"] != true || s["directNodes"] != true {
-		t.Fatalf("511 列表应显式返回直连默认 true: %v", s)
+	if s["directSubscription"] != true || s["directWebsite"] != true {
+		t.Fatalf("列表应显式返回 directSubscription/directWebsite 默认 true: %v", s)
+	}
+	if _, has := s["directNodes"]; has {
+		t.Fatalf("512 新订阅不再默认输出 directNodes: %v", s)
 	}
 	n := e.calls.Load()
 	// 512:关闭订阅链接直连必须同时给代理出口
@@ -587,7 +590,7 @@ func TestDirectSwitchesStoredAndReportConfigChange(t *testing.T) {
 		t.Fatalf("改直连开关要标记配置变了、且不重新拉取: %d %v", code, m)
 	}
 	s = e.list(t)[0]
-	if s["directSubscription"] != false || s["directNodes"] != true || s["proxyOutbound"] != "香港组" {
+	if s["directSubscription"] != false || s["proxyOutbound"] != "香港组" {
 		t.Fatalf("列表应返回直连开关与 trim 后的 proxyOutbound: %v", s)
 	}
 	// 同一个值再设一次 → 没变
@@ -971,8 +974,8 @@ func TestDirectWebsiteSwitchStored(t *testing.T) {
 	if code != 200 || m["changed"] != true {
 		t.Fatalf("改官网直连要标记配置变了: %d %v", code, m)
 	}
-	if s := e.list(t)[0]; s["directWebsite"] != false || s["directSubscription"] != true || s["directNodes"] != true {
-		t.Fatalf("511 列表应显式返回三个直连布尔值: %v", s)
+	if s := e.list(t)[0]; s["directWebsite"] != false || s["directSubscription"] != true {
+		t.Fatalf("列表应显式返回直连布尔值: %v", s)
 	}
 	if _, m = e.do("PATCH", "/api/openbox/subscriptions/"+id, map[string]any{"directWebsite": false}); m["changed"] != false {
 		t.Fatalf("没变就不该标记: %v", m)

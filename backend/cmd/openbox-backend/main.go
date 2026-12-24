@@ -1110,6 +1110,11 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 变了才换(见 backend/internal/hotapply;口径对齐上游 v0.1.462 的 api/hot-apply.mjs)。
 	// 只有出站能这样换,DNS / 分流 / 入站 / 系统设置仍然由「待重启」提示,用户自己挑时间重启。
 	hotDeploying := func() bool { return false }
+	// 节点测速、DNS 上游测试与订阅代理出口共用的临时目录:临时配置放在数据目录下的 tmp(0700),用完即删
+	probeDir := filepath.Join(cfg.DataDir, "tmp")
+	if err := os.MkdirAll(probeDir, 0o700); err != nil {
+		log.Warn("创建测速临时目录失败,节点测速、DNS 上游测试不可用", "dir", probeDir, "error", err)
+	}
 	hotSvc := &hotapply.Service{
 		Kernel: kernelOf,
 		Running: func(ctx context.Context) (bool, error) {
@@ -1122,7 +1127,19 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Deploying: func() bool { return hotDeploying() },
 		SignBox: &hotapply.SingBoxSwap{
 			ConfigFile: filepath.Join(cfg.ConfigDir, "config.json"),
-			Build:      gen.Build,
+			Build: func(ctx context.Context) (*singbox.Built, error) {
+				built, err := gen.Build(ctx)
+				if err != nil || built == nil || built.Config == nil {
+					return built, err
+				}
+				// 与正式部署同一份后处理:按目标分流修正 dns-proxy 的 detour,热更新比较的 fresh
+				// 才和已部署 config.json 一致(否则永远误判 dns 基础段变化,规则无法热换代)。
+				sets := (&dnsdecide.FileSets{SingBox: cfg.SingBox, TmpDir: probeDir}).Bind(dnsdecide.SetDefsFromConfig(built.Config))
+				for _, w := range singbox.FixProxyDetour(ctx, built.Config, sets) {
+					log.Warn(w)
+				}
+				return built, nil
+			},
 			Check: func(ctx context.Context, data []byte) error {
 				return singbox.Check(ctx, cfg.SingBox, cfg.ConfigDir, data)
 			},
@@ -1299,11 +1316,6 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Pending: pendingRestartDetails,
 	})
 
-	// 节点测速和 DNS 上游测试共用的临时目录:临时配置放在数据目录下的 tmp(0700),用完即删
-	probeDir := filepath.Join(cfg.DataDir, "tmp")
-	if err := os.MkdirAll(probeDir, 0o700); err != nil {
-		log.Warn("创建测速临时目录失败,节点测速、DNS 上游测试不可用", "dir", probeDir, "error", err)
-	}
 	probeRunner := &probe.Runner{Bin: cfg.SingBox, Dir: probeDir}
 	// sing-box 临时代理/探测用的当前配置:sing-box 在跑读已部署 config.json;mihomo 下优先按当前档案生成。
 	singBoxConfigForProbe := func(ctx context.Context) (map[string]any, error) {

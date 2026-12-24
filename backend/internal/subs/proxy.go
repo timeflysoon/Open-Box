@@ -3,12 +3,13 @@ package subs
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 )
 
-const maxProxyOutboundLen = 256
+const maxProxyOutboundLen = 128
 
 // ProxySupport 是主程序接进来的订阅代理出口能力。
 type ProxySupport struct {
@@ -38,6 +39,21 @@ func ProxyURLFromContext(ctx context.Context) *url.URL {
 	}
 	u, _ := ctx.Value(proxyCtxKey{}).(*url.URL)
 	return u
+}
+
+func isLoopbackHost(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	h := strings.Trim(strings.ToLower(u.Hostname()), "[]")
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
 }
 
 func clientWithProxy(base *http.Client, proxyURL *url.URL) *http.Client {
@@ -125,25 +141,28 @@ func (s *Service) validateProxyName(ctx context.Context, name string, fetchStyle
 		return nil
 	}
 	if err := s.proxy.Validate(ctx, name); err != nil {
-		if fetchStyle {
-			return bad("代理出口「%s」已不存在或已停用，请重新选择", name)
-		}
-		return bad("%s", err.Error())
+		_ = fetchStyle
+		return bad("代理出口「%s」已不存在或已停用，请重新选择", name)
 	}
 	return nil
 }
 
-// validateProxyConfig 校验保存/预览/登录时的代理出口设置；返回 trim 后的出口名。
+// validateProxyConfig 校验保存/预览/登录时的代理出口设置；返回应保存的 trim 后的出口名。
+// 只有关闭直连且存在对应来源(官网/订阅链接)时才必填并校验出口存在;直连开着时允许保存任意
+// 非空出口名(与上游 526 一致,真正用到时再报已不存在);粘贴来源没有官网/链接,忽略 proxyOutbound。
 func (s *Service) validateProxyConfig(ctx context.Context, st proxySettings, hasWebsite, hasURL bool) (string, error) {
 	name := strings.TrimSpace(st.proxyOutbound)
 	if len([]rune(name)) > maxProxyOutboundLen {
 		return "", bad("proxyOutbound length exceeds limit")
 	}
-	if proxyNeeded(st, hasWebsite, hasURL) && name == "" {
-		return "", bad("关闭官网直连或订阅链接直连时必须选择代理出口")
+	if !hasWebsite && !hasURL {
+		return "", nil
 	}
-	if name != "" {
-		if err := s.validateProxyName(ctx, name, false); err != nil {
+	if proxyNeeded(st, hasWebsite, hasURL) {
+		if name == "" {
+			return "", bad("关闭官网直连或订阅链接直连时必须选择代理出口")
+		}
+		if err := s.validateProxyName(ctx, name, true); err != nil {
 			return "", err
 		}
 	}
@@ -234,13 +253,19 @@ func recordHasURL(rec *Record) bool {
 	return len(rec.URLs) > 0 || strings.TrimSpace(rec.URL) != ""
 }
 
-func (s *Service) prepareSourceProxy(ctx context.Context, src Source) (context.Context, func(), error) {
+func (s *Service) prepareSourceProxy(ctx context.Context, src Source) (context.Context, func(), string, error) {
 	st := settingsFromSource(src)
 	hasWebsite, hasURL := sourceHasWebsite(src), sourceHasURL(src)
-	if _, err := s.validateProxyConfig(ctx, st, hasWebsite, hasURL); err != nil {
-		return nil, nil, err
+	name, err := s.validateProxyConfig(ctx, st, hasWebsite, hasURL)
+	if err != nil {
+		return nil, nil, "", err
 	}
-	return s.openProxy(ctx, st, hasWebsite, hasURL, "")
+	st.proxyOutbound = name
+	ctx, cleanup, err := s.openProxy(ctx, st, hasWebsite, hasURL, "")
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return ctx, cleanup, name, nil
 }
 
 // RenameOutboundReferences 在节点组改名后迁移订阅的 proxyOutbound 引用（对齐 512 remap）。

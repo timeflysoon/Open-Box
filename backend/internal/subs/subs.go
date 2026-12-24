@@ -283,7 +283,11 @@ func New(st *store.Store, fetch Fetcher) *Service {
 	if fetch == nil {
 		client := sub.NewClient()
 		fetch = func(ctx context.Context, u, ua string) (*sub.Fetched, error) {
-			return sub.Fetch(ctx, clientWithProxy(client, ProxyURLFromContext(ctx)), u, ua)
+			proxyURL := ProxyURLFromContext(ctx)
+			if proxyURL != nil && isLoopbackHost(u) {
+				proxyURL = nil
+			}
+			return sub.Fetch(ctx, clientWithProxy(client, proxyURL), u, ua)
 		}
 	}
 	return &Service{st: st, fetch: fetch, now: time.Now, login: newLoginState(), log: slog.Default()}
@@ -863,12 +867,13 @@ func summaries(nodes []sub.Node) []NodeSummary {
 // 模板名。main 早先拿全库节点名当占用,「修改订阅」里每个名字都会变成「名字 2」——那是保存时
 // 的规则,不该显示在这里。真正的重名处理仍在保存路径(apply 的 taken)。
 func (s *Service) Preview(ctx context.Context, src Source, name string, rename map[string]any) (*Preview, error) {
-	pctx, cleanup, err := s.prepareSourceProxy(ctx, src)
+	pctx, cleanup, proxyName, err := s.prepareSourceProxy(ctx, src)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
 	ctx = pctx
+	src.ProxyOutbound = proxyName
 	if src.LoginID != "" {
 		report(ctx, Progress{Stage: "login", Host: hostOf(src.URL)})
 	}
@@ -911,12 +916,13 @@ func (s *Service) previewResolved(ctx context.Context, r *resolved, name string,
 
 // PreviewNodes 做与 Preview 相同的拉取、解析、改名过滤,但返回完整的节点(给测速用,不落盘)。
 func (s *Service) PreviewNodes(ctx context.Context, src Source, name string, rename map[string]any) ([]sub.Node, error) {
-	pctx, cleanup, err := s.prepareSourceProxy(ctx, src)
+	pctx, cleanup, proxyName, err := s.prepareSourceProxy(ctx, src)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
 	ctx = pctx
+	src.ProxyOutbound = proxyName
 	r, err := s.resolveSource(ctx, src)
 	if err != nil {
 		return nil, err
@@ -1246,12 +1252,13 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 			return nil, err
 		}
 	}
-	pctx, cleanup, err := s.prepareSourceProxy(ctx, src)
+	pctx, cleanup, proxyName, err := s.prepareSourceProxy(ctx, src)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
 	ctx = pctx
+	src.ProxyOutbound = proxyName
 	if src.LoginID != "" {
 		report(ctx, Progress{Stage: "login", Host: hostOf(src.URL)})
 	}
@@ -1307,7 +1314,8 @@ func (s *Service) Create(ctx context.Context, in Input) (*SaveResult, error) {
 		if r.warning != "" {
 			warning = r.warning + "；" + warning
 		}
-		return &SaveResult{ID: rec.ID, Name: rec.Name, NodeCount: 0, Skipped: []sub.Skipped{},
+		changed := r.proxyOutbound != "" && ((r.directSubscription == false && len(r.urls) > 0) || (r.loginID != "" && r.directWebsite == false))
+		return &SaveResult{ID: rec.ID, Name: rec.Name, NodeCount: 0, Skipped: []sub.Skipped{}, Changed: changed,
 			Degraded: true, FailedURLs: failed,
 			Warning: warning}, nil
 	}
@@ -1537,10 +1545,12 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 			rec.Name = newName
 		}
 		applyUpdateScalars(&rec, in)
-		if _, verr := s.validateProxyConfig(ctx, settingsFromRecord(&rec), recordHasWebsite(&rec), recordHasURL(&rec)); verr != nil {
+		proxyName, verr := s.validateProxyConfig(ctx, settingsFromRecord(&rec), recordHasWebsite(&rec), recordHasURL(&rec))
+		if verr != nil {
 			s.mu.Unlock()
 			return nil, verr
 		}
+		rec.ProxyOutbound = proxyName
 		rec.UpdatedAt = s.now().UnixMilli()
 		recs[i] = rec
 		validate := s.loginAutoUpdateGuard(rec, oldAuto, in, nil)
@@ -1580,9 +1590,11 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	if in.Source != nil {
 		hasWebsite, hasURL = sourceHasWebsite(*in.Source), sourceHasURL(*in.Source)
 	}
-	if _, verr := s.validateProxyConfig(ctx, candSettings, hasWebsite, hasURL); verr != nil {
+	proxyName, verr := s.validateProxyConfig(ctx, candSettings, hasWebsite, hasURL)
+	if verr != nil {
 		return nil, verr
 	}
+	candSettings.proxyOutbound = proxyName
 	pctx, cleanup, perr := s.openProxy(ctx, candSettings, hasWebsite, hasURL, "")
 	if perr != nil {
 		return nil, perr
@@ -1642,6 +1654,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 		rebuild = true
 	}
 	applyUpdateScalars(&cand, in)
+	cand.ProxyOutbound = proxyName
 	var after []sub.Node
 	var sessionWrite *sessionWrite
 	var warn string
@@ -1689,6 +1702,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	}
 	latest := recs2[i2]
 	applyUpdateFieldsToLatest(&latest, in, newName, resolvedNew, &cand, rebuild)
+	latest.ProxyOutbound = proxyName
 	latest.UpdatedAt = s.now().UnixMilli()
 	if rebuild && latest.Usage != nil {
 		latest.Usage.At = latest.UpdatedAt
