@@ -744,7 +744,7 @@
 
 ## Clash 订阅导入 MASQUE 与 Mihomo 适配（v0.1.521，无新增 HTTP 端点）
 
-- 无新增或变更 HTTP 接口。Clash 订阅解析（`POST /api/openbox/subscriptions/preview`、创建/更新、`POST /api/openbox/subscriptions/node-share` 等共用 `sub.Parse`）新增 `type: masque` 节点，字段为 `private_key`、`public_key`、`network`、`ip`、`ipv6`、`uri`、`sni`、`mtu`、`udp`、`handshake_timeout`、`skip_cert_verify`、`name_cert_verify`、`congestion_controller`、`cwnd`、`bbr_profile`、`ip_stack`、`remote_dns_resolve`、`dns`；非法节点在 `skipped` 中 `reason:"invalid"` 并带上游同款 detail。`POST /api/openbox/subscriptions/node-share` 对 masque 节点返回 400 `MASQUE 协议暂无通用分享链接格式，请通过订阅分享以 Clash 配置导出`。
+- 无新增或变更 HTTP 接口。Clash 订阅解析（`POST /api/openbox/subscriptions/preview`、创建/更新、`POST /api/openbox/subscriptions/node-share` 等共用 `sub.Parse`）新增 `type: masque` 节点，字段为 `private_key`、`public_key`、`network`、`ip`、`ipv6`、`uri`、`sni`、`mtu`、`udp`、`handshake_timeout`、`skip_cert_verify`、`name_cert_verify`、`congestion_controller`、`cwnd`、`bbr_profile`、`ip_stack`、`remote_dns_resolve`、`dns`；非法节点在 `skipped` 中 `reason:"invalid"` 并带上游同款 detail（2026-12-26 实测补：`network` 仅 `h3-l4proxy`，`ip-stack` 运行时非 map/mode 非法及 x509 密钥解析失败按 mihomo 日志形态返回）。`POST /api/openbox/subscriptions/node-share` 对 masque 节点返回 400 `MASQUE 协议暂无通用分享链接格式，请通过订阅分享以 Clash 配置导出`。
 - `GET /api/openbox/config/preview` 与 Mihomo 部署配置中，masque 节点输出为 `type: masque` 的 Mihomo proxy；sing-box 配置生成（`configDetailed`/后端 sing-box 生成器）跳过 masque 等仅 Mihomo 节点，避免 `no outbound emitter for type: masque`。公开 `/sub/<token>` 的 Clash 输出包含 masque 字段，sing-box/base64 输出跳过仅 Mihomo 节点。
 
 ## 订阅 MAX= 元数据行与多 UA 空响应诊断排序（v0.1.521，无新增 HTTP 端点）

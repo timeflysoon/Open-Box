@@ -224,7 +224,7 @@
 ## 19. 自动重命名节点身份追踪与整池引用迁移（v0.1.516）
 
 - 节点模式字段：`sub.Node.AutoRenameBase` 保存自动命名模板渲染到 `{seq}` 前的模式串（region/feature 已替换、含订阅名前缀、保留 `{seq}`）；`subs.rename.apply` 在自动分支且模板含 `{seq}` 时写入，手工 override / 关闭自动改名 / 无 `{seq}` 模板清空。去重 `-N` 只作用于最终 tag，由 `nodeidentity.MatchesAutoRenameBase` 在匹配时剥离。字段随 `sub.Node` JSON 进入存储、备份导入导出、Catalog 和客户端 `source.nodes`。
-- 身份模块：`internal/nodeidentity` 提供规范化连接指纹（类型/主机/端口/协议字段，排除名字/地区/倍率/订阅与密码/UUID 等凭据）、`StripOneDedupeSuffix`/`DedupeTagRoot`、`MatchesAutoRenameBase`、`Renames`。`Renames` 以 `(subscriptionId, fingerprint)` 分桶，桶内按原始名一致(100)、自动模式一致且两端 tag 匹配(80)、精确同名(60，要求原始名相同或双自动同模式)、去重根(20) 打分贪心配对；剩余同手动/同自动节点按顺序兜底；返回一步旧→新 tag 映射，手工节点不会被新自动编号节点误配。
+- 身份模块：`internal/nodeidentity` 提供规范化连接指纹（类型/主机/端口/协议字段，排除名字/地区/倍率/订阅与密码/UUID 等凭据）、`StripOneDedupeSuffix`/`DedupeTagRoot`、`MatchesAutoRenameBase`、`Renames`。`Renames` 以 `(subscriptionId, fingerprint)` 分桶，桶内按原始名一致(100)、自动模式一致且两端 tag 匹配(80)、精确同名(60，要求原始名相同或双自动同模式)、去重根(20) 打分贪心配对；剩余仅双自动节点按顺序兜底（手工节点不再按指纹兜底，未被同名顶替的旧 tag 不迁移）；返回一步旧→新 tag 映射，手工节点不会被新自动编号节点误配。
 - 事务引用：`subs.Update` 慢路径/`Refresh` 在提交锁内捕获修改前整池，写回本次节点后再取整池，`computePoolRenames` 生成映射并交 `persistTx` 与订阅/节点/凭据同事务执行 515 `migrateNodeReferencesTx`；失败回滚保持所有引用和节点原样。客户端 `source.nodes` 透出模式字段供外部 JS/App 引擎按同一契约识别；main 无独立 JS 引擎副本，不新增 `proxyOutbound` 重映射。
 
 ## 20. OpenWrt 离线安装包与安装/升级收尾（v0.1.514、v0.1.515）
@@ -291,8 +291,8 @@
 
 ## 30. Clash 订阅导入 MASQUE 节点与 Mihomo 适配（v0.1.521）
 
-- 解析与校验：`backend/internal/sub/masque.go` 的 `clashMasque` 按上游 `parseClashNode` 的 masque 分支处理字段：`private-key`/`public-key` 必填标准 Base64（trim 后保留原文）；`port` 整数 1..65535；`network` 小写后仅允许 `h3`/`h3-l4-proxy`；`ip` 仅 IPv4 地址/CIDR、`ipv6` 仅 IPv6 地址/CIDR，非 `h3-l4-proxy` 时二者至少一项；`uri`、`sni`（`SanitizeTLSServerName`）、`mtu>0`、`udp`、`handshake_timeout>=0`、`skip_cert_verify`、`name_cert_verify`（string）、`congestion_controller`、`cwnd>=0`、`bbr_profile`、`ip_stack`（map/string 递归清洗、键小写匹配 `^[a-zA-Z0-9_-]+$`、拒原型键、最多 4 层）、`remote_dns_resolve`、`dns`（string 或字符串列表，trim/去空）。失败按 `ReasonInvalid` 记录上游同款 detail 文案。
-- Mihomo 与 Clash 输出：`core/internal/mihomo/masque.go` 的 `masqueProxy` 输出 `type: masque`、必填 `private-key`/`public-key`（缺失返回上游原文 `节点「<tag>」的 MASQUE private-key/public-key 暂不支持 mihomo`）、可选 `network`/`ip`/`ipv6`/`uri`/`sni`/`mtu`/`handshake-timeout`/`skip-cert-verify`/`name-cert-verify`/`congestion-controller`/`cwnd`/`bbr-profile`/`ip-stack`/`remote-dns-resolve`/`dns` 与 `dialer-proxy`；默认 `udp: true`，`h3-l4-proxy` 删除 `udp`。`subshare/public.go` 的 `clashProxy` 按上游 `ToClashProxy` 导出 MASQUE 连字符字段（含 526 对 `name_cert_verify` 只识别 bool 的现状）。
+- 解析与校验：`backend/internal/sub/masque.go` 的 `clashMasque` 按上游 `parseClashNode` 的 masque 分支处理字段：`private-key`/`public-key` 必填标准 Base64（trim 后保留原文）；`port` 整数 1..65535；`network` trim 后小写仅允许 `h3-l4proxy`（空=默认；`h3`/`h3-l4-proxy` 均报 `invalid masque network`）；`ip` 仅 IPv4 地址/CIDR、`ipv6` 仅 IPv6 地址/CIDR，非 `h3-l4proxy` 时二者至少一项；`uri`、`sni`（`SanitizeTLSServerName`）、`mtu>0`、`udp`、`handshake_timeout>=0`、`skip_cert_verify`、`name_cert_verify`（string）、`congestion_controller`、`cwnd>=0`、`bbr_profile`、`ip_stack`（map/string 递归清洗、键小写匹配 `^[a-zA-Z0-9_-]+$`、拒原型键、最多 4 层；运行时非空字符串报 `'ip-stack' expected a map, got 'string'`，map.mode 仅 auto/gvisor/mips 不区分大小写，错误为 mihomo 日志形态）、`remote_dns_resolve`、`dns`（string 或字符串列表，trim/去空）。校验顺序：base64 格式与字段校验 → ip-stack 运行时校验 → 私钥 `x509.ParseECPrivateKey`/公钥 `x509.ParsePKIXPublicKey` 并断言 `*ecdsa.PublicKey`（不校验配对；失败按 mihomo 日志形态 `time="…" level=error msg="proxy 0: …"`）。失败按 `ReasonInvalid` 记录上游同款 detail 文案。
+- Mihomo 与 Clash 输出：`core/internal/mihomo/masque.go` 的 `masqueProxy` 输出 `type: masque`、必填 `private-key`/`public-key`（缺失返回上游原文 `节点「<tag>」的 MASQUE private-key/public-key 暂不支持 mihomo`）、可选 `network`/`ip`/`ipv6`/`uri`/`sni`/`mtu`/`handshake-timeout`/`skip-cert-verify`/`name-cert-verify`/`congestion-controller`/`cwnd`/`bbr-profile`/`ip-stack`/`remote-dns-resolve`/`dns` 与 `dialer-proxy`；默认 `udp: true`，`h3-l4proxy` 删除 `udp`。`subshare/public.go` 的 `clashProxy` 按上游 `ToClashProxy` 导出 MASQUE 连字符字段（含 526 对 `name_cert_verify` 只识别 bool 的现状）。
 - 仅 Mihomo 节点与 sing-box：`core/internal/emit/mihomo_only.go` 提供 `IsMihomoOnlyNode`/`SingBoxNodes`（snell/mieru/masque、vless encryption、anytls shadow-tls/restls/jls）；`configDetailed` 过滤节点与链式节点后再生成 sing-box 出站/节点组/直连主机；backend sing-box `Generator` 与 `subshare.buildSingBox` 同样跳过这些节点；`sub/nodekind.go` 提供后端共用判定。`sub.EncodeLink` 对 masque 返回「MASQUE 协议暂无通用分享链接格式，请通过订阅分享以 Clash 配置导出」。
 
 ## 31. 订阅 MAX= 元数据行与多 UA 空响应诊断排序（v0.1.521）
@@ -385,3 +385,10 @@
 
 ## 2026-12-25 v0.1.518 内网地址限制放宽
 - 规则来源抓取不再以主机名/实际 IP 判私网（去掉 `privateHost/privateAddr/guardedTransport/source_url_private`），仍只收 https 且逐跳校验 https、限制重定向/大小/类型/超时；默认 Transport 不走环境代理。带宽自定义地址设置仍按 526 保留公开 https 校验；订阅、URL 诊断、延迟探测维持原本的协议/URL 格式校验。
+
+
+## 41. v0.1.521 MASQUE 运行时校验与 v0.1.515 登录/重名迁移修正（对齐 526）
+
+- MASQUE：`sub.clashMasque` 的 `network` 仅允许 trim 后小写 `h3-l4proxy`（空为默认；`h3`/`h3-l4-proxy` 报 `invalid masque network`），只有 `h3-l4proxy` 可省略 ip/ipv6；`ip-stack` 结构化清洗后在字段阶段末尾做运行时校验：非空 string 报 mihomo mapstructure 日志 `time="…" level=error msg="proxy 0: 'ip-stack' expected a map, got 'string'"`，map 的 `mode` 只接受空/auto/gvisor/mips（trim+小写），非法值（含数字）报 `invalid IP stack mode "<lower>"; expected auto, gvisor, or mips`，bool 报类型错误；随后用 `x509.ParseECPrivateKey` 解析 SEC1 私钥、`x509.ParsePKIXPublicKey` 解析公钥并断言 `*ecdsa.PublicKey`（不校验配对），错误统一包装为 `time="<RFC3339Nano>" level=error msg="proxy 0: …"`。`core/internal/mihomo/masque.go` 与 `subshare.clashProxy` 的 udp 省略条件改为 `h3-l4proxy`。
+- 515 登录与迁移：`nodeidentity.matchBucket` 的顺序兜底只保留双自动命名节点（手工节点按 originalTag/同名去重根/被同名顶替配对，不再仅凭连接指纹把消失的旧 tag 迁到另一新 tag）；`subs.fetchAccount` 并发请求 `user/getSubscribe` 与 `user/server/fetch`（与上游 Promise.all 一致，账号接口失败仍发倍率接口）；`subs.fetchAndParse` 对同一 UA 的非 429 HTTP 失败重试一次、429 立即停止，tried 仍按 UA 去重。
+- 验证：单测覆盖 MASQUE 29+ 矩阵（合法/非法 network、ip-stack string/mode/类型、P-256/P-384、坏 DER/PKCS8/RSA 文案）、`h3-l4proxy` Clash/Mihomo 导出、`nodeidentity` 手工不兜底、`fetchAccount` 并发与 `fetchAndParse` 重试/429；`go test` 五个后端包与 core `mihomo` 通过；`.5` vs `.6` 临时构建真机对照（29+5 预览用例、双内核输出、h3-l4proxy udp 省略、node-share、t6 重名迁移、t4 自动重命名、cmp515 全流程统计）归一化动态字段后一致，测后两机恢复基线。

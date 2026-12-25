@@ -524,7 +524,19 @@ func (s *Service) fetchAndParse(ctx context.Context, rawURL, ua string) (*sub.Fe
 		}
 	}
 	for _, a := range uas {
-		f, err := s.fetch(ctx, rawURL, a)
+		var f *sub.Fetched
+		var err error
+		// 526: 非 429 的 HTTP 拒绝会拿同一 UA 再试一次;429 立即停。
+		for attempt := 0; attempt < 2; attempt++ {
+			f, err = s.fetch(ctx, rawURL, a)
+			if err == nil {
+				break
+			}
+			if code, ok := fetchErrorStatus(err); ok && code != 429 && attempt == 0 {
+				continue
+			}
+			break
+		}
 		if err != nil {
 			if code, ok := fetchErrorStatus(err); ok {
 				tried[a] = true

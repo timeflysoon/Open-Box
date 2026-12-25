@@ -263,7 +263,7 @@ func masqueProxy(node any) (map[string]any, error) {
 			p["dns"] = cloneAny(list)
 		}
 	}
-	if network == "h3-l4-proxy" {
+	if network == "h3-l4proxy" {
 		delete(p, "udp")
 	} else if v, ok := fields["udp"]; ok {
 		if b, ok := parseBoolFlagAny(v); ok {

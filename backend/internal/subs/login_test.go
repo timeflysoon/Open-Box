@@ -37,8 +37,9 @@ type fakeSite struct {
 	// token 是当前有效的凭据;站点「换凭据」时把它改掉,用来测定期更新自动重新登录。
 	token string
 	// loginCalls / subCalls 用来确认流程真的走到了站点。
-	loginCalls int
-	subCalls   int
+	loginCalls       int
+	subCalls         int
+	serverFetchCalls int
 	// failLogin 让登录接口报账号或密码错误。
 	failLogin bool
 	// htmlLogin 让登录接口返回 HTML(站点不支持第三方登录)。
@@ -117,6 +118,7 @@ func newFakeSite(t *testing.T) *fakeSite {
 	})
 	mux.HandleFunc("/api/v1/user/server/fetch", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
+		f.serverFetchCalls++
 		fails := f.serverFetchFails
 		f.mu.Unlock()
 		if fails {
@@ -691,5 +693,22 @@ func TestPreviewDoesNotSuffixNamesAlreadyInPool(t *testing.T) {
 		if e.NewTag != e.OriginalTag {
 			t.Fatalf("预览的新名称应当就是原名(不加序号),%q -> %q", e.OriginalTag, e.NewTag)
 		}
+	}
+}
+
+func TestFetchAccountStillRequestsServerRatesWhenAccountInfoFails(t *testing.T) {
+	site := newFakeSite(t)
+	s, _, _ := newLoginSvc(t, site)
+	_, err := s.fetchAccount(context.Background(), &loginSession{
+		ID: "sess", URL: site.srv.URL, APIURL: site.srv.URL, Authorization: "stale-token",
+	})
+	if err == nil {
+		t.Fatal("getSubscribe 失败时应报错")
+	}
+	site.mu.Lock()
+	calls := site.serverFetchCalls
+	site.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("user/server/fetch calls = %d, want 1", calls)
 	}
 }

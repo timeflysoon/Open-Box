@@ -613,7 +613,19 @@ func (s *Service) accountInfo(ctx context.Context, sess *loginSession, force boo
 }
 
 func (s *Service) fetchAccount(ctx context.Context, sess *loginSession) (*accountData, error) {
+	// 上游是 Promise.all:两个请求总是同时发出,即使 getSubscribe 失败也会请求
+	// user/server/fetch(降级/失效检查时同样如此)。
+	type rateResult struct {
+		raw json.RawMessage
+		err error
+	}
+	rateCh := make(chan rateResult, 1)
+	go func() {
+		raw, err := s.providerAPI(ctx, sess, "user/server/fetch", nil)
+		rateCh <- rateResult{raw: raw, err: err}
+	}()
 	subRaw, err := s.providerAPI(ctx, sess, "user/getSubscribe", nil)
+	rr := <-rateCh
 	if err != nil {
 		return nil, err
 	}
@@ -622,7 +634,7 @@ func (s *Service) fetchAccount(ctx context.Context, sess *loginSession) (*accoun
 		return nil, errors.New("站点没有返回有效的订阅地址")
 	}
 	// user/server/fetch 只用来算套餐倍率,拿不到不影响订阅;上游是 Promise.all,这里不因它失败。
-	rateRaw, rerr := s.providerAPI(ctx, sess, "user/server/fetch", nil)
+	rateRaw, rerr := rr.raw, rr.err
 	rates := map[string]*int64{}
 	if rerr != nil {
 		if s.log != nil {

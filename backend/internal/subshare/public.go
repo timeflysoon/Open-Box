@@ -838,7 +838,7 @@ func masqueClashFields(p, fields map[string]any) {
 			p["mtu"] = n
 		}
 	}
-	if network != "h3-l4-proxy" {
+	if network != "h3-l4proxy" {
 		if v, ok := fields["udp"]; ok && v != nil {
 			p["udp"] = v
 		}

@@ -358,9 +358,8 @@ func matchBucket(oldItems, newItems []ident) map[string]string {
 	}
 	for k := 0; k < len(remOld) && k < len(remNew); k++ {
 		o, n := oldItems[remOld[k]], newItems[remNew[k]]
-		bothManual := o.base == "" && n.base == ""
 		bothAuto := o.base != "" && n.base != ""
-		if !bothManual && !bothAuto {
+		if !bothAuto {
 			continue
 		}
 		recordPair(out, o, n)

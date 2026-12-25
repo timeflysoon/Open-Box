@@ -559,13 +559,13 @@ func TestComputeDisplacedRenames(t *testing.T) {
 		{Tag: "A", Type: "trojan", Server: "10.0.0.1", ServerPort: 443},
 		{Tag: "B", Type: "trojan", Server: "10.0.0.2", ServerPort: 443},
 	}
-	// 新节点 server2 顶替名字 A;旧 A(server1) 被去重成 A-2;旧 B(server2) 实际改名成了 A。
+	// 新节点 server2 顶替名字 A;旧 A(server1) 被去重成 A-2;旧 B 的旧名消失不属于被顶替,不迁移。
 	next := []sub.Node{
 		{Tag: "A", Type: "trojan", Server: "10.0.0.2", ServerPort: 443},
 		{Tag: "A-2", Type: "trojan", Server: "10.0.0.1", ServerPort: 443},
 	}
 	got := computeDisplacedRenames(old, next)
-	want := map[string]string{"A": "A-2", "B": "A"}
+	want := map[string]string{"A": "A-2"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("改名映射 = %v,期望 %v", got, want)
 	}
@@ -640,7 +640,7 @@ func TestRefreshMigratesDisplacedNodeReferencesAtomically(t *testing.T) {
 		t.Fatalf("fallbackDefault = %v", routing["fallbackDefault"])
 	}
 	ps := routing["policies"].([]any)
-	if ps[0].(map[string]any)["default"] != "A-2" || ps[1].(map[string]any)["default"] != "A" {
+	if ps[0].(map[string]any)["default"] != "A-2" || ps[1].(map[string]any)["default"] != "B" {
 		t.Fatalf("policies defaults = %v", ps)
 	}
 	custom := routing["custom"].(map[string]any)
@@ -658,18 +658,18 @@ func TestRefreshMigratesDisplacedNodeReferencesAtomically(t *testing.T) {
 	if _, err := st.Load("groups", &groups); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(groups[0].(map[string]any)["members"], []any{"A-2", "A", "直连"}) {
+	if !reflect.DeepEqual(groups[0].(map[string]any)["members"], []any{"A-2", "B", "直连"}) {
 		t.Fatalf("group members = %v", groups[0].(map[string]any)["members"])
 	}
 	lane := groups[1].(map[string]any)["lanes"].([]any)[0].(map[string]any)
-	if !reflect.DeepEqual(lane["members"], []any{"A-2", "A"}) {
+	if !reflect.DeepEqual(lane["members"], []any{"A-2", "B"}) {
 		t.Fatalf("failover lane members = %v", lane["members"])
 	}
 	var sel map[string]any
 	if _, err := st.Load("selections", &sel); err != nil {
 		t.Fatal(err)
 	}
-	wantSel := map[string]any{"P": "A-2", "Q": "A", "G": "A-2", "Other": "直连"}
+	wantSel := map[string]any{"P": "A-2", "Q": "B", "G": "A-2", "Other": "直连"}
 	if !reflect.DeepEqual(sel, wantSel) {
 		t.Fatalf("selections = %v,期望 %v", sel, wantSel)
 	}

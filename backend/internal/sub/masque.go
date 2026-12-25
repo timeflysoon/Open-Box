@@ -1,12 +1,15 @@
 package sub
 
 import (
+	"crypto/ecdsa"
+	"crypto/x509"
 	"encoding/base64"
 	"fmt"
 	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var (
@@ -176,6 +179,12 @@ func isValidStdBase64(s string) bool {
 	return err == nil && len(b) > 0
 }
 
+func masqueMihomoErrorf(format string, args ...any) error {
+	ts := time.Now().UTC().Format(time.RFC3339Nano)
+	msg := fmt.Sprintf("proxy 0: "+format, args...)
+	return fmt.Errorf("time=%q level=error msg=%q", ts, msg)
+}
+
 func validateMasqueIP(s string, wantV6 bool) (string, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -317,6 +326,43 @@ func sanitizeMasqueIPStack(v any) (any, bool) {
 	return nil, false
 }
 
+// validateMasqueIPStackRuntime 对齐上游 mihomoProxy 转换 ip-stack 时的校验:
+// 非空字符串按 mapstructure 报 expected a map; map 里的 mode 只接受
+// auto/gvisor/mips(大小写不敏感、空值跳过),错误为 mihomo 日志形态。
+func validateMasqueIPStackRuntime(v any) error {
+	switch x := v.(type) {
+	case string:
+		if strings.TrimSpace(x) != "" {
+			return masqueMihomoErrorf("'ip-stack' expected a map, got 'string'")
+		}
+		return nil
+	case map[string]any:
+		mode, ok := x["mode"]
+		if !ok || mode == nil {
+			return nil
+		}
+		switch mv := mode.(type) {
+		case string:
+			s := strings.ToLower(strings.TrimSpace(mv))
+			if s == "" || s == "auto" || s == "gvisor" || s == "mips" {
+				return nil
+			}
+			return masqueMihomoErrorf("invalid IP stack mode %q; expected auto, gvisor, or mips", s)
+		case bool:
+			return masqueMihomoErrorf("'ip-stack.mode' expected type 'string', got unconvertible type 'bool'")
+		case yamlNumber:
+			s := strings.ToLower(strings.TrimSpace(string(mv)))
+			return masqueMihomoErrorf("invalid IP stack mode %q; expected auto, gvisor, or mips", s)
+		case int, int64, float64:
+			s := strings.ToLower(strings.TrimSpace(fmt.Sprint(mv)))
+			return masqueMihomoErrorf("invalid IP stack mode %q; expected auto, gvisor, or mips", s)
+		default:
+			return masqueMihomoErrorf("'ip-stack.mode' expected type 'string', got unconvertible type '%T'", mv)
+		}
+	}
+	return nil
+}
+
 // SanitizeTLSServerName 对齐上游 engine.SanitizeTLSServerName 的常用形态：
 // 去掉首尾空白，支持 `[IPv6]` / `host:port`（端口 1..65535），含空白字符时返回空。
 func SanitizeTLSServerName(v any) string {
@@ -384,7 +430,7 @@ func clashMasque(m map[string]any) (map[string]any, error) {
 		network = strings.ToLower(strings.TrimSpace(s))
 	}
 	if network != "" {
-		if network != "h3" && network != "h3-l4-proxy" {
+		if network != "h3-l4proxy" {
 			return nil, fmt.Errorf("invalid masque network")
 		}
 		f["network"] = network
@@ -408,7 +454,7 @@ func clashMasque(m map[string]any) (map[string]any, error) {
 			return nil, fmt.Errorf("invalid masque ipv6")
 		}
 	}
-	if network != "h3-l4-proxy" && ip == "" && ipv6 == "" {
+	if network != "h3-l4proxy" && ip == "" && ipv6 == "" {
 		return nil, fmt.Errorf("masque requires ip or ipv6")
 	}
 
@@ -514,6 +560,29 @@ func clashMasque(m map[string]any) (map[string]any, error) {
 		if len(out) > 0 {
 			f["dns"] = out
 		}
+	}
+	if v, ok := f["ip_stack"]; ok {
+		if err := validateMasqueIPStackRuntime(v); err != nil {
+			return nil, err
+		}
+	}
+	privBytes, err := base64.StdEncoding.DecodeString(priv)
+	if err != nil {
+		return nil, fmt.Errorf("masque requires valid base64 private-key")
+	}
+	if _, err := x509.ParseECPrivateKey(privBytes); err != nil {
+		return nil, masqueMihomoErrorf("failed to parse private key: %v", err)
+	}
+	pubBytes, err := base64.StdEncoding.DecodeString(pub)
+	if err != nil {
+		return nil, fmt.Errorf("masque requires valid base64 public-key")
+	}
+	pubAny, err := x509.ParsePKIXPublicKey(pubBytes)
+	if err != nil {
+		return nil, masqueMihomoErrorf("failed to parse public key: %v", err)
+	}
+	if _, ok := pubAny.(*ecdsa.PublicKey); !ok {
+		return nil, masqueMihomoErrorf("failed to assert public key as ECDSA")
 	}
 	return f, nil
 }

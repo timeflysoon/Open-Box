@@ -10,17 +10,17 @@ import (
 
 func TestPublicClashMasqueExport(t *testing.T) {
 	n := sub.Node{Tag: "M", Type: "masque", Server: "m.example.com", ServerPort: 443, Fields: map[string]any{
-		"private_key": "priv", "public_key": "pub", "network": "h3", "ip": "10.0.0.2", "ipv6": "fd00::2",
+		"private_key": "priv", "public_key": "pub", "network": "h3-l4proxy", "ip": "10.0.0.2", "ipv6": "fd00::2",
 		"uri": "u", "sni": "m.example.com:443", "mtu": 1400, "udp": false, "handshake_timeout": 0,
 		"skip_cert_verify": false, "name_cert_verify": "cert.example.com", "congestion_controller": "bbr",
-		"cwnd": 32, "bbr_profile": "standard", "ip_stack": map[string]any{"mode": "lite"},
+		"cwnd": 32, "bbr_profile": "standard", "ip_stack": map[string]any{"mode": "auto"},
 		"remote_dns_resolve": false, "dns": []any{"1.1.1.1"},
 	}}
 	p := clashProxy(n)
 	checks := map[string]any{
 		"name": "M", "type": "masque", "server": "m.example.com", "port": 443,
-		"private-key": "priv", "public-key": "pub", "network": "h3", "ip": "10.0.0.2", "ipv6": "fd00::2",
-		"uri": "u", "sni": "m.example.com", "mtu": 1400, "udp": false, "handshake-timeout": 0,
+		"private-key": "priv", "public-key": "pub", "network": "h3-l4proxy", "ip": "10.0.0.2", "ipv6": "fd00::2",
+		"uri": "u", "sni": "m.example.com", "mtu": 1400, "handshake-timeout": 0,
 		"skip-cert-verify": false, "congestion-controller": "bbr", "cwnd": 32, "bbr-profile": "standard",
 		"remote-dns-resolve": false,
 	}
@@ -28,6 +28,9 @@ func TestPublicClashMasqueExport(t *testing.T) {
 		if p[k] != want {
 			t.Errorf("%s = %#v, want %#v (proxy=%#v)", k, p[k], want, p)
 		}
+	}
+	if _, ok := p["udp"]; ok {
+		t.Errorf("h3-l4proxy should omit udp: %#v", p)
 	}
 	if _, ok := p["name-cert-verify"]; ok {
 		t.Errorf("526 ToClashProxy only exports bool name_cert_verify; string should be omitted: %#v", p)
@@ -40,10 +43,10 @@ func TestPublicClashMasqueExport(t *testing.T) {
 		t.Fatalf("clash=%s err=%v", cl, err)
 	}
 
-	h3l4 := n
-	h3l4.Fields = map[string]any{"private_key": "priv", "public_key": "pub", "network": "h3-l4-proxy", "udp": true}
-	if p := clashProxy(h3l4); p["udp"] != nil {
-		t.Fatalf("h3-l4-proxy should omit udp: %#v", p)
+	plain := n
+	plain.Fields = map[string]any{"private_key": "priv", "public_key": "pub", "udp": true}
+	if p := clashProxy(plain); p["udp"] != true {
+		t.Fatalf("default network should export udp: %#v", p)
 	}
 }
 
