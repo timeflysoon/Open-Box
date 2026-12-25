@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 )
 
@@ -138,6 +139,10 @@ type Scheduler struct {
 	// Interval 是多久看一眼,默认 1 分钟。
 	Interval time.Duration
 	Log      *slog.Logger
+	// AfterTick 在每轮 Tick 之后调用（主程序用它让自动重启与自动更新同一轮避让）。
+	AfterTick func(ctx context.Context)
+
+	justStarted atomic.Bool
 }
 
 func (s *Scheduler) log() *slog.Logger {
@@ -169,9 +174,25 @@ func (s *Scheduler) Run(ctx context.Context) {
 }
 
 // Tick 看一眼该不该升级,该就开一次。导出是为了测试能直接调,不用等 ticker。
+func (s *Scheduler) JustStarted() bool { return s.justStarted.Load() }
+
 func (s *Scheduler) Tick(ctx context.Context) {
+	s.justStarted.Store(false)
+	wait := s.tickPrepare(ctx)
+	// 自动重启与自动更新同一轮避让：必须在升级真正开跑之前调用（升级会重启面板，
+	// 等它跑完就来不及记 skipped:update-started 了）。
+	if s.AfterTick != nil {
+		s.AfterTick(ctx)
+	}
+	if wait != nil {
+		wait()
+	}
+}
+
+// tickPrepare 做自动升级判断，返回等待升级结束的函数（没开升级时为 nil）。
+func (s *Scheduler) tickPrepare(ctx context.Context) func() {
 	if s.Service == nil || s.Schedule == nil || s.StatePath == "" {
-		return
+		return nil
 	}
 	now := time.Now()
 	if s.Now != nil {
@@ -180,26 +201,26 @@ func (s *Scheduler) Tick(ctx context.Context) {
 	sch := s.Schedule(ctx)
 	last := ReadLastRun(s.StatePath)
 	if !sch.Due(now, last) {
-		return
+		return nil
 	}
 	if st := s.Service.Status(ctx); st.Status.Running {
-		return // 已经在升级(可能是用户手动点的)
+		return nil // 已经在升级(可能是用户手动点的)
 	}
 	// 先探一版:已是最新就不占用今天这一次机会
 	plan, err := s.Service.Checker.Plan(ctx, sch.Channel, "")
 	if err != nil {
 		s.log().Warn("自动升级:探测最新版失败,这次先跳过", "err", err)
-		return
+		return nil
 	}
 	if cur, ok := ParseVersion(s.Service.Version); ok {
 		if lv, ok := ParseVersion(plan.Tag); ok && lv.Compare(cur) <= 0 {
-			return
+			return nil
 		}
 	}
 	if last.Version == plan.Tag && !last.OK {
 		// 同一个版本失败过:不再自动重试,等用户手动点
 		s.log().Info("自动升级:这个版本上次失败了,跳过", "version", plan.Tag, "reason", last.Reason)
-		return
+		return nil
 	}
 
 	// 先记「已开始」:进程中途被重启也不会在同一天再来一次
@@ -211,31 +232,34 @@ func (s *Scheduler) Tick(ctx context.Context) {
 		rec.Reason = "起不来:" + err.Error()
 		_ = WriteLastRun(s.StatePath, rec)
 		s.log().Warn("自动升级:开不了", "err", err)
-		return
+		return nil
 	}
+	s.justStarted.Store(true)
 	s.log().Info("自动升级:已开始", "version", plan.Tag, "channel", sch.Channel)
 
 	// 等它跑完再记结果。提交那一步会让本进程重启,那就等不到了——
 	// 记录停在「已开始」,下一天再看,不会同一天反复试。
 	deadline := now.Add(30 * time.Minute)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
-		st := s.Service.Status(ctx)
-		if st.Status.Running {
-			if time.Now().After(deadline) {
+	return func() {
+		for {
+			select {
+			case <-ctx.Done():
 				return
+			case <-time.After(500 * time.Millisecond):
 			}
-			continue
+			st := s.Service.Status(ctx)
+			if st.Status.Running {
+				if time.Now().After(deadline) {
+					return
+				}
+				continue
+			}
+			rec.OK = st.Status.Stage == StageDone
+			rec.Reason = st.Status.Message
+			if err := WriteLastRun(s.StatePath, rec); err != nil {
+				s.log().Warn("自动升级:写记录失败", "err", err)
+			}
+			return
 		}
-		rec.OK = st.Status.Stage == StageDone
-		rec.Reason = st.Status.Message
-		if err := WriteLastRun(s.StatePath, rec); err != nil {
-			s.log().Warn("自动升级:写记录失败", "err", err)
-		}
-		return
 	}
 }

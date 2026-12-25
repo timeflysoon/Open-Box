@@ -1077,9 +1077,13 @@ subscriptionNoProxyOutboundTip: 'Direct website or direct subscription URL is of
   obUpdateAutoAt: 'daily at',
   obUpdateAutoHint:
     "Checks on the chosen top-of-the-hour slot and only upgrades when a newer release exists; runs on the chosen day interval, at most once per day, and takes effect immediately when you change the schedule. Hours use the router's time zone (change it under Time zone below).",
+  obAutoRestart: "Auto restart",
+  obAutoRestartHint: "Restarts both the core and the panel at the chosen top-of-the-hour slot (or panel only if the core is stopped); runs on the chosen day interval, at most once per day, and takes effect immediately when you change the schedule. Hours use the router's time zone (change it under Time zone below).",
+  obAutoRestartHintContainer: "Restarts both the core and the panel at the chosen top-of-the-hour slot (or panel only if the core is stopped); runs on the chosen day interval, at most once per day, and takes effect immediately when you change the schedule. Hours use the container's time zone.",
+  obAutoRestartPlanSaved: "Auto-restart plan saved.",
   timezoneTitle: 'Time zone',
   timezoneDescription:
-    "The router's system time zone, the same setting as LuCI System → Timezone. Auto update and scheduled subscription updates run at hours in this time zone.",
+    "The router's system time zone, the same setting as LuCI System → Timezone. Auto restart, auto update, and scheduled subscription updates run at hours in this time zone.",
   timezoneNow: 'Router time {time} (UTC{offset})',
   timezoneLoading: 'Loading…',
   timezoneSearch: 'Search time zones, e.g. Shanghai, China, +08',

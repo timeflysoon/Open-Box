@@ -227,6 +227,13 @@ export interface OpenboxUpdatePlans {
   openbox?: { auto?: boolean; hour?: number; days?: number; channel?: 'auto' | 'direct' | 'mirror' }
 }
 
+// 定时自动重启计划（v0.1.519）
+export interface OpenboxAutoRestartPlan {
+  enabled: boolean
+  hour: number
+  days: number
+}
+
 // 「共享网络」里的一台服务器:本机开的一个入站(server/engine/servers.mjs)
 // mixed:SOCKS5 + HTTP 共用一个端口,只给局域网用(server/engine/servers.mjs)
 export type OpenboxServerProtocol = 'shadowsocks' | 'vless' | 'tuic' | 'hysteria2' | 'mixed'
@@ -315,6 +322,7 @@ export interface OpenboxNodePorts {
 
 export interface OpenboxProfile {
   updates?: OpenboxUpdatePlans
+  autoRestart?: OpenboxAutoRestartPlan
   // 节点端口
   nodePorts?: OpenboxNodePorts
   servers?: OpenboxServer[]

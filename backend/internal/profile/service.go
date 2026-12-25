@@ -495,6 +495,20 @@ func (s *Service) Patch(ctx context.Context, patch map[string]any) (map[string]a
 				}
 			}
 		}
+		// autoRestart 显式传 null（整对象或 enabled/hour/days）上游按类型错误拒绝，不当作删键。
+		if v, ok := patch["autoRestart"]; ok {
+			if v == nil {
+				next["autoRestart"] = nil
+			} else if pm, ok := v.(map[string]any); ok {
+				if nm, ok := next["autoRestart"].(map[string]any); ok {
+					for _, k := range []string{"enabled", "hour", "days"} {
+						if pv, has := pm[k]; has && pv == nil {
+							nm[k] = nil
+						}
+					}
+				}
+			}
+		}
 		if sm, ok := next["serverInfo"].(map[string]any); ok && patch["serverInfo"] != nil {
 			for _, k := range []string{"name", "icon", "iconSvg", "region"} {
 				if _, has := sm[k]; !has {

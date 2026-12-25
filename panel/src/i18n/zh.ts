@@ -1044,9 +1044,13 @@ subscriptionNoProxyOutboundTip: '已关闭官网直连或订阅链接直连，�
   obUpdateAutoAt: '每天',
   obUpdateAutoHint:
     '按所选整点先探最新版，有新版才升级；按设定间隔执行，一天最多一次，修改计划后立即按新时间生效。钟点按路由器时区（下面「时区」里可改）。',
+  obAutoRestart: "自动重启",
+  obAutoRestartHint: "按所选整点完整重启内核与面板（内核已停止时仅重启面板）；按设定间隔执行，一天最多一次，修改计划后立即按新时间生效。钟点按路由器时区（下面「时区」里可改）。",
+  obAutoRestartHintContainer: "按所选整点完整重启内核与面板（内核已停止时仅重启面板）；按设定间隔执行，一天最多一次，修改计划后立即按新时间生效。钟点按容器时区执行。",
+  obAutoRestartPlanSaved: "自动重启计划已保存。",
   timezoneTitle: '时区',
   timezoneDescription:
-    '路由器的系统时区,和 LuCI「系统 → 时区」是同一个设置。自动更新、订阅定时更新都按这个时区的钟点执行。',
+    "路由器的系统时区,和 LuCI「系统 → 时区」是同一个设置。自动重启、自动更新、订阅定时更新都按这个时区的钟点执行。",
   timezoneNow: '路由器时间 {time}(UTC{offset})',
   timezoneLoading: '正在读取…',
   timezoneSearch: '搜索时区,比如 Shanghai、中国、+08',

@@ -242,11 +242,12 @@
       <!-- 一行:[启动] [停止] [重启]。开机自启不单独给按钮:启动 / 重启成功即打开自启,停止即关闭
            (server/api/service.mjs 与 deploy-runner.mjs),上面的状态标签只是展示。
            互斥:内核在跑就不能再「启动」,没在跑就不能「停止/重启」;有动作进行中时全部禁用。 -->
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          class="btn btn-sm"
-          :disabled="isStartDisabled"
+      <div class="flex flex-col gap-1.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="isStartDisabled"
           @click="runKernelAction('start')"
         >
           <span
@@ -275,13 +276,25 @@
           />
           {{ $t('kernelActionStop') }}
         </button>
-        <KernelRestartButton />
-        <OpenboxUpdateCard
-          v-if="profile && patchProfile && serviceStatus?.platform !== 'container'"
-          :profile="profile"
-          :patch-profile="patchProfile"
-        />
+          <KernelRestartButton />
+          <OpenboxAutoRestartControls
+            v-if="profile && patchProfile"
+            :profile="profile"
+            :patch-profile="patchProfile"
+          />
+        </div>
+        <p
+          v-if="profile && patchProfile"
+          class="text-base-content/50 text-xs"
+        >
+          {{ $t(serviceStatus?.platform === 'container' ? 'obAutoRestartHintContainer' : 'obAutoRestartHint') }}
+        </p>
       </div>
+      <OpenboxUpdateCard
+        v-if="profile && patchProfile && serviceStatus?.platform !== 'container'"
+        :profile="profile"
+        :patch-profile="patchProfile"
+      />
     </div>
   </div>
 </template>
@@ -304,6 +317,7 @@ import SystemAlertsDialog from '@/components/kernel/SystemAlertsDialog.vue'
 import { useSystemAlerts } from '@/composables/systemAlerts'
 import KernelRestartButton from '@/components/kernel/KernelRestartButton.vue'
 import OpenboxUpdateCard from '@/components/kernel/OpenboxUpdateCard.vue'
+import OpenboxAutoRestartControls from '@/components/kernel/OpenboxAutoRestartControls.vue'
 import {
   conflictToastKey,
   isStartDisabled,

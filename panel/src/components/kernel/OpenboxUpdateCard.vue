@@ -1,39 +1,89 @@
 <template>
-  <span
-    class="text-base-content/35 shrink-0 select-none"
-    aria-hidden="true"
-  >|</span>
-  <button
-    v-if="updateRunning"
-    type="button"
-    class="btn btn-sm"
-    @click="updateDialogOpen = true"
-  >
-    <span class="loading loading-spinner loading-xs loading-inline" />
-    {{ $t('obUpdateViewProgress') }}
-  </button>
-  <button
-    v-else
-    type="button"
-    class="btn btn-sm"
-    :disabled="checking"
-    @click="check"
-  >
-    <span
-      v-if="checking"
-      class="loading loading-spinner loading-xs"
-    />
-    {{ $t('obUpdateCheck') }}
-  </button>
-  <template v-if="latest">
-    <span class="text-base-content/70">{{ $t('obUpdateLatest') }}:</span>
-    <span class="font-mono">{{ latest.latest }}</span>
-    <StatusBadge
-      :on="!latest.hasUpdate"
-      :on-text="$t('obUpdateUpToDate')"
-      :off-text="$t('obUpdateAvailable')"
-    />
-  </template>
+  <div class="border-base-300/60 border-t"></div>
+  <div class="flex flex-col gap-1.5">
+    <div class="flex flex-wrap items-center gap-2">
+      <button
+        v-if="updateRunning"
+        type="button"
+        class="btn btn-sm"
+        @click="updateDialogOpen = true"
+      >
+        <span class="loading loading-spinner loading-xs loading-inline" />
+        {{ $t('obUpdateViewProgress') }}
+      </button>
+      <button
+        v-else
+        type="button"
+        class="btn btn-sm"
+        :disabled="checking"
+        @click="check"
+      >
+        <span
+          v-if="checking"
+          class="loading loading-spinner loading-xs"
+        />
+        {{ $t('obUpdateCheck') }}
+      </button>
+      <template v-if="latest">
+        <span class="text-base-content/70">{{ $t('obUpdateLatest') }}:</span>
+        <span class="font-mono">{{ latest.latest }}</span>
+        <StatusBadge
+          :on="!latest.hasUpdate"
+          :on-text="$t('obUpdateUpToDate')"
+          :off-text="$t('obUpdateAvailable')"
+        />
+      </template>
+
+      <span
+        class="text-base-content/35 shrink-0 select-none"
+        aria-hidden="true"
+      >|</span>
+      <div class="flex flex-wrap items-center app-inline-gap gap-y-2">
+        <span class="font-medium">{{ $t('obUpdateAuto') }}</span>
+        <input
+          type="checkbox"
+          class="toggle toggle-sm"
+          :checked="plan.auto"
+          :aria-label="$t('obUpdateAuto')"
+          @change="savePlan({ auto: ($event.target as HTMLInputElement).checked })"
+        >
+        <div
+          class="flex flex-wrap items-center app-inline-gap gap-y-2"
+          :class="!plan.auto && 'opacity-50'"
+        >
+          <span class="text-base-content/70">{{ $t('geoUpdateEvery') }}</span>
+          <select
+            class="select select-sm w-24"
+            :value="plan.days"
+            :disabled="!plan.auto"
+            :aria-label="`${$t('obUpdateAuto')} ${$t('geoUpdateEvery')}`"
+            @change="savePlan({ days: Number(($event.target as HTMLSelectElement).value) })"
+          >
+            <option
+              v-for="d in [1, 3, 7, 14, 30]"
+              :key="d"
+              :value="d"
+            >{{ $t('geoUpdateDays', { days: d }) }}</option>
+          </select>
+          <span class="text-base-content/70">{{ $t('obUpdateAutoAt') }}</span>
+          <select
+            class="select select-sm w-24"
+            :value="plan.hour"
+            :disabled="!plan.auto"
+            :aria-label="`${$t('obUpdateAuto')} ${$t('obUpdateAutoAt')}`"
+            @change="savePlan({ hour: Number(($event.target as HTMLSelectElement).value) })"
+          >
+            <option
+              v-for="h in 24"
+              :key="h - 1"
+              :value="h - 1"
+            >{{ String(h - 1).padStart(2, '0') }}:00</option>
+          </select>
+        </div>
+      </div>
+    </div>
+    <p class="text-base-content/50 text-xs">{{ $t('obUpdateAutoHint') }}</p>
+  </div>
 
   <OpenboxUpdateConfirmDialog
     v-model="confirmOpen"
@@ -45,51 +95,6 @@
     :starting="updateStarting"
     @confirm="confirmUpdate"
   />
-
-  <div class="border-base-300/60 my-[calc(var(--app-card-space,12px)-0.5rem)] basis-full border-t"></div>
-  <div class="flex basis-full flex-col gap-1.5">
-    <div class="flex flex-wrap items-center app-inline-gap gap-y-2">
-      <span class="font-medium">{{ $t('obUpdateAuto') }}</span>
-      <input
-        type="checkbox"
-        class="toggle toggle-sm"
-        :checked="plan.auto"
-        @change="savePlan({ auto: ($event.target as HTMLInputElement).checked })"
-      />
-      <div
-        class="flex flex-wrap items-center app-inline-gap gap-y-2"
-        :class="!plan.auto && 'opacity-50'"
-      >
-        <span class="text-base-content/70">{{ $t('geoUpdateEvery') }}</span>
-        <select
-          class="select select-sm w-24"
-          :value="plan.days"
-          :disabled="!plan.auto"
-          @change="savePlan({ days: Number(($event.target as HTMLSelectElement).value) })"
-        >
-          <option
-            v-for="d in [1, 3, 7, 14, 30]"
-            :key="d"
-            :value="d"
-          >{{ $t('geoUpdateDays', { days: d }) }}</option>
-        </select>
-        <span class="text-base-content/70">{{ $t('obUpdateAutoAt') }}</span>
-        <select
-          class="select select-sm w-24"
-          :value="plan.hour"
-          :disabled="!plan.auto"
-          @change="savePlan({ hour: Number(($event.target as HTMLSelectElement).value) })"
-        >
-          <option
-            v-for="h in 24"
-            :key="h - 1"
-            :value="h - 1"
-          >{{ String(h - 1).padStart(2, '0') }}:00</option>
-        </select>
-      </div>
-    </div>
-    <p class="text-base-content/50 text-xs">{{ $t('obUpdateAutoHint') }}</p>
-  </div>
 </template>
 
 <script setup lang="ts">
@@ -172,11 +177,12 @@ const check = async () => {
 const savePlan = async (patch: Partial<{ auto: boolean; hour: number; days: number }>) => {
   try {
     await props.patchProfile({ updates: { openbox: { ...plan.value, ...patch } } })
-    showNotification({ content: 'obUpdatePlanSaved', type: 'alert-success' })
+    showNotification({ content: 'obUpdatePlanSaved', key: 'ob-update-plan', type: 'alert-success' })
   } catch (err) {
     showNotification({
       content: 'routingSaveFailed',
       params: { message: err instanceof Error ? err.message : String(err) },
+      key: 'ob-update-plan',
       type: 'alert-error',
     })
   }

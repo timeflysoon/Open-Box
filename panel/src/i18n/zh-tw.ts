@@ -1045,9 +1045,13 @@ subscriptionNoProxyOutboundTip: '已關閉官網直連或訂閱連結直連，�
   obUpdateAutoAt: '每天',
   obUpdateAutoHint:
     '按所選整點先探最新版，有新版才升級；按設定間隔執行，一天最多一次，修改計劃後立即按新時間生效。鐘點按路由器時區（下面「時區」裡可改）。',
+  obAutoRestart: "自動重啟",
+  obAutoRestartHint: "按所選整點完整重啟核心與面板（核心已停止時僅重啟面板）；按設定間隔執行，一天最多一次，修改計劃後立即按新時間生效。鐘點按路由器時區（下面「時區」裡可改）。",
+  obAutoRestartHintContainer: "按所選整點完整重啟核心與面板（核心已停止時僅重啟面板）；按設定間隔執行，一天最多一次，修改計劃後立即按新時間生效。鐘點按容器時區執行。",
+  obAutoRestartPlanSaved: "自動重啟計劃已儲存。",
   timezoneTitle: '時區',
   timezoneDescription:
-    '路由器的系統時區,和 LuCI「系統 → 時區」是同一個設定。自動更新、訂閱定時更新都按這個時區的鐘點執行。',
+    "路由器的系統時區,和 LuCI「系統 → 時區」是同一個設定。自動重啟、自動更新、訂閱定時更新都按這個時區的鐘點執行。",
   timezoneNow: '路由器時間 {time}(UTC{offset})',
   timezoneLoading: '正在讀取…',
   timezoneSearch: '搜尋時區,例如 Shanghai、中國、+08',

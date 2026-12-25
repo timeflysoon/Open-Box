@@ -226,6 +226,7 @@ func Default() map[string]any {
 		// 上游 DEFAULT_PROFILE.traffic.keepMonths 是 3 个月(正式路由器实测一天约 0.75MB,3 个月 ≈ 70MB)。
 		"traffic":      map[string]any{"keepMonths": float64(3)},
 		"updates":      map[string]any{"openbox": map[string]any{"auto": false, "hour": float64(4)}},
+		"autoRestart":  map[string]any{"enabled": false, "hour": float64(4), "days": float64(1)},
 		"servers":      []any{},
 		"clientRoutes": []any{},
 	}

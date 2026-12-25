@@ -85,6 +85,9 @@ func checkAll(p map[string]any, reserved []string) error {
 	if err := checkUpdates(p); err != nil {
 		return err
 	}
+	if err := checkAutoRestart(p); err != nil {
+		return err
+	}
 	if err := checkClientRoutes(p); err != nil {
 		return err
 	}
@@ -1047,6 +1050,27 @@ func checkUpdates(p map[string]any) error {
 		} else if ok && (n < 1 || n > 30) {
 			return fmt.Errorf("updates.geo.days must be an integer 1-30")
 		}
+	}
+	return nil
+}
+
+func checkAutoRestart(p map[string]any) error {
+	ar, err := wantObject(p, "autoRestart", "autoRestart")
+	if err != nil || ar == nil {
+		return err
+	}
+	if err := wantBool(ar, "enabled", "autoRestart.enabled"); err != nil {
+		return err
+	}
+	if n, ok, err := wantInt(ar, "hour", "autoRestart.hour"); err != nil {
+		return fmt.Errorf("autoRestart.hour must be an integer 0-23")
+	} else if ok && (n < 0 || n > 23) {
+		return fmt.Errorf("autoRestart.hour must be an integer 0-23")
+	}
+	if n, ok, err := wantInt(ar, "days", "autoRestart.days"); err != nil {
+		return fmt.Errorf("autoRestart.days must be an integer 1-30")
+	} else if ok && (n < 1 || n > 30) {
+		return fmt.Errorf("autoRestart.days must be an integer 1-30")
 	}
 	return nil
 }

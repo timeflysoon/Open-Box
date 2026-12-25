@@ -72,6 +72,7 @@ import (
 	updateapi "github.com/timeflysoon/Open-Box/backend/internal/api/update"
 	"github.com/timeflysoon/Open-Box/backend/internal/apikeys"
 	"github.com/timeflysoon/Open-Box/backend/internal/auth"
+	"github.com/timeflysoon/Open-Box/backend/internal/autorestart"
 	"github.com/timeflysoon/Open-Box/backend/internal/backup"
 	"github.com/timeflysoon/Open-Box/backend/internal/bandwidth"
 	"github.com/timeflysoon/Open-Box/backend/internal/cleanup"
@@ -1243,9 +1244,15 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		}
 		return false, nil, nil
 	}
+	var autoRestartReset func()
 	// 511:档案 PUT 非空且触及会影响配置的键时,保存后带 applied(基础设施类回 ok:false + reason + message)。
 	profileapi.Register(srv.Mux(), profileapi.Deps{
 		Profile: profileSvc,
+		OnAutoRestartPlanChanged: func(context.Context) {
+			if autoRestartReset != nil {
+				autoRestartReset()
+			}
+		},
 		Apply: func(ctx context.Context) profileapi.ApplyResult {
 			r := hotSvc.RunNow(ctx)
 			return profileapi.ApplyResult{OK: r.OK, Changed: r.Changed, Skipped: r.Skipped, Message: r.Message, Reason: r.Reason, ChainInvalid: r.ChainInvalid}
@@ -3269,27 +3276,87 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 记进 data/openbox.sqlite 的 traffic_daily(官方同一张表,两边互相能读);
 	// 这里只读。终端名取 DHCP 租约;保留月数取档案的 traffic.keepMonths
 	var background func(ctx context.Context) func()
+	tzSvc := &timezone.Service{Init: initKind}
+
 	// 自动升级调度(档案里的 profile.updates.openbox):每分钟看一眼,到点才动手。
+	// 自动重启挂在它同一轮 Tick 之后:先跑自动更新,再跑自动重启,同小时可避让。
+	updateSched := &update.Scheduler{
+		Service: updateSvc,
+		Schedule: func(ctx context.Context) update.Schedule {
+			p, err := profileSvc.Get(ctx)
+			if err != nil {
+				return update.Schedule{}
+			}
+			return update.ParseSchedule(p)
+		},
+		StatePath: filepath.Join(cfg.DataDir, "update", "auto.json"),
+		Log:       log,
+	}
+	autoRestartSched := &autorestart.Scheduler{
+		StatePath: filepath.Join(cfg.DataDir, "schedule-state.json"),
+		Profile:   profileSvc.Get,
+		Now:       time.Now,
+		Location: func(ctx context.Context) *time.Location {
+			if st, err := tzSvc.Get(ctx); err == nil && st.Zone != "" {
+				if loc, err := time.LoadLocation(st.Zone); err == nil {
+					return loc
+				}
+			}
+			return time.Local
+		},
+		UpdateRunning:     func(ctx context.Context) bool { return updateSvc.Status(ctx).Status.Running },
+		UpdateJustStarted: updateSched.JustStarted,
+		RunAutoRestartCore: func(ctx context.Context) (string, bool, error) {
+			if updateSvc.Status(ctx).Status.Running {
+				return "busy:update-running", false, nil
+			}
+			core, err := svcCtl.Status(ctx, cfg.CoreService)
+			if err != nil || !core.Running {
+				return "core stopped, skipped core deploy", true, nil
+			}
+			res := deploySvc.Run(ctx)
+			if res.OK {
+				if w := strings.TrimSpace(res.Warning); w != "" {
+					return "core restarted (warning: " + w + ")", true, nil
+				}
+				return "core restarted", true, nil
+			}
+			msg := strings.TrimSpace(res.Message)
+			if msg == "" {
+				msg = fmt.Sprintf("deploy failed at stage: %s", res.Stage)
+			}
+			return "", true, errors.New(msg)
+		},
+		RestartPanel: func(ctx context.Context) error {
+			platform := "openwrt"
+			if system.InContainer() {
+				platform = "container"
+			} else if initKind == system.InitSystemd {
+				platform = "systemd"
+			}
+			service := "/etc/init.d/" + cfg.PanelService
+			if platform == "container" {
+				root := cfg.InstallRoot
+				if root == "" {
+					root = "/opt/open-box"
+				}
+				service = filepath.Join(root, "docker", "bin", "openbox-panel-ctl")
+			}
+			return autorestart.RestartPanelDetached(ctx, platform, service)
+		},
+		Log: log,
+	}
+	autoRestartReset = autoRestartSched.Reset
+	updateSched.AfterTick = func(ctx context.Context) { autoRestartSched.Tick(ctx) }
 	// 放在这里是因为 background 是在这之后一路被包起来的,先挂上就能一起被调用。
 	background = func(ctx context.Context) func() {
-		sched := &update.Scheduler{
-			Service: updateSvc,
-			Schedule: func(ctx context.Context) update.Schedule {
-				p, err := profileSvc.Get(ctx)
-				if err != nil {
-					return update.Schedule{}
-				}
-				return update.ParseSchedule(p)
-			},
-			StatePath: filepath.Join(cfg.DataDir, "update", "auto.json"),
-			Log:       log,
-		}
-		go sched.Run(ctx)
+		go updateSched.Run(ctx)
 		return func() {}
 	}
 	var trafficSource trafficapi.Source
 	var trafficStore *traffic.Store // 恢复出厂设置要清它;创建失败时为空
 	// 流量统计落在 data/openbox.sqlite 的 traffic_daily(官方同一张表)
+	withUpdate := background
 	if ts, err := traffic.Open(cfg.DataDir, nil); err != nil {
 		log.Warn("流量统计不可用", "error", err)
 	} else {
@@ -3328,9 +3395,13 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			},
 		}
 		background = func(ctx context.Context) func() {
+			wait := func() {}
+			if withUpdate != nil {
+				wait = withUpdate(ctx)
+			}
 			done := make(chan struct{})
 			go func() { defer close(done); collector.Run(ctx, traffic.DefaultInterval) }()
-			return func() { <-done }
+			return func() { wait(); <-done }
 		}
 	}
 	trafficapi.Register(srv.Mux(), trafficapi.Deps{
@@ -3594,7 +3665,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}})
 
 	// 系统时区:OpenWrt 走 uci + system reload,systemd 走 timedatectl;时区名单和 POSIX 时区串是内置的 IANA 数据
-	timezoneapi.Register(srv.Mux(), timezoneapi.Deps{Service: &timezone.Service{Init: system.DetectInitHere()}})
+	timezoneapi.Register(srv.Mux(), timezoneapi.Deps{Service: tzSvc})
 
 	// 恢复出厂设置:先停内核(先撤销 DNS 接管,停不下来就一份数据都不删),再逐项清数据,访问密码放最后(前面有失败就不清)。
 	// 和部署互斥(部署在进行就回 409)。档案、节点组没存过就按随包默认算,删掉存的文件就是重新播种

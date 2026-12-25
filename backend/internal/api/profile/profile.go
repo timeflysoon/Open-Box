@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/autorestart"
 	"github.com/timeflysoon/Open-Box/backend/internal/dnsfilter"
 	"github.com/timeflysoon/Open-Box/backend/internal/hotapply"
 	"github.com/timeflysoon/Open-Box/backend/internal/httpx"
@@ -42,13 +43,16 @@ type Deps struct {
 	// ChainInvalid 报告当前档案在 mihomo 下有没有上游无效 / 成环的启用链式代理(只在基础设施类
 	// 待重启时用:511 里坏链 generate 失败排在 dns.mode 之后、其余基础设施类之前)。
 	ChainInvalid func(ctx context.Context) bool
+	// OnAutoRestartPlanChanged 在 PUT 改了 autoRestart 且计划(e/h/d)变化时调用。
+	OnAutoRestartPlanChanged func(ctx context.Context)
 }
 
 type handlers struct {
-	p            *profile.Service
-	apply        ApplyFunc
-	pending      PendingFunc
-	chainInvalid func(ctx context.Context) bool
+	p                    *profile.Service
+	apply                ApplyFunc
+	pending              PendingFunc
+	chainInvalid         func(ctx context.Context) bool
+	onAutoRestartChanged func(ctx context.Context)
 }
 
 type pendingRestart struct {
@@ -68,7 +72,7 @@ type applied struct {
 
 // Register 把本分组的接口挂到 mux 上。
 func Register(mux *http.ServeMux, d Deps) {
-	h := &handlers{p: d.Profile, apply: d.Apply, pending: d.Pending, chainInvalid: d.ChainInvalid}
+	h := &handlers{p: d.Profile, apply: d.Apply, pending: d.Pending, chainInvalid: d.ChainInvalid, onAutoRestartChanged: d.OnAutoRestartPlanChanged}
 	mux.HandleFunc("/api/openbox/profile", httpx.Methods(map[string]http.HandlerFunc{
 		http.MethodGet: h.get,
 		http.MethodPut: h.put,
@@ -201,6 +205,13 @@ func (h *handlers) put(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	oldPlan := autorestart.Plan{}
+	_, touchesAutoRestart := patch["autoRestart"]
+	if touchesAutoRestart {
+		if cur, gerr := h.p.Get(r.Context()); gerr == nil {
+			oldPlan = autorestart.ParsePlan(cur)
+		}
+	}
 	p, err := h.p.Patch(r.Context(), patch)
 	if err != nil {
 		var ve *profile.ValidationError
@@ -210,6 +221,9 @@ func (h *handlers) put(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.Error(w, http.StatusInternalServerError, "保存档案失败: "+err.Error())
 		return
+	}
+	if touchesAutoRestart && h.onAutoRestartChanged != nil && oldPlan.Changed(autorestart.ParsePlan(p)) {
+		h.onAutoRestartChanged(r.Context())
 	}
 	resp := map[string]any{"profile": withLegacyTopLevel(profile.MaskedProfile(p))}
 	// 511:patch 非空且触及会影响配置的档案键时,保存后统一算一份 applied 带回。
