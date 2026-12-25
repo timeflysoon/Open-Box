@@ -756,3 +756,7 @@
 - `POST /api/openbox/node-info/{tag}/unlock` 新增出口协调错误响应：同一出口正有手动带宽测速（或其他前台占用）且 500ms 内未释放时返回 HTTP **409**，正文 `{"error":"同一出口正在测速，请稍后重试"}`；等待期间请求上下文取消返回 HTTP **408**，正文 `{"error":"请求已取消"}`。成功响应字段、缓存/刷新、账本与热应用行为不变；`GET /api/openbox/unlock-schedule/status`、`POST /api/openbox/unlock-schedule/run` 字段不变。
 - `POST /api/openbox/bandwidth/nodes/{name}` 与 `POST /api/openbox/bandwidth/subscriptions/{id}` 的请求/响应字段与既有错误映射（404/409 停用订阅）不变；后台定时解锁（`unlock-schedule` 轮次）在手动带宽待测、前台占用或带宽活动时让路/被抢占，不写失败账本并在释放后自动续跑，不新增接口。手动带宽在手动解锁期间排队时保持 pending 并在解锁结束后执行，不返回协调错误。
 - 出口协调按共享 Tracker 的域与资源重叠判断（带宽域 `bandwidth_manual`/`bandwidth_bg`，解锁域 `unlock_manual`/`unlock_bg`；默认 WAN `default-wan`，同域并行、跨域互斥/抢占）；HTTP 层仅手动解锁暴露上述 409/408，其它端点形状不变。
+
+## 停用订阅在代理页隐藏与启用订阅统计（v0.1.525，无新增/变更 HTTP 端点）
+
+- 无新增或变更 HTTP 接口。`GET /api/openbox/subscriptions` 仍返回全部订阅（含 `enabled:false`，缺省视为启用），`PATCH /api/openbox/subscriptions/{id}` 的 `enabled` 开关与 `POST /api/openbox/subscriptions/{id}/refresh` 契约不变；面板在代理页按 `enabled !== false` 过滤展示、批量刷新与测速，设置 → 订阅管理仍显示全部订阅并可通过既有 PATCH 重新启用。`GET /api/openbox/groups` 的 `availableNodes` 字段不变，面板以启用订阅名过滤出订阅节点名用于订阅页签全部测速与自动刷新候选。后端未改动。

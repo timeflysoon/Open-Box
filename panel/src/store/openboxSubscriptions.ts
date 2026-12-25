@@ -4,7 +4,7 @@ import { refreshServiceStatus } from '@/composables/kernelService'
 import { showNotification } from '@/helper/notification'
 import { i18n } from '@/i18n'
 import { useDocumentVisibility } from '@vueuse/core'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 // 保存 / 刷新订阅的返回里带着被跳过的节点(skipped)。其中 reason 为 invalid 的是字段写坏了
 // 或内核不认、被直接丢掉的,要告诉用户;其余原因(类型不认识、插件不支持等)只在预览里看。
@@ -71,6 +71,11 @@ export const notifySubscriptionSaved = async (
 // 这里给它换上 Open-Box 自己的订阅列表:代理页和订阅设置页共用同一份数据,任一处刷新
 // 之后另一处也是最新的。
 export const openboxSubscriptions = ref<OpenboxSubscription[]>([])
+// 启用中的订阅(enabled 缺省视为启用)。代理页的订阅页签、数量、批量刷新和测速只认这一份;
+// 设置 → 订阅管理仍用完整 openboxSubscriptions,停用项在那里显示并可重新启用。
+export const openboxSubscriptionsEnabled = computed(() =>
+  openboxSubscriptions.value.filter((sub) => sub.enabled !== false),
+)
 export const openboxSubscriptionsLoading = ref(false)
 export const openboxSubscriptionsError = ref('')
 
@@ -90,10 +95,14 @@ export const loadOpenboxSubscriptions = async (silent = false) => {
 // 「全部刷新」:逐个串行刷,不并发。刷新会让服务端去机场拉取,四五个订阅同时拉既容易
 // 撞上机场的频率限制,失败了也分不清是哪一条的问题。任一条失败不影响其余继续。
 export const refreshAllOpenboxSubscriptions = async () => {
+  const targets = openboxSubscriptionsEnabled.value
+  if (!targets.length) return
   let changed = false
   let failed = 0
   let applied: SubscriptionApplied
-  for (const sub of [...openboxSubscriptions.value]) {
+  for (const sub of [...targets]) {
+    // 批量刷新期间在别处被停用的订阅跳过,不再拉取。
+    if (!openboxSubscriptionsEnabled.value.some((item) => item.id === sub.id)) continue
     try {
       const res = await refreshSubscription(sub.id)
       if (res.changed) changed = true

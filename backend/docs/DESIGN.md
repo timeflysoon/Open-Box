@@ -311,3 +311,11 @@
 - 主程序：`main.go` 创建共享 `egresscoord.Tracker` 注入解锁 Service、Scheduler 与带宽 Service，并把 `bandwidthSvc.HasPendingManual` 作为 `SchedulerOptions.ForegroundPending`；`Fingerprint` 复用 `unlockW.fingerprintByTag`，单 WAN 下所有节点默认共享 `default-wan`。
 - 内核直连应答：同步上游 sing-box 522 的 `openbox_pkg.go`、`openbox_pkg_directanswer_linux.go`、`openbox_direct_answer_test.go` 及新增 nftables `OpenBoxLookupSetElement`（单 key `NFT_MSG_GETSETELEM`、无额外 ACK、deadline）与测试。租约窗口按 TTL 计算 `writeTimeout`/`minRemaining`（长 TTL 加 1m–15m slack，封顶 24h；24h 时 minRemaining=max(base/2,rawTTL)），同批重复地址取最大 TTL；最小堆惰性过期、超过 100000 原地重建；容量 50000 满时在写锁内挑最早到期且不在本批的地址放入同一事务的 `evict` 删除，失败恢复堆，无槽返回 `no available direct answer slot`；Linux 写失败仅当错误全为缺失类且删除数 ≤256 时，用 250ms 总 deadline 逐 key 确认缺失，保留仍存在的删除/续期后重开集合同事务重试；nftables 连接使用 2s socket deadline，避免丢 ACK 永久锁死 DNS writer。
 - 锁与发布：sing-box 补丁集修订号升 `1.14.4-openbox-70`，`kernels.lock.json` 更新补丁集 `b369700a…` 与确定性整树 `sing-box-1.14.4-openbox-70-source.tar.gz`（`3301dac7…`）；`prepare-source.sh` 将 lookup 源码/测试拷入 `third_party/nftables-patched` 并把 `DirectAnswerLookup` 纳入 Linux 测试过滤。推送后由 `publish-kernel-sources` 上传新资产，`verify-replay.sh` 按锁校验。mihomo 未改。
+
+## 33. 停用订阅在代理页隐藏与启用订阅统计（v0.1.525）
+
+- 启用列表：`panel/src/store/openboxSubscriptions.ts` 在完整 `openboxSubscriptions` 之外导出 `openboxSubscriptionsEnabled = computed(() => openboxSubscriptions.value.filter((sub) => sub.enabled !== false))`，缺省视为启用；设置 → 订阅管理继续使用完整列表显示停用项并提供既有启用开关。
+- 批量刷新：`refreshAllOpenboxSubscriptions` 取启用订阅快照，无启用项直接返回；逐条串行刷新前再次检查该 id 仍在启用列表中，期间被停用的订阅跳过；本地既有逐条错误/汇总提示与刷新后重载逻辑不变。
+- 代理页：`ProxiesPage.vue` 的订阅页签列数、`maxTotal`、卡片列表与空状态均改用启用订阅；空状态在存在原始订阅但启用为空时渲染跳转 `设置 → 订阅管理`（`SETTINGS_TAB.subscriptions`）的 `RouterLink`，原始订阅也为空时保留原空提示。`getRenderGroups` 的 `PROVIDER` 分支与自动刷新调度候选改用启用订阅名。
+- 工具栏与测速：`ProxiesCtrl.tsx` 订阅页签计数用启用订阅数；「全部刷新」无启用订阅时禁用；「全部测速」在订阅页签且无启用订阅节点时禁用，订阅页签改调 `proxyNodesLatencyTest('all', enabledSubscriptionNodeNames, {displayName: t('subscriptions')})`，其它页签保持 `allProxiesLatencyTest()`。`composables/proxies.ts` 的 `enabledSubscriptionNodeNames` 以启用订阅名集合过滤 `availableNodes`，排除链式等无订阅节点，供订阅页签全部测速与自动刷新调度共用。
+- 边界：仅 v0.1.525 第一条；后端、HTTP 端点、内核与订阅管理页未改；不纳入 525 其余两条与上游 MarketLink 促销。验证：`panel` type-check/build、源码/产物静态断言、`.5` 526 与 `.6` 临时新 dist 的真机 CDP 对照（隐藏/计数、批量刷新仅启用、测速仅启用节点、全停用管理入口与设置重新启用），测后两机基线已恢复校验。

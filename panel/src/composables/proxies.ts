@@ -2,12 +2,18 @@ import { isSingBox } from '@/api'
 import { GLOBAL, PROXY_TAB_TYPE } from '@/constant'
 import { isHiddenGroup, isProxyGroup } from '@/helper'
 import { configs } from '@/store/config'
-import { effectiveSiteSetOrder, managedOutbounds, siteSetNames } from '@/store/openboxSiteSets'
-import { openboxSubscriptions } from '@/store/openboxSubscriptions'
+import { availableNodes, effectiveSiteSetOrder, managedOutbounds, siteSetNames } from '@/store/openboxSiteSets'
+import { openboxSubscriptionsEnabled } from '@/store/openboxSubscriptions'
 import { proxiesTabShow, proxyGroupList, proxyMap } from '@/store/proxies'
 import { customGlobalNode, displayGlobalByMode, manageHiddenGroup } from '@/store/settings'
 import { isEmpty } from 'lodash'
 import { computed, ref } from 'vue'
+
+// 启用订阅的节点名(不含无订阅的链式节点),订阅页签的「全部测速」和自动刷新调度只认这份。
+export const enabledSubscriptionNodeNames = computed(() => {
+  const names = new Set(openboxSubscriptionsEnabled.value.map((sub) => sub.name))
+  return availableNodes.value.filter((node) => names.has(node.subscription)).map((node) => node.name)
+})
 
 const filterGroups = (all: string[]) => {
   if (manageHiddenGroup.value) {
@@ -21,7 +27,7 @@ const getRenderGroups = () => {
   // 「订阅」页签:一条订阅一张卡片,卡片名就是订阅名(全局折叠 / 全部测延迟按它找目标)。
   // sing-box 没有 provider,原来读 clash_api 的 provider 列表在这里永远是空的。
   if (proxiesTabShow.value === PROXY_TAB_TYPE.PROVIDER) {
-    return openboxSubscriptions.value.map((sub) => sub.name)
+    return openboxSubscriptionsEnabled.value.map((sub) => sub.name)
   }
 
   if (isEmpty(proxyMap.value)) {

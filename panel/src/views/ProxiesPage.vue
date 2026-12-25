@@ -57,11 +57,20 @@
         :class="displayColumns === 3 ? 'grid-cols-3' : displayColumns === 2 ? 'grid-cols-2' : 'grid-cols-1'"
       >
         <EmptyState
-          v-if="!openboxSubscriptions.length"
+          v-if="!openboxSubscriptionsEnabled.length"
           :icon="CircleStackIcon"
           class="col-span-full"
         >
-          {{ $t('subscriptionEmptyHint') }}
+          <RouterLink
+            v-if="openboxSubscriptions.length"
+            :to="{ name: ROUTE_NAME.settings, query: { tab: SETTINGS_TAB.subscriptions } }"
+            class="btn btn-primary btn-sm"
+          >
+            {{ $t('subscriptionsManageTab') }}
+          </RouterLink>
+          <template v-else>
+            {{ $t('subscriptionEmptyHint') }}
+          </template>
         </EmptyState>
         <div
           v-for="idx in displayColumns"
@@ -69,7 +78,7 @@
           class="app-card-gap flex flex-1 flex-col"
         >
           <SubscriptionCard
-            v-for="sub in filterContent(openboxSubscriptions, idx - 1)"
+            v-for="sub in filterContent(openboxSubscriptionsEnabled, idx - 1)"
             :key="sub.id"
             :subscription="sub"
             :refreshing="refreshingSubId === sub.id"
@@ -108,17 +117,19 @@ import SubscriptionCard from '@/components/subscription/SubscriptionCard.vue'
 import { usePaddingForViews } from '@/composables/paddingViews'
 import {
   disableProxiesPageScroll,
+  enabledSubscriptionNodeNames,
   isProxiesPageMounted,
   nodeGroups,
   renderGroups,
 } from '@/composables/proxies'
 import { refreshSubscription } from '@/api/openbox'
-import { loadOpenboxNodeGroups, loadOpenboxSiteSets, nodeProviders } from '@/store/openboxSiteSets'
+import { loadOpenboxNodeGroups, loadOpenboxSiteSets } from '@/store/openboxSiteSets'
 import { PROXY_TAB_TYPE, ROUTE_NAME, SETTINGS_TAB } from '@/constant'
 import {
   loadOpenboxSubscriptions,
   notifySubscriptionSaved,
   openboxSubscriptions,
+  openboxSubscriptionsEnabled,
   openboxSubscriptionsError,
   useSubscriptionUpdates,
 } from '@/store/openboxSubscriptions'
@@ -200,7 +211,7 @@ const handleSubscriptionRefresh = async (id: string) => {
 
 const proxiesRef = ref()
 const maxTotal = computed(() =>
-  Math.max(0, ...openboxSubscriptions.value.map((sub) => (sub.usage?.total && sub.usage.total > 0 ? sub.usage.total : 0))),
+  Math.max(0, ...openboxSubscriptionsEnabled.value.map((sub) => (sub.usage?.total && sub.usage.total > 0 ? sub.usage.total : 0))),
 )
 const documentVisible = useDocumentVisibility()
 useProxySwipe(proxiesRef, Object.values(PROXY_TAB_TYPE), proxiesTabShow, (type) => {
@@ -260,13 +271,7 @@ const nextAutoRefreshSchedule = computed<AutoRefreshSchedule | null>(() => {
   const candidateNames = new Set<string>()
 
   if (proxiesTabShow.value === PROXY_TAB_TYPE.PROVIDER) {
-    const subscriptionNames = new Set(renderGroups.value)
-
-    nodeProviders.value.forEach((provider, tag) => {
-      if (subscriptionNames.has(provider)) {
-        candidateNames.add(tag)
-      }
-    })
+    enabledSubscriptionNodeNames.value.forEach((tag) => candidateNames.add(tag))
   } else {
     const rootNames =
       proxiesTabShow.value === PROXY_TAB_TYPE.NODE
@@ -381,7 +386,7 @@ const renderComponent = computed(() => {
 // 条目不够多也不硬拆。以前只有策略页签分列,节点页签选了双列也是单列(GitHub #33)
 const columnItemCount = computed(() => {
   if (proxiesTabShow.value === PROXY_TAB_TYPE.NODE) return nodeGroups.value.length
-  if (proxiesTabShow.value === PROXY_TAB_TYPE.PROVIDER) return openboxSubscriptions.value.length
+  if (proxiesTabShow.value === PROXY_TAB_TYPE.PROVIDER) return openboxSubscriptionsEnabled.value.length
   return renderGroups.value.length
 })
 const displayColumns = computed(() => {

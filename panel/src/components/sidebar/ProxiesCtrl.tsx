@@ -1,11 +1,11 @@
 import type { OpenboxNodePorts } from '@/api/openbox'
 import { fetchProfile } from '@/api/openbox'
-import { nodeGroups, policyGroups, renderGroups } from '@/composables/proxies'
+import { enabledSubscriptionNodeNames, nodeGroups, policyGroups, renderGroups } from '@/composables/proxies'
 import { useCtrlsBar } from '@/composables/useCtrlsBar'
 import { PROXY_SORT_TYPE, PROXY_TAB_TYPE } from '@/constant'
 import { getMinCardWidth, isMiddleScreen } from '@/helper/utils'
 import {
-  openboxSubscriptions,
+  openboxSubscriptionsEnabled,
   refreshAllOpenboxSubscriptions,
 } from '@/store/openboxSubscriptions'
 import {
@@ -15,6 +15,7 @@ import {
   hasSmartGroup,
   proxiesFilter,
   proxiesTabShow,
+  proxyNodesLatencyTest,
 } from '@/store/proxies'
 import {
   collapseGroupMap,
@@ -108,7 +109,13 @@ export default defineComponent({
       if (isAllLatencyTesting.value) return
       isAllLatencyTesting.value = true
       try {
-        await allProxiesLatencyTest()
+        if (proxiesTabShow.value === PROXY_TAB_TYPE.PROVIDER) {
+          await proxyNodesLatencyTest('all', enabledSubscriptionNodeNames.value, {
+            displayName: t('subscriptions'),
+          })
+        } else {
+          await allProxiesLatencyTest()
+        }
         void loadNodeScores(true)
         isAllLatencyTesting.value = false
       } catch {
@@ -166,7 +173,7 @@ export default defineComponent({
           // GLOBAL,内核根本没跑也会数出"策略 (1)",让人以为有东西只是没显示出来
           count:
             type === PROXY_TAB_TYPE.PROVIDER
-              ? openboxSubscriptions.value.length
+              ? openboxSubscriptionsEnabled.value.length
               : isEmpty(proxyMap.value)
                 ? 0
                 : type === PROXY_TAB_TYPE.POLICY
@@ -222,6 +229,7 @@ export default defineComponent({
       const upgradeAllIcon = proxiesTabShow.value === PROXY_TAB_TYPE.PROVIDER && (
         <button
           class="btn btn-circle btn-sm"
+          disabled={!openboxSubscriptionsEnabled.value.length || isUpgrading.value}
           onClick={handlerClickUpdateAllProviders}
         >
           <ArrowPathIcon class={['h-4 w-4', isUpgrading.value && 'animate-spin']} />
@@ -249,6 +257,7 @@ export default defineComponent({
       const latencyTestAll = (
         <button
           class="btn btn-circle btn-sm"
+          disabled={proxiesTabShow.value === PROXY_TAB_TYPE.PROVIDER && !enabledSubscriptionNodeNames.value.length}
           onClick={handlerClickLatencyTestAll}
         >
           {isAllLatencyTesting.value && <span class="loading loading-spinner loading-sm"></span>}
