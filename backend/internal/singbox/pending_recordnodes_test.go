@@ -33,7 +33,7 @@ func TestAppliedRecordNodesOnlyClearsNodes(t *testing.T) {
 	src.mu.Lock()
 	src.fp = fullFingerprint(in)
 	src.mu.Unlock()
-	if p, _ := a.Pending(ctx); !reflect.DeepEqual(p.Reasons, []string{ReasonNodes, ReasonDNS}) {
+	if p, _ := a.Pending(ctx); !reflect.DeepEqual(p.Reasons, []string{ReasonDNS, ReasonNodes}) {
 		t.Fatalf("改之前应同时报 nodes、dns: %+v", p)
 	}
 

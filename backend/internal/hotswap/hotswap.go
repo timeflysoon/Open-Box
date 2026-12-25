@@ -348,6 +348,7 @@ func WithOutbounds(deployed, fresh map[string]any) map[string]any {
 // ConfigRestartKeys 是「除出站 / endpoint 之外,两份配置哪几段不一样」——这些只能重启内核才生效。
 // 返回的键按字典序(上游按出现顺序,调用方只当集合用)。
 func ConfigRestartKeys(deployed, fresh map[string]any) []string {
+	deployed = WithoutRetiredNodeDNS(deployed, fresh)
 	keys := map[string]bool{}
 	for k := range deployed {
 		keys[k] = true
@@ -403,6 +404,7 @@ func RestartReasons(deployed, fresh map[string]any) []string {
 // PUT /openbox/outbounds 的 runtime.routeRules / dnsRules，GET /openbox/runtime rules:1）。
 // allowed 为假表示 route/dns 里除 rules 之外的字段或别的顶层段也变了，只能重启。
 func RuntimeRuleUpdate(deployed, fresh map[string]any) (routeChanged, dnsChanged, allowed bool) {
+	deployed = WithoutRetiredNodeDNS(deployed, fresh)
 	routeChanged = Canonical(ruleListOf(deployed, "route")) != Canonical(ruleListOf(fresh, "route"))
 	dnsChanged = Canonical(ruleListOf(deployed, "dns")) != Canonical(ruleListOf(fresh, "dns"))
 	allowed = true
@@ -418,7 +420,11 @@ func RuntimeRuleUpdate(deployed, fresh map[string]any) (routeChanged, dnsChanged
 		case "outbounds", "endpoints":
 			continue
 		case "route":
-			if Canonical(withoutKey(deployed[k], "rules")) != Canonical(withoutKey(fresh[k], "rules")) {
+			if !runtimeRouteCompareEqual(deployed[k], fresh[k]) {
+				allowed = false
+			}
+		case "inbounds":
+			if !runtimeInboundsEqual(deployed[k], fresh[k]) {
 				allowed = false
 			}
 		case "dns":

@@ -41,8 +41,8 @@ const (
 	ReasonSystem   = "system"   // 其它会进配置的档案键
 )
 
-// reasonOrder 是原因在响应里的固定顺序。
-var reasonOrder = []string{ReasonNodes, ReasonDNS, ReasonRoute, ReasonInbounds, ReasonSystem}
+// reasonOrder 是原因在响应里的固定顺序（与 526 实测一致:dns 在 nodes 前）。
+var reasonOrder = []string{ReasonDNS, ReasonNodes, ReasonRoute, ReasonInbounds, ReasonSystem}
 
 // 待重启的明细码(对齐上游 v0.1.486 面板的 pendingRestart.details,取值就是前端 RESTART_DETAIL_KEYS 的键,不能改)。
 // 明细比原因细:同一个原因(例如 dns)下,改了 DNS 劫持方式、改了 FakeIP 设置是两条。
@@ -180,7 +180,10 @@ const detailKeyPrefix = "d:"
 // v3: profile.routing 的哈希改用 core routingFingerprint(忽略 default/fallbackDefault/notes),
 //
 //	旧记录在 AdoptBaseline 时按当前口径重记。
-const detailSchemeVersion = 3
+//
+// v4: 指纹带上当前启用订阅的节点专用 DNS 解析器集合元数据;应用记录的集合视为内核进程里仍保留的
+// 解析器,只有当前需要集合不是它子集时才报新增/变更。v3 旧记录启动时经 AdoptBaseline 重记。
+const detailSchemeVersion = 4
 
 // profileKeyReason:档案键 → 原因。依据是 core 实际读取的键(core/internal/config 里 jsx.Get(profile, …))
 // 加上后端自己读的 chainProxies。没列出的键一律归「系统」(见 profileReason)。
@@ -229,14 +232,6 @@ func subFingerprint(r subs.Record, direct bool) subInput {
 	return subInput{ID: r.ID, Name: r.Name, URL: r.URL, URLs: r.URLs, NodeDNS: r.NodeDNS,
 		URLEntries: r.URLEntries, DirectWebsite: r.DirectWebsite,
 		DirectSubscription: r.DirectSubscription, DirectNodes: r.DirectNodes, ProxyOutbound: proxy}
-}
-
-// subFingerprintNoDNS 是明细分组用的同一份输入,但不带 nodeDns:节点专用 DNS 有自己的明细码
-// (dns_node_resolver),带上会让「只改了节点 DNS」同时报出 nodes_and_groups。
-func subFingerprintNoDNS(r subs.Record, direct bool) subInput {
-	s := subFingerprint(r, direct)
-	s.NodeDNS = nil
-	return s
 }
 
 var profileKeyIgnored = map[string]bool{
@@ -446,7 +441,9 @@ func detailParts(in FingerprintInput) map[string]map[string]any {
 			continue
 		}
 		resolvers = append(resolvers, resolver{ID: r.ID, NodeDNS: r.NodeDNS})
-		subList = append(subList, subFingerprintNoDNS(r, directForNodes(in.Profile)))
+		// 526 实测:节点专用 DNS 变更同时影响出站(domain_resolver)与 dns.servers,
+		// 明细同时报 dns_node_resolver 与 nodes_and_groups。
+		subList = append(subList, subFingerprint(r, directForNodes(in.Profile)))
 	}
 	put(DetailDNSNodeResolver, "resolvers", resolvers)
 	put(DetailNodesAndGroups, "subscriptions", subList)
@@ -525,6 +522,7 @@ func (g *Generator) Fingerprint(ctx context.Context) (Fingerprint, error) {
 	for k, v := range ComputeDetailFingerprint(in) {
 		fp[k] = v
 	}
+	fp[nodeDNSResolversKey] = nodeDNSMetaValue(in)
 	return fp, nil
 }
 
@@ -556,6 +554,21 @@ type Applied struct {
 	Store  *store.Store
 	Source FingerprintSource
 	Now    func() time.Time
+	// SingBoxActive 报告当前内核是不是 sing-box;节点专用 DNS 退役(停用/删除订阅后旧解析器
+	// 留在同进程里)的方向性判断只适用于 sing-box。nil 视为 true。
+	SingBoxActive func() bool
+}
+
+func (a *Applied) singBoxActive() bool {
+	return a.SingBoxActive == nil || a.SingBoxActive()
+}
+
+// nodeDNSRetirable 报告当前需要的节点 DNS 解析器是否全部已在部署态保留集合里
+// (即只是退役/复用,没有新增或更换解析器)。双方都要带 v4 元数据才成立。
+func nodeDNSRetirable(rec, cur Fingerprint) bool {
+	retained, okRec := parseNodeDNSMeta(rec[nodeDNSResolversKey])
+	current, okCur := parseNodeDNSMeta(cur[nodeDNSResolversKey])
+	return okRec && okCur && subsetNodeDNS(current, retained)
 }
 
 // Snapshot 取当前输入的指纹(部署在生成配置之前调用)。
@@ -671,10 +684,77 @@ func (a *Applied) RecordNodes(ctx context.Context) error {
 		// 算不出当前指纹(别的 FingerprintSource):不猜,保持原样
 		return nil
 	}
+	// sing-box:当前需要新增/更换节点专用 DNS 解析器(不在部署态保留集合里)时,
+	// 在线换出站根本没把它带进去,不能把 nodes 记成已应用,否则待重启提示会被误清。
+	if a.singBoxActive() {
+		retained, okRec := parseNodeDNSMeta(rec.Fingerprint[nodeDNSResolversKey])
+		current, okCur := parseNodeDNSMeta(cur[nodeDNSResolversKey])
+		if okRec && okCur && !subsetNodeDNS(current, retained) {
+			return nil
+		}
+	}
 	rec.Fingerprint[ReasonNodes] = cur[ReasonNodes]
 	for _, c := range nodesDetailCodes {
 		if k := detailKeyPrefix + c; cur[k] != "" {
 			rec.Fingerprint[k] = cur[k]
+		}
+	}
+	// sing-box 热换代不重启内核:已退役的节点专用 DNS 服务器仍留在进程里,当前所需解析器
+	// 若全部来自部署态保留集合,就把 dns_node_resolver 明细也同步成当前状态;新增/更换解析器
+	// 不在子集内,保留旧明细,让待重启/基础设施 gate 继续报。
+	if a.singBoxActive() && nodeDNSRetirable(rec.Fingerprint, cur) {
+		if k := detailKeyPrefix + DetailDNSNodeResolver; cur[k] != "" {
+			rec.Fingerprint[k] = cur[k]
+		}
+	}
+	now := time.Now
+	if a.Now != nil {
+		now = a.Now
+	}
+	rec.At = now().UnixMilli()
+	return a.Store.Save(fileApplied, rec)
+}
+
+// routeDetailCodes / dnsDetailCodes 是 route / dns 原因下可由规则热换代收掉的明细码。
+var (
+	routeDetailCodes = []string{
+		DetailRoutingPolicies, DetailRoutingRuleLists, DetailDirectBypass, DetailRejectQUIC, DetailClientRoutes,
+	}
+	dnsDetailCodes = []string{
+		DetailDNSMode, DetailDNSListen53, DetailDNSFakeIP, DetailDNSUpstreams, DetailDNSDomainUpstreams,
+		DetailDNSRewrite, DetailDNSFilter, DetailDNSNodeResolver,
+	}
+)
+
+// RecordRuntimeRules 在 sing-box runtime.routeRules / dnsRules 在线生效后,把本次确实换入的
+// route / dns 规则相关待重启组与明细记为已应用;其它原因保持原样。
+func (a *Applied) RecordRuntimeRules(ctx context.Context, route, dns bool) error {
+	if !route && !dns {
+		return nil
+	}
+	var rec appliedFile
+	ok, err := a.Store.Load(fileApplied, &rec)
+	if err != nil || !ok || len(rec.Fingerprint) == 0 {
+		return err
+	}
+	cur, err := a.Source.Fingerprint(ctx)
+	if err != nil || len(cur) == 0 {
+		return err
+	}
+	if route && cur[ReasonRoute] != "" {
+		rec.Fingerprint[ReasonRoute] = cur[ReasonRoute]
+		for _, c := range routeDetailCodes {
+			if k := detailKeyPrefix + c; cur[k] != "" {
+				rec.Fingerprint[k] = cur[k]
+			}
+		}
+	}
+	if dns && cur[ReasonDNS] != "" {
+		rec.Fingerprint[ReasonDNS] = cur[ReasonDNS]
+		for _, c := range dnsDetailCodes {
+			if k := detailKeyPrefix + c; cur[k] != "" {
+				rec.Fingerprint[k] = cur[k]
+			}
 		}
 	}
 	now := time.Now
@@ -757,15 +837,57 @@ func (a *Applied) Pending(ctx context.Context) (PendingRestart, error) {
 	}
 	out.Pending = len(out.Reasons) > 0
 	if out.Pending {
-		out.Details = pendingDetails(rec.Fingerprint, cur)
+		out.Details = pendingDetails(rec.Fingerprint, cur, a.singBoxActive())
+		// 节点专用 DNS 新增/更换在 526 下同时属于 dns 与 nodes 原因(dns 段与出站都变了);
+		// 纯退役时明细已被上面的方向性逻辑去掉，不会走到这里。
+		if a.singBoxActive() && hasDetailCode(out.Details, DetailDNSNodeResolver) && !hasReason(out.Reasons, ReasonDNS) {
+			out.Reasons = append(out.Reasons, ReasonDNS)
+			sortReasonOrder(out.Reasons)
+		}
 	}
 	return out, nil
+}
+
+func hasDetailCode(details []string, code string) bool {
+	for _, d := range details {
+		if d == code {
+			return true
+		}
+	}
+	return false
+}
+
+func hasReason(reasons []string, reason string) bool {
+	for _, r := range reasons {
+		if r == reason {
+			return true
+		}
+	}
+	return false
+}
+
+func sortReasonOrder(reasons []string) {
+	rank := make(map[string]int, len(reasonOrder))
+	for i, r := range reasonOrder {
+		rank[r] = i
+	}
+	for i := 1; i < len(reasons); i++ {
+		for j := i; j > 0; j-- {
+			a, b := rank[reasons[j-1]], rank[reasons[j]]
+			if a <= b {
+				break
+			}
+			reasons[j-1], reasons[j] = reasons[j], reasons[j-1]
+		}
+	}
 }
 
 // pendingDetails 比较两份指纹里的明细。当前指纹带明细、而上次部署的记录里一个明细都没有(旧版本写的),
 // 说明只知道原因、不知道具体改了什么:给 legacy_deploy,提示重新部署一次让记录带上明细。
 // 当前指纹不带明细(别的 FingerprintSource)就不产出明细,前端回退到原因。
-func pendingDetails(rec, cur Fingerprint) []string {
+// retireNodeDNS 为真(sing-box)且当前所需节点 DNS 解析器全是部署态保留集合的子集时,
+// 退役/复用不报 dns_node_resolver;只有新增或更换才报。
+func pendingDetails(rec, cur Fingerprint, retireNodeDNS bool) []string {
 	out := []string{}
 	hasDetail := func(fp Fingerprint) bool {
 		for k := range fp {
@@ -781,10 +903,15 @@ func pendingDetails(rec, cur Fingerprint) []string {
 	if !hasDetail(rec) {
 		return append(out, DetailLegacyDeploy)
 	}
+	retired := retireNodeDNS && nodeDNSRetirable(rec, cur)
 	for _, c := range detailOrder {
-		if rec[detailKeyPrefix+c] != cur[detailKeyPrefix+c] {
-			out = append(out, c)
+		if rec[detailKeyPrefix+c] == cur[detailKeyPrefix+c] {
+			continue
 		}
+		if c == DetailDNSNodeResolver && retired {
+			continue
+		}
+		out = append(out, c)
 	}
 	return out
 }

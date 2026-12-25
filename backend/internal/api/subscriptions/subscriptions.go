@@ -21,6 +21,9 @@ const maxBody = 16 << 20 // 粘贴的节点内容可能较大
 // 与服务状态的 pendingRestart 同一个口径(main.go 用同一个 *singbox.Applied 接进来)。
 type PendingFunc func(ctx context.Context) (pending bool, reasons []string)
 
+// PendingDetailsFunc 是带明细码的 PendingFunc(对齐 526 订阅 applied 的 pendingRestart.details)。
+type PendingDetailsFunc func(ctx context.Context) (pending bool, reasons []string, details []string)
+
 // DeployedNodesFunc 给出「已部署进内核的节点名集合」,用来算 kernelStale。
 type DeployedNodesFunc func(ctx context.Context) (map[string]struct{}, error)
 
@@ -35,6 +38,7 @@ type ApplyResult struct {
 	Changed int
 	Skipped string
 	Message string
+	Reason  string
 }
 
 // ApplyFunc 把此刻的节点在线换进内核(不重启内核)。异步攒批之外,订阅动作在返回前同步跑一轮,
@@ -43,10 +47,11 @@ type ApplyFunc func(ctx context.Context) ApplyResult
 
 // Deps 是本分组的依赖。
 type Deps struct {
-	Subs    *subs.Service
-	Pending PendingFunc // 为空 = 保存 / 刷新的返回里不带 applied
-	Runtime RuntimeFunc // 为空 = applied 里不带 skipped
-	Apply   ApplyFunc   // 为空 = 不在这里同步在线更新(只有单测/未装配时)
+	Subs           *subs.Service
+	Pending        PendingFunc        // 为空 = 保存 / 刷新的返回里不带 applied
+	PendingDetails PendingDetailsFunc // 非空时优先用(带 pendingRestart.details)
+	Runtime        RuntimeFunc        // 为空 = applied 里不带 skipped
+	Apply          ApplyFunc          // 为空 = 不在这里同步在线更新(只有单测/未装配时)
 	// DeployedNodes 返回已部署配置里的节点名集合;为空时列表接口不算 kernelStale。
 	DeployedNodes DeployedNodesFunc
 	// UpdatesWait 是 updates 长轮询最长挂多久,0 = 20 秒(面板那边 25 秒没回就掐掉重来)。
@@ -54,17 +59,19 @@ type Deps struct {
 }
 
 type handlers struct {
-	s        *subs.Service
-	pending  PendingFunc
-	runtime  RuntimeFunc
-	apply    ApplyFunc
-	deployed DeployedNodesFunc
-	wait     time.Duration
+	s              *subs.Service
+	pending        PendingFunc
+	pendingDetails PendingDetailsFunc
+	runtime        RuntimeFunc
+	apply          ApplyFunc
+	deployed       DeployedNodesFunc
+	wait           time.Duration
 }
 
 // applied 是保存 / 刷新之后「内核用上没有」:订阅的动作从不自动重启内核(重启会断开连接,什么时候重启由
 // 用户决定)。节点变了先同步做一次在线更新:RunNow 成功 ok=true、changed 是换了的出站数;失败 ok=false、
-// message 写原因。pendingRestart 是最终仍在等重启的原因(511 增量),面板按它提示「重启内核后生效」。
+// message 写原因、reason 写原因码。pendingRestart 是最终仍在等重启的原因(511 增量),面板按它提示
+// 「重启内核后生效」;details 是更细的明细码(526 增量)。
 // skipped 表示「连核心里都还没这份配置」:not-running(内核没在跑)/ not-deployed(还没有已部署配置),
 // 这时面板只说「已保存」。
 type applied struct {
@@ -72,12 +79,14 @@ type applied struct {
 	Changed        int            `json:"changed"`
 	Skipped        string         `json:"skipped,omitempty"`
 	Message        string         `json:"message,omitempty"`
+	Reason         string         `json:"reason,omitempty"`
 	PendingRestart pendingRestart `json:"pendingRestart"`
 }
 
 type pendingRestart struct {
 	Pending bool     `json:"pending"`
 	Reasons []string `json:"reasons"`
+	Details []string `json:"details,omitempty"`
 }
 
 // saved 在 subs.SaveResult 之外多带一个 applied(没有就不出现这个键)。
@@ -86,10 +95,28 @@ type saved struct {
 	Applied *applied `json:"applied,omitempty"`
 }
 
-// appliedFor 是 462 applyIfChanged 的同一口径:节点池变了才走在线热更新并生成 applied。
+func (h *handlers) pendingState(ctx context.Context) (bool, []string, []string) {
+	if h.pendingDetails != nil {
+		pending, reasons, details := h.pendingDetails(ctx)
+		if reasons == nil {
+			reasons = []string{}
+		}
+		return pending, reasons, details
+	}
+	if h.pending != nil {
+		pending, reasons := h.pending(ctx)
+		if reasons == nil {
+			reasons = []string{}
+		}
+		return pending, reasons, nil
+	}
+	return false, []string{}, nil
+}
+
+// appliedFor 是 462 applyIfChanged 的同一口径:节点池/配置变了才走在线热更新并生成 applied。
 // 没有接判断依赖(单测 / 未装配)时返回 nil,响应里不带 applied。
 func (h *handlers) appliedFor(ctx context.Context, changed bool) *applied {
-	if !changed || (h.pending == nil && h.runtime == nil && h.apply == nil) {
+	if !changed || (h.pending == nil && h.pendingDetails == nil && h.runtime == nil && h.apply == nil) {
 		return nil
 	}
 	// 内核没在跑、或压根还没有已部署的配置:这次改动只落在档案里,给 skipped 让面板说「已保存」。
@@ -102,25 +129,22 @@ func (h *handlers) appliedFor(ctx context.Context, changed bool) *applied {
 			return &applied{OK: false, Skipped: skip}
 		}
 	}
-	pending, reasons := false, []string{}
 	ap := applied{OK: true}
 	if h.apply != nil {
 		// 462:订阅动作返回前 applyIfChanged → applyNow(在线换出站,不重启内核);
 		// 这样才能把本次是否换了节点、换成功没有如实告诉面板,而不是先回成功再由后台补失败。
 		r := h.apply(ctx)
-		ap.OK, ap.Changed, ap.Skipped, ap.Message = r.OK, r.Changed, r.Skipped, r.Message
+		ap.OK, ap.Changed, ap.Skipped, ap.Message, ap.Reason = r.OK, r.Changed, r.Skipped, r.Message, r.Reason
 	}
-	if h.pending != nil {
-		pending, reasons = h.pending(ctx)
-		if reasons == nil {
-			reasons = []string{}
-		}
-	}
+	pending, reasons, details := h.pendingState(ctx)
 	if h.apply == nil {
 		// 单测 / 未接热更新时保持旧口径:没有在线应用就不算 ok。
 		ap.OK = !pending
 	}
 	ap.PendingRestart = pendingRestart{Pending: pending, Reasons: reasons}
+	if pending && len(details) > 0 {
+		ap.PendingRestart.Details = details
+	}
 	return &ap
 }
 
@@ -138,7 +162,7 @@ func (h *handlers) withApplied(ctx context.Context, res *subs.SaveResult) any {
 
 // Register 把本分组的接口挂到 mux 上。字面路径(preview / login / node-share / order)比 {id} 优先。
 func Register(mux *http.ServeMux, d Deps) {
-	h := &handlers{s: d.Subs, pending: d.Pending, runtime: d.Runtime, apply: d.Apply, deployed: d.DeployedNodes, wait: d.UpdatesWait}
+	h := &handlers{s: d.Subs, pending: d.Pending, pendingDetails: d.PendingDetails, runtime: d.Runtime, apply: d.Apply, deployed: d.DeployedNodes, wait: d.UpdatesWait}
 	if h.wait <= 0 {
 		h.wait = 20 * time.Second
 	}

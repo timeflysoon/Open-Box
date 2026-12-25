@@ -124,6 +124,12 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		return Result{OK: false, Reason: "generate", Message: "没有生成出配置"}
 	}
 	fresh := built.Config
+	// 新增或更换节点专用 DNS 解析器:当前配置引用了部署态内核里还没有的解析器/tag,在线换出站
+	// 和规则热换代都带不进去;必须重启。仅退役(停用/删除订阅后旧解析器闲置)不算变化。
+	if hotswap.NodeDNSServersChanged(deployed, fresh) {
+		reason, msg := singbox.InfraChange([]string{singbox.DetailDNSNodeResolver})
+		return Result{OK: false, Reason: reason, Message: msg}
+	}
 	// 目标分流解锁筛选:规则目标从策略名改成 __uf: 派生组(或派生组指纹变化)是规则结构变化,
 	// 只换出站的内核接口改不了;保留运行中的安全配置并提示需要重启部署。
 	if singbox.UnlockStructureChanged(deployed, fresh, built.Profile) {
@@ -365,6 +371,11 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 	if track != nil {
 		// 记不上只影响右上角提示(会多报一次重启),不影响这次换的结果
 		_ = track.RecordNodes(ctx)
+		if runtimeApplied {
+			if rt, ok := track.(RuntimeRulesTracker); ok {
+				_ = rt.RecordRuntimeRules(ctx, routeChanged, dnsChanged)
+			}
+		}
 		if entryChanged {
 			if et, ok := track.(EntryTracker); ok {
 				_ = et.RecordEntry(ctx, singbox.DetailBypassPorts)
@@ -372,6 +383,14 @@ func (s *SingBoxSwap) Apply(ctx context.Context, track NodeTracker, deploying fu
 		}
 	}
 	changedCount := total
+	if runtimeApplied {
+		if routeChanged {
+			changedCount++
+		}
+		if dnsChanged {
+			changedCount++
+		}
+	}
 	if entryChanged {
 		changedCount++
 	}

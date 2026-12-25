@@ -58,8 +58,8 @@ func TestSingBoxSwapAppliesRuntimeRules(t *testing.T) {
 	}
 	track := &fakeTracker{}
 	res := swap.Apply(context.Background(), track, nil)
-	if !res.OK || res.Changed != 0 {
-		t.Fatalf("规则热换代不应计入出站变更数: %+v", res)
+	if !res.OK || res.Changed != 2 {
+		t.Fatalf("route / dns 规则各热换代一项,changed 应为 2: %+v", res)
 	}
 	if len(calls) != 2 || calls[0].method != http.MethodGet || calls[0].path != "/openbox/runtime" ||
 		calls[1].method != http.MethodPut || calls[1].path != "/openbox/outbounds" {

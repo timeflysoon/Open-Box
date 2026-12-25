@@ -1729,6 +1729,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	if !needSlow {
 		wasEnabled := rec.Enabled
 		wasDirect := rec.directKey()
+		wasNodeDNS := rec.NodeDNS
 		oldAuto := rec.AutoUpdate
 		if in.Name != nil {
 			rec.Name = newName
@@ -1762,7 +1763,8 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 		s.bumpMod(id)
 		report(ctx, Progress{Stage: "applying"})
 		s.mu.Unlock()
-		changed := rec.Enabled != wasEnabled || (rec.Enabled && rec.directKey() != wasDirect)
+		nodeDNSChanged := !reflect.DeepEqual(wasNodeDNS, rec.NodeDNS)
+		changed := rec.Enabled != wasEnabled || (rec.Enabled && (rec.directKey() != wasDirect || nodeDNSChanged))
 		return &SaveResult{ID: rec.ID, Name: rec.Name, NodeCount: rec.NodeCount, Skipped: nonNilSkipped(rec.Skipped), Changed: changed}, nil
 	}
 	recSnap := rec
@@ -1947,7 +1949,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (*SaveResult,
 	}
 	report(ctx, Progress{Stage: "applying"})
 	changed := latest.Enabled != wasEnabled ||
-		(latest.Enabled && (!reflect.DeepEqual(beforeSnap, after) || latest.directKey() != wasDirect))
+		(latest.Enabled && (!reflect.DeepEqual(beforeSnap, after) || latest.directKey() != wasDirect || !reflect.DeepEqual(recSnap.NodeDNS, latest.NodeDNS)))
 	return &SaveResult{ID: latest.ID, Name: latest.Name, NodeCount: latest.NodeCount, Skipped: nonNilSkipped(latest.Skipped), Changed: changed, Degraded: warn != "", Warning: warn}, nil
 }
 

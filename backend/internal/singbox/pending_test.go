@@ -192,12 +192,13 @@ func (f *fpFilter) CoreArtifact(context.Context, map[string]any) (map[string]any
 	return nil, f.key, true, f.ready, f.err
 }
 
-// fullFingerprint 是 Generator.Fingerprint 的期望:原因指纹并上明细指纹。
+// fullFingerprint 是 Generator.Fingerprint 的期望:原因指纹并上明细指纹与节点 DNS 保留集合元数据。
 func fullFingerprint(in FingerprintInput) Fingerprint {
 	fp := ComputeFingerprint(in)
 	for k, v := range ComputeDetailFingerprint(in) {
 		fp[k] = v
 	}
+	fp[nodeDNSResolversKey] = nodeDNSMetaValue(in)
 	return fp
 }
 
@@ -459,12 +460,12 @@ func TestAppliedWithRealServices(t *testing.T) {
 	if got := pending(); !reflect.DeepEqual(got, []string{ReasonDNS}) {
 		t.Fatalf("%v", got)
 	}
-	// 再加一份订阅:节点也变了,顺序固定 nodes 在前
+	// 再加一份订阅:节点也变了,顺序固定 dns 在前(526 实测)
 	name2 := "B"
 	if _, err := sv.Create(ctx, subs.Input{Name: &name2, Source: &subs.Source{Content: "trojan://pw@us.example.com:443#US 01\n"}, Rename: map[string]any{"enabled": false}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := pending(); !reflect.DeepEqual(got, []string{ReasonNodes, ReasonDNS}) {
+	if got := pending(); !reflect.DeepEqual(got, []string{ReasonDNS, ReasonNodes}) {
 		t.Fatalf("%v", got)
 	}
 	// 重新部署(这里就是重新记一份)后清掉
@@ -680,7 +681,7 @@ func TestDetailFingerprintMapsChanges(t *testing.T) {
 		{"节点组", func(in *FingerprintInput) { in.Groups = []any{map[string]any{"id": "g2"}} }, []string{DetailNodesAndGroups}, []string{ReasonNodes}},
 		{"节点", func(in *FingerprintInput) { in.Nodes = in.Nodes[:1] }, []string{DetailNodesAndGroups}, []string{ReasonNodes}},
 		{"订阅地址", func(in *FingerprintInput) { in.Subs[0].URL = "https://a.example/other" }, []string{DetailNodesAndGroups}, []string{ReasonNodes}},
-		{"节点专用 DNS", func(in *FingerprintInput) { in.Subs[0].NodeDNS = map[string]any{"direct": "1.1.1.1"} }, []string{DetailDNSNodeResolver}, []string{ReasonNodes}},
+		{"节点专用 DNS", func(in *FingerprintInput) { in.Subs[0].NodeDNS = map[string]any{"direct": "1.1.1.1"} }, []string{DetailDNSNodeResolver, DetailNodesAndGroups}, []string{ReasonNodes}},
 		// 没有对应明细码的键:只有原因(前端按原因显示)
 		{"其它系统键", func(in *FingerprintInput) { in.Profile["somethingNew"] = true }, nil, []string{ReasonSystem}},
 		// 被忽略的键、没启用的订阅、刷新一次就变的字段:原因和明细都不变

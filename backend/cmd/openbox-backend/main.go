@@ -996,7 +996,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	gen.WithUnlockTokens(unlockW.tokens)
 	configpreviewapi.Register(srv.Mux(), configpreviewapi.Deps{Gen: gen})
 	// 「上次成功部署用的输入指纹」:部署成功时记,服务状态的 pendingRestart 用它判断配置改了、内核还没用上
-	applied := &singbox.Applied{Store: st, Source: gen}
+	applied := &singbox.Applied{Store: st, Source: gen, SingBoxActive: func() bool {
+		k, err := kernelOf()
+		return err != nil || k != system.KernelMihomo
+	}}
 	// 启动时对一次基线:官方面板(或手动)部署过而自研后端没记过指纹时,接管现状当基线,
 	// 免得一启动就报一堆「有改动要重启内核」(真机现象见 pending.go 的 AdoptBaseline 注释)。
 	// 按当前内核选已部署的配置文件;读不到就不猜,保持原行为。
@@ -1291,11 +1294,11 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		return out, nil
 	}
 	subsapi.Register(srv.Mux(), subsapi.Deps{
-		Subs: subsSvc, Pending: pendingRestart, Runtime: subsRuntime,
+		Subs: subsSvc, Pending: pendingRestart, PendingDetails: pendingRestartDetails, Runtime: subsRuntime,
 		// 462 applyIfChanged → applyNow:订阅动作改到节点池时,返回前同步做一轮在线换出站(不重启内核)。
 		Apply: func(ctx context.Context) subsapi.ApplyResult {
 			r := hotSvc.RunNow(ctx)
-			return subsapi.ApplyResult{OK: r.OK, Changed: r.Changed, Skipped: r.Skipped, Message: r.Message}
+			return subsapi.ApplyResult{OK: r.OK, Changed: r.Changed, Skipped: r.Skipped, Message: r.Message, Reason: r.Reason}
 		},
 		DeployedNodes: deployedNodes,
 	})

@@ -65,6 +65,12 @@ type EntryTracker interface {
 	RecordEntry(ctx context.Context, codes ...string) error
 }
 
+// RuntimeRulesTracker 是可选能力:sing-box 经 runtime.routeRules / dnsRules 在线换入规则后,
+// 把 route / dns 规则相关的待重启明细记为已应用(不改其它组)。
+type RuntimeRulesTracker interface {
+	RecordRuntimeRules(ctx context.Context, route, dns bool) error
+}
+
 // WholeTracker 是可选能力:内核整份配置被热加载(mihomo 的 PUT /configs 就是整份 reload)之后,
 // 把「此刻的全部输入」一次性记为已应用(511 实测:mihomo 下改分流热更新后 pendingRestart 为 false)。
 // sing-box 的在线更新只换出站,不用这个,仍走 RecordNodes。
