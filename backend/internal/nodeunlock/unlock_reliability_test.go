@@ -372,3 +372,24 @@ func TestSchedulerStatusBaselineJSONShape(t *testing.T) {
 		t.Fatalf("empty holds must be [] not null")
 	}
 }
+
+func TestComputePoliciesBlockedNoMatchStatus(t *testing.T) {
+	ledger := NewLedger(nil)
+	now := time.Unix(1700000000, 0)
+	ledger.RecordNodeItems("n1", "f1", []Item{
+		{ID: "netflix", Status: StatusFailed},
+		{ID: "chatgpt", Status: StatusFailed},
+	}, "", "manual", now)
+	sched := NewScheduler(SchedulerOptions{Ledger: ledger})
+	resolved := []resolvedPolicy{{
+		UnlockPolicy:  UnlockPolicy{ID: "p1", Name: "流媒体", Enabled: true, Required: []string{"netflix"}, Mode: "and"},
+		Kind:          "active",
+		LogicalTarget: "所有-自动",
+		GroupID:       "all-auto",
+		Candidates:    []string{"n1"},
+	}}
+	st := sched.ComputePoliciesStatus(resolved)["流媒体"]
+	if st.Status != "blocked_no_match" || st.MatchedCount != 0 || st.UntestedCount != 0 || st.EffectiveOutbound != UnlockBlockTag {
+		t.Fatalf("blocked policy status = %+v", st)
+	}
+}

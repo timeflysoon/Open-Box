@@ -310,3 +310,26 @@ export const renderConnections = computed(() => {
       return compareSortValues(getValue(a), getValue(b)) * direction || a.id.localeCompare(b.id)
     })
 })
+
+
+// 515:各节点/链路当前下载速度(按 chains 去重累计)一次算好共享,代理页多处「/s」直接读,
+// 不用每次渲染都遍历全部连接做 filter+reduce。
+export const chainDownloadSpeed = computed(() => {
+  const speeds = new Map<string, number>()
+  for (const conn of connections.value) {
+    const speed = conn.downloadSpeed
+    if (!speed || !conn.chains?.length) continue
+    if (conn.chains.length === 1) {
+      const chain = conn.chains[0]
+      speeds.set(chain, (speeds.get(chain) ?? 0) + speed)
+      continue
+    }
+    const seen = new Set<string>()
+    for (const chain of conn.chains) {
+      if (seen.has(chain)) continue
+      seen.add(chain)
+      speeds.set(chain, (speeds.get(chain) ?? 0) + speed)
+    }
+  }
+  return speeds
+})

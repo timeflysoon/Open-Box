@@ -2,7 +2,7 @@ import type { Connection } from '@/types'
 import { nextTick, ref } from 'vue'
 
 const infoConn = ref<Connection | null>(null)
-const connectionDetailModalShow = ref(false)
+export const connectionDetailModalShow = ref(false)
 
 export const useConnections = () => {
   const handlerInfo = async (conn: Connection) => {

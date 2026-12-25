@@ -44,7 +44,7 @@ import type { History, Proxy, ProxyProvider } from '@/types'
 import { useStorage } from '@vueuse/core'
 import { last } from 'lodash'
 import pLimit from 'p-limit'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { activeConnections, closedConnections } from './connections'
 import {
   automaticDisconnection,
@@ -503,6 +503,8 @@ export const fetchProxies = async () => {
 // 检查(按组设定的间隔)才切走;而组闲置久了连定时检查都会停。所以"选中的节点没有延迟记录"
 // 就是这条线路已经不通、而且没人来修的信号。
 export const isUrlTestGroupStale = (groupName: string) => {
+  if (!isSingBox.value) return false
+
   const group = proxyMap.value[groupName]
 
   if (!group || group.type?.toLowerCase() !== PROXY_TYPE.URLTest || !group.now) {
@@ -513,12 +515,32 @@ export const isUrlTestGroupStale = (groupName: string) => {
   return getLatencyByName(group.now, groupName) === NOT_CONNECTED
 }
 
-// 看到这种组就替它强制重测一次(/group/<name>/delay):内核测完会立刻重新择优,
-// 用户不用自己去点闪电。超时是即时故障信号,所以第一次发现当前节点失效时马上补测；
-// 如果整组仍不可用,同一个节点不再按页面刷新频率重试,而是遵守该组自己的检测间隔。
-// 切到另一个节点后即使它也没有结果,视为新的失效事件,允许马上再测一次。
-const staleRepairAt = new Map<string, { at: number; node: string }>()
+// 看到这种组就替它强制重测一次(/group/<name>/delay):内核测完会立刻重新择优,用户不用自己去点闪电。
+// 515 起与上游一致改为队列 + 单跑(stale repair):只在 sing-box 下有意义;后台标签页
+// (document.hidden)不跑、队列清掉;设置保存或切走 sing-box 时整体作废(代际 +1)并清队;
+// 同一个组同一节点在自己组的 interval 内不重复补测;当前节点变了就算新的失效事件。
 const DEFAULT_URLTEST_INTERVAL = 5 * 60 * 1000
+type StaleRepairTask = { groupName: string; node: string; configGen: number }
+const staleRepairQueue = new Map<string, StaleRepairTask>()
+const staleRepairDone = new Map<string, { at: number; node: string; configGen: number }>()
+let staleRepairRunning = false
+let staleRepairCurrent: StaleRepairTask | null = null
+let staleRepairConfigGen = 0
+let staleRepairQueueGen = 0
+
+const resetStaleRepair = () => {
+  staleRepairConfigGen += 1
+  staleRepairQueueGen += 1
+  staleRepairQueue.clear()
+  staleRepairDone.clear()
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('openbox:settings-saved', resetStaleRepair)
+}
+watch(isSingBox, (enabled) => {
+  if (!enabled) resetStaleRepair()
+})
+const isDocumentHidden = () => typeof document !== 'undefined' && !!document.hidden
 
 const groupIntervalMs = (groupName: string) => {
   const raw = managedOutbounds.value.find((group) => group.name === groupName)?.interval
@@ -531,38 +553,123 @@ const groupIntervalMs = (groupName: string) => {
   return value * (unit === 's' ? 1000 : unit === 'm' ? 60_000 : 3_600_000)
 }
 
-const repairStaleUrlTestGroups = () => {
-  const now = Date.now()
+const staleRepairSnapshot = (groupName: string, configGen: number): StaleRepairTask | null => {
+  if (!isSingBox.value || configGen !== staleRepairConfigGen || !proxyGroupList.value.includes(groupName)) return null
+  if (!isUrlTestGroupStale(groupName)) return null
+  const node = proxyMap.value[groupName]?.now
+  return node ? { groupName, node, configGen } : null
+}
 
-  for (const groupName of proxyGroupList.value) {
-    if (!isUrlTestGroupStale(groupName)) {
-      // 新节点已经有结果,允许下一次真正失效时立即触发补测。
-      staleRepairAt.delete(groupName)
-      continue
+const staleRepairFresh = (task: StaleRepairTask, now: number) => {
+  const done = staleRepairDone.get(task.groupName)
+  return !!done && done.node === task.node && done.configGen === task.configGen && now - done.at < groupIntervalMs(task.groupName)
+}
+
+// sing-box 把超时节点的 history 删除,服务端看不到正文;每批第一次开测前先让服务端按内核启动时间
+// 判定这次是否真的是超时(重启造成的整批清空不会误记),再让内核重测并择优。后续 syncLatencyHistory
+// 会把新节点的延迟补进服务端历史,悬浮框顶部自然变成「新节点 + 新延迟」,紧接着旧节点「超时」。
+const runStaleRepairQueue = async () => {
+  if (staleRepairRunning) return
+  staleRepairRunning = true
+  try {
+    while (staleRepairQueue.size > 0 && isSingBox.value && !isDocumentHidden()) {
+      const configGen = staleRepairConfigGen
+      const queueGen = staleRepairQueueGen
+      const batchSize = staleRepairQueue.size
+      let synced = false
+      let repaired = 0
+      for (let index = 0; index < batchSize; index++) {
+        if (!isSingBox.value || isDocumentHidden()) {
+          staleRepairQueue.clear()
+          break
+        }
+        if (configGen !== staleRepairConfigGen || queueGen !== staleRepairQueueGen) break
+        const first = staleRepairQueue.entries().next().value
+        if (!first) break
+        const [groupName, queued] = first
+        staleRepairQueue.delete(groupName)
+        const snapshot = staleRepairSnapshot(groupName, configGen)
+        if (!snapshot || snapshot.node !== queued.node || staleRepairFresh(snapshot, Date.now())) continue
+        if (!synced) {
+          try {
+            await syncLatencyHistory()
+          } catch {}
+          synced = true
+          if (configGen !== staleRepairConfigGen || queueGen !== staleRepairQueueGen || isDocumentHidden()) {
+            if (isDocumentHidden()) staleRepairQueue.clear()
+            break
+          }
+          const latest = staleRepairSnapshot(groupName, configGen)
+          if (!latest || latest.node !== queued.node || staleRepairFresh(latest, Date.now())) continue
+        }
+        staleRepairCurrent = queued
+        staleRepairDone.set(groupName, { at: Date.now(), node: queued.node, configGen })
+        try {
+          await fetchProxyGroupLatencyAPI(groupName, getTestUrl(groupName), Math.max(1000, speedtestTimeout.value), {
+            force: false,
+            priority: 'background',
+          })
+          repaired += 1
+        } catch {
+        } finally {
+          if (staleRepairCurrent === queued) staleRepairCurrent = null
+          if (configGen === staleRepairConfigGen && staleRepairSnapshot(groupName, configGen)?.node === queued.node) {
+            staleRepairDone.set(groupName, { at: Date.now(), node: queued.node, configGen })
+          }
+        }
+      }
+      if (repaired > 0 && isSingBox.value && !isDocumentHidden() && configGen === staleRepairConfigGen && queueGen === staleRepairQueueGen) {
+        try {
+          await syncLatencyHistory()
+        } catch {}
+        if (isSingBox.value && !isDocumentHidden() && configGen === staleRepairConfigGen && queueGen === staleRepairQueueGen) {
+          try {
+            await fetchProxies()
+          } catch {}
+        }
+      }
     }
-    const node = proxyMap.value[groupName]?.now || ''
-    const previous = staleRepairAt.get(groupName)
-    // 同一节点持续失败时按组的 interval 重试,避免页面每次刷新都重新发起整组测速。
-    // 节点已切换时允许立即检测新节点,满足超时后快速换节点的行为。
-    if (previous && previous.node === node && now - previous.at < groupIntervalMs(groupName)) {
-      continue
-    }
-    staleRepairAt.set(groupName, { at: now, node })
-    // sing-box 把超时节点的 history 删除,服务端看不到正文;先让服务端按内核启动时间
-    // 判定这次是否真的是超时(重启造成的整批清空不会误记),再让内核重测并择优。后续
-    // syncLatencyHistory + fetchProxies 会读到新节点的延迟,悬浮框顶部自然变成「新节点
-    // + 新延迟」,紧接着旧节点「超时」。
-    void syncLatencyHistory()
-      .then(() => fetchProxyGroupLatencyAPI(
-        groupName,
-        getTestUrl(groupName),
-        Math.max(5000, speedtestTimeout.value),
-        { force: false, priority: 'background' },
-      ))
-      .then(() => syncLatencyHistory())
-      .then(() => fetchProxies())
-      .catch(() => {})
+  } finally {
+    staleRepairCurrent = null
+    staleRepairRunning = false
   }
+}
+
+const repairStaleUrlTestGroups = (options?: { enqueue?: boolean }) => {
+  if (!isSingBox.value) {
+    resetStaleRepair()
+    return
+  }
+  const now = Date.now()
+  const listed = new Set(proxyGroupList.value)
+  for (const [groupName, queued] of [...staleRepairQueue.entries()]) {
+    if (queued.configGen !== staleRepairConfigGen || !listed.has(groupName) || !isUrlTestGroupStale(groupName)) staleRepairQueue.delete(groupName)
+  }
+  for (const [groupName, done] of [...staleRepairDone.entries()]) {
+    if (done.configGen !== staleRepairConfigGen || !listed.has(groupName) || !isUrlTestGroupStale(groupName)) staleRepairDone.delete(groupName)
+  }
+  if (options?.enqueue === false || isDocumentHidden()) return
+  for (const groupName of proxyGroupList.value) {
+    const snapshot = staleRepairSnapshot(groupName, staleRepairConfigGen)
+    if (!snapshot) {
+      staleRepairDone.delete(groupName)
+      staleRepairQueue.delete(groupName)
+      continue
+    }
+    if (
+      (staleRepairCurrent &&
+        staleRepairCurrent.groupName === snapshot.groupName &&
+        staleRepairCurrent.node === snapshot.node &&
+        staleRepairCurrent.configGen === snapshot.configGen) ||
+      staleRepairFresh(snapshot, now)
+    ) {
+      continue
+    }
+    const queued = staleRepairQueue.get(groupName)
+    if (queued && queued.node === snapshot.node && queued.configGen === snapshot.configGen) continue
+    staleRepairQueue.set(groupName, snapshot)
+  }
+  if (staleRepairQueue.size > 0) void runStaleRepairQueue()
 }
 
 // 这个组的节点卡片 / 圆点能不能点了切换:只有 selector(而且不是故障转移组)由用户手动选;自动择优组由内核按

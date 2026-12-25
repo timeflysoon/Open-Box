@@ -137,7 +137,7 @@ import { iconUrlFor } from '@/helper/iconUrl'
 import { prettyBytesHelper } from '@/helper/utils'
 import { isWindowResizing } from '@/helper/windowResizeState'
 import { vEaseHeight } from '@/directives/easeHeight'
-import { activeConnections } from '@/store/connections'
+import { chainDownloadSpeed } from '@/store/connections'
 import { loadNodeScores } from '@/store/nodeScore'
 import { failoverLanesOf, watchFailoverStatus } from '@/store/openboxFailover'
 import {
@@ -192,10 +192,7 @@ const { renderProxies } = useRenderProxies(validNodes, renderGroupName.value)
 const nodeStats = useGroupNodeStats(validNodes, props.groupName)
 const downloadTotal = computed(() => {
   const key = lane.value?.subTag ?? lane.value?.kernelNow
-  if (!key) return 0
-  return activeConnections.value
-    .filter((conn) => conn.chains.includes(key))
-    .reduce((total, conn) => total + conn.downloadSpeed, 0)
+  return key ? (chainDownloadSpeed.value.get(key) ?? 0) : 0
 })
 
 const isLatencyTesting = ref(false)

@@ -177,7 +177,7 @@ import { iconUrlFor } from '@/helper/iconUrl'
 import { groupTypeLabelKey } from '@/helper/proxyGroupType'
 import { prettyBytesHelper } from '@/helper/utils'
 import { vEaseHeight } from '@/directives/easeHeight'
-import { activeConnections } from '@/store/connections'
+import { chainDownloadSpeed } from '@/store/connections'
 import { loadNodeScores } from '@/store/nodeScore'
 import {
   failoverCurrentLaneId,
@@ -227,11 +227,7 @@ const upstreamIsGroup = computed(() => Boolean(upstreamProxy.value?.all?.length)
 const upstreamTypeKey = computed(() => groupTypeLabelKey(upstreamProxy.value?.type, isFailoverGroup(upstreamName.value)))
 const upstreamType = computed(() => (upstreamTypeKey.value ? t(upstreamTypeKey.value) : (upstreamProxy.value?.type ?? '')))
 const upstreamDownload = computed(() =>
-  upstreamName.value
-    ? activeConnections.value
-        .filter((conn) => conn.chains.includes(upstreamName.value))
-        .reduce((total, conn) => total + conn.downloadSpeed, 0)
-    : 0,
+  upstreamName.value ? (chainDownloadSpeed.value.get(upstreamName.value) ?? 0) : 0,
 )
 const upstreamLatencyTesting = ref(false)
 const handlerUpstreamLatencyTest = async () => {
@@ -289,11 +285,7 @@ const handlerTargetLatencyTest = async () => {
     targetLatencyTesting.value = false
   }
 }
-const targetDownload = computed(() =>
-  activeConnections.value
-    .filter((conn) => conn.chains.includes(props.groupName))
-    .reduce((total, conn) => total + conn.downloadSpeed, 0),
-)
+const targetDownload = computed(() => chainDownloadSpeed.value.get(props.groupName) ?? 0)
 const selectNode = async (nodeName: string) => {
   if (await handlerProxySelect(props.groupName, nodeName)) emit('select', nodeName)
 }

@@ -4,8 +4,8 @@ import {
   CONNECTION_GROUP_MODE,
   SORT_TYPE,
   type CONNECTION_SUBGROUP_MODE,
-  type CONNECTION_VIEW_MODE,
 } from '@/constant'
+import { connectionDetailModalShow } from '@/composables/connections'
 import { getDeviceLabel } from '@/helper/sourceip'
 import { fetchTargetRoutingFirst } from '@/api/openbox'
 import type { Connection } from '@/types'
@@ -223,10 +223,109 @@ const liveExpanded = computed(() => {
 })
 
 // 展开的组分流子组:对组里每个目标 host 查 /api/openbox/profile/target-routing?target=&first=1
-// (511 的 B0 + pLimit(2) + AbortController;筛选/事件变化时重新查)
-const routingLookupLimit = pLimit(2)
-let routingLookupAbort: AbortController | null = null
-const routingLookupDone = new Set<string>()
+// (511 的 B0;515 起:成功结果缓存 5 分钟(最多 500 条)、单次 15 秒超时、失败 15 秒后再试、
+// 每个 host 单独可取消、并发仍是 2,少发无效请求)
+const ROUTING_LOOKUP_CONCURRENCY = 2
+const ROUTING_LOOKUP_CACHE_MAX = 500
+const ROUTING_LOOKUP_CACHE_TTL = 5 * 60_000
+const ROUTING_LOOKUP_RETRY_MS = 15_000
+const ROUTING_LOOKUP_TIMEOUT_MS = 15_000
+const ROUTING_LOOKUP_PENDING_SLACK = 64
+const routingLookupLimit = pLimit(ROUTING_LOOKUP_CONCURRENCY)
+type RoutingLookupJob = {
+  controller: AbortController
+  scope: string
+  revision: number
+  timer: ReturnType<typeof setTimeout> | null
+  timedOut: boolean
+}
+// host → 查到的分流名(null=查过但没命中);按最近使用排序,超出上限丢最旧的
+const routingLookupCache = new Map<string, { name: string | null; at: number }>()
+// host → 失败时间;失败后 15 秒内不重发
+const routingLookupFailedAt = new Map<string, number>()
+// 本次展开里已处理过(查完 / 排队中 / 在途)的 host
+const routingLookupSettled = new Set<string>()
+// host → 排队令牌;同一 host 重新排队时旧令牌作废
+const routingLookupPending = new Map<string, symbol>()
+// host → 在途请求
+const routingLookupInFlight = new Map<string, RoutingLookupJob>()
+const routingLookupRetryTick = ref(0)
+let routingLookupRetryTimer: ReturnType<typeof setTimeout> | null = null
+let routingLookupHosts = new Set<string>()
+const cancelRoutingLookup = (host: string, job?: RoutingLookupJob) => {
+  const current = job ?? routingLookupInFlight.get(host)
+  if (!current) return
+  if (current.timer !== null) {
+    clearTimeout(current.timer)
+    current.timer = null
+  }
+  if (routingLookupInFlight.get(host) === current) routingLookupInFlight.delete(host)
+  if (!current.controller.signal.aborted) current.controller.abort()
+}
+
+const cancelAllRoutingLookups = () => {
+  for (const [host, job] of [...routingLookupInFlight.entries()]) cancelRoutingLookup(host, job)
+}
+
+const clearRoutingLookupRetryTimer = () => {
+  if (routingLookupRetryTimer === null) return
+  clearTimeout(routingLookupRetryTimer)
+  routingLookupRetryTimer = null
+}
+
+const scheduleRoutingLookupRetry = () => {
+  if (routingLookupRetryTimer !== null || expandedRoutingKey.value === null || routingLookupFailedAt.size === 0) return
+  routingLookupRetryTimer = setTimeout(() => {
+    routingLookupRetryTimer = null
+    if (expandedRoutingKey.value !== null && routingLookupFailedAt.size > 0) routingLookupRetryTick.value += 1
+  }, ROUTING_LOOKUP_RETRY_MS + 50)
+}
+
+const readRoutingLookupCache = (host: string, now: number) => {
+  const hit = routingLookupCache.get(host)
+  if (!hit) return undefined
+  if (now - hit.at > ROUTING_LOOKUP_CACHE_TTL) {
+    routingLookupCache.delete(host)
+    return undefined
+  }
+  routingLookupCache.delete(host)
+  routingLookupCache.set(host, hit)
+  return hit
+}
+
+const writeRoutingLookupCache = (host: string, name: string | null, at: number) => {
+  if (routingLookupCache.has(host)) routingLookupCache.delete(host)
+  routingLookupCache.set(host, { name, at })
+  while (routingLookupCache.size > ROUTING_LOOKUP_CACHE_MAX) {
+    const oldest = routingLookupCache.keys().next().value
+    if (oldest === undefined) break
+    routingLookupCache.delete(oldest)
+  }
+}
+
+const markRoutingLookupFailed = (host: string, at: number) => {
+  if (routingLookupFailedAt.has(host)) routingLookupFailedAt.delete(host)
+  routingLookupFailedAt.set(host, at)
+  while (routingLookupFailedAt.size > ROUTING_LOOKUP_CACHE_MAX) {
+    const oldest = routingLookupFailedAt.keys().next().value
+    if (oldest === undefined) break
+    routingLookupFailedAt.delete(oldest)
+  }
+}
+
+const setRoutingName = (host: string, name: string) => {
+  const next = new Map(routingNames.value)
+  next.set(host, name)
+  routingNames.value = next
+}
+
+const dropRoutingName = (host: string) => {
+  if (!routingNames.value.has(host)) return
+  const next = new Map(routingNames.value)
+  next.delete(host)
+  routingNames.value = next
+}
+
 const expandedRoutingKey = computed(() => {
   const expanded = liveExpanded.value
   if (!expanded) return null
@@ -238,64 +337,216 @@ const routingHosts = computed(() => {
   return [...new Set(liveExpanded.value.connections.map(normalizeTarget).filter(Boolean))].sort()
 })
 const routingHostsKey = computed(() => routingHosts.value.join('\n'))
-watch(
-  [expandedRoutingKey, routingLookupTick, routingHostsKey],
-  ([nextKey], [prevKey, prevTick]) => {
-    if (nextKey !== prevKey || routingLookupTick.value !== prevTick) {
-      routingLookupAbort?.abort()
-      routingLookupAbort = null
-      routingLookupDone.clear()
-      if (routingNames.value.size) routingNames.value = new Map()
-    }
-    if (nextKey === null) return
-    if (!routingLookupAbort) routingLookupAbort = new AbortController()
-    const signal = routingLookupAbort.signal
-    for (const host of routingHosts.value) {
-      if (routingLookupDone.has(host)) continue
-      routingLookupDone.add(host)
-      void routingLookupLimit(async () => {
-        if (signal.aborted) return
-        const result = await fetchTargetRoutingFirst(host, signal).catch(() => null)
-        if (signal.aborted || !result?.name) return
-        const next = new Map(routingNames.value)
-        next.set(host, result.name)
-        routingNames.value = next
-      })
-    }
-  },
-  { flush: 'sync' },
-)
 
-// 展开着的时候组的顺序固定成「看到它们的先后」:速度在变,按速度排的列表会一直跳,点开的组就跟着跑了
-const seenKeys = new Set<string>()
-let lastFrozenMode: CONNECTION_VIEW_MODE | null = null
-const stableGroups = shallowRef<ConnectionGroup[]>([])
-
-watch(
-  [() => (expandedGroup.value ? connectionGroupMode.value : null), allGroups, liveExpanded],
-  ([mode, groups, live]) => {
-    if (!mode) {
-      lastFrozenMode = null
-      seenKeys.clear()
-      stableGroups.value = []
-
+const runRoutingLookup = (host: string, scope: string, revision: number) => {
+  const token = Symbol(host)
+  routingLookupSettled.add(host)
+  routingLookupPending.set(host, token)
+  void routingLookupLimit(async () => {
+    if (routingLookupPending.get(host) !== token) return
+    routingLookupPending.delete(host)
+    if (
+      scope !== expandedRoutingKey.value ||
+      revision !== routingLookupTick.value ||
+      !routingLookupHosts.has(host) ||
+      routingLookupInFlight.has(host)
+    ) {
       return
     }
-    if (mode !== lastFrozenMode) {
-      seenKeys.clear()
-      lastFrozenMode = mode
+    const controller = new AbortController()
+    const job: RoutingLookupJob = { controller, scope, revision, timer: null, timedOut: false }
+    job.timer = setTimeout(() => {
+      if (routingLookupInFlight.get(host) === job) {
+        job.timedOut = true
+        controller.abort(new DOMException('Routing lookup timed out', 'TimeoutError'))
+      }
+    }, ROUTING_LOOKUP_TIMEOUT_MS)
+    routingLookupInFlight.set(host, job)
+    try {
+      const result = await fetchTargetRoutingFirst(host, controller.signal)
+      if (job.timedOut) throw new DOMException('Routing lookup timed out', 'TimeoutError')
+      const at = Date.now()
+      const name = result?.name ?? null
+      if (
+        !controller.signal.aborted &&
+        routingLookupInFlight.get(host) === job &&
+        scope === expandedRoutingKey.value &&
+        revision === routingLookupTick.value
+      ) {
+        routingLookupFailedAt.delete(host)
+        writeRoutingLookupCache(host, name, at)
+        if (routingLookupHosts.has(host)) {
+          if (name) setRoutingName(host, name)
+          else dropRoutingName(host)
+        }
+      }
+    } catch {
+      if (
+        routingLookupInFlight.get(host) === job &&
+        scope === expandedRoutingKey.value &&
+        revision === routingLookupTick.value &&
+        (!controller.signal.aborted || job.timedOut)
+      ) {
+        routingLookupSettled.delete(host)
+        markRoutingLookupFailed(host, Date.now())
+        if (routingLookupHosts.has(host)) scheduleRoutingLookupRetry()
+      }
+    } finally {
+      if (job.timer !== null) {
+        clearTimeout(job.timer)
+        job.timer = null
+      }
+      if (routingLookupInFlight.get(host) === job) routingLookupInFlight.delete(host)
     }
-    const list = live && !groups.includes(live) ? [...groups, live] : groups
-    const byKey = new Map(list.map((g) => [g.key, g]))
+  })
+}
 
-    for (const key of byKey.keys()) seenKeys.add(key)
-    stableGroups.value = [...seenKeys].flatMap((key) => byKey.get(key) ?? [])
+watch(
+  [expandedRoutingKey, routingLookupTick, routingHostsKey, routingLookupRetryTick],
+  ([nextKey, nextRevision], [prevKey, prevRevision]) => {
+    if (nextRevision !== prevRevision) {
+      routingLookupCache.clear()
+      routingLookupFailedAt.clear()
+      clearRoutingLookupRetryTimer()
+    }
+    if (nextKey !== prevKey || nextRevision !== prevRevision) {
+      cancelAllRoutingLookups()
+      routingLookupLimit.clearQueue()
+      clearRoutingLookupRetryTimer()
+      routingLookupSettled.clear()
+      routingLookupPending.clear()
+      routingLookupHosts = new Set()
+      if (routingNames.value.size) routingNames.value = new Map()
+    }
+    if (nextKey === null) {
+      cancelAllRoutingLookups()
+      routingLookupHosts = new Set()
+      clearRoutingLookupRetryTimer()
+      return
+    }
+    const hosts = new Set(routingHosts.value)
+    routingLookupHosts = hosts
+    for (const [host, job] of [...routingLookupInFlight.entries()]) {
+      if (!hosts.has(host)) cancelRoutingLookup(host, job)
+    }
+    for (const host of [...routingLookupPending.keys()]) {
+      if (!hosts.has(host)) routingLookupPending.delete(host)
+    }
+    for (const host of [...routingLookupSettled]) {
+      if (!hosts.has(host)) routingLookupSettled.delete(host)
+    }
+    for (const host of [...routingNames.value.keys()]) {
+      if (!hosts.has(host)) dropRoutingName(host)
+    }
+    if (routingLookupLimit.pendingCount > hosts.size + ROUTING_LOOKUP_PENDING_SLACK) {
+      routingLookupLimit.clearQueue()
+      for (const host of routingLookupPending.keys()) {
+        if (!routingLookupInFlight.has(host)) routingLookupSettled.delete(host)
+      }
+      routingLookupPending.clear()
+    }
+    const now = Date.now()
+    let waitingRetry = false
+    for (const host of hosts) {
+      if (routingLookupSettled.has(host)) continue
+      const cached = readRoutingLookupCache(host, now)
+      if (cached !== undefined) {
+        routingLookupSettled.add(host)
+        if (cached.name) setRoutingName(host, cached.name)
+        else dropRoutingName(host)
+        continue
+      }
+      const failedAt = routingLookupFailedAt.get(host)
+      if (failedAt !== undefined && now - failedAt < ROUTING_LOOKUP_RETRY_MS) {
+        waitingRetry = true
+        continue
+      }
+      if (routingLookupInFlight.has(host) || routingLookupPending.has(host)) {
+        routingLookupSettled.add(host)
+        continue
+      }
+      runRoutingLookup(host, nextKey, nextRevision)
+    }
+    if (waitingRetry) scheduleRoutingLookupRetry()
   },
   { flush: 'sync' },
 )
 
+// 展开着的时候组/子组的顺序固定成「看到它们的先后」:速度在变,按速度排的列表会一直跳,点开的组就跟着跑了。
+// 515:消失的项按原位置保留 60 秒(最多记 128 个),这期间回来还在原位;过期/超出才移除。
+const STABLE_MISSING_TTL_MS: number = 60_000
+const STABLE_MISSING_MAX: number = 128
+
+const createStableSeen = <T>(source: () => T[], getKey: (item: T) => string, active: () => string | null) => {
+  const seen = new Set<string>()
+  const missingAt = new Map<string, number>()
+  const ordered = shallowRef<T[]>([])
+  watch(
+    [active, () => (active() === null ? undefined : source())],
+    ([key, list], [prevKey]) => {
+      if (key !== prevKey) {
+        seen.clear()
+        missingAt.clear()
+      }
+      if (!list) {
+        seen.clear()
+        missingAt.clear()
+        ordered.value = []
+        return
+      }
+      const now = Date.now()
+      const byKey = new Map<string, T>()
+      for (const item of list) {
+        const itemKey = getKey(item)
+        byKey.set(itemKey, item)
+        const missingSince = missingAt.get(itemKey)
+        if (missingSince !== undefined) {
+          missingAt.delete(itemKey)
+          if (now - missingSince >= STABLE_MISSING_TTL_MS) seen.delete(itemKey)
+        }
+        seen.add(itemKey)
+      }
+      const result: T[] = []
+      for (const itemKey of seen) {
+        const item = byKey.get(itemKey)
+        if (item !== undefined) {
+          result.push(item)
+          continue
+        }
+        const missingSince = missingAt.get(itemKey)
+        if (missingSince === undefined) {
+          if (STABLE_MISSING_TTL_MS === 0 || STABLE_MISSING_MAX === 0) seen.delete(itemKey)
+          else missingAt.set(itemKey, now)
+        } else if (now - missingSince >= STABLE_MISSING_TTL_MS) {
+          missingAt.delete(itemKey)
+          seen.delete(itemKey)
+        }
+      }
+      while (missingAt.size > STABLE_MISSING_MAX) {
+        const oldest = missingAt.keys().next().value
+        if (oldest === undefined) break
+        missingAt.delete(oldest)
+        seen.delete(oldest)
+      }
+      ordered.value = result
+    },
+    { flush: 'sync', immediate: true },
+  )
+  return computed(() => (active() === null ? source() : ordered.value))
+}
+
+const groupSource = computed(() => {
+  const list = allGroups.value
+  return liveExpanded.value && liveExpanded.value === expandedGroup.value ? [...list, liveExpanded.value] : list
+})
+// 515:组在展开组或连接详情弹窗打开时冻结;子组在展开子组时冻结
+const stableGroupKey = computed(() =>
+  expandedGroup.value || connectionDetailModalShow.value ? connectionGroupMode.value : null,
+)
+const stableGroups = createStableSeen(() => groupSource.value, (group) => group.key, () => stableGroupKey.value)
+
 export const connectionGroups = computed(() =>
-  expandedGroup.value ? stableGroups.value : allGroups.value,
+  stableGroupKey.value === null ? allGroups.value : stableGroups.value,
 )
 
 const expandedId = computed(() => (liveExpanded.value ? groupId(liveExpanded.value) : null))
@@ -306,6 +557,9 @@ const subgroups = computed(() =>
   liveExpanded.value && expandedSubgroupMode.value !== 'none'
     ? buildGroups(liveExpanded.value.connections, expandedSubgroupMode.value)
     : [],
+)
+const stableSubgroups = createStableSeen(() => subgroups.value, (group) => group.key, () =>
+  expandedSubgroupId.value ? expandedId.value : null,
 )
 
 export const connectionGroupItems = computed<ConnectionGroupItem[]>(() => {
@@ -335,7 +589,7 @@ export const connectionGroupItems = computed<ConnectionGroupItem[]>(() => {
       pushConnections(group.connections, id)
       continue
     }
-    for (const sub of subgroups.value) {
+    for (const sub of stableSubgroups.value) {
       const subId = subgroupId(id, mode, sub)
       const subExpanded = expandedSubgroupId.value === subId
 

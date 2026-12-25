@@ -2582,7 +2582,7 @@ export const fetchNodeUnlock = (tag: string, refresh = false, signal?: AbortSign
 // ===== 目标分流解锁调度(对齐上游 v0.1.514) =====
 export interface OpenboxUnlockSchedulePolicyStatus {
   policyId?: string
-  status?: 'active' | 'inactive_builtin' | 'inactive_manual' | 'blocked' | 'blocked_untested'
+  status?: 'active' | 'inactive_builtin' | 'inactive_manual' | 'blocked_no_match' | 'blocked_untested'
   logicalTarget?: string
   effectiveOutbound?: string
   filter?: string[]

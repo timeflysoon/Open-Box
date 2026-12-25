@@ -106,7 +106,7 @@
         <span class="font-medium">{{ key }}</span>
         <span>{{ $t('unlockSchedulePolicyMatched', { count: ps.matchedCount || 0 }) }} / {{ ps.totalCount || 0 }}</span>
         <span
-          v-if="ps.status === 'blocked' || ps.status === 'blocked_untested'"
+          v-if="ps.status === 'blocked_no_match' || ps.status === 'blocked_untested'"
           class="text-warning"
         >{{ $t('unlockSchedulePolicyBlocked') }}</span>
         <span
@@ -128,10 +128,17 @@
 </template>
 
 <script setup lang="ts">
-import type { OpenboxProfile, OpenboxUnlockScheduleStatus } from '@/api/openbox'
-import { fetchUnlockScheduleStatus, runUnlockSchedule } from '@/api/openbox'
+import type { OpenboxProfile } from '@/api/openbox'
 import { showNotification } from '@/helper/notification'
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  refreshUnlockScheduleStatus,
+  runUnlockScheduleNow,
+  subscribeUnlockSchedule,
+  unlockScheduleError,
+  unlockScheduleErrorText,
+  unlockScheduleStatus as status,
+} from '@/store/unlockSchedule'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
@@ -143,11 +150,10 @@ const { t } = useI18n()
 const INTERVAL_DAYS = [1, 3, 7]
 const intervalDays = ref(Number(props.profile.unlockSchedule?.intervalDays) || 3)
 const startHour = ref(Number.isFinite(Number(props.profile.unlockSchedule?.startHour)) ? Number(props.profile.unlockSchedule?.startHour) : 4)
-const status = ref<OpenboxUnlockScheduleStatus | null>(null)
-const loadError = ref('')
+const loadError = computed(() => (unlockScheduleError.value ? unlockScheduleErrorText.value : ''))
 const triggering = ref(false)
 const saving = ref(false)
-let pollTimer: ReturnType<typeof setInterval> | undefined
+let unsubscribeSchedule: (() => void) | null = null
 
 watch(
   () => props.profile.unlockSchedule,
@@ -160,15 +166,8 @@ watch(
   { deep: true },
 )
 
-const refresh = async (quiet = true) => {
-  try {
-    status.value = await fetchUnlockScheduleStatus(AbortSignal.timeout(8000))
-    loadError.value = ''
-  } catch (error) {
-    if (!quiet || !status.value) {
-      loadError.value = error instanceof Error ? error.message : String(error)
-    }
-  }
+const refresh = async () => {
+  await refreshUnlockScheduleStatus({ force: true })
 }
 
 const saveSchedule = async () => {
@@ -182,7 +181,7 @@ const saveSchedule = async () => {
       },
     })
     showNotification({ content: 'unlockScheduleSaved', type: 'alert-success' })
-    await refresh(false)
+    await refresh()
   } catch (error) {
     showNotification({
       content: 'unlockScheduleSaveFailed',
@@ -198,10 +197,9 @@ const runNow = async () => {
   if (triggering.value || status.value?.running) return
   triggering.value = true
   try {
-    const res = await runUnlockSchedule(true, AbortSignal.timeout(10_000))
+    const res = await runUnlockScheduleNow(true)
     status.value = res.status
     showNotification({ content: 'unlockScheduleTriggered', type: 'alert-success' })
-    void refresh()
   } catch (error) {
     showNotification({
       content: 'unlockScheduleRunFailed',
@@ -223,10 +221,10 @@ const formatTime = (ms: number) => {
 }
 
 onMounted(() => {
-  void refresh(false)
-  pollTimer = setInterval(() => { void refresh() }, 5000)
+  unsubscribeSchedule = subscribeUnlockSchedule()
 })
 onBeforeUnmount(() => {
-  if (pollTimer) clearInterval(pollTimer)
+  unsubscribeSchedule?.()
+  unsubscribeSchedule = null
 })
 </script>

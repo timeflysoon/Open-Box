@@ -657,7 +657,7 @@ func (s *Scheduler) ComputePoliciesStatus(resolved []resolvedPolicy) map[string]
 			if len(untested) > 0 {
 				st.Status = "blocked_untested"
 			} else {
-				st.Status = "blocked"
+				st.Status = "blocked_no_match"
 			}
 		}
 		out[policyStatusKey(rp.UnlockPolicy)] = st

@@ -1356,3 +1356,12 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 边界：仅此组件；不改档案接口与其它条目。
 - 真机对照（2026-12-25，`.5` 526 vs `.6` 临时新 dist `54546a53…`，测后恢复）：CDP 拦截 `PUT /api/openbox/profile`，首次进入/reload（12 条既有站点集全渲染、无 JS 异常）、慢保存连续两次拖拽（PUT 串行、最终=最后一次）、失败回滚 + toast、保存中 toggle 不重入、档案全程不变，两机逐项一致（`bad 0`）；基线 `E:/tmp/unlock/515rc-baseline`。
 - 验证：`panel` type-check、build（24.25s，635 个 .gz）、静态断言 11 项、`git diff --check` 通过。
+
+## v0.1.515 面板后台标签页测速、连接路由查询取消与热应用告警（追加，对齐 526）
+
+- 上游差异：对比 514→515 `runtime-streams`（515→526 未再变）与三语：连接页按分流子组查询加 500 条 LRU/5min 缓存、15s 超时、15s 失败退避、每 host 取消、queued>hosts+64 清队；展开顺序稳定改为缺项 60s/上限 128 的通用 helper 且组与子组都用（组在连接详情弹窗打开时也冻结）；新增 chains→下载速度共享 computed 替掉 4 处 filter+reduce；sing-box 自动择优组 stale 补测改队列单跑 + `document.hidden` 暂停清队 + 代际/设置保存重置；解锁调度状态独立 store（引用计数、running 3s/idle 30s、最小 2s、single-flight+序号、可见性补拉）；22 个三语键（unlockHotApply* + systemAlertUnlock*）、hot-apply alert-warning toast（key `openbox-unlock-hot-apply-pending`，8s，按 state:lastError 去重）与系统提示 4 条 unlock 告警；解锁策略状态值 `blocked_no_match`。
+- 本地差异（补齐前）：`connectionGroups.ts` 511 式单 AbortController+pLimit(2)+done 集（无缓存/超时/退避/单 host 取消）；stableGroups 只对组永不过期；4 处「/s」各自 filter+reduce；`proxies.ts` 同步 for 直接测（无 hidden/队列/代际）；无 unlock store（卡片 5s setInterval）、无 toast 与 unlock 告警、缺 22 键；`scheduler.go` 输出 `blocked`。
+- 对齐：改 `panel/src/store/connectionGroups.ts`、`proxies.ts`、`connections.ts`、`composables/connections.ts`、`composables/systemAlerts.ts`、`components/kernel/UnlockScheduleCard.vue`、`KernelServiceCard.vue`、`components/proxies/{FailoverLaneDetail,ProxyChainLayers,ProxyEmbeddedGroup}.vue`、`api/openbox.ts`、`i18n/{zh,zh-tw,en}.ts`；新增 `panel/src/store/unlockSchedule.ts`；`backend/internal/nodeunlock/scheduler.go` + `unlock_reliability_test.go`。
+- 边界：不改多 WAN（H）与其它条目；三语键按 526 原文。
+- 真机对照（2026-12-25，`.5` 526 vs `.6` 临时新 dist `35359eaf…`，测后恢复）：CDP 拦截 `/api/openbox/unlock-schedule/status` 喂 4 组状态，两机一致：failed+boom → toast「解锁能力已更新，但热应用到内核失败（boom），将自动重试。」+ 铃铛 4 条（blocked_no_match/blocked_untested/correlated-hold/hot-apply）；metadata_unavailable 无 reason → toast 与 1 条 MetaDetail 告警；基线无解锁 toast/告警；running 时 7s 内 2 次请求、hidden 后 7s 0 次、可见 +1。无 JS 异常。
+- 验证：`panel` type-check、build（36.12s，635 个 .gz）、静态断言 17 项、backend `go test ./internal/nodeunlock/ ./internal/api/unlockschedule/ ./internal/unlockfilter/`、`git diff --check` 通过。缺口：连接路由查询与 stale 修复队列无真机场景（无活跃连接/失效 urltest），以源码/产物静态断言 + 526 反编译比对为准。

@@ -188,7 +188,7 @@ import { useRenderProxies } from '@/composables/renderProxies'
 import { groupTypeLabelKey } from '@/helper/proxyGroupType'
 import { prettyBytesHelper } from '@/helper/utils'
 import { isWindowResizing } from '@/helper/windowResizeState'
-import { activeConnections } from '@/store/connections'
+import { chainDownloadSpeed } from '@/store/connections'
 import { failoverMembersOf, isFailoverGroup } from '@/store/openboxFailover'
 import { nodeUpstreams } from '@/store/openboxSiteSets'
 import {
@@ -293,11 +293,7 @@ const handlerLatencyTest = async () => {
     isLatencyTesting.value = false
   }
 }
-const downloadTotal = computed(() =>
-  activeConnections.value
-    .filter((conn) => conn.chains.includes(props.name))
-    .reduce((total, conn) => total + conn.downloadSpeed, 0),
-)
+const downloadTotal = computed(() => chainDownloadSpeed.value.get(props.name) ?? 0)
 const hiddenGroup = computed({
   get: () => isHiddenGroup(props.name),
   set: (value: boolean) => {

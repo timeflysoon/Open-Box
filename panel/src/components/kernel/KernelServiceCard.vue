@@ -293,8 +293,9 @@ import type {
   OpenboxProfile,
   OpenboxServiceStatus,
   OpenboxSubscription,
+  OpenboxUnlockScheduleStatus,
 } from '@/api/openbox'
-import { fetchBandwidthStatus, fetchFailoverStatus, fetchSubscriptions } from '@/api/openbox'
+import { fetchBandwidthStatus, fetchFailoverStatus, fetchSubscriptions, fetchUnlockScheduleStatus } from '@/api/openbox'
 import CountryFlag from '@/components/common/CountryFlag.vue'
 import GithubIcon from '@/components/common/GithubIcon.vue'
 import KernelIcon from '@/components/kernel/KernelIcon.vue'
@@ -357,14 +358,19 @@ const subscriptionsForAlerts = ref<OpenboxSubscription[]>([])
 const subscriptionsError = ref<string | null>(null)
 const bandwidthLastError = ref<string | null>(null)
 const bandwidthCooldownUntil = ref<number>(0)
+const unlockStatusForAlerts = ref<OpenboxUnlockScheduleStatus | null>(null)
 
 const loadAlertSources = async () => {
-  const [, fo, subs, bw] = await Promise.allSettled([
+  const [, fo, subs, bw, unlock] = await Promise.allSettled([
     loadOpenboxNodeGroups(),
     fetchFailoverStatus(),
     fetchSubscriptions(),
     fetchBandwidthStatus(),
+    fetchUnlockScheduleStatus(),
   ])
+  if (unlock.status === 'fulfilled') {
+    unlockStatusForAlerts.value = unlock.value
+  }
   if (fo.status === 'fulfilled') {
     failoverStatusForAlerts.value = fo.value
   }
@@ -429,6 +435,7 @@ const { alerts, hasErrorAlert } = useSystemAlerts(() => ({
   nodeGroupsLoaded: nodeGroupsLoaded.value,
   bandwidthLastError: bandwidthLastError.value,
   bandwidthCooldownUntil: bandwidthCooldownUntil.value || null,
+  unlockScheduleStatus: unlockStatusForAlerts.value,
   container: props.status?.container ?? null,
   updateError: null,
   now: Date.now(),
