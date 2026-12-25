@@ -1380,3 +1380,8 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 后端：`POST /api/openbox/client-app/share-codes` 517 起接受 `{serverIds}` 返回封存分享码；保留 `{links}` 兼容；坏类型 400 `{"error":"links required"}`。`profile.MaskedProfile` 掩码规则按 526 长度分档，.5 实测 `secret-517`→`se****17`。
 - 前端：PasswordInput 眼睛/复制、ServerEditDialog 脱敏链接与按对话隔离异步校验、ShareCodeDialog app/link 码弹窗、ShareNetworkPage 按钮顺序（电源/扫码/复制/编辑/删除）、ShareNodeCodesCard serverIds 出码零加载 reveal、HardwareLoadCard compact 2/4/8 列、RouterIdentityCard 内核页、kernelService uptime 平滑/隐藏暂停/追平、proxies 测速轮次与配置代际隔离。
 - 真机 `.5` 526 vs `.6` 临时构建逐项一致（见 STATUS.md 本轮）；`.6` 测后恢复基线。
+
+## 2026-12-25 v0.1.518 策略穿透默认收起、逐层展开与节点页签独立（对齐 526）
+- 518 相比 462/517 的增量：穿透外层打开时不再把所有 `penetration:${root}:level-N` 置 true，而是清理该 root 键，各层按 `default-expanded=false` 默认收起；点击某层只写该层键；展开状态下链变化只清变化层键（含子键），保留其它层用户状态。
+- 键隔离：穿透内链式层用 `penetration:${root}:level-N:chain-upstream:...` / `:chain-target:...` / `:chain-lane:...`，普通节点页签仍用 `chain-upstream:...` / `chain-target:...`，两处折叠互不干扰；`FailoverLaneDetail` 穿透内键为 `penetration:${root}:level-N:lane:${group}:${laneId}` 默认 false，其它位置回退原键默认 true。
+- 真机 `.5` 526 vs `.6` 临时 dist 逐项键一致（见 STATUS.md），测后恢复 `.6` 基线。

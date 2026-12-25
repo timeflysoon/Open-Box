@@ -379,3 +379,6 @@
 ## 2026-12-25 v0.1.517 凭据与面板交互对齐
 - `PasswordInput` 通过 `masked/onReveal` 按需向父组件取明文（父用 `dialogEpoch`/字段版本隔离异步回包，`internalWrite` 防回写触发），只在用户点击眼睛时 reveal；`ShareCodeDialog` 统一 link/app 二维码弹窗；`ShareNodeCodesCard` 按 `serverIds` 批量取封存码，不在页面加载时 reveal。后端 `share-codes` 兼容 `links` 与 `serverIds`，后者从已解封档案用 `BuildShareLink` 现拼，避免明文下发。
 - `maskSecret` 按长度保留首尾 1 位（≤8）或 2 位（≥9）；`HardwareLoadCard` 每核图使用 `compact` 栅格（2/4/8 列）；`RouterIdentityCard` 归属内核页；`kernelService` 本地按 uptime 边界（1s/60s/1h）平滑并在隐藏时暂停、恢复追平；`proxies` 测速用轮次序号与配置代际丢弃过期提示及历史回写。
+
+## 2026-12-25 v0.1.518 策略穿透折叠作用域
+- 策略穿透打开时清理 `penetration:${root}:` 折叠键，默认所有嵌套层收起；每层按 `penetration:${root}:level-${N}` 独立保存，链路变化只清变化层的键，嵌套 lane/chain 子键同为该层前缀（`:lane:`、`:chain-upstream:`、`:chain-target:`、`:chain-lane:`）以与节点页签的 `chain-*` 键隔离；`ProxyChainLayers` 通过 `collapseKeyPrefix/defaultExpanded` 逐级传递前缀，`FailoverLaneDetail` 支持 `collapseKey/defaultExpanded`。

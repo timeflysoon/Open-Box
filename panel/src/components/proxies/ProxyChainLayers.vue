@@ -7,8 +7,9 @@
       <template v-if="upstreamIsGroup">
         <ProxyEmbeddedGroup
           :name="upstreamName"
-          :collapse-key="`chain-upstream:${groupName}:${upstreamName}`"
-          default-expanded
+          :collapse-key="upstreamCollapseKey"
+          :penetration-key-prefix="collapseKeyPrefix ? upstreamCollapseKey : undefined"
+          :default-expanded="defaultExpanded"
           :selected-lane-id="selectedUpstreamLaneId"
           @lane-change="(laneId) => setLaneSelection(upstreamName, laneId)"
         />
@@ -18,6 +19,12 @@
             :key="`${upstreamName}:${selectedUpstreamLaneId}`"
             :group-name="upstreamName"
             :lane-id="selectedUpstreamLaneId"
+            :collapse-key="
+              collapseKeyPrefix
+                ? `${collapseKeyPrefix}:chain-lane:${upstreamName}:${selectedUpstreamLaneId}`
+                : undefined
+            "
+            :default-expanded="defaultExpanded"
           />
         </template>
       </template>
@@ -37,10 +44,13 @@
           <span
             v-if="upstreamType"
             class="text-base-content/60 shrink-0 text-xs"
-          >{{ upstreamType }}</span>
+            >{{ upstreamType }}</span
+          >
         </div>
         <div class="flex shrink-0 items-center gap-2">
-          <span class="text-base-content/80 text-xs tabular-nums">{{ prettyBytesHelper(upstreamDownload) }}/s</span>
+          <span class="text-base-content/80 text-xs tabular-nums"
+            >{{ prettyBytesHelper(upstreamDownload) }}/s</span
+          >
           <LatencyTag
             :class="twMerge('bg-base-200/50 hover:bg-base-200 z-10')"
             :loading="upstreamLatencyTesting"
@@ -54,7 +64,9 @@
         class="text-base-content/60 flex items-center gap-1.5 text-xs"
       >
         <span class="badge badge-ghost badge-xs shrink-0">{{ $t('chainUpstreamLayer') }}</span>
-        <span class="min-w-0 truncate">{{ $t('chainProxyUpstreamMissing', { name: upstreamName }) }}</span>
+        <span class="min-w-0 truncate">{{
+          $t('chainProxyUpstreamMissing', { name: upstreamName })
+        }}</span>
       </div>
     </template>
     <div
@@ -84,7 +96,9 @@
         <div class="flex min-w-0 flex-1 flex-col gap-1">
           <div class="flex min-w-0 items-center gap-1">
             <span class="shrink-0 text-base">{{ targetDisplayName }}</span>
-            <span class="text-base-content/60 min-w-0 flex-1 truncate text-xs">{{ targetType }} ({{ count }})</span>
+            <span class="text-base-content/60 min-w-0 flex-1 truncate text-xs"
+              >{{ targetType }} ({{ count }})</span
+            >
           </div>
           <div class="text-base-content/80 flex w-full items-center">
             <div class="flex min-w-0 flex-1 items-center gap-1 truncate pr-3 text-sm">
@@ -104,7 +118,9 @@
             :group-name="groupName"
             @click.stop="handlerTargetLatencyTest"
           />
-          <div class="text-base-content/80 mt-auto w-full text-right text-xs">{{ prettyBytesHelper(targetDownload) }}/s</div>
+          <div class="text-base-content/80 mt-auto w-full text-right text-xs">
+            {{ prettyBytesHelper(targetDownload) }}/s
+          </div>
         </div>
       </div>
       <template v-else>
@@ -133,7 +149,9 @@
               class="text-base-content/80 text-xs md:text-sm"
             />
           </div>
-          <div class="min-w-12 shrink-0 text-right text-xs">{{ prettyBytesHelper(targetDownload) }}/s</div>
+          <div class="min-w-12 shrink-0 text-right text-xs">
+            {{ prettyBytesHelper(targetDownload) }}/s
+          </div>
         </div>
       </template>
       <div
@@ -172,21 +190,15 @@
 </template>
 
 <script setup lang="ts">
+import { vEaseHeight } from '@/directives/easeHeight'
 import { anchorScroll } from '@/helper/cardScrollAnchor'
-import { iconUrlFor } from '@/helper/iconUrl'
 import { groupTypeLabelKey } from '@/helper/proxyGroupType'
 import { prettyBytesHelper } from '@/helper/utils'
-import { vEaseHeight } from '@/directives/easeHeight'
 import { chainDownloadSpeed } from '@/store/connections'
 import { loadNodeScores } from '@/store/nodeScore'
-import {
-  failoverCurrentLaneId,
-  failoverLanesOf,
-  isFailoverGroup,
-} from '@/store/openboxFailover'
+import { failoverCurrentLaneId, failoverLanesOf, isFailoverGroup } from '@/store/openboxFailover'
 import { nodeUpstreams } from '@/store/openboxSiteSets'
 import {
-  getTestUrl,
   handlerProxySelect,
   outboundDisplayName,
   proxyGroupLatencyTest,
@@ -211,21 +223,32 @@ import ProxyNodeCard from './ProxyNodeCard.vue'
 import ProxyNodeList from './ProxyNodeList.vue'
 import ProxyPreview from './ProxyPreview.vue'
 
-const props = defineProps<{
-  groupName: string
-  now: string
-  chainMembers: string[]
-  count: string
-  flushBottom?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    groupName: string
+    now: string
+    chainMembers: string[]
+    count: string
+    flushBottom?: boolean
+    collapseKeyPrefix?: string
+    defaultExpanded?: boolean
+  }>(),
+  { flushBottom: false, collapseKeyPrefix: '', defaultExpanded: true },
+)
 const emit = defineEmits<{ select: [nodeName: string] }>()
 const { t } = useI18n()
 
 const upstreamName = computed(() => nodeUpstreams.value.get(props.now) ?? '')
-const upstreamProxy = computed(() => (upstreamName.value ? proxyMap.value[upstreamName.value] : undefined))
+const upstreamProxy = computed(() =>
+  upstreamName.value ? proxyMap.value[upstreamName.value] : undefined,
+)
 const upstreamIsGroup = computed(() => Boolean(upstreamProxy.value?.all?.length))
-const upstreamTypeKey = computed(() => groupTypeLabelKey(upstreamProxy.value?.type, isFailoverGroup(upstreamName.value)))
-const upstreamType = computed(() => (upstreamTypeKey.value ? t(upstreamTypeKey.value) : (upstreamProxy.value?.type ?? '')))
+const upstreamTypeKey = computed(() =>
+  groupTypeLabelKey(upstreamProxy.value?.type, isFailoverGroup(upstreamName.value)),
+)
+const upstreamType = computed(() =>
+  upstreamTypeKey.value ? t(upstreamTypeKey.value) : (upstreamProxy.value?.type ?? ''),
+)
 const upstreamDownload = computed(() =>
   upstreamName.value ? (chainDownloadSpeed.value.get(upstreamName.value) ?? 0) : 0,
 )
@@ -256,14 +279,27 @@ const selectedUpstreamLaneId = computed<string | null>(() => {
 
 const targetGroup = computed(() => proxyMap.value[props.groupName])
 const targetDisplayName = computed(() => outboundDisplayName(props.groupName))
-const targetTypeKey = computed(() => groupTypeLabelKey(targetGroup.value?.type, isFailoverGroup(props.groupName)))
-const targetType = computed(() => (targetTypeKey.value ? t(targetTypeKey.value) : (targetGroup.value?.type ?? '')))
+const targetTypeKey = computed(() =>
+  groupTypeLabelKey(targetGroup.value?.type, isFailoverGroup(props.groupName)),
+)
+const targetType = computed(() =>
+  targetTypeKey.value ? t(targetTypeKey.value) : (targetGroup.value?.type ?? ''),
+)
 const titleIconSize = computed(() => Math.max(proxyGroupIconSize.value, 46))
 
 const targetHeaderRef = ref<HTMLElement>()
-const targetCollapseKey = computed(() => `chain-target:${props.groupName}`)
+const upstreamCollapseKey = computed(() =>
+  props.collapseKeyPrefix
+    ? `${props.collapseKeyPrefix}:chain-upstream:${props.groupName}:${upstreamName.value ?? ''}`
+    : `chain-upstream:${props.groupName}:${upstreamName.value ?? ''}`,
+)
+const targetCollapseKey = computed(() =>
+  props.collapseKeyPrefix
+    ? `${props.collapseKeyPrefix}:chain-target:${props.groupName}`
+    : `chain-target:${props.groupName}`,
+)
 const targetExpanded = computed({
-  get: () => collapseGroupMap.value[targetCollapseKey.value] ?? true,
+  get: () => collapseGroupMap.value[targetCollapseKey.value] ?? props.defaultExpanded,
   set: (value: boolean) => {
     collapseGroupMap.value[targetCollapseKey.value] = value
   },

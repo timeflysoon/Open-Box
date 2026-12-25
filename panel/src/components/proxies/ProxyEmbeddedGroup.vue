@@ -163,6 +163,8 @@
           :chain-members="chainMembers"
           :count="String(proxiesCount)"
           :flush-bottom="!normalMembers.length"
+          :collapse-key-prefix="currentPenetrationKeyPrefix || undefined"
+          :default-expanded="defaultExpanded"
           @select="handleSelectionChange"
         />
         <div
@@ -184,11 +186,16 @@
 </template>
 
 <script setup lang="ts">
+import { useBounceOnVisible } from '@/composables/bouncein'
 import { useRenderProxies } from '@/composables/renderProxies'
+import { vEaseHeight } from '@/directives/easeHeight'
+import { isHiddenGroup } from '@/helper'
+import { anchorScroll } from '@/helper/cardScrollAnchor'
 import { groupTypeLabelKey } from '@/helper/proxyGroupType'
 import { prettyBytesHelper } from '@/helper/utils'
 import { isWindowResizing } from '@/helper/windowResizeState'
 import { chainDownloadSpeed } from '@/store/connections'
+import { loadNodeScores } from '@/store/nodeScore'
 import { failoverMembersOf, isFailoverGroup } from '@/store/openboxFailover'
 import { nodeUpstreams } from '@/store/openboxSiteSets'
 import {
@@ -197,7 +204,6 @@ import {
   proxyGroupLatencyTest,
   proxyMap,
 } from '@/store/proxies'
-import { loadNodeScores } from '@/store/nodeScore'
 import {
   collapseGroupMap,
   groupProxiesByProvider,
@@ -206,14 +212,10 @@ import {
   proxyGroupIconMargin,
   proxyGroupIconSize,
 } from '@/store/settings'
-import { isHiddenGroup } from '@/helper'
-import { useBounceOnVisible } from '@/composables/bouncein'
-import { anchorScroll } from '@/helper/cardScrollAnchor'
-import { vEaseHeight } from '@/directives/easeHeight'
+import { EyeIcon, EyeSlashIcon } from '@heroicons/vue/24/outline'
 import { twMerge } from 'tailwind-merge'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { EyeIcon, EyeSlashIcon } from '@heroicons/vue/24/outline'
 import FailoverLaneCards from './FailoverLaneCards.vue'
 import LatencyTag from './LatencyTag.vue'
 import ProxiesByProvider from './ProxiesByProvider.vue'
@@ -236,26 +238,44 @@ const props = withDefaults(
     rootGroupName?: string
     selectedLaneId?: string | null
     collapseKey?: string
+    penetrationKeyPrefix?: string
     defaultExpanded?: boolean
   }>(),
-  { level: 1, rootGroupName: '', selectedLaneId: null, collapseKey: '', defaultExpanded: false },
+  {
+    level: 1,
+    rootGroupName: '',
+    selectedLaneId: null,
+    collapseKey: '',
+    penetrationKeyPrefix: '',
+    defaultExpanded: false,
+  },
 )
 
 const { t } = useI18n()
 const rootRef = ref<HTMLElement>()
 const proxyGroup = computed(() => proxyMap.value[props.name])
 const displayName = computed(() => outboundDisplayName(props.name))
-const typeKey = computed(() => groupTypeLabelKey(proxyGroup.value?.type, isFailoverGroup(props.name)))
+const typeKey = computed(() =>
+  groupTypeLabelKey(proxyGroup.value?.type, isFailoverGroup(props.name)),
+)
 const typeText = computed(() => (typeKey.value ? t(typeKey.value) : (proxyGroup.value?.type ?? '')))
 const isFailover = computed(() => isFailoverGroup(props.name))
 const allProxies = computed(() =>
-  isFailover.value ? failoverMembersOf(props.name, proxyGroup.value?.all ?? []) : (proxyGroup.value?.all ?? []),
+  isFailover.value
+    ? failoverMembersOf(props.name, proxyGroup.value?.all ?? [])
+    : (proxyGroup.value?.all ?? []),
 )
 const { proxiesCount, renderProxies } = useRenderProxies(allProxies, props.name)
 const manyProxies = computed(() => renderProxies.value.length >= 80)
 
 const collapseStorageKey = computed(
-  () => props.collapseKey || `penetration:${props.rootGroupName || props.name}:level-${props.level}`,
+  () =>
+    props.collapseKey || `penetration:${props.rootGroupName || props.name}:level-${props.level}`,
+)
+const currentPenetrationKeyPrefix = computed(
+  () =>
+    props.penetrationKeyPrefix ||
+    (props.rootGroupName ? `penetration:${props.rootGroupName}:level-${props.level}` : ''),
 )
 const showCollapse = computed({
   get() {
@@ -278,7 +298,9 @@ const chainMembers = computed(() => {
   return renderProxies.value.filter((name) => chainNodeNames.value.has(name))
 })
 const normalMembers = computed(() =>
-  chainMembers.value.length ? renderProxies.value.filter((name) => !chainNodeNames.value.has(name)) : renderProxies.value,
+  chainMembers.value.length
+    ? renderProxies.value.filter((name) => !chainNodeNames.value.has(name))
+    : renderProxies.value,
 )
 const hideHeader = computed(() => !isFailover.value && chainMembers.value.length > 0)
 

@@ -27,7 +27,9 @@
         <div class="flex min-w-0 flex-1 flex-col gap-1">
           <div class="flex min-w-0 items-center gap-1">
             <span class="shrink-0 text-base">{{ lane.label }}</span>
-            <span class="text-base-content/60 min-w-0 truncate text-xs">{{ modeText }} ({{ nodeStats.valid }}/{{ nodeStats.total }})</span>
+            <span class="text-base-content/60 min-w-0 truncate text-xs"
+              >{{ modeText }} ({{ nodeStats.valid }}/{{ nodeStats.total }})</span
+            >
           </div>
           <div class="text-base-content/80 flex w-full items-center">
             <div class="flex min-w-0 flex-1 items-center gap-1 truncate pr-3 text-sm">
@@ -40,7 +42,8 @@
               <span
                 v-else
                 class="text-base-content/50 text-xs"
-              >{{ $t('failoverLaneEmpty') }}</span>
+                >{{ $t('failoverLaneEmpty') }}</span
+              >
             </div>
           </div>
         </div>
@@ -52,7 +55,9 @@
             :group-name="lane.subTag ?? groupName"
             @click.stop="handlerLatencyTest"
           />
-          <div class="text-base-content/80 mt-auto w-full text-right text-xs">{{ prettyBytesHelper(downloadTotal) }}/s</div>
+          <div class="text-base-content/80 mt-auto w-full text-right text-xs">
+            {{ prettyBytesHelper(downloadTotal) }}/s
+          </div>
         </div>
       </div>
       <template v-else>
@@ -68,7 +73,9 @@
               />
               <span>{{ lane.label }}</span>
             </div>
-            <span class="text-base-content/60 ml-1 min-w-0 truncate text-xs">{{ modeText }} ({{ nodeStats.valid }}/{{ nodeStats.total }})</span>
+            <span class="text-base-content/60 ml-1 min-w-0 truncate text-xs"
+              >{{ modeText }} ({{ nodeStats.valid }}/{{ nodeStats.total }})</span
+            >
           </div>
           <LatencyTag
             :class="twMerge('bg-base-200/50 hover:bg-base-200 z-10')"
@@ -89,14 +96,15 @@
             <span
               v-else
               class="text-base-content/50 text-xs"
-            >{{ $t('failoverLaneEmpty') }}</span>
+              >{{ $t('failoverLaneEmpty') }}</span
+            >
           </div>
-          <div class="min-w-12 shrink-0 text-right text-xs">{{ prettyBytesHelper(downloadTotal) }}/s</div>
+          <div class="min-w-12 shrink-0 text-right text-xs">
+            {{ prettyBytesHelper(downloadTotal) }}/s
+          </div>
         </div>
       </template>
-      <div
-        v-if="!expanded && renderProxies.length"
-      >
+      <div v-if="!expanded && renderProxies.length">
         <ProxyPreview
           :nodes="renderProxies"
           :now="lane.kernelNow ?? ''"
@@ -130,13 +138,12 @@
 </template>
 
 <script setup lang="ts">
-import { anchorScroll } from '@/helper/cardScrollAnchor'
 import { useGroupNodeStats } from '@/composables/groupNodeStats'
 import { useRenderProxies } from '@/composables/renderProxies'
+import { vEaseHeight } from '@/directives/easeHeight'
+import { anchorScroll } from '@/helper/cardScrollAnchor'
 import { iconUrlFor } from '@/helper/iconUrl'
 import { prettyBytesHelper } from '@/helper/utils'
-import { isWindowResizing } from '@/helper/windowResizeState'
-import { vEaseHeight } from '@/directives/easeHeight'
 import { chainDownloadSpeed } from '@/store/connections'
 import { loadNodeScores } from '@/store/nodeScore'
 import { failoverLanesOf, watchFailoverStatus } from '@/store/openboxFailover'
@@ -147,7 +154,12 @@ import {
   proxyLatencyTest,
   proxyMap,
 } from '@/store/proxies'
-import { collapseGroupMap, largeProxyGroupIcon, proxyGroupIconMargin, proxyGroupIconSize } from '@/store/settings'
+import {
+  collapseGroupMap,
+  largeProxyGroupIcon,
+  proxyGroupIconMargin,
+  proxyGroupIconSize,
+} from '@/store/settings'
 import { twMerge } from 'tailwind-merge'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -158,7 +170,15 @@ import ProxyNodeCard from './ProxyNodeCard.vue'
 import ProxyNodeList from './ProxyNodeList.vue'
 import ProxyPreview from './ProxyPreview.vue'
 
-const props = defineProps<{ groupName: string; laneId: string }>()
+const props = withDefaults(
+  defineProps<{
+    groupName: string
+    laneId: string
+    collapseKey?: string
+    defaultExpanded?: boolean
+  }>(),
+  { collapseKey: '', defaultExpanded: true },
+)
 const { t } = useI18n()
 const rootRef = ref<HTMLElement>()
 const lanes = computed(() => failoverLanesOf(props.groupName, proxyMap.value) ?? [])
@@ -173,9 +193,11 @@ const modeText = computed(() => {
   return t(l.manual ? 'failoverModeManual' : 'failoverModeAuto')
 })
 
-const collapseKey = computed(() => `penetration-lane:${props.groupName}:${props.laneId}`)
+const collapseKey = computed(
+  () => props.collapseKey || `penetration-lane:${props.groupName}:${props.laneId}`,
+)
 const expanded = computed({
-  get: () => collapseGroupMap.value[collapseKey.value] ?? true,
+  get: () => collapseGroupMap.value[collapseKey.value] ?? props.defaultExpanded,
   set: (value: boolean) => {
     collapseGroupMap.value[collapseKey.value] = value
   },
@@ -202,7 +224,8 @@ const handlerLatencyTest = async () => {
   isLatencyTesting.value = true
   try {
     if (l.subTag) await proxyGroupLatencyTest(l.subTag)
-    else if (l.kernelNow) await proxyLatencyTest(l.kernelNow, getTestUrl(props.groupName), props.groupName)
+    else if (l.kernelNow)
+      await proxyLatencyTest(l.kernelNow, getTestUrl(props.groupName), props.groupName)
     void loadNodeScores(true)
   } finally {
     isLatencyTesting.value = false
