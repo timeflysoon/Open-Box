@@ -772,3 +772,10 @@
 - 无新增、删除或变更 HTTP 路由与请求/响应字段。面板继续消费既有 `POST /api/openbox/subscriptions/{id}/refresh` 的 `changed` / `applied.pendingRestart` 与 `GET /api/openbox/service/status` 的 `pendingRestart`；后端返回结构不变。
 - 面板行为：批量刷新以最后一条带 `applied.pendingRestart` 的响应为准（包括 `pending:false`），提示前把该状态同步进共享服务状态；`changed && pendingRestart.pending` 优先显示按 `pendingRestart.details`/`reasons` 翻译的标准待重启提示（通知 `key=restart-pending`），共享提示显示成功则不再叠加订阅专用「部分变更需重启内核后生效」；内核未运行时回退订阅专用文案（同 key）；正常成功提示 `key=subscription-saved`；待重启签名清空时关闭 `restart-pending` 提示。`OpenboxSubscriptionSaveResult.applied` 前端类型补齐可选 `reason`（如 `dns-infrastructure`）与 `pendingRestart.details`。
 - 本地验证：真机 `.5` 526 与 `.6` 临时新面板 3 个 CDP 场景的 toast 文案/数量/类型、侧栏重启按钮状态与 refresh 调用顺序一致；`pendingRestart=false` 与 API 基线恢复校验通过。
+
+## 面板持久化存储与背景图同步（v0.1.512 #1083，无新增/变更 HTTP 路由）
+
+- 无新增、删除或变更后端 HTTP 路由与响应结构。面板继续使用既有 `GET/PUT/PATCH /api/storage` 与 `GET/PUT/DELETE /api/background-image`（后端已支持 PATCH 增量与背景图错误 `{message}`，本次后端未改动）。
+- `GET /api/storage`：面板启动时带 `cache:'no-store'` 拉取远端快照，仅接受 `config/` 白名单键（100 键：上游 99 键 + 本地 `config/speedtest-expected-status`）；远端非空合并写回本地，远端空且本地非空时整份 `PUT` 过滤快照，远端不可达且本地为空时进入延迟水合并在恢复后补拉合并。
+- 写回行为：本地变更 400ms debounce 后优先 `PATCH /api/storage` 仅提交变更键；收到 404/405/501 时回退整份 `PUT /api/storage` 过滤快照。离线/失败时待同步操作（set/remove）保存在本地 `openbox-storage-pending-v2` 并跨刷新保留，`online` 或退避重试（3/10/30/60s）恢复后提交；`beforeunload`/`pagehide`/`visibilitychange` 用 `keepalive` flush。认证状态未验证（`GET /api/auth/status` 失败）时不发 storage 请求、不安装存储 patch。
+- 背景图：`GET /api/background-image` 服务端优先（`cache:'no-store'`，可 abort），成功值回写 IndexedDB；服务端返回空值时清空 IndexedDB 与显示但保留背景设置键。`PUT /api/background-image` 失败按响应 `{message}` 或 `HTTP <status>` 抛出，面板 toast「背景图保存失败：{message}」（`backgroundImageSaveFailed`），不更新本地背景地址/IDB/样式；成功后才写入本地 `local-image-<ts>` 与 IDB。`DELETE /api/background-image` 为 best-effort，失败不影响本地清理。

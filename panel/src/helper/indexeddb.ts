@@ -5,7 +5,7 @@ import { computed, ref, watch } from 'vue'
 const BACKGROUND_IMAGE_API_URL = '/api/background-image'
 
 const useIndexedDB = (dbKey: string) => {
-  const cacheMap = new Map<string, string>()
+  let dbPromise: Promise<IDBDatabase> | undefined
   const openDatabase = () =>
     new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(dbKey, 1)
@@ -15,88 +15,38 @@ const useIndexedDB = (dbKey: string) => {
           db.createObjectStore(dbKey, { keyPath: 'key' })
         }
       }
-      request.onsuccess = () => {
-        const db = request.result
-        const store = db.transaction(dbKey, 'readonly').objectStore(dbKey)
-        const cursorRequest = store.openCursor()
-
-        cursorRequest.onsuccess = (event) => {
-          const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
-
-          if (cursor) {
-            cacheMap.set(cursor.key as string, cursor.value.value)
-            cursor.continue()
-          } else {
-            resolve(request.result)
-          }
-        }
-        cursorRequest.onerror = () => reject(cursorRequest.error)
-      }
+      request.onsuccess = () => resolve(request.result)
       request.onerror = () => reject(request.error)
     })
-
-  const dbPromise = openDatabase()
 
   const executeTransaction = async <T>(
     mode: IDBTransactionMode,
     operation: (store: IDBObjectStore) => IDBRequest<T>,
   ) => {
+    dbPromise ??= openDatabase().catch((error) => {
+      dbPromise = undefined
+      throw error
+    })
     const db = await dbPromise
     return new Promise<T>((resolve, reject) => {
       const transaction = db.transaction(dbKey, mode)
       const store = transaction.objectStore(dbKey)
       const request = operation(store)
-
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => reject(request.error)
+      transaction.oncomplete = () => resolve(request.result)
+      transaction.onabort = () => reject(transaction.error ?? request.error)
     })
   }
 
-  const put = async (key: string, value: string) => {
-    await dbPromise
-    cacheMap.set(key, value)
-    return executeTransaction('readwrite', (store) =>
-      store.put({
-        key,
-        value,
-      }),
-    )
-  }
-
-  const get = async (key: string) => {
-    await dbPromise
-    return cacheMap.get(key)
-  }
-
-  const clear = async () => {
-    await dbPromise
-    cacheMap.clear()
-    return executeTransaction('readwrite', (store) => store.clear())
-  }
-
-  const isExists = async (key: string) => {
-    await dbPromise
-    return cacheMap.has(key)
-  }
-
-  const del = async (key: string) => {
-    await dbPromise
-    cacheMap.delete(key)
-    return executeTransaction('readwrite', (store) => store.delete(key))
-  }
-
-  const getAllKeys = async () => {
-    await dbPromise
-    return Array.from(cacheMap.keys())
-  }
-
   return {
-    put,
-    get,
-    del,
-    getAllKeys,
-    isExists,
-    clear,
+    put: (key: string, value: string) =>
+      executeTransaction<IDBValidKey>('readwrite', (store) => store.put({ key, value })),
+    get: async (key: string) =>
+      (
+        await executeTransaction<{ key: string; value: string } | undefined>('readonly', (store) =>
+          store.get(key),
+        )
+      )?.value,
+    clear: () => executeTransaction<undefined>('readwrite', (store) => store.clear()),
   }
 }
 
@@ -115,12 +65,15 @@ const saveBase64ToServer = async (image: string) => {
   })
 
   if (!response.ok) {
-    throw new Error(`Failed to persist background image: ${response.status}`)
+    const data = (await response.json().catch(() => null)) as { message?: string } | null
+    throw new Error(data?.message || `HTTP ${response.status}`)
   }
 }
 
-const getBase64FromServer = async () => {
+const getBase64FromServer = async (signal?: AbortSignal) => {
   const response = await fetchServerApi(BACKGROUND_IMAGE_API_URL, {
+    signal,
+    cache: 'no-store',
     headers: {
       Accept: 'application/json',
     },
@@ -145,28 +98,43 @@ const deleteBase64FromServer = async () => {
 }
 
 export const saveBase64ToIndexedDB = async (val: string) => {
-  await backgroundDB.put(backgroundImageKey, val)
+  await saveBase64ToServer(val)
 
   try {
-    await saveBase64ToServer(val)
+    await backgroundDB.put(backgroundImageKey, val)
   } catch (error) {
-    console.warn('Failed to persist background image to server storage', error)
+    console.warn('Failed to cache background image in IndexedDB', error)
   }
 }
 
-export const getBase64FromIndexedDB = async () => {
+export const getBase64FromIndexedDB = async (signal?: AbortSignal) => {
   try {
-    const remoteImage = await getBase64FromServer()
+    const remoteImage = await getBase64FromServer(signal)
+
+    if (signal?.aborted) {
+      return ''
+    }
 
     if (remoteImage) {
-      await backgroundDB.put(backgroundImageKey, remoteImage)
+      await backgroundDB.put(backgroundImageKey, remoteImage).catch(() => {})
       return remoteImage
     }
+
+    await backgroundDB.clear().catch(() => {})
+    return ''
   } catch (error) {
+    if (signal?.aborted) {
+      return ''
+    }
+
     console.warn('Failed to fetch background image from server storage', error)
   }
 
-  return (await backgroundDB.get(backgroundImageKey)) || ''
+  try {
+    return (await backgroundDB.get(backgroundImageKey)) || ''
+  } catch {
+    return ''
+  }
 }
 
 export const deleteBase64FromIndexedDB = async () => {
@@ -181,15 +149,23 @@ export const deleteBase64FromIndexedDB = async () => {
 
 const date = dayjs().format('YYYY-MM-DD')
 const backgroundInDB = ref('')
-const getBackgroundInDB = async () => {
-  backgroundInDB.value = (await getBase64FromIndexedDB()) || ''
-}
+const backgroundURL = computed(() => (customBackgroundEnabled.value ? customBackgroundURL.value : ''))
 
 watch(
-  () => customBackgroundURL.value,
-  () => {
-    if (customBackgroundURL.value.includes(LOCAL_IMAGE)) {
-      getBackgroundInDB()
+  backgroundURL,
+  async (value, _old, onCleanup) => {
+    if (!value.includes(LOCAL_IMAGE)) {
+      backgroundInDB.value = ''
+      return
+    }
+
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+
+    const image = await getBase64FromIndexedDB(controller.signal)
+
+    if (!controller.signal.aborted) {
+      backgroundInDB.value = image
     }
   },
   {
@@ -198,14 +174,17 @@ watch(
 )
 
 export const backgroundImage = computed(() => {
-  if (!customBackgroundEnabled.value || !customBackgroundURL.value) {
+  const value = backgroundURL.value
+
+  if (!value) {
     return ''
   }
 
-  if (customBackgroundURL.value.includes(LOCAL_IMAGE)) {
-    return `background-image: url('${backgroundInDB.value}');`
+  if (value.includes(LOCAL_IMAGE)) {
+    return backgroundInDB.value ? `background-image: url('${backgroundInDB.value}');` : ''
   }
-  return `background-image: url('${customBackgroundURL.value}?v=${date}');`
+
+  return `background-image: url('${value}?v=${date}');`
 })
 
 export interface ConnectionHistoryData {

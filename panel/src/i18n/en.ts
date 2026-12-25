@@ -639,6 +639,7 @@ systemAlertSubscriptionProxyOutboundSuggestion: 'Open Subscriptions to edit the 
   networkInfo: 'Network info',
   customBackgroundURL: 'Background',
   showPanelBackground: 'Show panel background',
+  backgroundImageSaveFailed: 'Failed to save background image: {message}',
   manageHiddenGroup: 'Manage hidden groups',
   transparent: 'Transparency',
   globalRadius: 'Global corner radius',

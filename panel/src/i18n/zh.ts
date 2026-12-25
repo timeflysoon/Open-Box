@@ -617,6 +617,7 @@ systemAlertSubscriptionProxyOutboundSuggestion: '请前往「订阅管理」编�
   networkInfo: '网络信息',
   customBackgroundURL: '面板背景',
   showPanelBackground: '显示面板背景',
+  backgroundImageSaveFailed: '背景图保存失败：{message}',
   manageHiddenGroup: '管理隐藏代理组',
   transparent: '透明度',
   proxyGroupIconSize: '策略组图标尺寸',

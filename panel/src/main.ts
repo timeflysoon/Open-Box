@@ -2,7 +2,10 @@ import 'tippy.js/animations/scale.css'
 import 'tippy.js/dist/tippy.css'
 import './assets/main.css'
 import './assets/theme.css'
-import { initializePersistentStorage } from './helper/persistentStorage'
+import {
+  initializePersistentStorage,
+  runWithPersistentStorageTrackingSuppressed,
+} from './helper/persistentStorage'
 import { initializeServerAuthState } from './store/auth'
 import { vSegmented, vTabContent } from './directives/segmented'
 import tip from './directives/tip'
@@ -26,31 +29,50 @@ const cleanupLegacyServiceWorkers = async () => {
   }
 }
 
+const loadSharedRuntimeModules = async () => {
+  // 上游入口静态导入 runtime-streams，设置 store 的默认值、背景图 watch 都在
+  // initializePersistentStorage 之前完成初始化；这里保持同样的启动时序。
+  await Promise.all([
+    import('@/store/settings'),
+    import('@/store/proxies'),
+    import('@/store/connections'),
+    import('@/store/logs'),
+    import('@/composables/siteLatency'),
+    import('@/helper/indexeddb'),
+  ])
+}
+
 const bootstrap = async () => {
+  await loadSharedRuntimeModules()
   await cleanupLegacyServiceWorkers()
   await initializeServerAuthState()
   await initializePersistentStorage()
-  await import('@/helper/dayjs')
 
-  const [{ createApp }, { default: App }, { loadFonts }, { i18n, initLanguage }, router] = await Promise.all([
-    import('vue'),
-    import('./App.vue'),
-    import('./assets/load-fonts'),
-    import('./i18n'),
-    import('./router'),
-  ])
+  await runWithPersistentStorageTrackingSuppressed(async () => {
+    await import('@/helper/dayjs')
 
-  loadFonts()
-  await initLanguage()
+    const [{ createApp, nextTick }, { default: App }, { loadFonts }, { i18n, initLanguage }, router] =
+      await Promise.all([
+        import('vue'),
+        import('./App.vue'),
+        import('./assets/load-fonts'),
+        import('./i18n'),
+        import('./router'),
+      ])
 
-  const app = createApp(App)
+    loadFonts()
+    await initLanguage()
 
-  app.use(router.default)
-  app.use(i18n)
-  app.directive('tip', tip)
-  app.directive('segmented', vSegmented)
-  app.directive('tab-content', vTabContent)
-  app.mount('#app')
+    const app = createApp(App)
+
+    app.use(router.default)
+    app.use(i18n)
+    app.directive('tip', tip)
+    app.directive('segmented', vSegmented)
+    app.directive('tab-content', vTabContent)
+    app.mount('#app')
+    await nextTick()
+  })
 }
 
 void bootstrap()

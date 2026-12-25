@@ -618,6 +618,7 @@ systemAlertSubscriptionProxyOutboundSuggestion: '請前往「訂閱管理」編�
   networkInfo: '網路資訊',
   customBackgroundURL: '面板背景',
   showPanelBackground: '顯示面板背景',
+  backgroundImageSaveFailed: '背景圖儲存失敗：{message}',
   manageHiddenGroup: '管理隱藏代理組',
   transparent: '透明度',
   proxyGroupIconSize: '策略組圖示尺寸',

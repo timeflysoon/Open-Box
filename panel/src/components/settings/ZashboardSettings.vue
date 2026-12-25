@@ -156,6 +156,7 @@ import LanguageSelect from '@/components/settings/LanguageSelect.vue'
 import { useIsSettingVisible } from '@/composables/settings'
 import { GENERAL_ITEM_KEYS } from '@/config/settingsItems'
 import { deleteBase64FromIndexedDB, LOCAL_IMAGE, saveBase64ToIndexedDB } from '@/helper/indexeddb'
+import { showNotification } from '@/helper/notification'
 import { isPWA } from '@/helper/utils'
 import {
   themeMode,
@@ -219,8 +220,17 @@ const applyBackgroundFile = async (file?: File | null) => {
 
   const reader = new FileReader()
   reader.onload = async () => {
-    await saveBase64ToIndexedDB(reader.result as string)
-    customBackgroundURL.value = LOCAL_IMAGE + '-' + Date.now()
+    try {
+      await saveBase64ToIndexedDB(reader.result as string)
+      customBackgroundURL.value = LOCAL_IMAGE + '-' + Date.now()
+    } catch (error) {
+      showNotification({
+        key: 'panel-background-save',
+        content: 'backgroundImageSaveFailed',
+        params: { message: error instanceof Error ? error.message : String(error) },
+        type: 'alert-error',
+      })
+    }
   }
   reader.readAsDataURL(file)
 }
