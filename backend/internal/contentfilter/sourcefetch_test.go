@@ -13,28 +13,6 @@ import (
 	"time"
 )
 
-func TestPrivateHost(t *testing.T) {
-	private := []string{
-		"localhost", "LOCALHOST.", "a.localhost", "foo.internal", "0.0.0.0", "127.0.0.1", "127.9.9.9", "0.1.2.3", "10.1.2.3",
-		"172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "::", "::1", "[::1]", "fd00::1", "fc00::1", "fe80::1", "febf::1",
-		"::ffff:10.0.0.1", "::ffff:127.0.0.1", "not:an:ip:", "10.999.1.1", "",
-	}
-	for _, h := range private {
-		if !privateHost(h) {
-			t.Errorf("%q 应当是内网", h)
-		}
-	}
-	public := []string{
-		"example.com", "172.15.0.1", "172.32.0.1", "192.167.1.1", "169.253.1.1", "100.64.0.1", "8.8.8.8", "2001:db8::1", "::ffff:8.8.8.8",
-		"fec0::1", "localhost.example.com", "internal", "999.1.1.1",
-	}
-	for _, h := range public {
-		if privateHost(h) {
-			t.Errorf("%q 不该是内网", h)
-		}
-	}
-}
-
 func TestCheckSourceURL(t *testing.T) {
 	for raw, reason := range map[string]string{
 		"://x":                       "source_url_invalid",
@@ -42,13 +20,20 @@ func TestCheckSourceURL(t *testing.T) {
 		"http://example.com/x.js":    "source_url_not_https",
 		"ftp://example.com/x.js":     "source_url_not_https",
 		"example.com/x.js":           "source_url_invalid",
-		"https://127.0.0.1/x.js":     "source_url_private",
-		"https://[::1]/x.js":         "source_url_private",
-		"https://router.internal/x":  "source_url_private",
-		"https://[fe80::1]:8443/x":   "source_url_private",
-		"https://10.0.0.1:8080/x.js": "source_url_private",
+		"https://example.com/x.js":   "",
+		"https://127.0.0.1/x.js":     "",
+		"https://[::1]/x.js":         "",
+		"https://router.internal/x":  "",
+		"https://[fe80::1]:8443/x":   "",
+		"https://10.0.0.1:8080/x.js": "",
 	} {
 		_, err := checkSourceURL(raw)
+		if reason == "" {
+			if err != nil {
+				t.Errorf("%q: v0.1.518 应放行私网/内网 https,得到 %v", raw, err)
+			}
+			continue
+		}
 		var se *SourceError
 		if !errors.As(err, &se) || se.Reason != reason {
 			t.Errorf("%q: 得到 %v,想要 %s", raw, err, reason)
@@ -198,12 +183,19 @@ func TestFetchSourceRedirects(t *testing.T) {
 		t.Fatalf("3 次重定向: %q %v", got, err)
 	}
 	for path, want := range map[string]string{
-		"/c1": "source_too_many_redirects", "/to-http": "source_redirect_not_https", "/to-private": "source_url_private",
-		"/to-localhost": "source_url_private", "/no-location": "source_redirect_without_location", "/bad-location": "source_redirect_invalid",
+		"/c1": "source_too_many_redirects", "/to-http": "source_redirect_not_https",
+		"/no-location": "source_redirect_without_location", "/bad-location": "source_redirect_invalid",
 	} {
 		if _, err := FetchSource(ctx, "https://example.com"+path, o); reasonOf(err) != want {
 			t.Errorf("%s: 得到 %v,想要 %s", path, err, want)
 		}
+	}
+	if _, err := FetchSource(ctx, "https://example.com/to-private", o); err != nil {
+		t.Errorf("v0.1.518 重定向到私网 https 应继续跟随,不再按私网拒绝: %v", err)
+	}
+	// localhost 在测试里证书主机名不匹配,fake client 仍会尝试连接并走到抓取失败,而不是 private 拒绝
+	if _, err := FetchSource(ctx, "https://example.com/to-localhost", o); reasonOf(err) != "source_fetch_failed" {
+		t.Errorf("to-localhost 应走到 source_fetch_failed,得到 %v", err)
 	}
 }
 
@@ -239,38 +231,5 @@ func TestFetchSourceTimeoutAndCancel(t *testing.T) {
 	var se *SourceError
 	if !errors.As(err, &se) || se.Reason != "source_fetch_failed" || se.Cause == nil {
 		t.Fatalf("连不上: %v", err)
-	}
-}
-
-// 默认客户端在拨号时校验实际 IP:域名解析到内网地址(DNS 重绑定)也拦下。
-func TestGuardedTransportBlocksPrivateDial(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Skip(err)
-	}
-	defer ln.Close()
-	tr := guardedTransport()
-	conn, err := tr.DialContext(context.Background(), "tcp", ln.Addr().String())
-	if conn != nil {
-		conn.Close()
-	}
-	if !errors.Is(err, errPrivateAddr) {
-		t.Fatalf("连回环地址应当被拦: %v", err)
-	}
-	for _, a := range []string{"10.0.0.1:443", "[::1]:443", "[fd00::1]:443", "192.168.0.1:443", "[::ffff:127.0.0.1]:443"} {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		if c, err := tr.DialContext(ctx, "tcp", a); !errors.Is(err, errPrivateAddr) {
-			if err != nil && strings.Contains(err.Error(), "address family not supported") {
-				cancel()
-				continue // 沙箱没有 IPv6,拨号走不到校验这一步;IPv6 的判断在 TestPrivateHost 里测
-			}
-			t.Errorf("%s: %v", a, err)
-		} else if c != nil {
-			c.Close()
-		}
-		cancel()
-	}
-	if tr.Proxy != nil {
-		t.Fatal("不该走环境代理")
 	}
 }

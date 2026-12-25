@@ -382,3 +382,6 @@
 
 ## 2026-12-25 v0.1.518 策略穿透折叠作用域
 - 策略穿透打开时清理 `penetration:${root}:` 折叠键，默认所有嵌套层收起；每层按 `penetration:${root}:level-${N}` 独立保存，链路变化只清变化层的键，嵌套 lane/chain 子键同为该层前缀（`:lane:`、`:chain-upstream:`、`:chain-target:`、`:chain-lane:`）以与节点页签的 `chain-*` 键隔离；`ProxyChainLayers` 通过 `collapseKeyPrefix/defaultExpanded` 逐级传递前缀，`FailoverLaneDetail` 支持 `collapseKey/defaultExpanded`。
+
+## 2026-12-25 v0.1.518 内网地址限制放宽
+- 规则来源抓取不再以主机名/实际 IP 判私网（去掉 `privateHost/privateAddr/guardedTransport/source_url_private`），仍只收 https 且逐跳校验 https、限制重定向/大小/类型/超时；默认 Transport 不走环境代理。带宽自定义地址设置仍按 526 保留公开 https 校验；订阅、URL 诊断、延迟探测维持原本的协议/URL 格式校验。

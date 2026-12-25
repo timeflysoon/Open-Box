@@ -4,30 +4,21 @@ package contentfilter
 //
 // 口径对齐上游 v0.1.411(维护者授权只读参考 catch-up-upstream 面板服务端;代码全部自写,没有粘贴源码;
 // 上游抓规则来源和抓脚本是同一个函数,这里也是):
-//   - 只收 https;主机名是本机 / 内网地址就拒绝(`localhost`、`0.0.0.0`、`::`、`::1`、`.localhost` / `.internal` 结尾、
-//     IPv4 的 0/8 127/8 10/8 172.16/12 192.168/16 169.254/16、IPv6 的回环 / 唯一本地 fc00::/7 / 链路本地 fe80::/10、
-//     IPv4 映射地址按它里面的 IPv4 算);
-//   - 重定向自己跟,最多 3 次(第 4 个重定向响应报错),每一跳都重新校验 https 和内网;
+//   - 只收 https;v0.1.518 起放宽内网 / 局域网地址限制,不再按主机名或实际连接 IP 拦截私网,只保留协议 / URL 格式校验;
+//   - 重定向自己跟,最多 3 次(第 4 个重定向响应报错),每一跳都重新校验 https;
 //   - 10 秒超时;响应体最多 512 KiB(先看 Content-Length,再按实际读到的字节数,超了报错不截断);
 //   - Content-Type 没有或为空放行,否则主类型要是 text/* 或 application/octet-stream、javascript、x-javascript、yaml、x-yaml。
-//
-// 有意比上游多做的一件事:上游只看 URL 里写的主机名,解析成内网地址的域名(DNS 重绑定)拦不住;
-// 这里连接时再校验一次实际连的 IP,是内网地址同样报 `source_url_private`。另外不走环境里的代理,
-// 免得校验的是代理地址而不是目标。
+//   - 默认客户端不走环境里的代理,直接连目标。
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -41,7 +32,7 @@ const (
 )
 
 // SourceError 是抓取失败。Reason 是机器可读的原因码:
-// source_url_invalid / source_url_not_https / source_url_private / source_redirect_without_location /
+// source_url_invalid / source_url_not_https / source_redirect_without_location /
 // source_redirect_invalid / source_redirect_not_https / source_too_many_redirects /
 // source_fetch_failed[:状态码] / source_content_type_unsupported:<Content-Type> / source_too_large / source_fetch_timeout。
 type SourceError struct {
@@ -65,53 +56,6 @@ type FetchOptions struct {
 	Timeout time.Duration
 }
 
-var errPrivateAddr = errors.New("address is private")
-
-// privateV4 是上游认的内网 IPv4 段(只看前两个字节)。
-func privateV4(a, b int) bool {
-	return a == 0 || a == 127 || a == 10 || a == 172 && b >= 16 && b <= 31 || a == 192 && b == 168 || a == 169 && b == 254
-}
-
-// privateAddr 判断一个真实的 IP 是不是本机 / 内网地址。
-func privateAddr(ip netip.Addr) bool {
-	if ip.Is4In6() {
-		ip = ip.Unmap()
-	}
-	if ip.Is4() {
-		v := ip.As4()
-		return privateV4(int(v[0]), int(v[1]))
-	}
-	if ip.IsUnspecified() || ip.IsLoopback() {
-		return true
-	}
-	v := ip.As16()
-	return v[0]&0xfe == 0xfc || v[0] == 0xfe && v[1]&0xc0 == 0x80
-}
-
-var dottedQuad = regexp.MustCompile(`^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$`)
-
-// privateHost 判断 URL 里写的主机名是不是本机 / 内网。写的是域名时只看名字,真实 IP 在连接时再校验。
-func privateHost(host string) bool {
-	h := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(host), "["), "]"), ".")
-	switch h {
-	case "", "localhost", "0.0.0.0", "::", "::1":
-		return true
-	}
-	if strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".internal") {
-		return true
-	}
-	if m := dottedQuad.FindStringSubmatch(h); m != nil {
-		a, _ := strconv.Atoi(m[1])
-		b, _ := strconv.Atoi(m[2])
-		return privateV4(a, b)
-	}
-	if strings.Contains(h, ":") {
-		ip, err := netip.ParseAddr(h)
-		return err != nil || privateAddr(ip)
-	}
-	return false
-}
-
 // checkSourceURL 校验一个要抓的链接,返回解析后的 URL。
 func checkSourceURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
@@ -121,30 +65,13 @@ func checkSourceURL(raw string) (*url.URL, error) {
 	if u.Scheme != "https" {
 		return nil, srcErr("source_url_not_https", raw)
 	}
-	if privateHost(u.Hostname()) {
-		return nil, srcErr("source_url_private", raw)
-	}
 	return u, nil
 }
 
-// guardedTransport 的连接在拨号时校验实际 IP:是内网地址就拒绝(防 DNS 重绑定)。
-func guardedTransport() *http.Transport {
-	d := &net.Dialer{
-		Timeout: SourceTimeout,
-		Control: func(_, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return err
-			}
-			if ip, err := netip.ParseAddr(host); err == nil && privateAddr(ip) {
-				return errPrivateAddr
-			}
-			return nil
-		},
-	}
+// directTransport 是不走环境代理的直连 Transport。
+func directTransport() *http.Transport {
 	return &http.Transport{
 		Proxy:                 nil,
-		DialContext:           d.DialContext,
 		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   SourceTimeout,
 		ResponseHeaderTimeout: SourceTimeout,
@@ -194,7 +121,7 @@ func FetchSource(ctx context.Context, raw string, o *FetchOptions) (string, erro
 	}
 	client := opt.Client
 	if client == nil {
-		tr := guardedTransport()
+		tr := directTransport()
 		defer tr.CloseIdleConnections()
 		client = &http.Client{Transport: tr}
 	}
@@ -215,10 +142,6 @@ func FetchSource(ctx context.Context, raw string, o *FetchOptions) (string, erro
 			return ctx.Err()
 		case errors.Is(tctx.Err(), context.DeadlineExceeded):
 			return srcErr("source_fetch_timeout", raw)
-		case errors.Is(err, errPrivateAddr):
-			e := srcErr("source_url_private", raw)
-			e.Cause = err
-			return e
 		}
 		e := srcErr("source_fetch_failed", raw)
 		e.Cause = err
@@ -247,9 +170,6 @@ func FetchSource(ctx context.Context, raw string, o *FetchOptions) (string, erro
 			}
 			if next.Scheme != "https" {
 				return "", srcErr("source_redirect_not_https", next.String())
-			}
-			if privateHost(next.Hostname()) {
-				return "", srcErr("source_url_private", next.String())
 			}
 			u = next
 			continue

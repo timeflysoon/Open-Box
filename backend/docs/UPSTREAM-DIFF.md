@@ -1385,3 +1385,6 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 518 相比 462/517 的增量：穿透外层打开时不再把所有 `penetration:${root}:level-N` 置 true，而是清理该 root 键，各层按 `default-expanded=false` 默认收起；点击某层只写该层键；展开状态下链变化只清变化层键（含子键），保留其它层用户状态。
 - 键隔离：穿透内链式层用 `penetration:${root}:level-N:chain-upstream:...` / `:chain-target:...` / `:chain-lane:...`，普通节点页签仍用 `chain-upstream:...` / `chain-target:...`，两处折叠互不干扰；`FailoverLaneDetail` 穿透内键为 `penetration:${root}:level-N:lane:${group}:${laneId}` 默认 false，其它位置回退原键默认 true。
 - 真机 `.5` 526 vs `.6` 临时 dist 逐项键一致（见 STATUS.md），测后恢复 `.6` 基线。
+
+## 2026-12-25 v0.1.518 放宽内网/局域网地址限制（对齐 526）
+- 517 的 `netguard`/`contentfilter.IsPrivateHost`/`probe.isPublicProbeBandwidthAddr`/`newGuardedDirectTransport` 在 518 已移除；526 保留内容过滤仅 https/格式校验，私网 https 返回 `source_fetch_failed` 而非 `source_url_private`。main 删除内容过滤私网拦截与映射；其余四项（订阅、URL 诊断、延迟探测只校验格式，带宽保存仍公开 https）已与 `.5` 526 实测一致，未改。

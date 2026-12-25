@@ -111,8 +111,6 @@ func sourceErrMsg(err error) string {
 		return "规则链接无效"
 	case se.Reason == "source_url_not_https":
 		return "规则链接只支持 https"
-	case se.Reason == "source_url_private":
-		return "规则链接不能指向本机或内网地址"
 	case se.Reason == "source_too_many_redirects":
 		return "规则链接重定向次数过多"
 	case se.Reason == "source_too_large":
