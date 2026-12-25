@@ -279,3 +279,26 @@ func TestShareCodesConcurrentFirstIssue(t *testing.T) {
 		}
 	}
 }
+
+func TestShareCodesByServerIDs(t *testing.T) {
+	e := shareSvc(t)
+	ctx := context.Background()
+	out, err := e.s.ShareCodesByServerIDs(ctx, []string{"a", "b", "ghost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 2 || out["a"].PairCode == "" || out["b"].PairCode == "" {
+		t.Fatalf("按 id 出码应覆盖 a/b 且忽略 ghost: %+v", out)
+	}
+	rid, _ := e.s.RouterID(ctx)
+	if got := openShareLink(t, out["a"].PairCode, rid, "a", out["a"].Sealed); got != shareservers.BuildShareLink(shareServer("a", "A", "vless", "a.example.com")) {
+		t.Fatalf("a 的封包链接应由后端现拼: %q", got)
+	}
+	if got := openShareLink(t, out["b"].PairCode, rid, "b", out["b"].Sealed); got != shareservers.BuildShareLink(shareServer("b", "B", "mixed", "b.example.com")) {
+		t.Fatalf("b 的封包链接应由后端现拼: %q", got)
+	}
+	empty, err := e.s.ShareCodesByServerIDs(ctx, []string{"ghost"})
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("未知 id 只回空表: %v %+v", err, empty)
+	}
+}

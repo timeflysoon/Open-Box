@@ -5,7 +5,7 @@
       class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
       :style="padding"
     >
-      <div class="flex flex-col app-page-content app-card-gap">
+      <div class="app-page-content app-card-gap flex flex-col">
         <div
           v-if="loading"
           class="flex justify-center py-14"
@@ -13,9 +13,11 @@
           <span class="loading loading-spinner loading-md" />
         </div>
         <template v-else-if="info">
-          <RouterIdentityCard :info="info" />
           <div class="card bg-base-100 border-base-300/60 overflow-hidden border">
-            <ShareRegionsList :info="info" @saved="loadInfo" />
+            <ShareRegionsList
+              :info="info"
+              @saved="loadInfo"
+            />
             <div class="border-base-300/60 mx-[var(--app-card-space)] border-t" />
             <ShareNodeCodesCard
               :info="info"
@@ -36,7 +38,6 @@ import { fetchClientAppInfo, type OpenboxClientAppInfo } from '@/api/clientApp'
 import { fetchProfile, type OpenboxServer } from '@/api/openbox'
 import ContentFilterCard from '@/components/clientapp/ContentFilterCard.vue'
 import LocalRoutingCard from '@/components/clientapp/LocalRoutingCard.vue'
-import RouterIdentityCard from '@/components/clientapp/RouterIdentityCard.vue'
 import ShareNodeCodesCard from '@/components/clientapp/ShareNodeCodesCard.vue'
 import ShareRegionsList from '@/components/clientapp/ShareRegionsList.vue'
 import { usePaddingForViews } from '@/composables/paddingViews'

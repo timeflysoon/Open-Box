@@ -1375,3 +1375,8 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 边界：仅 516 本项；不改其它 516 条目与 A~H。既有非本项观察：`.5`/`.7` `/latency-history/samples` 对不在当前节点/组名单或未来时间的样本返回 200 但不写入（main 的 Add 仍接受）；`.5` 单标签样本保留 >10 条而 main 为 10，均未在本项改。
 - 真机对照（2026-12-25，`.5` 526 vs `.6` 临时新后端 `98bd410a…` + dist tar `4a5560f8…`，测后恢复基线 `bad 0`）：API 各 scope 响应键/值、NDJSON 3 行结构、真实节点 batch 只含变化标签、samples/sync updatedAt 及连续写入严格递增、batch previousUpdatedAt 对齐版本均一致；面板 CDP mock 8 组场景（IPv6 extra true/false/prune、settings-saved 清空、单批 batch 不重拉且水位推进、prev 不匹配下轮补拉、44 节点两批收尾 +1 整份、500 失败 +1 整份、ProxiesPage/ConnectionsPage 隐藏 0/可见 HomePage+未提前推进水位 poll 2 次/卸载 0、IPv6 挂起期间 settings-saved 后响应不回填）两机归一化 0 差异、无 JS 异常。
 - 验证：backend `gofmt`/`go vet`/`go test ./internal/latencyhistory ./internal/api/latency ./internal/api/latencyhistory ./internal/latencyprobe -count=1` 通过（依赖 sing-box 的 `TestStoredJobsStream` 本机无内核跳过，首行已由真机流验证）；panel `npm run type-check`、`npm run build`（23.73s，635 个 .gz）、`check516a.mjs` 27 项、`git diff --check` 通过；恢复 `restore515rc.mjs` `bad 0`。
+
+## 2026-12-25 v0.1.517 凭据查看/分享码/CPU 图表/路由器标识/运行时长/测速提示（对齐 526）
+- 后端：`POST /api/openbox/client-app/share-codes` 517 起接受 `{serverIds}` 返回封存分享码；保留 `{links}` 兼容；坏类型 400 `{"error":"links required"}`。`profile.MaskedProfile` 掩码规则按 526 长度分档，.5 实测 `secret-517`→`se****17`。
+- 前端：PasswordInput 眼睛/复制、ServerEditDialog 脱敏链接与按对话隔离异步校验、ShareCodeDialog app/link 码弹窗、ShareNetworkPage 按钮顺序（电源/扫码/复制/编辑/删除）、ShareNodeCodesCard serverIds 出码零加载 reveal、HardwareLoadCard compact 2/4/8 列、RouterIdentityCard 内核页、kernelService uptime 平滑/隐藏暂停/追平、proxies 测速轮次与配置代际隔离。
+- 真机 `.5` 526 vs `.6` 临时构建逐项一致（见 STATUS.md 本轮）；`.6` 测后恢复基线。

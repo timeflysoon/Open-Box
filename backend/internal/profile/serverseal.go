@@ -280,7 +280,14 @@ func maskSecret(s string) string {
 	if len(r) <= 4 {
 		return "****"
 	}
-	return string(r[0]) + "****" + string(r[len(r)-1])
+	keep := 1
+	if len(r) >= 9 {
+		keep = 2
+	}
+	if len(r) <= keep*2 {
+		return "****"
+	}
+	return string(r[:keep]) + "****" + string(r[len(r)-keep:])
 }
 
 // IsServerSecretNotFound 报告是否是找不到服务器。

@@ -69,27 +69,30 @@
         <div
           v-if="coresOpen && hasMultipleCores"
           :id="coresId"
-          class="app-card-gap border-base-300/60 grid grid-cols-2 border-t pt-[var(--app-card-space)] @[800px]:grid-cols-4"
+          class="app-card-gap border-base-300/60 grid grid-cols-2 border-t pt-[var(--app-card-space)] @[480px]:grid-cols-4 @[800px]:grid-cols-8"
           data-cpu-cores
         >
           <div
             v-for="core in coreCards"
             :key="core.id"
-            class="app-overview-chart-card bg-base-100 border-base-300/60 app-card-inset flex flex-col rounded-xl border"
+            class="app-overview-chart-card-compact bg-base-100 border-base-300/60 app-card-inset flex flex-col rounded-xl border"
+            :aria-label="core.label"
           >
-            <div class="flex items-center justify-between gap-1.5">
-              <div class="text-base-content/60 text-xs">{{ core.label }}</div>
+            <div class="flex items-center justify-between gap-1">
+              <div class="text-base-content/60 min-w-0 truncate text-[11px] leading-4">
+                {{ core.shortLabel }}
+              </div>
               <div
-                class="shrink-0 text-right text-lg font-bold whitespace-nowrap tabular-nums lg:text-xl"
+                class="shrink-0 text-right text-[13px] leading-4 font-bold whitespace-nowrap tabular-nums"
                 :class="core.currentColor"
               >
                 <ValueUnit
                   :text="core.current"
-                  unit-class="text-xs"
+                  unit-class="text-[10px]"
                 />
               </div>
             </div>
-            <div class="app-overview-chart-plot mt-[var(--app-card-space)]">
+            <div class="app-overview-chart-plot mt-1.5">
               <BasicCharts
                 :data="core.series"
                 :value-thresholds="core.thresholds"
@@ -98,6 +101,7 @@
                 :tool-tip-formatter="core.tooltip"
                 :legend="false"
                 :pausable="false"
+                compact
               />
             </div>
           </div>
@@ -109,9 +113,8 @@
 
 <script setup lang="ts">
 import type { SystemResources } from '@/api/openbox'
-import BasicCharts from '@/components/overview/BasicCharts.vue'
-import ValueUnit from './ValueUnit.vue'
 import ExpandTransition from '@/components/common/ExpandTransition.vue'
+import BasicCharts from '@/components/overview/BasicCharts.vue'
 import {
   cpuCores,
   cpuLoadClass,
@@ -126,6 +129,7 @@ import { ChevronDownIcon, ChevronUpIcon } from '@heroicons/vue/24/outline'
 import dayjs from 'dayjs'
 import { computed, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ValueUnit from './ValueUnit.vue'
 
 useSystemResources()
 
@@ -169,7 +173,9 @@ const makeCard = (
       },
     ],
     tooltip: (params: ToolTipParams[]) =>
-      params.map(({ data: item }) => `${dayjs(item.name).format('HH:mm:ss')} · ${format(item.value)}`).join('<br>'),
+      params
+        .map(({ data: item }) => `${dayjs(item.name).format('HH:mm:ss')} · ${format(item.value)}`)
+        .join('<br>'),
   }
 }
 
@@ -178,18 +184,40 @@ const cpuCard = (label: string, pick: (snapshot: SystemResources) => number | nu
 
 const cards = computed(() => {
   const total = systemResources.value?.memory?.total ?? 0
-  const memoryAxis = (value: number) => prettyBytesHelper(value, { binary: true, maximumFractionDigits: 0 })
+  const memoryAxis = (value: number) =>
+    prettyBytesHelper(value, { binary: true, maximumFractionDigits: 0 })
   return [
     cpuCard(t('systemCpuTotal'), (snapshot) => snapshot.cpu.usage),
-    makeCard(t('systemMemoryRemaining'), (snapshot) => snapshot.memory?.available, bytes, memoryAxis, total),
-    makeCard(t('systemMemoryUsedFull'), (snapshot) => snapshot.memory?.used, bytes, memoryAxis, total, 'warning'),
-    makeCard(t('systemMemoryOpenbox'), (snapshot) => snapshot.memory?.openbox, bytes, memoryAxis, total, 'info'),
+    makeCard(
+      t('systemMemoryRemaining'),
+      (snapshot) => snapshot.memory?.available,
+      bytes,
+      memoryAxis,
+      total,
+    ),
+    makeCard(
+      t('systemMemoryUsedFull'),
+      (snapshot) => snapshot.memory?.used,
+      bytes,
+      memoryAxis,
+      total,
+      'warning',
+    ),
+    makeCard(
+      t('systemMemoryOpenbox'),
+      (snapshot) => snapshot.memory?.openbox,
+      bytes,
+      memoryAxis,
+      total,
+      'info',
+    ),
   ]
 })
 
 const coreCards = computed(() =>
   cpuCores.value.map(({ id }) => ({
     id,
+    shortLabel: id.toUpperCase(),
     ...cpuCard(
       t('systemCpuCoreLoad', { core: id.toUpperCase() }),
       (snapshot) => snapshot.cpu.cores.find((core) => core.id === id)?.usage,

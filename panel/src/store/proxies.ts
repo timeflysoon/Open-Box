@@ -7,6 +7,28 @@ import {
   isSingBox,
   selectProxyAPI,
 } from '@/api'
+import { fetchLatencyQueue, testStoredLatencyStream } from '@/api/openbox'
+import {
+  DIRECT_TEST_URL,
+  GLOBAL,
+  IPV6_TEST_URL,
+  NOT_CONNECTED,
+  PROXY_TAB_TYPE,
+  PROXY_TYPE,
+  TEST_URL,
+} from '@/constant'
+import { isProxyGroup } from '@/helper'
+import { iconUrlFor } from '@/helper/iconUrl'
+import { summarizeLatencyReasons } from '@/helper/latencyReason'
+import { dismissNotification, showNotification } from '@/helper/notification'
+import { i18n } from '@/i18n'
+import {
+  applyServerHistory,
+  latencyHistory,
+  loadLatencyHistory,
+  nextLatencyHistorySeq,
+  syncLatencyHistory,
+} from '@/store/latencyHistory'
 import {
   failoverDisplayName,
   failoverGroupByTag,
@@ -16,9 +38,6 @@ import {
   isFailoverInternalTag,
   isManualFailoverLaneTag,
 } from '@/store/openboxFailover'
-import { iconUrlFor } from '@/helper/iconUrl'
-import { i18n } from '@/i18n'
-import { summarizeLatencyReasons } from '@/helper/latencyReason'
 import {
   loadOpenboxNodeGroups,
   loadOpenboxSiteSets,
@@ -29,17 +48,6 @@ import {
   siteSetIconScales,
   siteSetNames,
 } from '@/store/openboxSiteSets'
-import {
-  GLOBAL,
-  IPV6_TEST_URL,
-  NOT_CONNECTED,
-  PROXY_TAB_TYPE,
-  PROXY_TYPE,
-  DIRECT_TEST_URL,
-  TEST_URL,
-} from '@/constant'
-import { isProxyGroup } from '@/helper'
-import { dismissNotification, showNotification } from '@/helper/notification'
 import type { History, Proxy, ProxyProvider } from '@/types'
 import { useStorage } from '@vueuse/core'
 import { last } from 'lodash'
@@ -48,6 +56,7 @@ import { computed, ref, watch } from 'vue'
 import { activeConnections, closedConnections } from './connections'
 import {
   automaticDisconnection,
+  directTestUrl,
   groupTestUrls,
   iconReflectList,
   independentLatencyTest,
@@ -55,17 +64,8 @@ import {
   speedtestExpectedStatus,
   speedtestTimeout,
   speedtestUrl,
-  directTestUrl,
 } from './settings'
 import { initSmartWeights } from './smart'
-import { fetchLatencyQueue, testStoredLatencyStream } from '@/api/openbox'
-import {
-  applyServerHistory,
-  latencyHistory,
-  loadLatencyHistory,
-  nextLatencyHistorySeq,
-  syncLatencyHistory,
-} from '@/store/latencyHistory'
 
 export const proxiesFilter = ref('')
 export const proxiesTabShow = useStorage<PROXY_TAB_TYPE>(
@@ -239,14 +239,30 @@ type LatencyLaneSample = {
   kind?: string | null
 }
 const filterLatencyHistory = (
-  history: readonly { time: string; delay: number; url?: string; expected?: string; [key: string]: unknown }[] | undefined,
+  history:
+    | readonly {
+        time: string
+        delay: number
+        url?: string
+        expected?: string
+        [key: string]: unknown
+      }[]
+    | undefined,
   url: string,
   expected: string,
   lane?: LatencyLaneSample | null,
 ) => {
-  const list = (history ?? []).filter((item) => item.url === url && (item.expected || '') === expected)
+  const list = (history ?? []).filter(
+    (item) => item.url === url && (item.expected || '') === expected,
+  )
   if (lane === undefined) return list
-  if (!lane || typeof lane.ok !== 'boolean' || !Number.isFinite(lane.at) || (lane.at as number) <= 0) return []
+  if (
+    !lane ||
+    typeof lane.ok !== 'boolean' ||
+    !Number.isFinite(lane.at) ||
+    (lane.at as number) <= 0
+  )
+    return []
   const at = lane.at as number
   const derived = {
     time: new Date(at).toISOString(),
@@ -271,7 +287,8 @@ export const hasManagedTestGroup = (proxyName: string, groupName?: string) =>
 export const getManagedHistoryByName = (proxyName: string, groupName?: string) => {
   const managed = managedGroupFor(proxyName, groupName)
   if (!managed) return []
-  const isLoadBalance = proxyMap.value[resolveProxyName(proxyName)]?.type?.toLowerCase() === PROXY_TYPE.LoadBalance
+  const isLoadBalance =
+    proxyMap.value[resolveProxyName(proxyName)]?.type?.toLowerCase() === PROXY_TYPE.LoadBalance
   const target = isLoadBalance ? getNowProxyNodeName(proxyName) : proxyName
   const list = filterLatencyHistory(
     latencyHistory.value[target],
@@ -290,7 +307,11 @@ export const getHistoryByName = (proxyName: string, groupName?: string) => {
     const url = getTestUrl(groupName)
     const extra = proxyNode.extra?.[url]?.history
     if (extra?.length) return extra
-    return filterLatencyHistory(latencyHistory.value[resolved], url, getTestExpectedStatus(groupName))
+    return filterLatencyHistory(
+      latencyHistory.value[resolved],
+      url,
+      getTestExpectedStatus(groupName),
+    )
   }
   const managed = managedGroupFor(proxyName, groupName)
   if (managed) {
@@ -301,7 +322,8 @@ export const getHistoryByName = (proxyName: string, groupName?: string) => {
       managed.type === 'failover' &&
       status?.settings.testUrl === url &&
       ((status.settings as { expectedStatus?: string }).expectedStatus || '') === expected
-        ? status.lanes.find((item) => Object.prototype.hasOwnProperty.call(item.nodes, resolved))?.nodes[resolved]
+        ? status.lanes.find((item) => Object.prototype.hasOwnProperty.call(item.nodes, resolved))
+            ?.nodes[resolved]
         : undefined
     return filterLatencyHistory(latencyHistory.value[resolved], url, expected, lane)
   }
@@ -334,7 +356,10 @@ let openboxMetaPromise: Promise<unknown> | null = null
 const ensureOpenboxMeta = () => {
   if (siteSetIcons.value.size && managedOutbounds.value.length) return Promise.resolve()
   if (!openboxMetaPromise) {
-    openboxMetaPromise = Promise.allSettled([loadOpenboxSiteSets(), loadOpenboxNodeGroups()]).finally(() => {
+    openboxMetaPromise = Promise.allSettled([
+      loadOpenboxSiteSets(),
+      loadOpenboxNodeGroups(),
+    ]).finally(() => {
       openboxMetaPromise = null
     })
   }
@@ -390,7 +415,9 @@ export const fetchProxies = async (options?: { force?: boolean }) => {
   void loadLatencyHistory({ force: options?.force })
   // 故障转移的内部子组(__fo:…)是内核出站但不是用户组:不开卡片、不进组列表
   proxyGroupList.value = Object.values(proxyData.proxies)
-    .filter((proxy) => proxy.all?.length && proxy.name !== GLOBAL && !isFailoverInternalTag(proxy.name))
+    .filter(
+      (proxy) => proxy.all?.length && proxy.name !== GLOBAL && !isFailoverInternalTag(proxy.name),
+    )
     .sort((prev, next) => {
       const prevIndex = sortIndex.indexOf(prev.name)
       const nextIndex = sortIndex.indexOf(next.name)
@@ -435,7 +462,8 @@ export const fetchProxies = async (options?: { force?: boolean }) => {
     const next: Record<string, boolean> = {}
     let changed = false
     for (const name of Object.keys(IPv6Map.value)) {
-      if (Object.prototype.hasOwnProperty.call(proxyMap.value, name)) next[name] = IPv6Map.value[name]
+      if (Object.prototype.hasOwnProperty.call(proxyMap.value, name))
+        next[name] = IPv6Map.value[name]
       else changed = true
     }
     for (const [name, value] of ipv6FromExtra) {
@@ -497,7 +525,8 @@ export const fetchProxies = async (options?: { force?: boolean }) => {
         const head = `__fo:${item.id}:${lane.id}`
         const code = lane.icon || item.icon
         for (const key of Object.keys(proxyMap.value)) {
-          if (key !== head && !(key.startsWith(head) && /^~+$/.test(key.slice(head.length)))) continue
+          if (key !== head && !(key.startsWith(head) && /^~+$/.test(key.slice(head.length))))
+            continue
           const url = code ? iconUrlFor(code) : ''
           if (url) proxyMap.value[key].icon = url
           proxyMap.value[key].iconScale = item.iconScale || 0
@@ -577,7 +606,12 @@ const groupIntervalMs = (groupName: string) => {
 }
 
 const staleRepairSnapshot = (groupName: string, configGen: number): StaleRepairTask | null => {
-  if (!isSingBox.value || configGen !== staleRepairConfigGen || !proxyGroupList.value.includes(groupName)) return null
+  if (
+    !isSingBox.value ||
+    configGen !== staleRepairConfigGen ||
+    !proxyGroupList.value.includes(groupName)
+  )
+    return null
   if (!isUrlTestGroupStale(groupName)) return null
   const node = proxyMap.value[groupName]?.now
   return node ? { groupName, node, configGen } : null
@@ -585,7 +619,12 @@ const staleRepairSnapshot = (groupName: string, configGen: number): StaleRepairT
 
 const staleRepairFresh = (task: StaleRepairTask, now: number) => {
   const done = staleRepairDone.get(task.groupName)
-  return !!done && done.node === task.node && done.configGen === task.configGen && now - done.at < groupIntervalMs(task.groupName)
+  return (
+    !!done &&
+    done.node === task.node &&
+    done.configGen === task.configGen &&
+    now - done.at < groupIntervalMs(task.groupName)
+  )
 }
 
 // sing-box 把超时节点的 history 删除,服务端看不到正文;每批第一次开测前先让服务端按内核启动时间
@@ -612,40 +651,65 @@ const runStaleRepairQueue = async () => {
         const [groupName, queued] = first
         staleRepairQueue.delete(groupName)
         const snapshot = staleRepairSnapshot(groupName, configGen)
-        if (!snapshot || snapshot.node !== queued.node || staleRepairFresh(snapshot, Date.now())) continue
+        if (!snapshot || snapshot.node !== queued.node || staleRepairFresh(snapshot, Date.now()))
+          continue
         if (!synced) {
           try {
             await syncLatencyHistory()
           } catch {}
           synced = true
-          if (configGen !== staleRepairConfigGen || queueGen !== staleRepairQueueGen || isDocumentHidden()) {
+          if (
+            configGen !== staleRepairConfigGen ||
+            queueGen !== staleRepairQueueGen ||
+            isDocumentHidden()
+          ) {
             if (isDocumentHidden()) staleRepairQueue.clear()
             break
           }
           const latest = staleRepairSnapshot(groupName, configGen)
-          if (!latest || latest.node !== queued.node || staleRepairFresh(latest, Date.now())) continue
+          if (!latest || latest.node !== queued.node || staleRepairFresh(latest, Date.now()))
+            continue
         }
         staleRepairCurrent = queued
         staleRepairDone.set(groupName, { at: Date.now(), node: queued.node, configGen })
         try {
-          await fetchProxyGroupLatencyAPI(groupName, getTestUrl(groupName), Math.max(1000, speedtestTimeout.value), {
-            force: false,
-            priority: 'background',
-          })
+          await fetchProxyGroupLatencyAPI(
+            groupName,
+            getTestUrl(groupName),
+            Math.max(1000, speedtestTimeout.value),
+            {
+              force: false,
+              priority: 'background',
+            },
+          )
           repaired += 1
         } catch {
         } finally {
           if (staleRepairCurrent === queued) staleRepairCurrent = null
-          if (configGen === staleRepairConfigGen && staleRepairSnapshot(groupName, configGen)?.node === queued.node) {
+          if (
+            configGen === staleRepairConfigGen &&
+            staleRepairSnapshot(groupName, configGen)?.node === queued.node
+          ) {
             staleRepairDone.set(groupName, { at: Date.now(), node: queued.node, configGen })
           }
         }
       }
-      if (repaired > 0 && isSingBox.value && !isDocumentHidden() && configGen === staleRepairConfigGen && queueGen === staleRepairQueueGen) {
+      if (
+        repaired > 0 &&
+        isSingBox.value &&
+        !isDocumentHidden() &&
+        configGen === staleRepairConfigGen &&
+        queueGen === staleRepairQueueGen
+      ) {
         try {
           await syncLatencyHistory()
         } catch {}
-        if (isSingBox.value && !isDocumentHidden() && configGen === staleRepairConfigGen && queueGen === staleRepairQueueGen) {
+        if (
+          isSingBox.value &&
+          !isDocumentHidden() &&
+          configGen === staleRepairConfigGen &&
+          queueGen === staleRepairQueueGen
+        ) {
           try {
             await fetchProxies()
           } catch {}
@@ -666,10 +730,20 @@ const repairStaleUrlTestGroups = (options?: { enqueue?: boolean }) => {
   const now = Date.now()
   const listed = new Set(proxyGroupList.value)
   for (const [groupName, queued] of [...staleRepairQueue.entries()]) {
-    if (queued.configGen !== staleRepairConfigGen || !listed.has(groupName) || !isUrlTestGroupStale(groupName)) staleRepairQueue.delete(groupName)
+    if (
+      queued.configGen !== staleRepairConfigGen ||
+      !listed.has(groupName) ||
+      !isUrlTestGroupStale(groupName)
+    )
+      staleRepairQueue.delete(groupName)
   }
   for (const [groupName, done] of [...staleRepairDone.entries()]) {
-    if (done.configGen !== staleRepairConfigGen || !listed.has(groupName) || !isUrlTestGroupStale(groupName)) staleRepairDone.delete(groupName)
+    if (
+      done.configGen !== staleRepairConfigGen ||
+      !listed.has(groupName) ||
+      !isUrlTestGroupStale(groupName)
+    )
+      staleRepairDone.delete(groupName)
   }
   if (options?.enqueue === false || isDocumentHidden()) return
   for (const groupName of proxyGroupList.value) {
@@ -765,7 +839,6 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
   return true
 }
 
-
 // 提示里的组名:内置直连/拒绝用显示名、故障转移内部页签子组显示页签名,不露 __fo: 技术 tag
 const getNameForNotification = (name: string, url: string) => {
   const shown = outboundDisplayName(name)
@@ -823,7 +896,8 @@ const flattenLatencyTags = (name: string) => {
 const outboundLatencyKind = (name: string): 'direct' | 'block' | undefined => {
   const managed = managedOutbounds.value.find((g) => g.name === name && g.kind)
   const type = proxyMap.value[name]?.type?.toLowerCase()
-  if (managed?.kind === 'block' || type === 'block' || type === 'reject' || type === 'rejectdrop') return 'block'
+  if (managed?.kind === 'block' || type === 'block' || type === 'reject' || type === 'rejectdrop')
+    return 'block'
   if (managed?.kind === 'direct' || type === 'direct') return 'direct'
   return undefined
 }
@@ -866,7 +940,11 @@ export const proxyLatencyTest = async (
 
 const BATCH_SIZE = 40
 
-// 已保存节点 / 组的批量测速(对齐 511 Be()):服务端临时内核并发测,最多 40 个一批,带进度、排队提示与 IPv6 附加测速
+const latencyRunSeq = new Map<string, number>()
+let latencyRunCounter = 0
+
+// 已保存节点 / 组的批量测速(对齐 511/517):服务端临时内核并发测,最多 40 个一批,带进度、排队提示与 IPv6
+// 附加测速;同一提示 key 的旧轮次被新轮次取代后不再改提示;测速期间配置代际变化则丢弃历史/IPv6/结果。
 export const proxyNodesLatencyTest = async (
   scopeName: string,
   nodes: string[],
@@ -884,35 +962,61 @@ export const proxyNodesLatencyTest = async (
     timeout = speedtestTimeout.value,
   } = options ?? {}
 
+  const configGen = staleRepairConfigGen
   const scopeExpectedGroup = managedTestGroup(scopeName)
   const seen = new Set<string>()
   const jobs: OpenboxLatencyJob[] = []
   for (const node of nodes) {
     for (const job of buildLatencyJobs(node, url)) {
-      // 511 Be():任务没带期望状态时,若测速地址就是 scope 组的地址,用 scope 组(自动择优/故障转移/负载均衡)的期望状态码
       const expected =
         job.expected ??
-        (scopeExpectedGroup && job.url === url ? getTestExpectedStatus(scopeExpectedGroup.name) : undefined)
-      const finalJob: OpenboxLatencyJob = { ...job, ...(expected === undefined ? {} : { expected }) }
+        (scopeExpectedGroup && job.url === url
+          ? getTestExpectedStatus(scopeExpectedGroup.name)
+          : undefined)
+      const finalJob: OpenboxLatencyJob = {
+        ...job,
+        ...(expected === undefined ? {} : { expected }),
+      }
       const dedupeKey = `${finalJob.tag}\0${finalJob.url}\0${finalJob.expected ?? ''}`
       if (seen.has(dedupeKey)) continue
       seen.add(dedupeKey)
       jobs.push(finalJob)
     }
   }
-  if (!jobs.length) return
+  if (!jobs.length) return true
 
   const total = jobs.length
   const key = TIP_KEY + keyName
   const name = getNameForNotification(displayName, url)
-  const notify = (content: string, params: Record<string, string>, notifyTimeout = 0) =>
-    showNotification({ content, key, params: { name, ...params }, type: 'alert-info', timeout: notifyTimeout })
+  const token = ++latencyRunCounter
+  latencyRunSeq.set(key, token)
+  const isCurrentRun = () => latencyRunSeq.get(key) === token
+  const clearRunTip = () => {
+    if (!isCurrentRun()) return
+    latencyRunSeq.delete(key)
+    dismissNotification(key)
+  }
+  const notify = (content: string, params: Record<string, string>, notifyTimeout = 0) => {
+    if (!isCurrentRun()) return
+    showNotification({
+      content,
+      key,
+      params: { name, ...params },
+      type: 'alert-info',
+      timeout: notifyTimeout,
+    })
+  }
+  const cancelled = () => configGen !== staleRepairConfigGen
 
   let busy = false
   try {
     busy = (await fetchLatencyQueue()).busy
   } catch {
     busy = false
+  }
+  if (cancelled()) {
+    clearRunTip()
+    return false
   }
 
   let done = 0
@@ -923,13 +1027,19 @@ export const proxyNodesLatencyTest = async (
     })
   reportProgress()
 
+  type BatchRun = {
+    results: { ok: boolean; reason?: string }[]
+    batchedHistory: boolean
+    usedNoneHistory: boolean
+    cancelled: boolean
+  }
   const runBatch = async (
     batch: OpenboxLatencyJob[],
     onProgress: () => void,
-  ): Promise<{ results: { ok: boolean; reason?: string }[]; batchedHistory: boolean; usedNoneHistory: boolean }> => {
-    // 516:记下开始时的 IPv6 开关与配置代际,响应回来时只有这三者都没变才写 IPv6 检测结果
+  ): Promise<BatchRun> => {
+    if (cancelled())
+      return { results: [], batchedHistory: false, usedNoneHistory: false, cancelled: true }
     const ipv6On = IPv6test.value
-    const configGen = staleRepairConfigGen
     const batchJobs: OpenboxLatencyJob[] = batch.map((job) => ({ ...job }))
     if (ipv6On) {
       for (const job of batch) batchJobs.push({ tag: job.tag, url: IPV6_TEST_URL, record: false })
@@ -938,6 +1048,7 @@ export const proxyNodesLatencyTest = async (
     const res = await testStoredLatencyStream(
       batchJobs,
       (indices) => {
+        if (cancelled()) return
         for (const index of indices) {
           if (index >= batch.length) continue
           onProgress()
@@ -946,7 +1057,8 @@ export const proxyNodesLatencyTest = async (
       timeout,
       'batch',
     )
-    // 516:服务端回带本次记录的范围(batch 只含本批变了的名字 / none 不带历史 / 缺省整份)
+    if (cancelled())
+      return { results: [], batchedHistory: false, usedNoneHistory: false, cancelled: true }
     const batchedHistory = res.historyScope === 'batch' || res.historyScope === 'none'
     const usedNoneHistory = res.historyScope === 'none'
     if (!usedNoneHistory) {
@@ -958,7 +1070,7 @@ export const proxyNodesLatencyTest = async (
         res.previousUpdatedAt,
       )
     }
-    if (ipv6On && IPv6test.value && configGen === staleRepairConfigGen) {
+    if (ipv6On && IPv6test.value) {
       batch.forEach((job, index) => {
         IPv6Map.value[job.tag] = Boolean(res.results[batch.length + index]?.ok)
       })
@@ -967,6 +1079,7 @@ export const proxyNodesLatencyTest = async (
       results: res.results.slice(0, batch.length).map((r) => ({ ok: r.ok, reason: r.reason })),
       batchedHistory,
       usedNoneHistory,
+      cancelled: false,
     }
   }
 
@@ -976,8 +1089,13 @@ export const proxyNodesLatencyTest = async (
   let batchedHistory = false
   let usedNoneHistory = false
   let failedBatch = false
+  let wasCancelled = false
   try {
     for (let from = 0; from < jobs.length; from += BATCH_SIZE) {
+      if (cancelled()) {
+        wasCancelled = true
+        break
+      }
       batches += 1
       started = true
       const batch = jobs.slice(from, from + BATCH_SIZE)
@@ -985,6 +1103,10 @@ export const proxyNodesLatencyTest = async (
         done = Math.min(total, done + 1)
         reportProgress()
       })
+      if (res.cancelled || cancelled()) {
+        wasCancelled = true
+        break
+      }
       if (res.batchedHistory) batchedHistory = true
       if (res.usedNoneHistory) usedNoneHistory = true
       all.push(...res.results)
@@ -995,30 +1117,44 @@ export const proxyNodesLatencyTest = async (
     }
   } catch (err) {
     failedBatch = true
-    notify('testRequestFailedTip', { message: err instanceof Error ? err.message : String(err) }, 6000)
-    return
+    if (cancelled()) {
+      clearRunTip()
+      return false
+    }
+    notify(
+      'testRequestFailedTip',
+      { message: err instanceof Error ? err.message : String(err) },
+      6000,
+    )
+    if (isCurrentRun()) latencyRunSeq.delete(key)
+    return false
   } finally {
-    // 516:多批时增量历史不够用、服务端没回历史(none)、或测到一半报错时,拉一次整份把本地镜像补齐
-    if ((batchedHistory && batches > 1) || usedNoneHistory || (started && failedBatch)) {
+    if (
+      !wasCancelled &&
+      !cancelled() &&
+      ((batchedHistory && batches > 1) || usedNoneHistory || (started && failedBatch))
+    ) {
       void loadLatencyHistory({ force: true })
     }
   }
 
-  const failed = all.filter((r) => !r.ok).length
-  if (failed) {
-    notify(
-      'testFinishedReasonsTip',
-      {
-        total: String(total),
-        success: String(total - failed),
-        failed: String(failed),
-        reasons: summarizeLatencyReasons(all),
-      },
-      6000,
-    )
-  } else {
-    notify('testFinishedResultTip', { total: String(total), success: String(total), failed: '0' }, 3000)
+  if (wasCancelled || cancelled()) {
+    clearRunTip()
+    return false
   }
+  const failed = all.filter((r) => !r.ok).length
+  notify(
+    failed ? 'testFinishedReasonsTip' : 'testFinishedResultTip',
+    {
+      total: String(total),
+      success: String(total - failed),
+      failed: String(failed),
+      ...(failed ? { reasons: summarizeLatencyReasons(all) } : {}),
+    },
+    failed ? 6000 : 3000,
+  )
+  if (isCurrentRun()) latencyRunSeq.delete(key)
+  return true
 }
 
 // 511 pz():沿选择器的 now 往下找,遇到自动类组就停(测整个组),遇到叶子就返回叶子
@@ -1049,7 +1185,12 @@ const resolveLatencyTarget = (start: string): { kind: 'group' | 'leaf'; name: st
 // 511 aL():这个选择器组是不是"只测当前选中路径"的策略组(GLOBAL / 路由策略组 / 成员里有组的选择器)
 const isAutoLatencyPolicyGroup = (name: string) => {
   const proxy = proxyMap.value[name]
-  if (!proxy || String(proxy.type || '').toLowerCase() !== PROXY_TYPE.Selector || isFailoverGroup(name)) return false
+  if (
+    !proxy ||
+    String(proxy.type || '').toLowerCase() !== PROXY_TYPE.Selector ||
+    isFailoverGroup(name)
+  )
+    return false
   if (name === GLOBAL) return true
   if (siteSetNames.value.size > 0) return siteSetNames.value.has(name)
   if (managedOutbounds.value.some((g) => g.name === name)) return false
@@ -1253,7 +1394,8 @@ const builtinOutboundKind = (name: string): 'direct' | 'block' | undefined => {
 export const outboundDisplayName = (name: string): string => {
   const entry = proxyMap.value[name]
   let kind = builtinOutboundKind(name)
-  if (entry && kind && entry.type?.toLowerCase() !== (kind === 'direct' ? 'direct' : 'reject')) kind = undefined
+  if (entry && kind && entry.type?.toLowerCase() !== (kind === 'direct' ? 'direct' : 'reject'))
+    kind = undefined
   if (
     !entry &&
     kind &&

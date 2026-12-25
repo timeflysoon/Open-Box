@@ -4,7 +4,9 @@
     <div class="app-card-inset flex flex-col gap-3">
       <div class="flex flex-col gap-1">
         <h2 class="text-base font-semibold">{{ $t('serverInfoTitle') }}</h2>
-        <p class="text-base-content/60 text-xs leading-relaxed">{{ $t('serverInfoDescription') }}</p>
+        <p class="text-base-content/60 text-xs leading-relaxed">
+          {{ $t('serverInfoDescription') }}
+        </p>
       </div>
 
       <div class="flex flex-wrap items-end gap-2">
@@ -66,6 +68,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{ info: OpenboxClientAppInfo }>()
+const emit = defineEmits<{ saved: [profile: Awaited<ReturnType<typeof saveServerInfo>>] }>()
 const { t, locale } = useI18n()
 
 const DAY = 24 * 3600 * 1000
@@ -74,7 +77,11 @@ const DEFAULT_ICONS = ['brand:openbox', 'brand:openbox-light']
 const defaultName = computed(() => props.info.serverInfoDefaults.name || 'Open-Box')
 // 没选图标时 App 画 Open-Box 标志;占位处也显示它。暗色主题用浅色版,否则黑图标在深底上看不见
 const defaultIcon = computed(() =>
-  findBrand('brand:openbox') ? (theme.value === DARK_THEME ? 'brand:openbox-light' : 'brand:openbox') : '',
+  findBrand('brand:openbox')
+    ? theme.value === DARK_THEME
+      ? 'brand:openbox-light'
+      : 'brand:openbox'
+    : '',
 )
 
 const form = reactive({
@@ -96,7 +103,8 @@ const countryLabel = (code: string) => {
 
 const regionPlaceholder = computed(() => {
   if (detecting.value) return t('serverInfoRegionAutoDetecting')
-  if (detected.value) return t('serverInfoRegionAutoDetected', { name: countryLabel(detected.value) })
+  if (detected.value)
+    return t('serverInfoRegionAutoDetected', { name: countryLabel(detected.value) })
   return t('serverInfoRegionAuto')
 })
 
@@ -128,7 +136,7 @@ const doSave = async (seq: number) => {
   try {
     // 图标要跟着一起交给 App(App 不带图标素材):每次保存都重新解析一份 SVG
     const iconSvg = icon ? await iconSvgOf(icon) : ''
-    await saveServerInfo({
+    const profile = await saveServerInfo({
       name: name === defaultName.value ? '' : name,
       icon,
       iconSvg,
@@ -136,6 +144,7 @@ const doSave = async (seq: number) => {
     })
     last = { name, icon, region }
     if (seq !== saveSeq) return
+    emit('saved', profile)
     showNotification({ content: 'serverInfoSaved', type: 'alert-success' })
     if (!region && !detected.value) void detect(true)
   } catch (error) {

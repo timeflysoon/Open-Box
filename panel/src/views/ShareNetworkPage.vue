@@ -21,7 +21,7 @@
       class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
       :style="padding"
     >
-      <div class="flex flex-col app-page-content app-card-gap">
+      <div class="app-page-content app-card-gap flex flex-col">
         <div
           v-if="loading"
           class="card"
@@ -89,15 +89,6 @@
                 </div>
               </div>
               <div class="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  class="btn btn-circle btn-sm"
-                  :disabled="!canShareLink(s)"
-                  v-tip="$t('copyLink')"
-                  @click="copyServerLink(s)"
-                >
-                  <ClipboardDocumentIcon class="h-4 w-4" />
-                </button>
                 <!-- 电源键按状态变色:启用中绿色,停用后灰色(和站点集 / 节点管理一致) -->
                 <button
                   type="button"
@@ -107,6 +98,32 @@
                   @click="toggle(s)"
                 >
                   <PowerIcon class="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-circle btn-sm"
+                  :disabled="!canShareLink(s)"
+                  :aria-label="$t('shareCodeButton')"
+                  v-tip="$t('shareCodeButton')"
+                  @click="openShareCode(s)"
+                >
+                  <QrCodeIcon class="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-circle btn-sm"
+                  :disabled="!canShareLink(s) || copyBusyId === s.id"
+                  v-tip="$t('copyLink')"
+                  @click="copyServerLink(s)"
+                >
+                  <span
+                    v-if="copyBusyId === s.id"
+                    class="loading loading-spinner loading-xs"
+                  />
+                  <ClipboardDocumentIcon
+                    v-else
+                    class="h-4 w-4"
+                  />
                 </button>
                 <button
                   type="button"
@@ -138,6 +155,11 @@
       :outbound-options="outboundOptions"
       @saved="onSaved"
     />
+    <ShareCodeDialog
+      v-model="codeOpen"
+      mode="link"
+      :server="codeServer"
+    />
   </div>
 </template>
 
@@ -153,16 +175,18 @@ import {
 } from '@/api/openbox'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import ServerEditDialog from '@/components/share/ServerEditDialog.vue'
+import ShareCodeDialog from '@/components/share/ShareCodeDialog.vue'
 import { usePaddingForViews } from '@/composables/paddingViews'
 import { copyText as copyToClipboard } from '@/helper/clipboard'
 import { showNotification } from '@/helper/notification'
-import { buildShareLink, canShareLink } from '@/helper/shareLink'
+import { buildShareLink, canShareLink, hasPlainShareSecret } from '@/helper/shareLink'
 import {
   Bars3Icon,
   ClipboardDocumentIcon,
   PencilSquareIcon,
   PlusIcon,
   PowerIcon,
+  QrCodeIcon,
   ShareIcon,
   TrashIcon,
 } from '@heroicons/vue/24/outline'
@@ -177,6 +201,9 @@ const servers = ref<OpenboxServer[]>([])
 const loading = ref(true)
 const dialogOpen = ref(false)
 const editing = ref<OpenboxServer | null>(null)
+const codeOpen = ref(false)
+const codeServer = ref<OpenboxServer | null>(null)
+const copyBusyId = ref('')
 
 // 出口候选:内置直连 / 拒绝(用它们当前的名字)、启用的节点组、单个节点(带订阅名)。
 // 每次打开弹窗都重新取一遍,订阅或节点组刚改过也能选到最新的
@@ -254,6 +281,10 @@ const openEdit = (s: OpenboxServer) => {
   editing.value = s
   dialogOpen.value = true
 }
+const openShareCode = (s: OpenboxServer) => {
+  codeServer.value = s
+  codeOpen.value = true
+}
 const onSaved = (s: OpenboxServer) => {
   const i = servers.value.findIndex((x) => x.id === s.id)
   const next = servers.value.slice()
@@ -272,35 +303,46 @@ const remove = (s: OpenboxServer) => {
 }
 // 分享链接按钮:档案里的密码已脱敏时先 reveal 再复制;拿不到明文时给出提示
 const copyServerLink = async (s: OpenboxServer) => {
-  let link = ''
-  const needReveal = !!(s.hasPassword && !s.password) || !!(s.hasObfs && !s.obfs)
-  if (needReveal) {
-    try {
-      const r = await revealServer(s.id)
-      const merged: OpenboxServer = { ...s, password: r.password || s.password, obfs: r.obfs || s.obfs }
-      link = r.shareLink || buildShareLink(merged)
-    } catch (error) {
-      const code = (error as { code?: string } | null)?.code
-      if (code === 'SEAL_KEY_MISSING' || code === 'SEAL_KEY_MISMATCH') {
-        showNotification({ content: 'serverSecretSealUnavailable', type: 'alert-warning', key: 'server-secret-reveal' })
-      } else {
+  if (!canShareLink(s) || copyBusyId.value) return
+  copyBusyId.value = s.id
+  try {
+    let link = (s.hasPassword && !s.password) || (s.hasObfs && !s.obfs) ? '' : buildShareLink(s)
+    if (!link) {
+      try {
+        const r = await revealServer(s.id)
+        const merged: OpenboxServer = { ...s, password: r.password, obfs: r.obfs }
+        link = r.shareLink || (hasPlainShareSecret(merged) ? buildShareLink(merged) : '')
+      } catch (error) {
+        const code = (error as { code?: string } | null)?.code
+        if (code === 'SEAL_KEY_MISSING' || code === 'SEAL_KEY_MISMATCH') {
+          showNotification({
+            content: 'serverSecretSealUnavailable',
+            type: 'alert-warning',
+            key: 'server-secret-reveal',
+          })
+        } else {
+          showNotification({
+            content: error instanceof Error ? error.message : String(error),
+            raw: true,
+            type: 'alert-error',
+            key: 'server-secret-reveal',
+          })
+        }
+        return
+      }
+      if (!link) {
         showNotification({
-          content: error instanceof Error ? error.message : String(error),
-          raw: true,
+          content: 'copyFailed',
           type: 'alert-error',
           key: 'server-secret-reveal',
         })
+        return
       }
-      return
     }
-  } else {
-    link = buildShareLink(s)
+    await copyText(link)
+  } finally {
+    copyBusyId.value = ''
   }
-  if (!link) {
-    showNotification({ content: 'copyFailed', type: 'alert-error' })
-    return
-  }
-  await copyText(link)
 }
 
 const copyText = async (text: string) => {

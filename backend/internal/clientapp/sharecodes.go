@@ -149,6 +149,26 @@ func (s *Service) sealShareLink(pairCode, routerID, sid, link string) (string, e
 	return sealBytes(key, []byte(link), s.Rand)
 }
 
+// ShareCodesByServerIDs 是 v0.1.517 起面板用的出码方式:只交服务器 id,由后端在内存里
+// 用已解封的档案凭据现拼分享链接,明文密码不再下发到浏览器。找不到 / 拼不出链接的跳过。
+func (s *Service) ShareCodesByServerIDs(ctx context.Context, ids []string) (map[string]ShareSeal, error) {
+	servers, err := s.profileServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	links := make(map[string]string, len(ids))
+	for _, id := range ids {
+		m := servers[id]
+		if m == nil {
+			continue
+		}
+		if link := shareservers.BuildShareLink(m); link != "" {
+			links[id] = link
+		}
+	}
+	return s.ShareCodes(ctx, links)
+}
+
 // ShareCodes 处理 POST share-codes:links 是服务器 id → 它的节点分享链接。
 // 档案里没有的服务器、id 不合格的、链接为空或超过 4096 字符(或不是合法文本)的,回包里没有,也不建状态。
 // 每台服务器首次出码时生成配对码和代数;服务器连接信息变了会换新代数(配对码不变)。

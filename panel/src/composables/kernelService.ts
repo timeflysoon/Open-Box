@@ -30,7 +30,12 @@ export const isStartDisabled = computed(
     Boolean(serviceStatus.value?.core.running) ||
     Boolean(serviceStatus.value?.conflicts.length),
 )
-export const isStopDisabled = computed(() => pendingAction.value !== null || serviceStatus.value === null || !serviceStatus.value.core.running)
+export const isStopDisabled = computed(
+  () =>
+    pendingAction.value !== null ||
+    serviceStatus.value === null ||
+    !serviceStatus.value.core.running,
+)
 export const isRestartDisabled = computed(
   () =>
     pendingAction.value !== null ||
@@ -39,21 +44,95 @@ export const isRestartDisabled = computed(
     Boolean(serviceStatus.value?.conflicts.length),
 )
 export const isEnableDisabled = computed(
-  () => pendingAction.value !== null || serviceStatus.value === null || serviceStatus.value.core.autostart === true,
+  () =>
+    pendingAction.value !== null ||
+    serviceStatus.value === null ||
+    serviceStatus.value.core.autostart === true,
 )
 export const isDisableDisabled = computed(
-  () => pendingAction.value !== null || serviceStatus.value === null || serviceStatus.value.core.autostart === false,
+  () =>
+    pendingAction.value !== null ||
+    serviceStatus.value === null ||
+    serviceStatus.value.core.autostart === false,
 )
+
+// 内核运行时间本地平滑:状态接口的 uptimeSeconds 是采样时的秒数,两次轮询之间按整秒/分钟/小时
+// 边界本地推进显示;采样时刻取请求开始与响应时刻的中点,避免网络延迟让时间跳一下。
+const uptimeNow = ref(0)
+let uptimeBaseSec: number | null = null
+let uptimeSampleAt: number | null = null
+let uptimeTimer: ReturnType<typeof setTimeout> | null = null
+let uptimeWatchers = 0
+
+const pageHidden = () => typeof document !== 'undefined' && !!document.hidden
+const clearUptimeTimer = () => {
+  if (uptimeTimer) {
+    clearTimeout(uptimeTimer)
+    uptimeTimer = null
+  }
+}
+const uptimeDelay = (base: number, elapsedMs: number) => {
+  const totalMs = Math.max(0, Math.floor(base)) * 1000 + Math.max(0, Math.floor(elapsedMs))
+  const totalSec = Math.floor(totalMs / 1000)
+  const step = totalSec < 3600 ? 1000 : totalSec < 86400 ? 60000 : 3600000
+  const rem = totalMs % step
+  return rem === 0 ? step : step - rem
+}
+const scheduleUptime = () => {
+  clearUptimeTimer()
+  if (uptimeWatchers <= 0 || pageHidden() || uptimeBaseSec === null || uptimeSampleAt === null)
+    return
+  const elapsed = Math.max(0, Date.now() - uptimeSampleAt)
+  const delay = Math.max(16, uptimeDelay(uptimeBaseSec, elapsed))
+  uptimeTimer = setTimeout(() => {
+    uptimeTimer = null
+    if (uptimeWatchers <= 0 || pageHidden() || uptimeBaseSec === null) return
+    uptimeNow.value = Date.now()
+    scheduleUptime()
+  }, delay)
+}
+const applyUptime = (status: OpenboxServiceStatus, sampleAt: number, receivedAt: number) => {
+  const core = status.core
+  if (!core?.running || core.uptimeSeconds == null || !Number.isFinite(core.uptimeSeconds)) {
+    uptimeBaseSec = null
+    uptimeSampleAt = null
+    clearUptimeTimer()
+    return
+  }
+  uptimeBaseSec = Math.max(0, Math.floor(core.uptimeSeconds))
+  uptimeSampleAt = sampleAt
+  uptimeNow.value = receivedAt
+  scheduleUptime()
+}
+const onUptimeVisibility = () => {
+  if (pageHidden()) {
+    clearUptimeTimer()
+    return
+  }
+  if (uptimeBaseSec !== null) {
+    uptimeNow.value = Date.now()
+    scheduleUptime()
+  }
+}
+if (typeof document !== 'undefined')
+  document.addEventListener('visibilitychange', onUptimeVisibility)
 
 // 只采纳最后一次发出的刷新:定时刷新和动作后的刷新会交错,先发后回的旧响应不能把新状态盖回去
 let refreshSeq = 0
 export const refreshServiceStatus = async () => {
   const mine = ++refreshSeq
+  const startedAt = Date.now()
   try {
     const next = await fetchServiceStatus()
     if (mine !== refreshSeq) return
+    const receivedAt = Date.now()
     serviceStatus.value = next
     serviceStatusError.value = null
+    applyUptime(
+      next,
+      startedAt <= receivedAt ? Math.floor((startedAt + receivedAt) / 2) : receivedAt,
+      receivedAt,
+    )
   } catch (e) {
     // 不能静默吞掉:后端 500 时三处状态都显示「—」,用户看不出原因。
     // 典型情形是 /etc/init.d/openbox 被卸载脚本删掉,后端会说清是哪个文件、怎么补。
@@ -68,6 +147,11 @@ let timer: ReturnType<typeof setInterval> | null = null
 export const useServiceStatusPolling = (intervalMs = 10_000) => {
   onMounted(() => {
     watchers += 1
+    uptimeWatchers += 1
+    if (uptimeBaseSec !== null) {
+      if (!pageHidden()) uptimeNow.value = Date.now()
+      scheduleUptime()
+    }
     void refreshServiceStatus()
     if (!timer) {
       timer = setInterval(() => void refreshServiceStatus(), intervalMs)
@@ -75,6 +159,8 @@ export const useServiceStatusPolling = (intervalMs = 10_000) => {
   })
   onBeforeUnmount(() => {
     watchers -= 1
+    uptimeWatchers = Math.max(0, uptimeWatchers - 1)
+    if (uptimeWatchers <= 0) clearUptimeTimer()
     if (watchers <= 0 && timer) {
       clearInterval(timer)
       timer = null
@@ -146,7 +232,9 @@ export const restartPendingReasons = (t: (key: string) => string) => {
     .map((code) => (RESTART_DETAIL_KEYS[code] ? t(RESTART_DETAIL_KEYS[code]) : ''))
     .filter(Boolean)
   if (fromDetails.length > 0) return fromDetails
-  return (pending.reasons || []).map((code) => (RESTART_REASON_KEYS[code] ? t(RESTART_REASON_KEYS[code]) : '')).filter(Boolean)
+  return (pending.reasons || [])
+    .map((code) => (RESTART_REASON_KEYS[code] ? t(RESTART_REASON_KEYS[code]) : ''))
+    .filter(Boolean)
 }
 // 已经由共享提示显示过的待重启签名:订阅保存/刷新会先直接调 showRestartPendingToast,
 // 紧接着 watcher 因 pendingRestart 变化触发时不能把同一条提示再刷新一遍。
@@ -192,15 +280,26 @@ const CONFLICT_TOAST_KEYS = {
   stopped: 'kernelConflictToast',
 } as const
 const conflictState = computed(() =>
-  serviceStatus.value?.core.running ? 'running' : serviceStatus.value?.conflictAutoStopped ? 'autoStopped' : 'stopped',
+  serviceStatus.value?.core.running
+    ? 'running'
+    : serviceStatus.value?.conflictAutoStopped
+      ? 'autoStopped'
+      : 'stopped',
 )
 // 「后端设置」内核卡片里的黄色横幅和右上角的提示是同一段话(上游只用提示,横幅是自研的常驻版本),
 // 取词和拼名字都走这两个,免得两处慢慢说成两套。
 export const conflictToastKey = computed(() => CONFLICT_TOAST_KEYS[conflictState.value])
-export const conflictNames = computed(() => (serviceStatus.value?.conflicts || []).map((c) => c.label))
+export const conflictNames = computed(() =>
+  (serviceStatus.value?.conflicts || []).map((c) => c.label),
+)
 const conflictSignature = computed(() => {
   const conflicts = serviceStatus.value?.conflicts || []
-  return conflicts.length ? `${conflictState.value}:${conflicts.map((c) => c.id).sort().join(',')}` : ''
+  return conflicts.length
+    ? `${conflictState.value}:${conflicts
+        .map((c) => c.id)
+        .sort()
+        .join(',')}`
+    : ''
 })
 // 「后端设置」的内核卡片自己就画着一条黄色冲突横幅:它在屏幕上时,右上角再弹一条是重复提示,
 // 不弹,并把已经弹出来的关掉。卡片挂载时 +1、卸载时 -1,计数 > 0 即横幅可见。
@@ -245,18 +344,36 @@ export const useKernelActions = () => {
       if (result.ok) {
         // 启动 / 重启带着耗时:重启慢不慢,一眼就看到,不用去翻 logread
         if (typeof result.durationMs === 'number') {
-          showNotification({ content: 'kernelActionSucceededIn', params: { action: actionLabel, seconds: (result.durationMs / 1000).toFixed(1) }, type: 'alert-success' })
+          showNotification({
+            content: 'kernelActionSucceededIn',
+            params: { action: actionLabel, seconds: (result.durationMs / 1000).toFixed(1) },
+            type: 'alert-success',
+          })
         } else {
-          showNotification({ content: 'kernelActionSucceeded', params: { action: actionLabel }, type: 'alert-success' })
+          showNotification({
+            content: 'kernelActionSucceeded',
+            params: { action: actionLabel },
+            type: 'alert-success',
+          })
         }
         // 起来了但降过级(auto_redirect 起不来改纯 tun):单独一条黄色提示,多留一会儿让人看完
         if (result.warning) {
-          showNotification({ content: 'kernelActionWarning', params: { detail: result.warning }, type: 'alert-warning', timeout: 20000 })
+          showNotification({
+            content: 'kernelActionWarning',
+            params: { detail: result.warning },
+            type: 'alert-warning',
+            timeout: 20000,
+          })
         }
       } else {
         // 这台开发机没有 /etc/init.d,ok:false 且 stderr 为空是常态:没细节时至少给个退出码
-        const detail = result.stderr.trim() || t('kernelActionNoDetail', { code: String(result.code) })
-        showNotification({ content: 'kernelActionFailed', params: { action: actionLabel, detail }, type: 'alert-error' })
+        const detail =
+          result.stderr.trim() || t('kernelActionNoDetail', { code: String(result.code) })
+        showNotification({
+          content: 'kernelActionFailed',
+          params: { action: actionLabel, detail },
+          type: 'alert-error',
+        })
       }
     } catch (error) {
       showNotification({
@@ -284,7 +401,8 @@ export const useKernelActions = () => {
     const deadline = Date.now() + 6000
     for (;;) {
       await refreshServiceStatus()
-      if (!expect || (serviceStatus.value && expect(serviceStatus.value)) || Date.now() >= deadline) return
+      if (!expect || (serviceStatus.value && expect(serviceStatus.value)) || Date.now() >= deadline)
+        return
       await new Promise((resolve) => window.setTimeout(resolve, 400))
     }
   }
@@ -305,5 +423,13 @@ export const formatUptime = (seconds: number | null | undefined, t: (key: string
   if (hours) return `${hours}${t('unitHour')}${minutes}${t('unitMinute')}`.trim()
   return `${minutes}${t('unitMinute')}${secs}${t('unitSecond')}`.trim()
 }
+const currentUptimeSeconds = () => {
+  const core = serviceStatus.value?.core
+  if (!core?.running || core.uptimeSeconds == null || !Number.isFinite(core.uptimeSeconds))
+    return null
+  const base = Math.max(0, Math.floor(core.uptimeSeconds))
+  if (uptimeSampleAt === null || uptimeBaseSec !== base) return base
+  return base + Math.max(0, Math.floor((uptimeNow.value - uptimeSampleAt) / 1000))
+}
 export const kernelUptimeText = (t: (key: string) => string) =>
-  serviceStatus.value?.core.running ? formatUptime(serviceStatus.value.core.uptimeSeconds, t) : '—'
+  formatUptime(currentUptimeSeconds(), t)

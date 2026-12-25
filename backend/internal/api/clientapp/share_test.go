@@ -15,6 +15,7 @@ import (
 
 type fakeShare struct {
 	gotLinks              map[string]string
+	gotIDs                []string
 	gotSID, gotGen, gotIP string
 	out                   map[string]clientapp.ShareSeal
 	res                   clientapp.ShareResult
@@ -25,6 +26,11 @@ type fakeShare struct {
 
 func (f *fakeShare) ShareCodes(_ context.Context, links map[string]string) (map[string]clientapp.ShareSeal, error) {
 	f.gotLinks = links
+	return f.out, f.err
+}
+
+func (f *fakeShare) ShareCodesByServerIDs(_ context.Context, ids []string) (map[string]clientapp.ShareSeal, error) {
+	f.gotIDs = ids
 	return f.out, f.err
 }
 
@@ -203,4 +209,18 @@ func shareCall(t *testing.T, f *fakeShare, path string) *httptest.ResponseRecord
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestShareCodesByServerIDs(t *testing.T) {
+	f := &fakeShare{out: map[string]clientapp.ShareSeal{"a": {PairCode: "AB2D", Gen: "0000000000000001", Sealed: `{"v":1}`}}}
+	rec := callPath(t, Deps{Share: f}, http.MethodPost, "/api/openbox/client-app/share-codes", `{"serverIds":["a","","ghost"]}`)
+	if rec.Code != 200 || f.gotIDs == nil || len(f.gotIDs) != 3 || f.gotIDs[0] != "a" {
+		t.Fatalf("serverIds 应原样交给服务层: %d %s %+v", rec.Code, rec.Body, f.gotIDs)
+	}
+	if f.gotLinks != nil {
+		t.Fatal("serverIds 模式不应调用 links 版本")
+	}
+	if rec := callPath(t, Deps{Share: f}, http.MethodPost, "/api/openbox/client-app/share-codes", `{"serverIds":"a"}`); rec.Code != 400 || strings.TrimSpace(rec.Body.String()) != `{"error":"links required"}` {
+		t.Fatalf("serverIds 类型不对: %d %s", rec.Code, rec.Body)
+	}
 }

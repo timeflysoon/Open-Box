@@ -435,9 +435,16 @@ body:has(.sortable-chosen) * {
 }
 
 #app-content
-  .btn.btn-ghost:is(.btn-square, .btn-circle, .app-compact-action):not(:hover, :active, :focus-visible),
+  .btn.btn-ghost:is(.btn-square, .btn-circle, .app-compact-action):not(
+    :hover,
+    :active,
+    :focus-visible
+  ),
 #app-content
-  .btn.btn-ghost:is(.btn-square, .btn-circle, .app-compact-action):is(:disabled, [aria-disabled='true']),
+  .btn.btn-ghost:is(.btn-square, .btn-circle, .app-compact-action):is(
+    :disabled,
+    [aria-disabled='true']
+  ),
 #app-content .btn.btn-ghost.sidebar-toggle-btn:not(:hover, :active, :focus-visible) {
   background-color: #0000;
 }
@@ -492,7 +499,10 @@ body:has(.sortable-chosen) * {
 /* 表格行与行之间的分割线(上游 v0.1.500 同一条全局规则):tbody 里除最后一行外,每个单元格带 1px 底边。
    上面 @utility table 把 tr/th/td 的边框清零,这里再单独补回底边;颜色取 --app-table-divider。 */
 .table {
-  --app-table-divider: var(--app-divider-color, color-mix(in srgb, var(--color-base-content) 14%, transparent));
+  --app-table-divider: var(
+    --app-divider-color,
+    color-mix(in srgb, var(--color-base-content) 14%, transparent)
+  );
 }
 .table > tbody > tr:not(:last-child, .connection-table-spacer) > :is(th, td) {
   border-bottom: 1px solid var(--app-table-divider);
@@ -1030,7 +1040,11 @@ textarea::-webkit-scrollbar-thumb:hover {
 }
 @supports (color: color-mix(in lab, red, red)) {
   #app-content .card-inactive {
-    background-color: color-mix(in oklab, var(--color-base-100) var(--app-inactive-card-opacity, 55%), transparent);
+    background-color: color-mix(
+      in oklab,
+      var(--color-base-100) var(--app-inactive-card-opacity, 55%),
+      transparent
+    );
   }
 }
 #app-content .card-inactive .item-title {
@@ -1178,11 +1192,11 @@ textarea::-webkit-scrollbar-thumb:hover {
 .modal .overflow-y-auto,
 .modal-box .overflow-y-auto,
 dialog .overflow-y-auto,
-[role="dialog"] .overflow-y-auto,
+[role='dialog'] .overflow-y-auto,
 .modal .overflow-y-scroll,
 .modal-box .overflow-y-scroll,
 dialog .overflow-y-scroll,
-[role="dialog"] .overflow-y-scroll {
+[role='dialog'] .overflow-y-scroll {
   overflow-y: auto !important;
 }
 
@@ -1229,7 +1243,8 @@ dialog .overflow-y-scroll,
   color: var(--color-neutral-content) !important;
 }
 
-[data-theme='emerald'] .btn-neutral.btn-outline:not(:hover, :active, :disabled, .btn-disabled, [disabled]) {
+[data-theme='emerald']
+  .btn-neutral.btn-outline:not(:hover, :active, :disabled, .btn-disabled, [disabled]) {
   --btn-fg: var(--color-base-content);
 }
 
@@ -1237,6 +1252,15 @@ dialog .overflow-y-scroll,
 .app-overview-chart-card {
   min-block-size: calc(7rem + 3 * var(--app-card-space, 12px) + 2px);
   min-inline-size: 0;
+}
+.app-overview-chart-card-compact {
+  min-block-size: calc((7rem + 3 * var(--app-card-space, 12px)) / 2 + 2px);
+  min-inline-size: 0;
+}
+.app-overview-chart-card-compact .app-overview-chart-plot {
+  border-end-end-radius: min(var(--app-radius-card, 1.25rem), 1.25rem);
+  border-end-start-radius: min(var(--app-radius-card, 1.25rem), 1.25rem);
+  min-block-size: 2rem;
 }
 .app-overview-chart-plot {
   border-end-end-radius: var(--app-radius-panel, 1.25rem);
@@ -1388,9 +1412,7 @@ dialog .overflow-y-scroll,
   --mobile-nav-surface: color-mix(in srgb, var(--color-base-100) 76%, transparent);
   --mobile-nav-border: color-mix(in srgb, var(--color-base-content) 14%, transparent);
   --mobile-nav-idle: color-mix(in srgb, var(--color-base-content) 72%, transparent);
-  --mobile-nav-shadow:
-    0 8px 24px #00000021,
-    inset 0 1px 0 #ffffff8c;
+  --mobile-nav-shadow: 0 8px 24px #00000021, inset 0 1px 0 #ffffff8c;
   right: calc(20px + env(safe-area-inset-right, 0px));
   bottom: calc(var(--app-card-space, 12px) + env(safe-area-inset-bottom, 0px));
   left: calc(20px + env(safe-area-inset-left, 0px));
@@ -1416,9 +1438,7 @@ body[data-theme='forest'] #app-content .mobile-bottom-nav {
   --mobile-nav-surface: color-mix(in srgb, var(--color-base-100) 84%, transparent);
   --mobile-nav-border: #94a3b84d;
   --mobile-nav-idle: #cbd5e1;
-  --mobile-nav-shadow:
-    0 10px 28px #0000006b,
-    inset 0 1px 0 #ffffff1f;
+  --mobile-nav-shadow: 0 10px 28px #0000006b, inset 0 1px 0 #ffffff1f;
 }
 [data-theme='emerald'] #app-content .mobile-bottom-nav {
   border-color: var(--app-card-border);
@@ -1562,23 +1582,23 @@ body[data-theme='forest'] #app-content .mobile-bottom-nav {
   --app-alert-error-badge-fg: #fff;
 }
 :is(
-    [data-theme='dark'],
-    [data-theme='dark-legacy'],
-    [data-theme='synthwave'],
-    [data-theme='halloween'],
-    [data-theme='forest'],
-    [data-theme='aqua'],
-    [data-theme='black'],
-    [data-theme='luxury'],
-    [data-theme='dracula'],
-    [data-theme='business'],
-    [data-theme='night'],
-    [data-theme='coffee'],
-    [data-theme='dim'],
-    [data-theme='sunset'],
-    [data-theme='abyss'],
-    [data-theme='silk']
-  ) {
+  [data-theme='dark'],
+  [data-theme='dark-legacy'],
+  [data-theme='synthwave'],
+  [data-theme='halloween'],
+  [data-theme='forest'],
+  [data-theme='aqua'],
+  [data-theme='black'],
+  [data-theme='luxury'],
+  [data-theme='dracula'],
+  [data-theme='business'],
+  [data-theme='night'],
+  [data-theme='coffee'],
+  [data-theme='dim'],
+  [data-theme='sunset'],
+  [data-theme='abyss'],
+  [data-theme='silk']
+) {
   --app-alert-warning-fg: #fbbf24;
   --app-alert-warning-bg: #fbbf2429;
   --app-alert-warning-bg-hover: #fbbf243d;
@@ -1669,7 +1689,12 @@ body[data-theme='forest'] #app-content .mobile-bottom-nav {
   --color-primary: var(--app-light-green-control);
   --color-primary-content: oklch(33.387% 0.04 162.24);
 }
-[data-theme='emerald'] :is(.seg-card, .proxy-node-card-active, .btn-primary:not(.btn-outline, .btn-soft, .btn-ghost, .btn-link)) {
+[data-theme='emerald']
+  :is(
+    .seg-card,
+    .proxy-node-card-active,
+    .btn-primary:not(.btn-outline, .btn-soft, .btn-ghost, .btn-link)
+  ) {
   --color-primary: var(--app-light-green-control);
 }
 [data-theme='forest'] :is(.tabs, .btn-primary:not(.btn-outline, .btn-soft, .btn-ghost, .btn-link)) {
@@ -1677,11 +1702,20 @@ body[data-theme='forest'] #app-content .mobile-bottom-nav {
 }
 :is([data-theme='emerald'], [data-theme='forest'])
   #app-content
-  :is(.setting-item, hr, :is(.border-t, .border-b)[class*='border-base-'], :is(.divide-y, .divide-x)[class*='divide-base-'] > :not(:last-child)) {
+  :is(
+    .setting-item,
+    hr,
+    :is(.border-t, .border-b)[class*='border-base-'],
+    :is(.divide-y, .divide-x)[class*='divide-base-'] > :not(:last-child)
+  ) {
   border-color: var(--app-divider-color);
 }
-:is([data-theme='emerald'], [data-theme='forest']) #app-content .before\:border-t[class*='before:border-base-']::before,
-:is([data-theme='emerald'], [data-theme='forest']) #app-content .after\:border-b[class*='after:border-base-']::after {
+:is([data-theme='emerald'], [data-theme='forest'])
+  #app-content
+  .before\:border-t[class*='before:border-base-']::before,
+:is([data-theme='emerald'], [data-theme='forest'])
+  #app-content
+  .after\:border-b[class*='after:border-base-']::after {
   border-color: var(--app-divider-color);
 }
 
@@ -1691,8 +1725,18 @@ body[data-theme='forest'] #app-content .mobile-bottom-nav {
   background-color: var(--system-alert-bg);
   border-color: var(--system-alert-border);
 }
-#app-content .btn.btn-ghost.btn-circle.system-alert-trigger:is(:focus-visible, :active):not(:disabled, [aria-disabled='true']),
-body[data-theme] #app-content .btn.btn-ghost.btn-circle.system-alert-trigger:hover:not(:disabled, :active, [aria-disabled='true']) {
+#app-content
+  .btn.btn-ghost.btn-circle.system-alert-trigger:is(:focus-visible, :active):not(
+    :disabled,
+    [aria-disabled='true']
+  ),
+body[data-theme]
+  #app-content
+  .btn.btn-ghost.btn-circle.system-alert-trigger:hover:not(
+    :disabled,
+    :active,
+    [aria-disabled='true']
+  ) {
   color: var(--system-alert-fg);
   background-color: var(--system-alert-bg-hover) !important;
   border-color: var(--system-alert-border);
@@ -1705,7 +1749,6 @@ body[data-theme] #app-content .btn.btn-ghost.btn-circle.system-alert-trigger:hov
   }
 }
 
-
 /* 511 折叠卡片过渡与淡入(ProxyCollapseCard / CollapseCard):grid-template-rows 动画 + fade 模式关过渡 */
 #app-content .collapse {
   transition: grid-template-rows 0.3s var(--ease-drawer, cubic-bezier(0.32, 0.72, 0, 1));
@@ -1715,16 +1758,25 @@ body[data-theme] #app-content .btn.btn-ghost.btn-circle.system-alert-trigger:hov
   transition: none;
 }
 @keyframes ob-fade-in {
-  0% { opacity: 0; }
+  0% {
+    opacity: 0;
+  }
 }
 
 /* 连接 / 日志表格:展开的组与连接行连成一块(511 的 table-group-* 边框与悬停色) */
 #app-content .connection-table-shell tbody td {
   border-radius: 0 !important;
 }
-#app-content .connection-table-shell tbody tr:not(:last-child, .connection-table-spacer) > :is(th, td) {
+#app-content
+  .connection-table-shell
+  tbody
+  tr:not(:last-child, .connection-table-spacer)
+  > :is(th, td) {
   border-bottom: 1px solid
-    var(--app-table-divider, var(--app-divider-color, color-mix(in srgb, var(--color-base-content) 14%, transparent)));
+    var(
+      --app-table-divider,
+      var(--app-divider-color, color-mix(in srgb, var(--color-base-content) 14%, transparent))
+    );
 }
 #app-content :is(.connection-table-shell .table-group-expanded, .card.card-group-expanded) {
   background-color: var(--color-base-200);
@@ -1759,9 +1811,10 @@ body[data-theme] #app-content .btn.btn-ghost.btn-circle.system-alert-trigger:hov
 #app-content :is(.connection-list-card, .log-list-card) {
   border: 1px solid var(--app-card-border);
 }
-#app-content :is(.connection-list-card, .log-list-card)[class~="rounded-t-none!"]:not(.card-title-divider) {
+#app-content
+  :is(.connection-list-card, .log-list-card)[class~='rounded-t-none!']:not(.card-title-divider) {
   border-top-width: 0;
 }
-#app-content :is(.connection-list-card, .log-list-card)[class~="rounded-b-none!"] {
+#app-content :is(.connection-list-card, .log-list-card)[class~='rounded-b-none!'] {
   border-bottom-width: 0;
 }

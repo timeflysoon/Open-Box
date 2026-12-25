@@ -57,6 +57,7 @@ type PairService interface {
 // ShareService 是共享网络服务器的 App 码要用的功能(*clientapp.Service 满足)。
 type ShareService interface {
 	ShareCodes(ctx context.Context, links map[string]string) (map[string]clientapp.ShareSeal, error)
+	ShareCodesByServerIDs(ctx context.Context, ids []string) (map[string]clientapp.ShareSeal, error)
 	Share(ctx context.Context, sid, gen, ip string) (clientapp.ShareResult, error)
 	RotateShare(ctx context.Context, sid string) (clientapp.ShareRotated, error)
 	SharePairGet(ctx context.Context, routerID, serverID string) (nonce string, err error)
@@ -275,17 +276,35 @@ func (d Deps) shareCodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Links map[string]string `json:"links"`
+		Links     map[string]string `json:"links"`
+		ServerIDs json.RawMessage   `json:"serverIds"`
 	}
 	// 实测 v0.1.509:空请求体、坏 JSON、links 不是对象、请求体超 64 KiB 一律 400 {"error":"links required"},
 	// 不区分原因、也不回 413。v0.1.462 在 links 是数组时反而回 200 {}、坏 JSON 回 express 的解析文案,
 	// 两版不一致,按口径对齐 509。
 	r.Body = http.MaxBytesReader(w, r.Body, maxShareCodesBody)
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Links == nil {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		httpx.Error(w, http.StatusBadRequest, "links required")
 		return
 	}
-	out, err := d.Share.ShareCodes(r.Context(), body.Links)
+	var (
+		out map[string]clientapp.ShareSeal
+		err error
+	)
+	if len(body.ServerIDs) > 0 && string(body.ServerIDs) != "null" {
+		var ids []string
+		if json.Unmarshal(body.ServerIDs, &ids) != nil {
+			httpx.Error(w, http.StatusBadRequest, "links required")
+			return
+		}
+		out, err = d.Share.ShareCodesByServerIDs(r.Context(), ids)
+	} else {
+		if body.Links == nil {
+			httpx.Error(w, http.StatusBadRequest, "links required")
+			return
+		}
+		out, err = d.Share.ShareCodes(r.Context(), body.Links)
+	}
 	if err != nil {
 		var ie *clientapp.InputError
 		if errors.As(err, &ie) {
