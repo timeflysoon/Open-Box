@@ -569,7 +569,14 @@ export interface OpenboxSubscriptionSaveResult {
   // 节点变了后的在线应用结果:ok 是这次在线更新是否成功,changed 是换掉的条目数;待重启看 pendingRestart.pending。
   // 节点没变时不带;skipped 是「连核心里都还没有这份配置」:not-running / not-deployed,这时只说「已保存」;
   // message 是热更新本身失败的原因(上游 v0.1.509 的 applied)。
-  applied?: { ok?: boolean; changed?: number; skipped?: string; message?: string; pendingRestart?: { pending: boolean; reasons?: string[] } }
+  applied?: {
+    ok?: boolean
+    changed?: number
+    skipped?: string
+    reason?: string
+    message?: string
+    pendingRestart?: { pending: boolean; reasons?: string[]; details?: string[] }
+  }
   // 降级说明:登录来源的定期更新先自动登录、登录失败时退回用原链接刷新,这时带着失败原因。
   // 有它就按「降级」提示(文案 subscriptionRefreshDegraded),不再说「刷新成功」
   warning?: string

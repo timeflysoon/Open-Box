@@ -1,6 +1,10 @@
 import type { OpenboxSkippedNode, OpenboxSubscription, OpenboxSubscriptionSaveResult } from '@/api/openbox'
 import { fetchSubscriptions, fetchSubscriptionUpdates, refreshSubscription } from '@/api/openbox'
-import { refreshServiceStatus } from '@/composables/kernelService'
+import {
+  applyPendingRestartToServiceStatus,
+  refreshServiceStatus,
+  showRestartPendingToast,
+} from '@/composables/kernelService'
 import { showNotification } from '@/helper/notification'
 import { i18n } from '@/i18n'
 import { useDocumentVisibility } from '@vueuse/core'
@@ -45,6 +49,8 @@ export const notifySubscriptionSaved = async (
   if (changed === undefined) return
   // 511 dist:是否提示重启只看最终 pendingRestart.pending(ok 是热更新本身是否成功,不代表没有别的待重启项)
   const needRestart = !!(applied?.pendingRestart?.pending)
+  // 525:响应已经带回最终内核状态,先同步进共享状态,别等后面异步刷新才更新(也才能立刻清掉过期的待重启提示)。
+  if (applied?.pendingRestart) applyPendingRestartToServiceStatus(applied.pendingRestart)
   // 降级(登录来源自动登录失败,退回用原链接刷新)优先于其它提示:这时说「刷新成功」会误导
   if (degraded) {
     showNotification({
@@ -53,10 +59,22 @@ export const notifySubscriptionSaved = async (
       type: 'alert-warning',
       timeout: 10000,
     })
+  } else if (changed && needRestart) {
+    // 共享「待重启」提示按 applied.pendingRestart 列出具体改动(同 key 不叠加);共享提示显示不出来
+    // (例如内核没在运行)才回退到订阅专用文案,也用 restart-pending 这个 key,避免两条同时挂。
+    if (!showRestartPendingToast(i18n.global.t)) {
+      showNotification({
+        content: kind === 'refreshed' ? 'subscriptionRefreshedRestartRequired' : 'subscriptionSavedRestartRequired',
+        type: 'alert-warning',
+        key: 'restart-pending',
+      })
+    }
   } else if (changed) {
-    const done = kind === 'refreshed' ? 'subscriptionRefreshedDone' : 'subscriptionSavedDone'
-    const restart = kind === 'refreshed' ? 'subscriptionRefreshedRestartRequired' : 'subscriptionSavedRestartRequired'
-    showNotification({ content: needRestart ? restart : done, type: needRestart ? 'alert-warning' : 'alert-success' })
+    showNotification({
+      content: kind === 'refreshed' ? 'subscriptionRefreshedDone' : 'subscriptionSavedDone',
+      type: 'alert-success',
+      key: 'subscription-saved',
+    })
   } else {
     showNotification({ content: 'subscriptionNodesUnchanged', type: 'alert-info' })
   }
@@ -106,7 +124,8 @@ export const refreshAllOpenboxSubscriptions = async () => {
     try {
       const res = await refreshSubscription(sub.id)
       if (res.changed) changed = true
-      if (res.applied?.pendingRestart?.pending) applied = res.applied
+      // 525:最后一次带 pendingRestart 的响应说了算(包括 pending:false);只记 true 会让先前的待重启提示过期残留。
+      if (res.applied?.pendingRestart) applied = res.applied
       // 降级按条提示(带订阅名),哪一条登录失败看得出来(与上游一致:最后那条汇总提示照旧)
       if (res.warning) {
         showNotification({

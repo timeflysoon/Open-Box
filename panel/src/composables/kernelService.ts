@@ -115,6 +115,22 @@ const RESTART_DETAIL_KEYS: Record<string, string> = {
   nodes_and_groups: 'restartDetailNodesAndGroups',
   legacy_deploy: 'restartDetailLegacyDeploy',
 }
+// 把接口返回的 pendingRestart 直接同步进共享服务状态,不等下一次轮询/重拉。
+// 没有 details 时按上游口径不再保留旧 details,reasons 保证是数组。
+export const applyPendingRestartToServiceStatus = (
+  pending: { pending: boolean; reasons?: string[]; details?: string[] } | undefined,
+) => {
+  if (!serviceStatus.value || !pending) return
+  serviceStatus.value = {
+    ...serviceStatus.value,
+    pendingRestart: {
+      pending: !!pending.pending,
+      reasons: Array.isArray(pending.reasons) ? pending.reasons : [],
+      ...(Array.isArray(pending.details) ? { details: pending.details } : {}),
+    },
+  }
+}
+
 export const restartPendingSignature = computed(() => {
   const pending = serviceStatus.value?.pendingRestart
   if (!serviceStatus.value?.core.running || !pending?.pending) return ''
@@ -132,19 +148,40 @@ export const restartPendingReasons = (t: (key: string) => string) => {
   if (fromDetails.length > 0) return fromDetails
   return (pending.reasons || []).map((code) => (RESTART_REASON_KEYS[code] ? t(RESTART_REASON_KEYS[code]) : '')).filter(Boolean)
 }
+// 已经由共享提示显示过的待重启签名:订阅保存/刷新会先直接调 showRestartPendingToast,
+// 紧接着 watcher 因 pendingRestart 变化触发时不能把同一条提示再刷新一遍。
+let shownRestartPendingSignature = ''
+// 按当前共享状态显示「有改动要重启内核才生效」标准提示。没有待生效改动(或内核没在运行)时
+// 清掉已显示的同 key 提示并返回 false,让调用方决定是否回退到自己的提示文案。
+export const showRestartPendingToast = (t: (key: string) => string) => {
+  const signature = restartPendingSignature.value
+  if (!signature) {
+    shownRestartPendingSignature = ''
+    dismissNotification('restart-pending')
+    return false
+  }
+  shownRestartPendingSignature = signature
+  const reasons = restartPendingReasons(t).join(t('restartPendingReasonSeparator'))
+  showNotification({
+    content: reasons ? 'restartPendingToast' : 'restartPendingToastPlain',
+    params: { reasons },
+    key: 'restart-pending',
+    type: 'alert-warning',
+    timeout: 8000,
+  })
+  return true
+}
 export const useRestartPendingToast = () => {
   const { t } = useI18n()
   useServiceStatusPolling()
   watch(restartPendingSignature, (next, prev) => {
-    if (!next || next === prev) return
-    const reasons = restartPendingReasons(t).join(t('restartPendingReasonSeparator'))
-    showNotification({
-      content: reasons ? 'restartPendingToast' : 'restartPendingToastPlain',
-      params: { reasons },
-      key: 'restart-pending',
-      type: 'alert-warning',
-      timeout: 8000,
-    })
+    if (!next) {
+      shownRestartPendingSignature = ''
+      dismissNotification('restart-pending')
+      return
+    }
+    if (next === prev || next === shownRestartPendingSignature) return
+    showRestartPendingToast(t)
   })
 }
 

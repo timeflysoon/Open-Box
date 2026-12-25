@@ -766,3 +766,9 @@
 - 无新增或删除 HTTP 路由。`GET /api/openbox/subscriptions`、`PATCH /api/openbox/subscriptions/{id}`、`POST /api/openbox/subscriptions/{id}/refresh` 等既有契约保持不变；启用订阅的 `PATCH` 修改 `nodeDns` 现在计入 `changed=true` 并同步触发热应用，返回 `applied`。`applied` 补齐与 526 对齐的可选字段：失败原因码 `reason`（如 `dns-infrastructure`）与 `pendingRestart.details`（仅 pending 时输出明细数组）。
 - `POST /api/openbox/subscriptions` / `PATCH` / `refresh` 新增/变更节点专用 DNS 解析器且未在部署态时：HTTP 200，`applied={ok:false,changed:0,reason:"dns-infrastructure",message:"新增或变更的节点专用 DNS 需要重启内核后生效",pendingRestart:{pending:true,reasons:["dns","nodes"],details:["dns_node_resolver","nodes_and_groups"]}}`；改回部署态已有解析器后 `applied={ok:true,changed:0,pendingRestart:{pending:false,reasons:[]}}`。仅停用/删除订阅（解析器退役）时热应用成功且 `pendingRestart.pending=false`；同一内核进程内重新启用相同解析器同样热应用成功，不要求重启。
 - `pendingRestart.reasons` 输出顺序按 526 实测为 `dns`、`nodes`、`route`、`inbounds`、`system`（永远是数组）；`pendingRestart.details` 仅在 pending 时输出（固定明细顺序），`applied` 无失败原因时省略 `reason`。`GET /api/openbox/service/status` 的 `pendingRestart` 与上述 reasons/details 同口径（仅 Sing-Box 启用退役方向性逻辑，Mihomo 路径不变）。无其它请求字段或错误文案变化。
+
+## 批量刷新重启提示按最后内核状态（v0.1.525 第三条，无新增/变更 HTTP 接口）
+
+- 无新增、删除或变更 HTTP 路由与请求/响应字段。面板继续消费既有 `POST /api/openbox/subscriptions/{id}/refresh` 的 `changed` / `applied.pendingRestart` 与 `GET /api/openbox/service/status` 的 `pendingRestart`；后端返回结构不变。
+- 面板行为：批量刷新以最后一条带 `applied.pendingRestart` 的响应为准（包括 `pending:false`），提示前把该状态同步进共享服务状态；`changed && pendingRestart.pending` 优先显示按 `pendingRestart.details`/`reasons` 翻译的标准待重启提示（通知 `key=restart-pending`），共享提示显示成功则不再叠加订阅专用「部分变更需重启内核后生效」；内核未运行时回退订阅专用文案（同 key）；正常成功提示 `key=subscription-saved`；待重启签名清空时关闭 `restart-pending` 提示。`OpenboxSubscriptionSaveResult.applied` 前端类型补齐可选 `reason`（如 `dns-infrastructure`）与 `pendingRestart.details`。
+- 本地验证：真机 `.5` 526 与 `.6` 临时新面板 3 个 CDP 场景的 toast 文案/数量/类型、侧栏重启按钮状态与 refresh 调用顺序一致；`pendingRestart=false` 与 API 基线恢复校验通过。
