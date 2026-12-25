@@ -59,12 +59,16 @@ func TestGetAndVersionShapes(t *testing.T) {
 }
 
 func TestSamplesAndSync(t *testing.T) {
-	f := &fake{hist: lh.History{"HK": {{Time: "2026-10-28T10:00:00Z", Delay: 0}}}}
+	f := &fake{hist: lh.History{"HK": {{Time: "2026-10-28T10:00:00Z", Delay: 0}}}, up: 42}
 	rec := do(f, http.MethodPost, "/api/openbox/latency-history/samples", `{"samples":[{"name":"HK","time":"2026-10-28T10:00:00Z","delay":0}]}`)
 	if rec.Code != 200 || len(f.added) != 1 || f.added[0].Name != "HK" || !strings.Contains(rec.Body.String(), `"ok":true`) {
 		t.Fatalf("%d %s %v", rec.Code, rec.Body, f.added)
 	}
-	if rec := do(f, http.MethodPost, "/api/openbox/latency-history/sync", `{}`); rec.Code != 200 || f.synced != 1 || !strings.Contains(rec.Body.String(), `"history"`) {
+	// 516:samples / sync 的回包都要带上记录后的 updatedAt
+	if !strings.Contains(rec.Body.String(), `"updatedAt":42`) {
+		t.Errorf("samples 应带 updatedAt: %s", rec.Body)
+	}
+	if rec := do(f, http.MethodPost, "/api/openbox/latency-history/sync", `{}`); rec.Code != 200 || f.synced != 1 || !strings.Contains(rec.Body.String(), `"history"`) || !strings.Contains(rec.Body.String(), `"updatedAt":42`) {
 		t.Fatalf("sync: %d %s", rec.Code, rec.Body)
 	}
 }

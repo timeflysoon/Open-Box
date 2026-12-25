@@ -318,3 +318,81 @@ func TestSampleMetaAndGroupEnrichment(t *testing.T) {
 		t.Fatalf("失败样本应保留 reason/url/expected: %+v", n)
 	}
 }
+
+func TestUpdatedAtStrictlyMonotonic(t *testing.T) {
+	s, _ := newSvc(t)
+	ctx := context.Background()
+	fixed := time.UnixMilli(1_700_000_000_500)
+	s.Now = func() time.Time { return fixed } // 同一毫秒内连续写
+	if _, err := s.Add(ctx, []Input{{Name: "HK", Time: ts(1), Delay: 5}}); err != nil {
+		t.Fatal(err)
+	}
+	_, up1, _ := s.Get(ctx)
+	if up1 == 0 {
+		t.Fatal("应有 updatedAt")
+	}
+	if _, err := s.Add(ctx, []Input{{Name: "HK", Time: ts(2), Delay: 6}}); err != nil {
+		t.Fatal(err)
+	}
+	_, up2, _ := s.Get(ctx)
+	if up2 <= up1 {
+		t.Fatalf("同一毫秒的第二次写入 updatedAt 必须严格更大: %d → %d", up1, up2)
+	}
+	// 系统时钟回拨:仍然只能往前走
+	s.Now = func() time.Time { return fixed.Add(-time.Hour) }
+	if _, err := s.Record(ctx, []Item{{Name: "HK", Sample: Sample{Time: ts(3), Delay: 7}}}); err != nil {
+		t.Fatal(err)
+	}
+	_, up3, _ := s.Get(ctx)
+	if up3 <= up2 {
+		t.Fatalf("时钟回拨后 updatedAt 不能倒退: %d → %d", up2, up3)
+	}
+	// 没变化:updatedAt 不动
+	if _, err := s.Add(ctx, []Input{{Name: "HK", Time: ts(3), Delay: 7}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, up4, _ := s.Get(ctx); up4 != up3 {
+		t.Fatalf("没变化不该动 updatedAt: %d → %d", up3, up4)
+	}
+}
+
+func TestRecordWithInfoChangedAndPrev(t *testing.T) {
+	s, _ := newSvc(t)
+	ctx := context.Background()
+	res, err := s.RecordWithInfo(ctx, []Item{
+		{Name: "A", Sample: Sample{Time: ts(1), Delay: 10}},
+		{Name: "B", Sample: Sample{Time: ts(1), Delay: 20}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.History) != 2 || len(res.Changed) != 2 || res.PreviousUpdatedAt != 0 || res.UpdatedAt <= 0 {
+		t.Fatalf("首次记录: %+v", res)
+	}
+	prev := res.UpdatedAt
+	// 只改 A:Changed 只含 A,PreviousUpdatedAt 是上一次的 updatedAt
+	res2, err := s.RecordWithInfo(ctx, []Item{
+		{Name: "A", Sample: Sample{Time: ts(2), Delay: 11}},
+		{Name: "A", Sample: Sample{Time: ts(2), Delay: 11}}, // 重复
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res2.Changed) != 1 || len(res2.Changed["A"]) != 2 {
+		t.Fatalf("Changed 只应含 A 且是完整列表: %+v", res2.Changed)
+	}
+	if _, has := res2.Changed["B"]; has {
+		t.Fatalf("B 没变不该出现在 Changed: %+v", res2.Changed)
+	}
+	if res2.PreviousUpdatedAt != prev || res2.UpdatedAt <= prev {
+		t.Fatalf("前后水位不对: %+v", res2)
+	}
+	// 完全重复:没变化,Changed 空、前后相等
+	res3, err := s.RecordWithInfo(ctx, []Item{{Name: "A", Sample: Sample{Time: ts(2), Delay: 11}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res3.Changed) != 0 || res3.UpdatedAt != res2.UpdatedAt || res3.PreviousUpdatedAt != res2.UpdatedAt {
+		t.Fatalf("没变化时 Changed 应为空、前后水位相等且不动: %+v", res3)
+	}
+}

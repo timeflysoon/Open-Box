@@ -262,8 +262,16 @@ func TestStoredJobsRecordFalse(t *testing.T) {
 	if res := decodeResults(t, w); len(res) != 1 || !res[0].OK {
 		t.Fatalf("应通: %+v", res)
 	}
-	if strings.Contains(w.Body.String(), `"history"`) {
-		t.Errorf("全都 record=false 时响应不该带 history: %s", w.Body)
+	// 516:全都 record=false 不记新样本,但响应仍带 history(整份)与 updatedAt
+	var body struct {
+		History   latencyhistory.History `json:"history"`
+		UpdatedAt *int64                 `json:"updatedAt"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.History == nil || body.UpdatedAt == nil {
+		t.Errorf("全都 record=false 时响应仍应带 history 和 updatedAt: %s", w.Body)
 	}
 	if h, _, _ := e.hist.Get(context.Background()); len(h) != 0 {
 		t.Errorf("record=false 不该记: %+v", h)
@@ -285,8 +293,13 @@ func TestStoredJobsStream(t *testing.T) {
 	done := map[int]bool{}
 	var final []result
 	var finalHist latencyhistory.History
+	lines := 0
 	sc := bufio.NewScanner(w.Body)
 	for sc.Scan() {
+		lines++
+		if lines == 1 && sc.Text() != `{"done":[]}` {
+			t.Fatalf("首行应为空 done(516 对齐 462/526): %q", sc.Text())
+		}
 		var msg struct {
 			Done    []int                  `json:"done"`
 			Results []result               `json:"results"`
@@ -308,6 +321,9 @@ func TestStoredJobsStream(t *testing.T) {
 		if msg.Results != nil {
 			final = msg.Results
 		}
+	}
+	if lines < 5 { // 首行空 done + 3 个 done + 末行 results
+		t.Fatalf("行数不对: %d", lines)
 	}
 	if len(done) != 3 || len(final) != 3 || !final[0].OK || !final[1].OK || final[2].Reason != "not-found" {
 		t.Fatalf("done=%v final=%+v", done, final)

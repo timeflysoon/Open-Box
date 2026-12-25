@@ -44,6 +44,8 @@ type Profiles interface {
 // HistoryRecorder 记延迟历史(*latencyhistory.Service 满足);为 nil 时不记、响应也不带 history。
 type HistoryRecorder interface {
 	Record(ctx context.Context, entries []latencyhistory.Item) (latencyhistory.History, error)
+	// RecordWithInfo 同 Record,另外带回本次改到的名字与前后 updatedAt(516:historyScope=batch 的增量历史)
+	RecordWithInfo(ctx context.Context, entries []latencyhistory.Item) (latencyhistory.Recorded, error)
 }
 
 // Deps 是本分组的依赖。
@@ -93,6 +95,8 @@ type nodesReq struct {
 	// 已保存节点
 	Jobs     []storedJob `json:"jobs"`
 	Progress bool        `json:"progress"`
+	// 516:historyScope = batch(只回本批变了的名字) / none(不回历史);缺省或其它值 = 整份
+	HistoryScope string `json:"historyScope"`
 
 	TimeoutMs int `json:"timeoutMs"`
 }
@@ -351,7 +355,7 @@ func (h *handlers) nodes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Progress {
-		h.streamStored(w, r, jobs, opt, req.Jobs)
+		h.streamStored(w, r, jobs, opt, req.Jobs, req.HistoryScope)
 		return
 	}
 	res, err := h.runStored(ctx, jobs, opt, nil)
@@ -360,8 +364,8 @@ func (h *handlers) nodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"results": res}
-	if hist := h.record(ctx, req.Jobs, res); hist != nil {
-		out["history"] = hist
+	if rec := h.record(ctx, req.Jobs, res); rec != nil {
+		addRecorded(out, rec, req.HistoryScope)
 	}
 	httpx.JSON(w, http.StatusOK, out)
 }
@@ -532,13 +536,46 @@ func isFailedReason(reason string) bool {
 	return false
 }
 
-// record 把已保存节点的测速结果记进延迟历史,返回整份最新的历史;不记(没接历史 / 全都 record=false / 写盘失败)返回 nil。
+// recordOutcome 是一次测速记录的结果。
+type recordOutcome struct {
+	history           latencyhistory.History
+	changed           latencyhistory.History
+	updatedAt         int64
+	previousUpdatedAt int64
+}
+
+// addRecorded 按请求的 historyScope 把记录结果放进响应(516):
+//   - "batch":只回本次变了的名字(完整样本列表)+ historyScope/previousUpdatedAt/updatedAt;
+//   - "none":不回 history,只回 historyScope/previousUpdatedAt/updatedAt;
+//   - 缺省或其它值:整份 history + updatedAt(与旧形状兼容,多了 updatedAt)。
+func addRecorded(out map[string]any, rec *recordOutcome, scope string) {
+	if rec == nil {
+		return
+	}
+	switch scope {
+	case "batch":
+		out["history"] = rec.changed
+		out["historyScope"] = "batch"
+		out["previousUpdatedAt"] = rec.previousUpdatedAt
+		out["updatedAt"] = rec.updatedAt
+	case "none":
+		out["historyScope"] = "none"
+		out["previousUpdatedAt"] = rec.previousUpdatedAt
+		out["updatedAt"] = rec.updatedAt
+	default:
+		out["history"] = rec.history
+		out["updatedAt"] = rec.updatedAt
+	}
+}
+
+// record 把已保存节点的测速结果记进延迟历史;不记(没接历史 / 写盘失败)返回 nil,
+// 但「没有一条可记」(全是 record=false / not-found)仍返回结果——516 起整份响应也带 history 和 updatedAt。
 // 测速本身已经成功,记历史失败不该让它整体失败。
 // 只记真测过的:通了记耗时(至少 1),超时 / 被拒 / 失败记 0;invalid / not-found 这类「根本没测」的不记。
 // 内核 15 秒去重复用的结果(reused=true)同样要记:这个结果可能是内核后台健康检查刚测出来的,
 // 面板的延迟历史里还没有这一笔;跳过会让面板继续显示上一次的旧值(第一次手动测速后卡片残留旧成功数/旧延迟)。
 // 节点组经临时实例测出来的结果不知道当时选中了哪个节点,所以这里的样本不带 node(内核同步来的带)。
-func (h *handlers) record(ctx context.Context, jobs []storedJob, res []probe.Result) latencyhistory.History {
+func (h *handlers) record(ctx context.Context, jobs []storedJob, res []probe.Result) *recordOutcome {
 	if h.History == nil || len(jobs) == 0 || len(res) != len(jobs) {
 		return nil
 	}
@@ -570,39 +607,26 @@ func (h *handlers) record(ctx context.Context, jobs []storedJob, res []probe.Res
 		}
 		entries = append(entries, latencyhistory.Item{Name: j.Tag, Sample: smp})
 	}
-	if len(entries) == 0 {
-		// 511:有可记录任务(如全是 not-found)时仍回带整份 history;全部显式 record=false 时不带 history。
-		anyRecord := false
-		for _, j := range jobs {
-			if j.Record == nil || *j.Record {
-				anyRecord = true
-				break
-			}
-		}
-		if !anyRecord {
-			return nil
-		}
-		hist, err := h.History.Record(ctx, nil)
-		if err != nil {
-			return nil
-		}
-		if hist == nil {
-			hist = latencyhistory.History{}
-		}
-		return hist
-	}
-	hist, err := h.History.Record(ctx, entries)
+	out, err := h.History.RecordWithInfo(ctx, entries)
 	if err != nil {
 		return nil
 	}
-	if hist == nil {
-		hist = latencyhistory.History{}
+	if out.History == nil {
+		out.History = latencyhistory.History{}
 	}
-	return hist
+	if out.Changed == nil {
+		out.Changed = latencyhistory.History{}
+	}
+	return &recordOutcome{
+		history:           out.History,
+		changed:           out.Changed,
+		updatedAt:         out.UpdatedAt,
+		previousUpdatedAt: out.PreviousUpdatedAt,
+	}
 }
 
 // streamStored 回 NDJSON:每测完一个任务一行 {"done":[下标]},最后一行是 {"results":[...]}(出错则 {"error":"..."})。
-func (h *handlers) streamStored(w http.ResponseWriter, r *http.Request, jobs []probe.Job, opt probe.Options, stored []storedJob) {
+func (h *handlers) streamStored(w http.ResponseWriter, r *http.Request, jobs []probe.Job, opt probe.Options, stored []storedJob, historyScope string) {
 	var mu sync.Mutex
 	wrote := false
 	fl, _ := w.(http.Flusher)
@@ -623,6 +647,10 @@ func (h *handlers) streamStored(w http.ResponseWriter, r *http.Request, jobs []p
 		defer mu.Unlock()
 		line(map[string]any{"done": []int{i}})
 	}
+	// 516 对照(462/526 同):开流先报一行空 done,让客户端立刻拿到响应头与首行。
+	mu.Lock()
+	line(map[string]any{"done": []int{}})
+	mu.Unlock()
 	res, err := h.runStored(r.Context(), jobs, opt, onDone)
 	mu.Lock()
 	defer mu.Unlock()
@@ -639,8 +667,8 @@ func (h *handlers) streamStored(w http.ResponseWriter, r *http.Request, jobs []p
 		return
 	}
 	out := map[string]any{"results": res}
-	if hist := h.record(r.Context(), stored, res); hist != nil {
-		out["history"] = hist
+	if rec := h.record(r.Context(), stored, res); rec != nil {
+		addRecorded(out, rec, historyScope)
 	}
 	line(out)
 }

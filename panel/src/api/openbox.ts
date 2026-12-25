@@ -2018,9 +2018,10 @@ export const fetchLatencyHistory = () => requestJson<{ history: OpenboxLatencyHi
 export const fetchLatencyHistoryVersion = () => requestJson<{ updatedAt: number }>('/api/openbox/latency-history/version')
 // 面板手动测出来的超时:内核那边只是删记录,得自己报上去
 export const postLatencySamples = (samples: Array<{ name: string; time: string; delay: number; reason?: string; url?: string; expected?: string }>) =>
-  requestJson<{ ok: boolean; history: OpenboxLatencyHistory }>('/api/openbox/latency-history/samples', { method: 'POST', body: JSON.stringify({ samples }) })
+  requestJson<{ ok: boolean; history: OpenboxLatencyHistory; updatedAt?: number }>('/api/openbox/latency-history/samples', { method: 'POST', body: JSON.stringify({ samples }) })
 // 让服务端立刻读一次内核把新结果记下来(手动测完后调,不用等它下一个 tick)
-export const syncLatencyHistory = () => requestJson<{ history: OpenboxLatencyHistory }>('/api/openbox/latency-history/sync', { method: 'POST', body: '{}' })
+// 516:回包带记录后的 updatedAt(前端当版本水位用)
+export const syncLatencyHistory = () => requestJson<{ history: OpenboxLatencyHistory; updatedAt?: number }>('/api/openbox/latency-history/sync', { method: 'POST', body: '{}' })
 
 // ---- 每日流量(server/api/traffic.mjs)。up = 发往外网的字节(出口),down = 收到的(入口)
 export interface OpenboxTrafficRow {
@@ -2413,8 +2414,15 @@ export type OpenboxStoredLatencyResult = OpenboxLatencyResult
 export interface OpenboxStoredLatencyResponse {
   // 顺序和请求里的 jobs 一一对应
   results: OpenboxStoredLatencyResult[]
+  // 516:historyScope=batch 时只含本批变了的名字(完整样本列表);none 时没有 history
   history?: OpenboxLatencyHistory
+  // 516:本次记录后的服务端历史版本 / 记录前的版本 / 本次回带的范围(batch|none;缺省为整份)
+  updatedAt?: number
+  previousUpdatedAt?: number
+  historyScope?: 'batch' | 'none' | 'full' | string
 }
+// 516:节点批量测速的 historyScope(不传 = 整份;batch = 只回本批变化;none = 不回历史)
+export type OpenboxLatencyHistoryScope = 'batch' | 'none' | 'full'
 // 测速排队情况:手动测速开始前问一下内核前面有没有测速在排队(对齐 511 的 GET /nodes/latency/queue)
 export interface OpenboxLatencyQueue {
   busy: boolean
@@ -2423,10 +2431,14 @@ export interface OpenboxLatencyQueue {
 }
 export const fetchLatencyQueue = () => requestJson<OpenboxLatencyQueue>('/api/openbox/nodes/latency/queue')
 
-export const testStoredLatency = (jobs: OpenboxStoredLatencyJob[], timeoutMs?: number) =>
+export const testStoredLatency = (
+  jobs: OpenboxStoredLatencyJob[],
+  timeoutMs?: number,
+  historyScope?: OpenboxLatencyHistoryScope,
+) =>
   requestJson<OpenboxStoredLatencyResponse>('/api/openbox/nodes/latency', {
     method: 'POST',
-    body: JSON.stringify({ jobs, ...(timeoutMs ? { timeoutMs } : {}) }),
+    body: JSON.stringify({ jobs, ...(timeoutMs ? { timeoutMs } : {}), ...(historyScope ? { historyScope } : {}) }),
   })
 
 // 带进度的版本:服务端回 NDJSON,每测完一批报一行 { done: [jobs 下标] },最后一行才是完整结果。
@@ -2435,11 +2447,12 @@ export const testStoredLatencyStream = async (
   jobs: OpenboxStoredLatencyJob[],
   onDone: (indices: number[]) => void,
   timeoutMs?: number,
+  historyScope?: OpenboxLatencyHistoryScope,
 ): Promise<OpenboxStoredLatencyResponse> => {
   const response = await fetchServerApi('/api/openbox/nodes/latency', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
-    body: JSON.stringify({ jobs, ...(timeoutMs ? { timeoutMs } : {}), progress: true }),
+    body: JSON.stringify({ jobs, ...(timeoutMs ? { timeoutMs } : {}), ...(historyScope ? { historyScope } : {}), progress: true }),
   })
   if (!response.ok || !response.body) {
     const data = await response.json().catch(() => null)

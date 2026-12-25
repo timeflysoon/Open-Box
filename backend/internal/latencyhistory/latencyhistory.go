@@ -382,21 +382,70 @@ var errNoChange = errors.New("no change")
 
 // mutate 在 store 的锁里读改写;fn 返回 false 表示没变化:不写盘(路由器闪存)、不动 updatedAt。
 func (s *Service) mutate(fn func(f *file) bool) error {
+	_, _, err := s.mutateEx(fn)
+	return err
+}
+
+// mutateEx 同 mutate,另外返回变更前后的 updatedAt(没变化时两者都等于当前值)。
+// v0.1.516:updatedAt 严格单调递增——同一毫秒内多次变更、系统时钟回拨都不会重复或倒退,
+// 前端把 updatedAt 当版本水位用(批量测速的增量历史靠它判断能不能合入、要不要重拉整份)。
+func (s *Service) mutateEx(fn func(f *file) bool) (prev, cur int64, err error) {
 	f := &file{}
-	err := s.Store.Update(s.file(), f, func() error {
+	uerr := s.Store.Update(s.file(), f, func() error {
 		if f.History == nil {
 			f.History = History{}
 		}
+		prev = f.UpdatedAt
 		if !fn(f) {
 			return errNoChange
 		}
-		f.UpdatedAt = s.now().UnixMilli()
+		next := s.now().UnixMilli()
+		if next <= f.UpdatedAt {
+			next = f.UpdatedAt + 1
+		}
+		f.UpdatedAt = next
 		return nil
 	})
-	if errors.Is(err, errNoChange) {
-		return nil
+	if errors.Is(uerr, errNoChange) {
+		return prev, prev, nil
 	}
-	return err
+	if uerr != nil {
+		return prev, prev, uerr
+	}
+	return prev, f.UpdatedAt, nil
+}
+
+// Recorded 是一次记录的结果(批量测速 historyScope=batch 用):
+// History 是整份最新历史;Changed 只含本次真正改到的名字(每个都是完整样本列表);
+// PreviousUpdatedAt / UpdatedAt 是记录前后的版本水位。
+type Recorded struct {
+	History           History
+	Changed           History
+	PreviousUpdatedAt int64
+	UpdatedAt         int64
+}
+
+// RecordWithInfo 记几条样本并返回整份历史、本次改到的名字与前后版本水位。
+// 内容不合法由调用方保证(同 Record);写盘失败时 err 非空。
+func (s *Service) RecordWithInfo(_ context.Context, items []Item) (Recorded, error) {
+	res := Recorded{Changed: History{}}
+	prev, cur, err := s.mutateEx(func(f *file) bool {
+		changed := false
+		for _, it := range items {
+			if s.merge(f, it.Name, it.Sample) {
+				changed = true
+				res.Changed[it.Name] = f.History[it.Name]
+			}
+		}
+		res.History = f.History
+		return changed
+	})
+	res.PreviousUpdatedAt = prev
+	res.UpdatedAt = cur
+	if err != nil {
+		return res, err
+	}
+	return res, nil
 }
 
 // merge 是 merge 加上 Observe 钩子:真合入了一条节点自己的样本才通知。

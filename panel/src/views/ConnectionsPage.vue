@@ -56,7 +56,7 @@ import { fetchProxies } from '@/store/proxies'
 import { ArrowsRightLeftIcon, DocumentTextIcon, MapIcon } from '@heroicons/vue/24/outline'
 import { useDocumentVisibility, useIntervalFn, useStorage } from '@vueuse/core'
 import type { Component } from 'vue'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -127,6 +127,9 @@ useProxySwipe(
 )
 
 const documentVisible = useDocumentVisibility()
+// 516:卸载后不再接续刷新;轮询回来时发现隐藏、卸载或已被新的一轮顶掉就丢弃这次结果
+let disposed = false
+let pollSeq = 0
 // 切页签时收起旧提示;非路由页(连接/日志)要拿到最新代理信息(策略组/图标/延迟)
 watch(
   activeTab,
@@ -138,12 +141,18 @@ watch(
 )
 // 511:页面可见时每 15 秒问一次延迟历史版本,变了才重拉代理数据与节点评分
 useIntervalFn(async () => {
-  if (documentVisible.value !== 'visible') return
+  if (disposed || documentVisible.value !== 'visible') return
+  const seq = pollSeq
   if (await pollLatencyHistoryVersion()) {
-    void fetchProxies().catch(() => {})
+    if (disposed || seq !== pollSeq || documentVisible.value !== 'visible') return
+    void fetchProxies({ force: true }).catch(() => {})
     void loadNodeScores(true)
   }
 }, 15_000)
+onBeforeUnmount(() => {
+  disposed = true
+  pollSeq += 1
+})
 // 511:工作区挂载时启动带宽与节点评分轮询(与概览 / 订阅卡共用 store 里的轮询)
 useBandwidth()
 useNodeScores()

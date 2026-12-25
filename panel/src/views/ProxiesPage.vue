@@ -218,13 +218,20 @@ useProxySwipe(proxiesRef, Object.values(PROXY_TAB_TYPE), proxiesTabShow, (type) 
   proxiesTabShow.value = type
 })
 
+// 516:卸载后不再接续刷新;轮询 / 自动刷新回来时发现隐藏、卸载或已被新的一轮顶掉就丢弃这次结果
+let disposed = false
+let pollSeq = 0
+let autoRefreshSeq = 0
+
 // 服务端按 interval 定时测速(latency-scheduler),结果什么时候落下来页面不知道:sing-box 每个节点
 // 只留最新一次,按历史间隔推算下次刷新那套在 sing-box 上根本推不出来。所以页面可见时每 15 秒问
 // 一次服务端历史的版本号(一个很小的 JSON),变了才重新拉节点数据(顺带拉整份历史)。
 useIntervalFn(async () => {
-  if (documentVisible.value !== 'visible') return
+  if (disposed || documentVisible.value !== 'visible') return
+  const seq = pollSeq
   if (await pollLatencyHistoryVersion()) {
-    void fetchProxies()
+    if (disposed || seq !== pollSeq || documentVisible.value !== 'visible') return
+    void fetchProxies({ force: true }).catch(() => {})
     void loadNodeScores(true)
   }
 }, 15_000)
@@ -313,7 +320,7 @@ const clearAutoRefreshTimer = () => {
 const scheduleAutoRefresh = () => {
   clearAutoRefreshTimer()
 
-  if (documentVisible.value !== 'visible') {
+  if (disposed || documentVisible.value !== 'visible') {
     return
   }
 
@@ -333,8 +340,11 @@ const scheduleAutoRefresh = () => {
   }
 
   const delay = Math.max(1000, nextRefreshAt - now)
+  const run = ++autoRefreshSeq
 
   autoRefreshTimer.value = window.setTimeout(async () => {
+    if (disposed || run !== autoRefreshSeq) return
+
     if (documentVisible.value !== 'visible') {
       scheduleAutoRefresh()
       return
@@ -342,8 +352,9 @@ const scheduleAutoRefresh = () => {
 
     try {
       await fetchProxies()
+    } catch {
     } finally {
-      scheduleAutoRefresh()
+      if (!disposed && run === autoRefreshSeq) scheduleAutoRefresh()
     }
   }, delay)
 }
@@ -367,6 +378,9 @@ watch([nextAutoRefreshSchedule, documentVisible], () => {
 })
 
 onUnmounted(() => {
+  disposed = true
+  pollSeq += 1
+  autoRefreshSeq += 1
   clearAutoRefreshTimer()
 })
 

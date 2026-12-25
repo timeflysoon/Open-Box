@@ -63,6 +63,7 @@ import {
   applyServerHistory,
   latencyHistory,
   loadLatencyHistory,
+  nextLatencyHistorySeq,
   syncLatencyHistory,
 } from '@/store/latencyHistory'
 
@@ -340,7 +341,7 @@ const ensureOpenboxMeta = () => {
   return openboxMetaPromise
 }
 
-export const fetchProxies = async () => {
+export const fetchProxies = async (options?: { force?: boolean }) => {
   const nowTime = Date.now()
 
   fetchTime = nowTime
@@ -385,7 +386,8 @@ export const fetchProxies = async () => {
     }),
   )
   // 延迟时间线由服务端攒(见 store/latencyHistory.ts),拉节点数据时顺带拉一份
-  void loadLatencyHistory()
+  // 516:force 时跳过在途的旧加载(轮询发现版本变了/批量测速收尾需要最新一份)
+  void loadLatencyHistory({ force: options?.force })
   // 故障转移的内部子组(__fo:…)是内核出站但不是用户组:不开卡片、不进组列表
   proxyGroupList.value = Object.values(proxyData.proxies)
     .filter((proxy) => proxy.all?.length && proxy.name !== GLOBAL && !isFailoverInternalTag(proxy.name))
@@ -410,6 +412,9 @@ export const fetchProxies = async () => {
   proxyProviederList.value = providers
 
   const smartGroups: string[] = []
+  // 516:IPv6 检测结果按节点 extra 里最新一次 IPv6 历史给出 true/false(以前只会写 true),
+  // 等循环结束后按当前 proxyMap 剪掉已经不存在的节点再整体写回,不留残余
+  const ipv6FromExtra = new Map<string, boolean>()
 
   Object.entries(proxyMap.value).forEach(([name, proxy]) => {
     const iconReflect = iconReflectList.value.find((icon) => icon.name === name)
@@ -417,14 +422,30 @@ export const fetchProxies = async () => {
     if (iconReflect) {
       proxyMap.value[name].icon = iconReflect.icon
     }
-    if (IPv6test.value && getIPv6FromExtra(proxy)) {
-      IPv6Map.value[name] = true
+    if (IPv6test.value && proxy.extra?.[IPV6_TEST_URL]?.history?.length) {
+      ipv6FromExtra.set(name, getIPv6FromExtra(proxy))
     }
 
     if (proxy.type.toLowerCase() === PROXY_TYPE.Smart) {
       smartGroups.push(name)
     }
   })
+
+  {
+    const next: Record<string, boolean> = {}
+    let changed = false
+    for (const name of Object.keys(IPv6Map.value)) {
+      if (Object.prototype.hasOwnProperty.call(proxyMap.value, name)) next[name] = IPv6Map.value[name]
+      else changed = true
+    }
+    for (const [name, value] of ipv6FromExtra) {
+      if (next[name] !== value) {
+        next[name] = value
+        changed = true
+      }
+    }
+    if (changed) IPv6Map.value = next
+  }
 
   // 「节点管理」里的条目(节点组 + 内置的直连/拒绝)带上自己的图标——用户在那边挑的
   // 那个。用户在面板设置里另配过图标(iconReflect)的优先,不覆盖。
@@ -533,6 +554,8 @@ const resetStaleRepair = () => {
   staleRepairQueueGen += 1
   staleRepairQueue.clear()
   staleRepairDone.clear()
+  // 516:IPv6 检测结果也跟着作废(设置保存 / 切走 sing-box 之后旧结果不再可信)
+  if (Object.keys(IPv6Map.value).length > 0) IPv6Map.value = {}
 }
 if (typeof window !== 'undefined') {
   window.addEventListener('openbox:settings-saved', resetStaleRepair)
@@ -900,40 +923,85 @@ export const proxyNodesLatencyTest = async (
     })
   reportProgress()
 
+  const runBatch = async (
+    batch: OpenboxLatencyJob[],
+    onProgress: () => void,
+  ): Promise<{ results: { ok: boolean; reason?: string }[]; batchedHistory: boolean; usedNoneHistory: boolean }> => {
+    // 516:记下开始时的 IPv6 开关与配置代际,响应回来时只有这三者都没变才写 IPv6 检测结果
+    const ipv6On = IPv6test.value
+    const configGen = staleRepairConfigGen
+    const batchJobs: OpenboxLatencyJob[] = batch.map((job) => ({ ...job }))
+    if (ipv6On) {
+      for (const job of batch) batchJobs.push({ tag: job.tag, url: IPV6_TEST_URL, record: false })
+    }
+    const seq = nextLatencyHistorySeq()
+    const res = await testStoredLatencyStream(
+      batchJobs,
+      (indices) => {
+        for (const index of indices) {
+          if (index >= batch.length) continue
+          onProgress()
+        }
+      },
+      timeout,
+      'batch',
+    )
+    // 516:服务端回带本次记录的范围(batch 只含本批变了的名字 / none 不带历史 / 缺省整份)
+    const batchedHistory = res.historyScope === 'batch' || res.historyScope === 'none'
+    const usedNoneHistory = res.historyScope === 'none'
+    if (!usedNoneHistory) {
+      applyServerHistory(
+        res.history ?? {},
+        res.updatedAt,
+        seq,
+        res.historyScope === 'batch' ? 'batch' : 'full',
+        res.previousUpdatedAt,
+      )
+    }
+    if (ipv6On && IPv6test.value && configGen === staleRepairConfigGen) {
+      batch.forEach((job, index) => {
+        IPv6Map.value[job.tag] = Boolean(res.results[batch.length + index]?.ok)
+      })
+    }
+    return {
+      results: res.results.slice(0, batch.length).map((r) => ({ ok: r.ok, reason: r.reason })),
+      batchedHistory,
+      usedNoneHistory,
+    }
+  }
+
   const all: { ok: boolean; reason?: string }[] = []
+  let batches = 0
+  let started = false
+  let batchedHistory = false
+  let usedNoneHistory = false
+  let failedBatch = false
   try {
     for (let from = 0; from < jobs.length; from += BATCH_SIZE) {
+      batches += 1
+      started = true
       const batch = jobs.slice(from, from + BATCH_SIZE)
-      const batchJobs: OpenboxLatencyJob[] = batch.map((job) => ({ ...job }))
-      if (IPv6test.value) {
-        for (const job of batch) batchJobs.push({ tag: job.tag, url: IPV6_TEST_URL, record: false })
-      }
-      const res = await testStoredLatencyStream(
-        batchJobs,
-        (indices) => {
-          for (const index of indices) {
-            if (index >= batch.length) continue
-            done = Math.min(total, done + 1)
-            reportProgress()
-          }
-        },
-        timeout,
-      )
-      if (res.history) applyServerHistory(res.history)
-      if (IPv6test.value) {
-        batch.forEach((job, index) => {
-          IPv6Map.value[job.tag] = Boolean(res.results[batch.length + index]?.ok)
-        })
-      }
-      all.push(...res.results.slice(0, batch.length).map((r) => ({ ok: r.ok, reason: r.reason })))
+      const res = await runBatch(batch, () => {
+        done = Math.min(total, done + 1)
+        reportProgress()
+      })
+      if (res.batchedHistory) batchedHistory = true
+      if (res.usedNoneHistory) usedNoneHistory = true
+      all.push(...res.results)
       if (done !== all.length) {
         done = Math.min(total, all.length)
         reportProgress()
       }
     }
   } catch (err) {
+    failedBatch = true
     notify('testRequestFailedTip', { message: err instanceof Error ? err.message : String(err) }, 6000)
     return
+  } finally {
+    // 516:多批时增量历史不够用、服务端没回历史(none)、或测到一半报错时,拉一次整份把本地镜像补齐
+    if ((batchedHistory && batches > 1) || usedNoneHistory || (started && failedBatch)) {
+      void loadLatencyHistory({ force: true })
+    }
   }
 
   const failed = all.filter((r) => !r.ok).length

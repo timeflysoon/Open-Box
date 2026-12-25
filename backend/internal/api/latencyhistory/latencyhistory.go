@@ -135,7 +135,12 @@ func (h *handlers) samples(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"ok": true, "history": nonNil(hist)})
+	out := map[string]any{"ok": true, "history": nonNil(hist)}
+	// 516:回包带上记录后的 updatedAt(前端用水位判断本地镜像要不要推进)
+	if _, up, gerr := h.s.Get(r.Context()); gerr == nil {
+		out["updatedAt"] = up
+	}
+	httpx.JSON(w, http.StatusOK, out)
 }
 
 func (h *handlers) sync(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +149,11 @@ func (h *handlers) sync(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"history": nonNil(hist)})
+	out := map[string]any{"history": nonNil(hist)}
+	if _, up, gerr := h.s.Get(r.Context()); gerr == nil {
+		out["updatedAt"] = up
+	}
+	httpx.JSON(w, http.StatusOK, out)
 }
 
 func nonNil(h lh.History) lh.History {
