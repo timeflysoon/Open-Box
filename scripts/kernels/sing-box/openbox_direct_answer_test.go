@@ -2,10 +2,13 @@ package openbox
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -335,4 +338,277 @@ func TestOpenBoxDirectAnswerCacheBackoffAndEpochValidation(t *testing.T) {
 		core.access.Unlock()
 	}
 	wg.Wait()
+}
+
+func TestOpenBoxDirectAnswerTTLRenewalAndBatchMaxTTL(t *testing.T) {
+	SetRouteAddressSets([]*netipx.IPSet{openboxTestSet(t, "104.16.0.0/13")}, nil)
+	defer ClearRouteAddressSets()
+
+	readFlag := func(string) ([]byte, error) { return []byte("key-ttl"), nil }
+	var flushes int
+	flush := func([]directAnswerItem, time.Time) error {
+		flushes++
+		return nil
+	}
+
+	core := newDirectAnswerCore("/tmp/openbox-test-ttl.on")
+	t0 := time.Unix(1790000000, 0)
+	addr900 := netip.MustParseAddr("104.21.18.1")
+
+	// 1. 0m 与 7m 各收到 900s (15m) TTL 应答：7m 时剩余有效期 < 15m，必须触发刷新且新到期 >= t0 + 22m。
+	if n, err := core.recordWith([]DirectAnswer{{Addr: addr900, TTL: 900}}, t0, 0, false, readFlag, flush); err != nil || n != 1 {
+		t.Fatalf("0m 900s write: n=%d err=%v", n, err)
+	}
+	if n, err := core.recordWith([]DirectAnswer{{Addr: addr900, TTL: 900}}, t0.Add(30*time.Second), 0, false, readFlag, flush); err != nil || n != 0 {
+		t.Fatalf("30s duplicate 900s should be absorbed by slack: n=%d err=%v", n, err)
+	}
+	t7m := t0.Add(7 * time.Minute)
+	if n, err := core.recordWith([]DirectAnswer{{Addr: addr900, TTL: 900}}, t7m, 0, false, readFlag, flush); err != nil || n != 1 {
+		t.Fatalf("7m 900s renewal skipped: n=%d err=%v", n, err)
+	}
+	if got, wantMin := core.added[addr900], t0.Add(22*time.Minute); got.Before(wantMin) {
+		t.Fatalf("7m 900s expiry %v < %v", got, wantMin)
+	}
+
+	// 2. 先收到短 TTL=60s，1m 后同 IP 收到长 TTL=1800s (30m)，且同批重复地址混有短/长 TTL 时取最大 TTL。
+	addrUpgrade := netip.MustParseAddr("104.21.18.2")
+	if n, err := core.recordWith([]DirectAnswer{{Addr: addrUpgrade, TTL: 60}}, t0, 0, false, readFlag, flush); err != nil || n != 1 {
+		t.Fatalf("initial 60s write: n=%d err=%v", n, err)
+	}
+	t1m := t0.Add(time.Minute)
+	if n, err := core.recordWith([]DirectAnswer{
+		{Addr: addrUpgrade, TTL: 60},
+		{Addr: addrUpgrade, TTL: 1800},
+	}, t1m, 0, false, readFlag, flush); err != nil || n != 1 {
+		t.Fatalf("batch max-TTL upgrade skipped: n=%d err=%v", n, err)
+	}
+	if got, wantMin := core.added[addrUpgrade], t1m.Add(30*time.Minute); got.Before(wantMin) {
+		t.Fatalf("upgraded expiry %v < %v", got, wantMin)
+	}
+
+	// 3. 长 TTL=3600s 在 29m 后再次查询必须刷新覆盖 t0 + 89m，但在前 7m slack 窗内不重复刷 netlink。
+	addrHour := netip.MustParseAddr("104.21.18.3")
+	if n, err := core.recordWith([]DirectAnswer{{Addr: addrHour, TTL: 3600}}, t0, 0, false, readFlag, flush); err != nil || n != 1 {
+		t.Fatalf("initial 3600s write: n=%d err=%v", n, err)
+	}
+	if n, err := core.recordWith([]DirectAnswer{{Addr: addrHour, TTL: 3600}}, t0.Add(5*time.Minute), 0, false, readFlag, flush); err != nil || n != 0 {
+		t.Fatalf("5m 3600s should be absorbed by slack: n=%d err=%v", n, err)
+	}
+	t29m := t0.Add(29 * time.Minute)
+	if n, err := core.recordWith([]DirectAnswer{{Addr: addrHour, TTL: 3600}}, t29m, 0, false, readFlag, flush); err != nil || n != 1 {
+		t.Fatalf("29m 3600s renewal skipped: n=%d err=%v", n, err)
+	}
+	if got, wantMin := core.added[addrHour], t29m.Add(time.Hour); got.Before(wantMin) {
+		t.Fatalf("29m 3600s expiry %v < %v", got, wantMin)
+	}
+}
+
+func testCloudflareAddr(index int) netip.Addr {
+	// 104.16.0.0/13 covers 0x68100000 .. 0x6817ffff (524,288 distinct public IPs).
+	u := uint32(0x68100001) + uint32(index)
+	return netip.AddrFrom4([4]byte{byte(u >> 24), byte(u >> 16), byte(u >> 8), byte(u)})
+}
+
+func TestOpenBoxDirectAnswerHeapCapAndUntrackedPrefillNoFullScan(t *testing.T) {
+	SetRouteAddressSets([]*netipx.IPSet{openboxTestSet(t, "104.16.0.0/13")}, nil)
+	defer ClearRouteAddressSets()
+
+	readFlag := func(string) ([]byte, error) { return []byte("key-scale"), nil }
+	noopFlush := func([]directAnswerItem, time.Time) error { return nil }
+
+	// 1. Normal path: writing 60,000 distinct unexpired IPs keeps len(added) <= 50,000
+	//    and evicts the earliest-expiring entries in O(log N).
+	core := newDirectAnswerCore("/tmp/openbox-test-cap.on")
+	t0 := time.Unix(1790000000, 0)
+	earlyAddr := testCloudflareAddr(1)
+	if _, err := core.recordWith([]DirectAnswer{{Addr: earlyAddr, TTL: 60}}, t0, 0, false, readFlag, noopFlush); err != nil {
+		t.Fatal(err)
+	}
+	const batchSize = 100
+	batch := make([]DirectAnswer, 0, batchSize)
+	for i := 2; i <= 60000; i++ {
+		batch = append(batch, DirectAnswer{Addr: testCloudflareAddr(i), TTL: 3600})
+		if len(batch) == batchSize {
+			if _, err := core.recordWith(batch, t0, 0, false, readFlag, noopFlush); err != nil {
+				t.Fatal(err)
+			}
+			batch = batch[:0]
+		}
+	}
+	if len(batch) > 0 {
+		if _, err := core.recordWith(batch, t0, 0, false, readFlag, noopFlush); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(core.added) > directAnswerMaxEntries {
+		t.Fatalf("expected added capped at %d, got %d", directAnswerMaxEntries, len(core.added))
+	}
+	if _, stillThere := core.added[earlyAddr]; stillThere {
+		t.Fatal("earliest-expiring 15m entry should have been evicted before 1h entries")
+	}
+
+	// 2. Benchmark/direct-prefill boundary (direct_test.go pattern): directly pre-filling
+	//    c.added with 50,000 / 80,000 live entries bypassing recordWith must NEVER degrade
+	//    into 256 full-table map scans.
+	for _, live := range []int{50000, 80000} {
+		t.Run(fmt.Sprintf("prefill_%d", live), func(t *testing.T) {
+			c := newDirectAnswerCore("/tmp/openbox-test-prefill.on")
+			// Prime flag cache once.
+			if _, err := c.recordWith([]DirectAnswer{{Addr: testCloudflareAddr(1), TTL: 3600}}, t0, 0, false, readFlag, noopFlush); err != nil {
+				t.Fatal(err)
+			}
+			c.added = make(map[netip.Addr]time.Time, live+300)
+			c.expiries = nil
+			for i := 1; i <= live; i++ {
+				c.added[testCloudflareAddr(i)] = t0.Add(time.Hour)
+			}
+			updates := make([]DirectAnswer, 256)
+			for i := range updates {
+				updates[i] = DirectAnswer{Addr: testCloudflareAddr(live + 1000 + i), TTL: 900}
+			}
+			start := time.Now()
+			for i := range updates {
+				n, err := c.recordWith(updates[i:i+1], t0.Add(100*time.Millisecond), 0, false, readFlag, noopFlush)
+				if err != nil || n != 1 {
+					t.Fatalf("update %d: n=%d err=%v", i, n, err)
+				}
+				if _, ok := c.added[updates[i].Addr]; !ok {
+					t.Fatalf("newly recorded addr %v was prematurely evicted", updates[i].Addr)
+				}
+			}
+			elapsed := time.Since(start)
+			if elapsed > 15*time.Millisecond {
+				t.Fatalf("256 updates over live=%d took %v (regression to full map scan)", live, elapsed)
+			}
+			t.Logf("live=%d: 256 updates completed in %v", live, elapsed)
+		})
+	}
+}
+
+func TestOpenBoxDirectAnswerRenewalAndTransactionalEviction(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	c := newDirectAnswerCore("test")
+	c.added = map[netip.Addr]time.Time{}
+	first := testCloudflareAddr(1)
+	c.added[first] = now.Add(24 * time.Hour)
+	if got := c.pendingItemsLocked(nil, []DirectAnswer{{Addr: first, TTL: 86400}}, now.Add(14*time.Minute)); len(got) != 1 {
+		t.Fatal("24h refresh skipped")
+	}
+	for i := 1; i <= directAnswerMaxEntries; i++ {
+		addr := testCloudflareAddr(i)
+		exp := now.Add(time.Hour + time.Duration(i)*time.Second)
+		c.added[addr] = exp
+		c.expiries.push(directAnswerHeapItem{addr: addr, expiresNano: exp.UnixNano()})
+	}
+	next := testCloudflareAddr(directAnswerMaxEntries + 1)
+	for _, fail := range []bool{true, false} {
+		_, err := c.writeBatchLocked([]directAnswerItem{{addr: next, timeout: time.Hour}}, now, func(items []directAnswerItem, _ time.Time) error {
+			if len(items) != 1 || items[0].evict != first {
+				t.Fatal("missing atomic eviction")
+			}
+			if fail {
+				return errors.New("forced flush failure")
+			}
+			return nil
+		})
+		_, kept := c.added[first]
+		_, added := c.added[next]
+		if (err != nil) != fail || kept != fail || added == fail || len(c.added) != directAnswerMaxEntries {
+			t.Fatalf("inconsistent commit on fail=%t", fail)
+		}
+	}
+}
+
+func TestOpenBoxDirectAnswerMissingEvictionAtomicRetry(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	c := newDirectAnswerCore("test")
+	c.added = make(map[netip.Addr]time.Time, directAnswerMaxEntries)
+	for i := 1; i <= directAnswerMaxEntries; i++ {
+		addr := testCloudflareAddr(i)
+		exp := now.Add(time.Hour + time.Duration(i)*time.Second)
+		c.added[addr] = exp
+		c.expiries.push(directAnswerHeapItem{addr: addr, expiresNano: exp.UnixNano()})
+	}
+	missing, live, renew := testCloudflareAddr(1), testCloudflareAddr(2), testCloudflareAddr(3)
+	new4, new6 := testCloudflareAddr(directAnswerMaxEntries+1), netip.MustParseAddr("2606:4700::1")
+	oldExpiry := c.added[renew]
+	for _, retryErr := range []error{syscall.ENOENT, syscall.EPERM, nil} {
+		items := []directAnswerItem{
+			{addr: new4, timeout: time.Hour},
+			{addr: new6, timeout: time.Hour},
+			{addr: renew, timeout: 2 * time.Hour},
+		}
+		retries := 0
+		n, err := c.writeBatchLocked(items, now, func(batch []directAnswerItem, _ time.Time) error {
+			if batch[0].evict != missing || batch[1].evict != live {
+				t.Fatal("unexpected eviction choice after rollback")
+			}
+			cause := fmt.Errorf("conn.Receive: %w", errors.Join(syscall.ENOENT, syscall.ENOENT))
+			return retryDirectAnswerDeletes(cause, []netip.Addr{missing, live, renew}, nil,
+				func(v6 bool, addr netip.Addr) error {
+					if v6 || !addr.Is4() {
+						t.Fatal("wrong set queried")
+					}
+					if addr == missing {
+						return os.NewSyscallError("recvmsg", syscall.ENOENT)
+					}
+					return nil
+				}, func(del4, del6 []netip.Addr) error {
+					retries++
+					if !slices.Equal(del4, []netip.Addr{live, renew}) || len(del6) != 0 {
+						t.Fatalf("lost valid delete or renewal: %v %v", del4, del6)
+					}
+					return retryErr
+				})
+		})
+		if err != retryErr || retries != 1 || len(c.added) != directAnswerMaxEntries {
+			t.Fatalf("retry %v: err=%v retries=%d entries=%d", retryErr, err, retries, len(c.added))
+		}
+		if retryErr != nil {
+			if n != 0 || c.added[missing].IsZero() || c.added[live].IsZero() || c.added[renew] != oldExpiry ||
+				!c.added[new4].IsZero() || !c.added[new6].IsZero() || c.nftBackoffUntil != now.Add(directAnswerNFTBackoff) {
+				t.Fatal("failed retry did not restore old leases and backoff")
+			}
+			now = c.nftBackoffUntil
+		} else if n != 3 || !c.added[missing].IsZero() || !c.added[live].IsZero() ||
+			c.added[renew] != now.Add(2*time.Hour) || c.added[new4].IsZero() || c.added[new6].IsZero() ||
+			!c.nftBackoffUntil.IsZero() || c.lastNFTErr != nil {
+			t.Fatal("successful recovery did not commit all changes")
+		}
+	}
+}
+
+func TestOpenBoxDirectAnswerDeleteRetryBounds(t *testing.T) {
+	mixed := fmt.Errorf("conn.Receive: %w", errors.Join(syscall.ENOENT, syscall.EPERM))
+	for _, tc := range []struct {
+		name             string
+		cause, lookupErr error
+		count, probes    int
+		want             error
+	}{
+		{"no deletions", syscall.ENOENT, nil, 0, 0, syscall.ENOENT},
+		{"oversized", syscall.ENOENT, nil, directAnswerMaxDeleteLookups + 1, 0, syscall.ENOENT},
+		{"mixed failure", mixed, nil, 2, 0, mixed},
+		{"unrelated failure", syscall.EPERM, nil, 2, 0, syscall.EPERM},
+		{"still present", syscall.ENOENT, nil, 2, 2, syscall.ENOENT},
+		{"lookup failed", syscall.ENOENT, syscall.EPERM, 2, 1, syscall.EPERM},
+		{"unsupported", syscall.ENOENT, syscall.EINVAL, 2, 1, syscall.EINVAL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probes := 0
+			err := retryDirectAnswerDeletes(tc.cause, nil, make([]int, tc.count), func(v6 bool, key int) error {
+				probes++
+				if !v6 {
+					t.Fatal("wrong address family")
+				}
+				return tc.lookupErr
+			}, func(_, _ []int) error {
+				t.Fatal("must not write on ambiguous or non-missing errors")
+				return nil
+			})
+			if err != tc.want || probes != tc.probes {
+				t.Fatalf("err=%v lookups=%d", err, probes)
+			}
+		})
+	}
 }

@@ -14,11 +14,13 @@ package openbox
 
 import (
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"go4.org/netipx"
@@ -60,6 +62,39 @@ func DirectAnswerTimeout(ttl uint32) time.Duration {
 		return DirectAnswerMaxTimeout
 	}
 	return timeout
+}
+
+// directAnswerLeaseWindow 计算本次写入集合的实际超时与免刷新最小剩余有效期:
+//   - 短 TTL (<= 7.5m):保持 writeTimeout = 15m, minRemaining = 7.5m;
+//   - 中长 TTL (> 7.5m):在原始 TTL 之上增加有界缓冲余量 slack = clamp(rawTTL/8, 1m, 15m),
+//     且要求现有剩余时间 >= minRemaining 才跳过刷新,保证终端按新应答 TTL 缓存期间放行元素绝不提前过期,
+//     同时避免权威上游返回恒定长 TTL 时逐包触发 netlink 重写。
+func directAnswerLeaseWindow(ttl uint32) (writeTimeout, minRemaining time.Duration) {
+	base := DirectAnswerTimeout(ttl)
+	rawTTL := time.Duration(ttl) * time.Second
+	if rawTTL > DirectAnswerMaxTimeout {
+		rawTTL = DirectAnswerMaxTimeout
+	}
+	if rawTTL <= DirectAnswerMinTimeout/2 {
+		return base, base / 2
+	}
+	slack := rawTTL / 8
+	if slack < time.Minute {
+		slack = time.Minute
+	} else if slack > 15*time.Minute {
+		slack = 15 * time.Minute
+	}
+	writeTimeout = rawTTL + slack
+	if writeTimeout < base {
+		writeTimeout = base
+	}
+	if writeTimeout > DirectAnswerMaxTimeout {
+		writeTimeout = DirectAnswerMaxTimeout
+	}
+	// A lease capped at 24h has no spare slack. Do not skip a renewal
+	// when the remaining kernel timeout cannot cover the new DNS answer.
+	minRemaining = max(base/2, rawTTL)
+	return writeTimeout, minRemaining
 }
 
 // 私网 / 回环 / 组播 / 运营商内网 / 基准测试段(FakeIP 在这里):不是「直连站的公网地址」,入口本来就不送进内核
@@ -221,13 +256,131 @@ func directAnswersToPrune(added map[netip.Addr]time.Time, now time.Time, entersK
 }
 
 const (
-	directAnswerFlagCacheTTL = time.Second
-	directAnswerNFTBackoff   = 5 * time.Second
+	directAnswerFlagCacheTTL        = time.Second
+	directAnswerNFTBackoff          = 5 * time.Second
+	directAnswerMaxEntries          = 50000
+	directAnswerHeapCompactLimit    = 2 * directAnswerMaxEntries
+	directAnswerUntrackedProbeSteps = 16
+	directAnswerMaxDeleteLookups    = 256
 )
 
 type directAnswerItem struct {
+	evict   netip.Addr // delete in the same nftables transaction as the new element
 	addr    netip.Addr
 	timeout time.Duration
+}
+
+// Flush can wrap several ACK errors in errors.Join. A missing element in one
+// family must never hide a permission, buffer or other failure in the other.
+func directAnswerMissingOnly(err error) bool {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		causes := e.Unwrap()
+		for _, cause := range causes {
+			if !directAnswerMissingOnly(cause) {
+				return false
+			}
+		}
+		return len(causes) > 0
+	case interface{ Unwrap() error }:
+		return directAnswerMissingOnly(e.Unwrap())
+	default:
+		return errors.Is(err, syscall.ENOENT)
+	}
+}
+
+// A delete may race expiry or an external flush. Only drop keys confirmed
+// absent. Keep all surviving evictions and renewals in the same transaction
+// as the original additions. The caller reopens both sets before retrying.
+func retryDirectAnswerDeletes[T any](cause error, del4, del6 []T, lookup func(bool, T) error, retry func([]T, []T) error) error {
+	n := len(del4) + len(del6)
+	if n == 0 || n > directAnswerMaxDeleteLookups || !directAnswerMissingOnly(cause) {
+		return cause
+	}
+	keys := [2][]T{del4, del6}
+	for i, family := range keys {
+		kept := family[:0]
+		for _, key := range family {
+			if err := lookup(i == 1, key); err == nil {
+				kept = append(kept, key)
+			} else if !directAnswerMissingOnly(err) {
+				return err
+			}
+		}
+		keys[i] = kept
+	}
+	if len(keys[0])+len(keys[1]) == n {
+		return cause
+	}
+	return retry(keys[0], keys[1])
+}
+
+type directAnswerHeapItem struct {
+	addr        netip.Addr
+	expiresNano int64
+}
+
+type directAnswerMinHeap []directAnswerHeapItem
+
+func (h *directAnswerMinHeap) push(item directAnswerHeapItem) {
+	*h = append(*h, item)
+	s := *h
+	i := len(s) - 1
+	for i > 0 {
+		parent := (i - 1) / 2
+		if s[parent].expiresNano <= s[i].expiresNano {
+			break
+		}
+		s[parent], s[i] = s[i], s[parent]
+		i = parent
+	}
+}
+
+func (h *directAnswerMinHeap) pop() directAnswerHeapItem {
+	s := *h
+	last := len(s) - 1
+	top := s[0]
+	s[0] = s[last]
+	s[last] = directAnswerHeapItem{}
+	s = s[:last]
+	*h = s
+	if len(s) > 1 {
+		s.siftDown(0)
+	}
+	return top
+}
+
+func (h directAnswerMinHeap) siftDown(i int) {
+	n := len(h)
+	for {
+		left := 2*i + 1
+		if left >= n {
+			break
+		}
+		smallest := left
+		if right := left + 1; right < n && h[right].expiresNano < h[left].expiresNano {
+			smallest = right
+		}
+		if h[i].expiresNano <= h[smallest].expiresNano {
+			break
+		}
+		h[i], h[smallest] = h[smallest], h[i]
+		i = smallest
+	}
+}
+
+func (h *directAnswerMinHeap) rebuildFrom(added map[netip.Addr]time.Time) {
+	s := (*h)[:0]
+	if cap(s) < len(added) {
+		s = make(directAnswerMinHeap, 0, len(added))
+	}
+	for addr, exp := range added {
+		s = append(s, directAnswerHeapItem{addr: addr, expiresNano: exp.UnixNano()})
+	}
+	for i := len(s)/2 - 1; i >= 0; i-- {
+		s.siftDown(i)
+	}
+	*h = s
 }
 
 // directAnswerCore holds platform-independent flag caching, deduplication,
@@ -244,9 +397,10 @@ type directAnswerCore struct {
 	nftBackoffUntil time.Time
 	lastNFTErr      error
 	resetEpoch      atomic.Uint64
-	// 写过的地址 → 集合里那个元素的到期时间。同一地址在有效期还剩一半以上时不重写;剩得不多了就删了重加
+	// 写过的地址 → 集合里那个元素的到期时间。同一地址在剩余有效期足以覆盖新应答 TTL 时不重写;不够时删了重加
 	// (nft 对已存在的元素再加一次不会刷新超时)
-	added map[netip.Addr]time.Time
+	added    map[netip.Addr]time.Time
+	expiries directAnswerMinHeap
 }
 
 func newDirectAnswerCore(flagPath string) *directAnswerCore {
@@ -277,6 +431,7 @@ func (c *directAnswerCore) syncFlagLocked(now time.Time, force bool, readFile fu
 	if err != nil {
 		c.flagEnabled = false
 		c.added = nil
+		c.expiries = nil
 		c.flagKey = ""
 		c.nftBackoffUntil = time.Time{}
 		c.lastNFTErr = nil
@@ -286,6 +441,7 @@ func (c *directAnswerCore) syncFlagLocked(now time.Time, force bool, readFile fu
 	if c.added == nil || key != c.flagKey {
 		c.flagKey = key
 		c.added = make(map[netip.Addr]time.Time)
+		c.expiries = c.expiries[:0]
 		c.nftBackoffUntil = time.Time{}
 		c.lastNFTErr = nil
 	}
@@ -294,37 +450,166 @@ func (c *directAnswerCore) syncFlagLocked(now time.Time, force bool, readFile fu
 }
 
 func (c *directAnswerCore) pendingItemsLocked(items []directAnswerItem, candidates []DirectAnswer, now time.Time) []directAnswerItem {
-	var seen map[netip.Addr]bool
-	if len(candidates) > 8 {
-		seen = make(map[netip.Addr]bool, len(candidates))
-	}
-	for _, answer := range candidates {
-		if seen != nil {
-			if seen[answer.Addr] {
-				continue
-			}
-			seen[answer.Addr] = true
-		} else {
-			dup := false
-			for _, prev := range items {
-				if prev.addr == answer.Addr {
-					dup = true
+	var dedupBuf [8]DirectAnswer
+	dedup := dedupBuf[:0]
+	if len(candidates) <= len(dedupBuf) {
+		for _, answer := range candidates {
+			found := false
+			for i := range dedup {
+				if dedup[i].Addr == answer.Addr {
+					if answer.TTL > dedup[i].TTL {
+						dedup[i].TTL = answer.TTL
+					}
+					found = true
 					break
 				}
 			}
-			if dup {
+			if !found {
+				dedup = append(dedup, answer)
+			}
+		}
+	} else {
+		idxByAddr := make(map[netip.Addr]int, len(candidates))
+		dedup = make([]DirectAnswer, 0, len(candidates))
+		for _, answer := range candidates {
+			if idx, ok := idxByAddr[answer.Addr]; ok {
+				if answer.TTL > dedup[idx].TTL {
+					dedup[idx].TTL = answer.TTL
+				}
+			} else {
+				idxByAddr[answer.Addr] = len(dedup)
+				dedup = append(dedup, answer)
+			}
+		}
+	}
+
+	halfMin := DirectAnswerMinTimeout / 2
+	for _, answer := range dedup {
+		writeTimeout, minRemaining := directAnswerLeaseWindow(answer.TTL)
+		if expiry, loaded := c.added[answer.Addr]; loaded {
+			rem := expiry.Sub(now)
+			rawTTL := time.Duration(answer.TTL) * time.Second
+			if rawTTL <= halfMin {
+				if rem > minRemaining {
+					continue
+				}
+			} else if rem >= minRemaining {
 				continue
 			}
 		}
-		timeout := DirectAnswerTimeout(answer.TTL)
-		if expiry, loaded := c.added[answer.Addr]; loaded && expiry.Sub(now) > timeout/2 {
-			continue
-		}
-		items = append(items, directAnswerItem{addr: answer.Addr, timeout: timeout})
+		items = append(items, directAnswerItem{addr: answer.Addr, timeout: writeTimeout})
 	}
 	return items
 }
 
+func itemsContainAddr(items []directAnswerItem, addr netip.Addr) bool {
+	for i := range items {
+		if items[i].addr == addr {
+			return true
+		}
+	}
+	return false
+}
+
+// Plan capacity evictions before touching nftables. Popping an active heap
+// entry must never silently drop tracking for a still-installed address.
+func (c *directAnswerCore) writeBatchLocked(items []directAnswerItem, now time.Time, flush func([]directAnswerItem, time.Time) error) (int, error) {
+	if len(items) > directAnswerMaxEntries {
+		items = items[:directAnswerMaxEntries]
+	}
+	c.expireLocked(now)
+	if len(c.added)+len(items) <= directAnswerMaxEntries {
+		return c.commitWriteLocked(items, now, flush(items, now))
+	}
+	free := max(0, directAnswerMaxEntries-len(c.added))
+	var popped []directAnswerHeapItem
+	var protected map[netip.Addr]bool
+	if len(items) > 16 {
+		protected = make(map[netip.Addr]bool, len(items))
+		for _, item := range items {
+			protected[item.addr] = true
+		}
+	}
+	inBatch := func(addr netip.Addr) bool {
+		if protected != nil {
+			return protected[addr]
+		}
+		return itemsContainAddr(items, addr)
+	}
+	restore := func() {
+		for _, v := range popped {
+			c.expiries.push(v)
+		}
+	}
+	for i := range items {
+		if _, ok := c.added[items[i].addr]; ok {
+			continue
+		}
+		if free > 0 {
+			free--
+			continue
+		}
+		for len(c.expiries) > 0 {
+			top := c.expiries.pop()
+			if cur, ok := c.added[top.addr]; !ok || cur.UnixNano() != top.expiresNano {
+				continue
+			}
+			popped = append(popped, top)
+			if !inBatch(top.addr) {
+				items[i].evict = top.addr
+				break
+			}
+		}
+		// Imported state can predate the expiry heap. Bound the fallback scan.
+		if !items[i].evict.IsValid() {
+			steps := 0
+			for addr := range c.added {
+				steps++
+				if !inBatch(addr) {
+					taken := false
+					for _, prev := range items[:i] {
+						if prev.evict == addr {
+							taken = true
+							break
+						}
+					}
+					if !taken {
+						items[i].evict = addr
+						break
+					}
+				}
+				if steps >= directAnswerUntrackedProbeSteps {
+					break
+				}
+			}
+		}
+		if !items[i].evict.IsValid() {
+			restore()
+			return 0, errors.New("no available direct answer slot")
+		}
+	}
+	err := flush(items, now)
+	if err != nil {
+		restore()
+	}
+	return c.commitWriteLocked(items, now, err)
+}
+
+func (c *directAnswerCore) expireLocked(now time.Time) {
+	if len(c.added) == 0 && len(c.expiries) > 0 {
+		c.expiries = c.expiries[:0]
+	}
+
+	nowNano := now.UnixNano()
+	// 1. 弹出最小堆顶所有已到期条目。
+	for len(c.expiries) > 0 && c.expiries[0].expiresNano <= nowNano {
+		top := c.expiries.pop()
+		if cur, ok := c.added[top.addr]; ok && cur.UnixNano() == top.expiresNano {
+			delete(c.added, top.addr)
+		}
+	}
+
+}
 func (c *directAnswerCore) commitWriteLocked(items []directAnswerItem, now time.Time, err error) (int, error) {
 	if err != nil {
 		c.nftBackoffUntil = now.Add(directAnswerNFTBackoff)
@@ -333,15 +618,26 @@ func (c *directAnswerCore) commitWriteLocked(items []directAnswerItem, now time.
 	}
 	c.nftBackoffUntil = time.Time{}
 	c.lastNFTErr = nil
+
+	c.expireLocked(now)
 	for _, item := range items {
-		c.added[item.addr] = now.Add(item.timeout)
-	}
-	if len(c.added) > 50000 {
-		for addr, expiry := range c.added {
-			if !expiry.After(now) {
-				delete(c.added, addr)
-			}
+		if item.evict.IsValid() {
+			delete(c.added, item.evict)
 		}
+	}
+	// 记录本次写入并压入惰性最小堆。
+	for i := range items {
+		if _, exists := c.added[items[i].addr]; !exists && len(c.added) >= directAnswerMaxEntries && !items[i].evict.IsValid() {
+			return i, errors.New("direct answer capacity not reserved")
+		}
+		exp := now.Add(items[i].timeout)
+		c.added[items[i].addr] = exp
+		c.expiries.push(directAnswerHeapItem{addr: items[i].addr, expiresNano: exp.UnixNano()})
+	}
+
+	// 当重复续期累积的旧堆节点使堆长超过 2*50000 时原地 O(N) 紧缩一次(均摊 O(1))。
+	if len(c.expiries) > directAnswerHeapCompactLimit {
+		c.expiries.rebuildFrom(c.added)
 	}
 	return len(items), nil
 }
@@ -378,7 +674,7 @@ func (c *directAnswerCore) recordWith(
 	if !c.syncFlagLocked(now, false, readFile) {
 		return 0, nil
 	}
-	// 优先过滤已在 added 中且剩余有效期超过一半的地址，全命中时直接返回不做 netlink
+	// 优先过滤已在 added 中且剩余有效期足以覆盖新应答 TTL 的地址，全命中时直接返回不做 netlink
 	var itemBuf [8]directAnswerItem
 	items := c.pendingItemsLocked(itemBuf[:0], candidates, now)
 	if len(items) == 0 {
@@ -387,5 +683,5 @@ func (c *directAnswerCore) recordWith(
 	if !c.nftBackoffUntil.IsZero() && now.Before(c.nftBackoffUntil) {
 		return 0, c.lastNFTErr
 	}
-	return c.commitWriteLocked(items, now, flush(items, now))
+	return c.writeBatchLocked(items, now, flush)
 }

@@ -165,6 +165,10 @@ func (h *handlers) unlock(w http.ResponseWriter, r *http.Request) {
 	res, err := h.u.Query(r.Context(), r.PathValue("first"), req.Refresh)
 	if err != nil {
 		switch {
+		case errors.Is(err, nodeunlock.ErrEgressConflict):
+			httpx.Error(w, http.StatusConflict, "同一出口正在测速，请稍后重试")
+		case errors.Is(err, nodeunlock.ErrEgressCanceled):
+			httpx.Error(w, http.StatusRequestTimeout, "请求已取消")
 		case errors.Is(err, nodeunlock.ErrNoOutbound), errors.Is(err, ni.ErrNotFound):
 			httpx.Error(w, http.StatusNotFound, err.Error())
 		case errors.Is(err, singbox.ErrCoreUnavailable):

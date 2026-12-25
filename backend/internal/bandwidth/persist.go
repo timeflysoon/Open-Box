@@ -126,6 +126,15 @@ func (s *Service) Loop(ctx context.Context) {
 	for {
 		_, _ = s.EnqueueDue(ctx)
 		s.RunOnce(ctx)
+		if s.Tracker != nil && s.HasPendingManual() && s.Tracker.HasActiveClaims() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.Tracker.NotifyCh():
+			case <-t.C:
+			}
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return

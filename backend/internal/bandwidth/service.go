@@ -3,9 +3,11 @@ package bandwidth
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/egresscoord"
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
 
@@ -75,6 +77,12 @@ type Service struct {
 	Subscriptions SubscriptionLister
 	Now           func() time.Time
 	Measure       Measurer
+	// Tracker 可选:共享出口协调器；nil 时保持原行为不做协调。
+	Tracker *egresscoord.Tracker
+	// Fingerprint 可选:按节点名返回稳定指纹，用于构造出口资源集。
+	Fingerprint func(node string) string
+	// foregroundWait 是手动带宽等待其他前台测速释放的最长时间；0 = 500ms，仅供测试调整。
+	foregroundWait time.Duration
 
 	mu       sync.Mutex
 	running  bool
@@ -117,6 +125,35 @@ func (s *Service) now() time.Time {
 		return s.Now()
 	}
 	return time.Now()
+}
+
+func (s *Service) egressForegroundWait() time.Duration {
+	if s.foregroundWait > 0 {
+		return s.foregroundWait
+	}
+	return 500 * time.Millisecond
+}
+
+func (s *Service) egressResources(node string) egresscoord.ResourceSet {
+	var fps []string
+	if s.Fingerprint != nil {
+		if fp := strings.TrimSpace(s.Fingerprint(node)); fp != "" {
+			fps = append(fps, fp)
+		}
+	}
+	return egresscoord.NormalizeResources(egresscoord.ResourceSet{NodeFingerprints: fps})
+}
+
+// HasPendingManual 报告队列里是否有待执行的手动测速任务（供解锁后台探测让路判断）。
+func (s *Service) HasPendingManual() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, q := range s.pending {
+		if q.Manual {
+			return true
+		}
+	}
+	return false
 }
 
 // Status 汇总当前测速参数与排队情况。

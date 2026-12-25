@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/egresscoord"
 	"github.com/timeflysoon/Open-Box/backend/internal/probe"
 )
 
@@ -124,7 +125,58 @@ func (s *Service) RunOnce(ctx context.Context) {
 		s.record(name, item, DefaultSettings().Basis(), MeasureResult{Failed: true, Error: err.Error(), Reason: "settings"})
 		return
 	}
-	res := measurer(ctx, name, maxBytes)
+
+	measureCtx := ctx
+	var claim *egresscoord.Claim
+	var cancelBg context.CancelFunc
+	if s.Tracker != nil {
+		res := s.egressResources(name)
+		if item.Manual {
+			h, ok := s.Tracker.TryAcquire(egresscoord.KindBandwidthManual, res, nil)
+			if !ok {
+				h, aerr := s.Tracker.AcquireForeground(ctx, egresscoord.KindBandwidthManual, s.egressForegroundWait(), res)
+				if aerr != nil {
+					s.requeue(name, item)
+					return
+				}
+				claim = h
+			} else {
+				claim = h
+			}
+		} else {
+			mctx, cancel := context.WithCancel(ctx)
+			h, ok := s.Tracker.TryAcquire(egresscoord.KindBandwidthBg, res, cancel)
+			if !ok {
+				cancel()
+				s.requeue(name, item)
+				return
+			}
+			claim = h
+			measureCtx = mctx
+			cancelBg = cancel
+		}
+		defer func() {
+			if claim != nil {
+				claim.Release()
+			}
+			if cancelBg != nil {
+				cancelBg()
+			}
+		}()
+	}
+	interfered := func() bool { return claim != nil && claim.HadInterference() }
+	requeueIfInterfered := func() bool {
+		if !interfered() {
+			return false
+		}
+		s.requeue(name, item)
+		return true
+	}
+
+	res := measurer(measureCtx, name, maxBytes)
+	if requeueIfInterfered() {
+		return
+	}
 
 	// 上游 v0.1.493 #1009:Cloudflare 那类测速站在 403 / 429 时会拒绝大盘下载,
 	// 但小体积往往能过。这里按 1/4、再按 1/16 各降一档重试,能拿到数就按「下限」记 ——
@@ -137,18 +189,39 @@ func (s *Service) RunOnce(ctx context.Context) {
 			if smaller < minDowngradeBytes {
 				break
 			}
-			if ctx.Err() != nil {
+			if measureCtx.Err() != nil {
 				break
 			}
-			if retry := measurer(ctx, name, smaller); !retry.Failed {
+			if retry := measurer(measureCtx, name, smaller); !retry.Failed {
+				if requeueIfInterfered() {
+					return
+				}
 				// 降档测出来的数只保证「至少这么快」,标成 LowerBound 以免被当成精确值
 				retry.LowerBound = true
 				res = retry
 				break
 			}
+			if requeueIfInterfered() {
+				return
+			}
+		}
+		if requeueIfInterfered() {
+			return
 		}
 	}
 	s.record(name, item, settings.Basis(), res)
+}
+
+// requeue 把因出口协调让路/被抢占的项放回队列；若期间已有同名新请求则保留新请求。
+func (s *Service) requeue(name string, item queueItem) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pending == nil {
+		s.pending = map[string]queueItem{}
+	}
+	if _, exists := s.pending[name]; !exists {
+		s.pending[name] = item
+	}
 }
 
 // isRateLimitReason 判断这次失败是不是「站点拒绝 / 限流」这一类(值得降档重试)。

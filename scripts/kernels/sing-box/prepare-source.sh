@@ -204,6 +204,8 @@ cp -R "$hotfix_nft_src" "$hotfix_nft_dir"
 chmod -R u+w "$hotfix_nft_dir"
 patch -p1 -d "$hotfix_nft_dir" < "$hotfix_dir/sagernet-nftables-reply-buffer.patch"
 cp "$hotfix_dir/nftables_reply_buffer_test.go" "$hotfix_nft_dir/openbox_reply_buffer_test.go"
+cp "$hotfix_dir/openbox_direct_answer_lookup_linux.go" "$hotfix_nft_dir/openbox_direct_answer_lookup_linux.go"
+cp "$hotfix_dir/openbox_direct_answer_lookup_linux_test.go" "$hotfix_nft_dir/openbox_direct_answer_lookup_linux_test.go"
 patch -p1 -d "$hotfix_nft_dir" < "$hotfix_dir/nftables-monitor-recovery.patch"
 cp "$hotfix_dir/nftables_monitor_test.go" "$hotfix_nft_dir/openbox_monitor_test.go"
 "$hotfix_go" mod edit -replace "github.com/sagernet/nftables=./third_party/nftables-patched"
@@ -359,7 +361,7 @@ hotfix_run_patch_tests() {
   # 放行位、接收缓冲区的测试只在 Linux 下编译(nft 表达式、netlink):构建机是 Linux 就直接跑,否则至少把 Linux 的测试程序编一遍
   if [ "$(uname -s)" = Linux ]; then
     CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s github.com/sagernet/sing-tun -run '^TestOpenBox(Pass|NFTQueue|DockerMonitor)' -v
-    CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s github.com/sagernet/nftables -run '^TestOpenBox(ReplyBuffer|Monitor)' -v
+    CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s github.com/sagernet/nftables -run '^TestOpenBox(ReplyBuffer|Monitor|DirectAnswerLookup)' -v
   else
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "$hotfix_go" test -c -o /dev/null github.com/sagernet/sing-tun
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "$hotfix_go" test -c -o /dev/null github.com/sagernet/nftables

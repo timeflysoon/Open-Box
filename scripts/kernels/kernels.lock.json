@@ -10,12 +10,12 @@
   },
   "kernels": {
     "sing-box": {
-      "version": "1.14.4-openbox-69",
+      "version": "1.14.4-openbox-70",
       "upstream_ref": "v1.14.4",
-      "patchset_sha256": "4e58803253240e6d70f37d404b77cb5661be047e78af764ab80b0db517f2bff4",
-      "asset": "sing-box-1.14.4-openbox-69-source.tar.gz",
-      "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/sing-box-1.14.4-openbox-69-source.tar.gz",
-      "sha256": "1635d5ccf144c665925f3caa139f0e643c762fe7adf02b3f4a0e2c09d073fb74",
+      "patchset_sha256": "b369700a354ff158874208a10547592283ccb47e0a1cabf56fe16c3a7d1c2867",
+      "asset": "sing-box-1.14.4-openbox-70-source.tar.gz",
+      "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/sing-box-1.14.4-openbox-70-source.tar.gz",
+      "sha256": "3301dac7239e38eac1ac6707f2cdd35b5d676dacf28fa76642a026fbd75d86f0",
       "top_dir": "source-bundle",
       "upstream": {
         "version": "v1.14.4",

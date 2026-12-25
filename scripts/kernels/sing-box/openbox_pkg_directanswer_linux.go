@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/mdlayher/netlink"
 	"github.com/sagernet/nftables"
 )
 
@@ -71,7 +72,7 @@ func RestoreDirectAnswers() (int, error) {
 	if len(items) == 0 {
 		return 0, nil
 	}
-	return w.commitWriteLocked(items, now, w.flushItemsLocked(items, now))
+	return w.writeBatchLocked(items, now, w.flushItemsLocked)
 }
 
 // SaveDirectAnswers 在内核退出时调:把还没到期的元素写进存档(开关关着就删掉存档)
@@ -131,6 +132,7 @@ func ResetDirectAnswers() error {
 	w.nftBackoffUntil = time.Time{}
 	w.lastNFTErr = nil
 	w.added = make(map[netip.Addr]time.Time)
+	w.expiries = w.expiries[:0]
 	_ = os.Remove(w.statePath)
 	return nil
 }
@@ -193,6 +195,14 @@ func (w *directAnswerWriter) flushItemsLocked(items []directAnswerItem, now time
 	}
 	var add4, add6, del4, del6 []nftables.SetElement
 	for _, item := range items {
+		if item.evict.IsValid() {
+			del := nftables.SetElement{Key: addrKey(item.evict)}
+			if item.evict.Is4() {
+				del4 = append(del4, del)
+			} else {
+				del6 = append(del6, del)
+			}
+		}
 		key := addrKey(item.addr)
 		element := nftables.SetElement{Key: key, Timeout: item.timeout}
 		refresh := false
@@ -212,10 +222,27 @@ func (w *directAnswerWriter) flushItemsLocked(items []directAnswerItem, now time
 		}
 	}
 	err := w.flushLocked(del4, add4, del6, add6)
-	if err != nil && len(del4)+len(del6) > 0 {
-		// 要刷新的元素已经不在(面板清过集合、或者刚好到期):只加
-		err = w.flushLocked(nil, add4, nil, add6)
+	if err == nil || w.conn == nil {
+		return err
 	}
+	conn, set4, set6 := w.conn, w.set4, w.set6
+	w.conn, w.set4, w.set6 = nil, nil, nil
+	// Only the error path probes individual keys. Never dump 50,000 elements
+	// under the DNS writer lock. Treat missing sets as a failed write, too:
+	// flushLocked must successfully reopen both sets before the retry.
+	deadline := time.Now().Add(250 * time.Millisecond)
+	err = retryDirectAnswerDeletes(err, del4, del6, func(v6 bool, elem nftables.SetElement) error {
+		if time.Now().After(deadline) {
+			return os.ErrDeadlineExceeded
+		}
+		set := set4
+		if v6 {
+			set = set6
+		}
+		return conn.OpenBoxLookupSetElement(set, elem.Key, deadline)
+	}, func(kept4, kept6 []nftables.SetElement) error {
+		return w.flushLocked(kept4, add4, kept6, add6)
+	})
 	if err != nil {
 		w.conn, w.set4, w.set6 = nil, nil, nil
 	}
@@ -233,7 +260,15 @@ func addrKey(addr netip.Addr) []byte {
 
 func (w *directAnswerWriter) flushLocked(del4, add4, del6, add6 []nftables.SetElement) error {
 	if w.conn == nil {
-		conn, err := nftables.New()
+		// A lost ACK must not leave the writer locked indefinitely. The
+		// library opens a fresh transient socket for each request or batch.
+		conn, err := nftables.New(nftables.WithSockOptions(func(c *netlink.Conn) error {
+			if err := c.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				_ = c.Close()
+				return err
+			}
+			return nil
+		}))
 		if err != nil {
 			return err
 		}

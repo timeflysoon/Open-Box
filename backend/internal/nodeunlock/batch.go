@@ -5,8 +5,11 @@ import (
 	"errors"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/egresscoord"
 )
 
 // UnlockBatchTask 是批量解锁探测中的一个节点任务。
@@ -28,6 +31,7 @@ type BatchItem struct {
 	Skipped   []string // 429 退避跳过的平台
 	RateLimit []string // 本次遇到 429 的平台
 	Preserved bool     // 全 failed 时保留旧结论
+	Yielded   string   // 出口协调让路/被抢占原因；非空时未探测也未写账本
 }
 
 // UnlockBatchHooks 是批处理对外回调。
@@ -49,6 +53,12 @@ type UnlockBatchRunner struct {
 	Timeout        time.Duration
 	Concurrency    int
 	Hooks          UnlockBatchHooks
+	// Tracker 可选:共享出口协调器，后台批量探测遇手动任务时让路/被抢占。
+	Tracker *egresscoord.Tracker
+	// ForegroundPending 可选:报告是否有等待执行的手动前台任务（例如手动带宽队列非空）。
+	ForegroundPending func() bool
+	// Fingerprint 可选:按 tag 返回稳定节点指纹，用于构造出口资源集。
+	Fingerprint func(tag string) string
 
 	mu           sync.Mutex
 	backoffUntil map[string]int64
@@ -209,15 +219,52 @@ func (r *UnlockBatchRunner) ResetBackoff(platform string) {
 	}
 }
 
-// shouldYieldBeforeNode 在开始下一个节点前检查取消并等待节点间隔。
+type backgroundYieldError struct{ reason string }
+
+func (e *backgroundYieldError) Error() string { return "background unlock yielded: " + e.reason }
+
+func (r *UnlockBatchRunner) backgroundYieldReason() string {
+	if r.Tracker != nil && r.Tracker.HasActiveForeground() {
+		return "foreground_preempt"
+	}
+	if r.ForegroundPending != nil && r.ForegroundPending() {
+		return "bandwidth_busy"
+	}
+	return ""
+}
+
+func (r *UnlockBatchRunner) taskResources(task UnlockBatchTask) egresscoord.ResourceSet {
+	fp := strings.TrimSpace(task.Fingerprint)
+	if fp == "" && r.Fingerprint != nil {
+		fp = strings.TrimSpace(r.Fingerprint(task.Tag))
+	}
+	if fp == "" {
+		fp = strings.TrimSpace(task.Tag)
+	}
+	if fp == "" && len(task.Tags) > 0 {
+		fp = strings.TrimSpace(task.Tags[0])
+	}
+	return egresscoord.ResourcesForNode(fp)
+}
+
+// shouldYieldBeforeNode 在开始下一个节点前检查取消、出口协调并等待节点间隔。
 func (r *UnlockBatchRunner) shouldYieldBeforeNode(ctx context.Context, idx int) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if reason := r.backgroundYieldReason(); reason != "" {
+		return &backgroundYieldError{reason: reason}
+	}
 	if idx == 0 {
 		return nil
 	}
-	return r.waitInterNodeDelay(ctx)
+	if err := r.waitInterNodeDelay(ctx); err != nil {
+		return err
+	}
+	if reason := r.backgroundYieldReason(); reason != "" {
+		return &backgroundYieldError{reason: reason}
+	}
+	return nil
 }
 
 func (r *UnlockBatchRunner) waitInterNodeDelay(ctx context.Context) error {
@@ -319,8 +366,36 @@ func (r *UnlockBatchRunner) RunChunk(ctx context.Context, task UnlockBatchTask) 
 		timeout = 55 * time.Second
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
-	items, err := r.runSingBoxChunk(cctx, task, allowed)
-	cancel()
+	var items []Item
+	var err error
+	if r.Tracker == nil {
+		items, err = r.runSingBoxChunk(cctx, task, allowed)
+		cancel()
+	} else {
+		if reason := r.backgroundYieldReason(); reason != "" {
+			cancel()
+			return BatchItem{Tag: task.Tag, Skipped: skipped, Yielded: reason}
+		}
+		probeCtx, pcancel := context.WithCancel(cctx)
+		claim, ok := r.Tracker.TryAcquire(egresscoord.KindUnlockBg, r.taskResources(task), pcancel)
+		if !ok {
+			pcancel()
+			cancel()
+			reason := r.backgroundYieldReason()
+			if reason == "" {
+				reason = "bandwidth_busy"
+			}
+			return BatchItem{Tag: task.Tag, Skipped: skipped, Yielded: reason}
+		}
+		items, err = r.runSingBoxChunk(probeCtx, task, allowed)
+		interfered := claim.HadInterference()
+		claim.Release()
+		pcancel()
+		cancel()
+		if interfered {
+			return BatchItem{Tag: task.Tag, Skipped: skipped, Yielded: "foreground_preempt"}
+		}
+	}
 	if err != nil {
 		bi := r.emitAllFailed(task, allowed, err)
 		bi.Skipped = skipped
@@ -449,7 +524,12 @@ func (r *UnlockBatchRunner) RunBatch(ctx context.Context, tasks []UnlockBatchTas
 				r.active[task.Tag] = true
 				r.mu.Unlock()
 				if err := r.shouldYieldBeforeNode(batchCtx, idx); err != nil {
-					results[idx] = BatchItem{Tag: task.Tag, Err: err}
+					var ye *backgroundYieldError
+					if errors.As(err, &ye) {
+						results[idx] = BatchItem{Tag: task.Tag, Yielded: ye.reason}
+					} else {
+						results[idx] = BatchItem{Tag: task.Tag, Err: err}
+					}
 				} else {
 					results[idx] = r.RunChunk(batchCtx, task)
 				}

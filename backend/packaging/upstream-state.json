@@ -11,7 +11,7 @@
   "kernel_source": {
     "tag": "v0.1.511",
     "tag_commit": "737dbc4cee53c5cd1cf734a5bb8f3c539d7cf7ba",
-    "singbox_asset": "sing-box-1.14.4-openbox-69-source.tar.gz",
+    "singbox_asset": "sing-box-1.14.4-openbox-70-source.tar.gz",
     "mihomo_asset": "mihomo-v1.19.34-openbox.32-source.tar.gz",
     "has_source": true,
     "first_seen_at": "2026-12-17T11:19:20Z"

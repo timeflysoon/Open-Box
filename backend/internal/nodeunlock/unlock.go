@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/egresscoord"
 	"github.com/timeflysoon/Open-Box/backend/internal/probe"
 )
 
@@ -70,6 +71,14 @@ const browserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 
 // ErrNoOutbound:这个 tag 在当前配置里没有可探测的出站。
 var ErrNoOutbound = errors.New("这个节点在当前配置里没有可用的出站(可能没启用,或是节点组)")
+
+// 出口协调错误（对齐上游 v0.1.522 手动解锁的 409/408 语义）。
+var (
+	ErrEgressConflict  = errors.New("同一出口正在测速，请稍后重试")
+	ErrEgressCanceled  = errors.New("请求已取消")
+	ErrEgressBusy      = errors.New("解锁后台探测让路：出口正被其他任务占用")
+	ErrEgressPreempted = errors.New("解锁后台探测被前台任务抢占")
+)
 
 // Item 是一个服务的检测结果;前端按 id 对上自己的名字表。
 // name / region 与上游 v0.1.511 的返回同形:name 是固定的英文品牌名(不进语言包),
@@ -201,6 +210,10 @@ type Service struct {
 	Fingerprint func(tag string) string
 	// OnRecorded 可选:手动解锁结果写入账本后回调(主程序用它触发解锁策略热应用)。
 	OnRecorded func(tag string)
+	// Tracker 可选:共享出口协调器；nil 时保持原行为不做协调。
+	Tracker *egresscoord.Tracker
+	// EgressWait 是手动解锁等待其他前台测速释放的最长时间；0 = 500ms，仅供测试调整。
+	EgressWait time.Duration
 
 	mu       sync.Mutex
 	cache    map[string]entry
@@ -488,6 +501,23 @@ func (s *Service) now() time.Time {
 	return time.Now()
 }
 
+func (s *Service) egressForegroundWait() time.Duration {
+	if s.EgressWait > 0 {
+		return s.EgressWait
+	}
+	return 500 * time.Millisecond
+}
+
+func (s *Service) egressResources(tag string) egresscoord.ResourceSet {
+	var fps []string
+	if s.Fingerprint != nil && strings.TrimSpace(tag) != "" {
+		if fp := strings.TrimSpace(s.Fingerprint(tag)); fp != "" {
+			fps = append(fps, fp)
+		}
+	}
+	return egresscoord.NormalizeResources(egresscoord.ResourceSet{NodeFingerprints: fps})
+}
+
 // disney 跑迪士尼的三步 OAuth 流程(见 kindDisney 的注释),把结果折成一项。
 // 每一步都是一次独立的探测(各自经这个节点出去);任何一步没拿到预期响应就按失败算。
 func (s *Service) disney(ctx context.Context, tag string) Item {
@@ -552,6 +582,22 @@ func (s *Service) disney(ctx context.Context, tag string) Item {
 
 // Query 查一个节点。refresh 为真时跳过缓存(15 秒内刚查过的仍按缓存答,与出口查询同一口径)。
 func (s *Service) Query(ctx context.Context, tag string, refresh bool) (*Result, error) {
+	var claim *egresscoord.Claim
+	if s.Tracker != nil {
+		h, err := s.Tracker.AcquireForeground(ctx, egresscoord.KindUnlockManual, s.egressForegroundWait(), s.egressResources(tag))
+		if err != nil {
+			switch {
+			case errors.Is(err, egresscoord.ErrManualConflict):
+				return nil, ErrEgressConflict
+			case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+				return nil, ErrEgressCanceled
+			default:
+				return nil, err
+			}
+		}
+		claim = h
+		defer claim.Release()
+	}
 	// 并发刷新去重:同一 tag 已有一轮在跑时等它的结果,不重复起临时内核;等待方 ctx 取消可立即返回。
 	s.mu.Lock()
 	if s.inflight == nil {
@@ -636,7 +682,30 @@ func (s *Service) QueryPlatforms(ctx context.Context, tag string, platforms []st
 			return &Result{OK: true, At: s.now().UnixMilli(), Source: Source}, nil
 		}
 	}
-	return s.query(ctx, tag, allow, false, true)
+	runCtx := ctx
+	var claim *egresscoord.Claim
+	if s.Tracker != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		cctx, cancel := context.WithCancel(ctx)
+		h, ok := s.Tracker.TryAcquire(egresscoord.KindUnlockBg, s.egressResources(tag), cancel)
+		if !ok {
+			cancel()
+			return nil, ErrEgressBusy
+		}
+		claim = h
+		runCtx = cctx
+		defer func() {
+			claim.Release()
+			cancel()
+		}()
+	}
+	res, err := s.query(runCtx, tag, allow, false, true)
+	if claim != nil && claim.HadInterference() {
+		return nil, ErrEgressPreempted
+	}
+	return res, err
 }
 
 func (s *Service) query(ctx context.Context, tag string, allow map[string]bool, useCache, refresh bool) (*Result, error) {

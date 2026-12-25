@@ -94,6 +94,7 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/dnsrewrite"
 	"github.com/timeflysoon/Open-Box/backend/internal/dnssync"
 	"github.com/timeflysoon/Open-Box/backend/internal/dnstest"
+	"github.com/timeflysoon/Open-Box/backend/internal/egresscoord"
 	"github.com/timeflysoon/Open-Box/backend/internal/egresscountry"
 	"github.com/timeflysoon/Open-Box/backend/internal/factoryreset"
 	"github.com/timeflysoon/Open-Box/backend/internal/failover"
@@ -1368,10 +1369,14 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		},
 	})
 	// 解锁检测服务与调度器(v0.1.514):手动解锁(node-info)与定时复测共用同一份账本。
+	// v0.1.522:与手动/后台带宽测速共用同一个出口协调器。
+	egressTracker := egresscoord.NewTracker()
+	var bandwidthSvc *bandwidth.Service
 	unlockSvc := &nodeunlock.Service{
 		ProbesJobs:  nodeunlock.ProbesJobsVia(gen, probeRunner, 8*time.Second),
 		Ledger:      unlockLedger,
 		Fingerprint: unlockW.fingerprintByTag,
+		Tracker:     egressTracker,
 	}
 	unlockLedger.SetLegacyNodeResults(unlockSvc.ExportCache())
 	var unlockSched *nodeunlock.Scheduler
@@ -1381,6 +1386,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Catalog: unlockW.catalog,
 		Profile: profileSvc.Get,
 		Groups:  groupsSvc.Groups,
+		Tracker: egressTracker,
+		ForegroundPending: func() bool {
+			return bandwidthSvc != nil && bandwidthSvc.HasPendingManual()
+		},
 		OnHotApply: func(ctx context.Context, policies []nodeunlock.UnlockPolicy) error {
 			r := hotSvc.RunNow(ctx)
 			if r.OK || r.Skipped != "" {
@@ -1571,9 +1580,11 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		exp, _ := p["testExpectedStatus"].(string)
 		return strings.TrimSpace(u), strings.TrimSpace(exp)
 	}
-	bandwidthSvc := &bandwidth.Service{
-		Store:   st,
-		Profile: func(ctx context.Context) (map[string]any, error) { return profileSvc.Get(ctx) },
+	bandwidthSvc = &bandwidth.Service{
+		Store:       st,
+		Tracker:     egressTracker,
+		Fingerprint: unlockW.fingerprintByTag,
+		Profile:     func(ctx context.Context) (map[string]any, error) { return profileSvc.Get(ctx) },
 		Nodes: func(ctx context.Context) ([]bandwidth.NodeRef, error) {
 			_, cat, err := subsSvc.Catalog(ctx)
 			if err != nil {

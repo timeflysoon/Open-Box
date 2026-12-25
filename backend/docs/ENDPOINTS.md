@@ -750,3 +750,9 @@
 ## 订阅 MAX= 元数据行与多 UA 空响应诊断排序（v0.1.521，无新增 HTTP 端点）
 
 - 无新增或变更 HTTP 接口。`POST /api/openbox/subscriptions/preview`、创建/更新/刷新及内容解析共用 `sub.Parse`：分享链接正文（含 base64 解码内容）忽略大小写不敏感的 `STATUS=` / `REMARKS=` / `MAX=` 元数据行（要求行内不含 `://`）；非法分享 scheme（不匹配 `^[a-zA-Z][a-zA-Z0-9+.-]*$`）在 `skipped` 中记录 `reason:"invalid"`、`type:""`。自动拉取按 526 的 8 个 UA 依次尝试，429 立即停止；全部失败时错误响应仍为 HTTP 400，正文为 `{"error":"…"}`：优先返回最佳空解析诊断（识别格式+skipped 线索 > 识别格式零节点 > 未知非空正文 > 未知空正文），否则传输/结构错误、HTTP 状态码聚合（去重升序、全部 401/403/404/410 机场拒绝、全部 5xx 服务器出错、其余通用拒绝，带实际去重 UA 数）或空正文诊断。未知格式与仅元数据内容返回 526 长文案（含网页订阅认证与同一出口 IP 提示）；识别格式零节点不再返回 500。`subscription-userinfo` 响应头解析不变。
+
+## 手动测速与解锁出口协调（v0.1.522，手动解锁新增 409/408）
+
+- `POST /api/openbox/node-info/{tag}/unlock` 新增出口协调错误响应：同一出口正有手动带宽测速（或其他前台占用）且 500ms 内未释放时返回 HTTP **409**，正文 `{"error":"同一出口正在测速，请稍后重试"}`；等待期间请求上下文取消返回 HTTP **408**，正文 `{"error":"请求已取消"}`。成功响应字段、缓存/刷新、账本与热应用行为不变；`GET /api/openbox/unlock-schedule/status`、`POST /api/openbox/unlock-schedule/run` 字段不变。
+- `POST /api/openbox/bandwidth/nodes/{name}` 与 `POST /api/openbox/bandwidth/subscriptions/{id}` 的请求/响应字段与既有错误映射（404/409 停用订阅）不变；后台定时解锁（`unlock-schedule` 轮次）在手动带宽待测、前台占用或带宽活动时让路/被抢占，不写失败账本并在释放后自动续跑，不新增接口。手动带宽在手动解锁期间排队时保持 pending 并在解锁结束后执行，不返回协调错误。
+- 出口协调按共享 Tracker 的域与资源重叠判断（带宽域 `bandwidth_manual`/`bandwidth_bg`，解锁域 `unlock_manual`/`unlock_bg`；默认 WAN `default-wan`，同域并行、跨域互斥/抢占）；HTTP 层仅手动解锁暴露上述 409/408，其它端点形状不变。

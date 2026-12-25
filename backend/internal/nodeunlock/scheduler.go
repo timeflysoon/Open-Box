@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/egresscoord"
 	"github.com/timeflysoon/Open-Box/backend/internal/unlockfilter"
 )
 
@@ -95,6 +96,10 @@ type SchedulerOptions struct {
 	InterNodeDelay time.Duration
 	// ProbeTimeout 是单节点探测超时;0 = 55s。
 	ProbeTimeout time.Duration
+	// Tracker 可选:共享出口协调器，让后台解锁探测给手动测速/手动解锁让路。
+	Tracker *egresscoord.Tracker
+	// ForegroundPending 可选:报告是否有等待执行的手动前台任务（例如手动带宽测速队列非空）。
+	ForegroundPending func() bool
 }
 
 // Scheduler 负责定时/补测/退避唤醒与热应用(目标分流解锁筛选)。
@@ -121,6 +126,8 @@ type Scheduler struct {
 	lastNow         time.Time
 	lastRunCfg      string
 	lastPolicyKey   string
+	// backgroundYielded 表示最近一轮后台探测因前台任务让路/被抢占而提前结束，待前台释放后继续。
+	backgroundYielded bool
 
 	runMu     sync.Mutex // 串行化实际探测轮次
 	wake      chan struct{}
@@ -154,6 +161,27 @@ func NewScheduler(opts SchedulerOptions) *Scheduler {
 
 func (s *Scheduler) logf(format string, args ...any) {
 	_ = fmt.Sprintf(format, args...)
+}
+
+func (s *Scheduler) backgroundBlocked() bool {
+	if s.opts.Tracker != nil && s.opts.Tracker.HasActiveForeground() {
+		return true
+	}
+	return s.opts.ForegroundPending != nil && s.opts.ForegroundPending()
+}
+
+func (s *Scheduler) takeBackgroundYielded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	yielded := s.backgroundYielded
+	s.backgroundYielded = false
+	return yielded
+}
+
+func (s *Scheduler) markBackgroundYielded() {
+	s.mu.Lock()
+	s.backgroundYielded = true
+	s.mu.Unlock()
 }
 
 // Start 启动后台循环。
@@ -860,9 +888,14 @@ func (s *Scheduler) Run(ctx context.Context, opts RunOptions) (*ScheduleStatus, 
 	}
 	var runErr error
 	processed := 0
+	yielded := false
 	for _, fp := range fpOrder {
 		if runCtx.Err() != nil {
 			runErr = runCtx.Err()
+			break
+		}
+		if s.backgroundBlocked() {
+			yielded = true
 			break
 		}
 		group := groupsByFP[fp]
@@ -873,6 +906,10 @@ func (s *Scheduler) Run(ctx context.Context, opts RunOptions) (*ScheduleStatus, 
 			res, err := s.svc.QueryPlatforms(cctx, probeTag, platformsForProbe)
 			pcancel()
 			if err != nil {
+				if errors.Is(err, ErrEgressBusy) || errors.Is(err, ErrEgressPreempted) {
+					yielded = true
+					break
+				}
 				if runCtx.Err() != nil {
 					runErr = runCtx.Err()
 					break
@@ -908,6 +945,18 @@ func (s *Scheduler) Run(ctx context.Context, opts RunOptions) (*ScheduleStatus, 
 			}
 		}
 	}
+	if yielded {
+		s.mu.Lock()
+		s.backgroundYielded = true
+		s.running = false
+		s.ctxCancel = nil
+		s.mu.Unlock()
+		if processed > 0 {
+			_ = s.ledger.Save()
+		}
+		st := s.Status(ctx)
+		return &st, nil
+	}
 	if runErr != nil && runCtx.Err() != nil {
 		s.mu.Lock()
 		if s.lastError == "" {
@@ -935,6 +984,7 @@ func (s *Scheduler) Run(ctx context.Context, opts RunOptions) (*ScheduleStatus, 
 	}
 	// 本轮探测结束:先落下 running=false,再做热应用并返回最终状态。
 	s.mu.Lock()
+	s.backgroundYielded = false
 	s.running = false
 	s.ctxCancel = nil
 	s.mu.Unlock()
@@ -1112,6 +1162,16 @@ func (s *Scheduler) tick() {
 	if cfgChanged {
 		s.ledger.SetSchedule(cfg)
 		s.wakeLoop()
+	}
+	if work && s.backgroundBlocked() {
+		s.markBackgroundYielded()
+		return
+	}
+	if work && s.takeBackgroundYielded() {
+		if _, err := s.Run(ctx, RunOptions{Trigger: "resume"}); err != nil {
+			s.logf("resume run: %v", err)
+		}
+		return
 	}
 	if active {
 		lastRunAt, nextRunAt, _, _ := s.ledger.Meta()

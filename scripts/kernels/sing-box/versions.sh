@@ -1,5 +1,5 @@
 # Shared by the kernel builder and Open-Box packaging. Keep inputs pinned.
-SINGBOX_VERSION="1.14.4-openbox-69"
+SINGBOX_VERSION="1.14.4-openbox-70"
 SINGBOX_UPSTREAM_VERSION="1.14.4"
 SINGBOX_SOURCE_SHA256="0958ccd23b1ea9a141d715d15478b1e040fd04bcca19d8ff5529636b1b753e18"
 # 官方上游归档只从自有固定 Release 镜像读取，不直接访问 codeload/archive 临时地址。
