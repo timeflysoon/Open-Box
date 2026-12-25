@@ -2,7 +2,6 @@ package autorestart
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -98,6 +97,12 @@ func TestTickStoppedCoreStillRestartsPanel(t *testing.T) {
 
 func TestTickCoreErrorRecordsAndSkipsPanel(t *testing.T) {
 	e := newTestEnv(t, true, 4, 1)
+	if err := SaveState(e.path, State{
+		AutoRestartDay: "2026-11-01", AutoRestartLastAt: "2026-11-01T00:00:00Z",
+		AutoRestartLastTryAt: "2026-11-24T19:00:00Z", AutoRestartResult: "old",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	e.coreErr = errors.New("boom")
 	e.sched.TickAt(context.Background(), at(4))
 	if e.coreCalls != 1 || e.panelCalls != 0 {
@@ -105,7 +110,7 @@ func TestTickCoreErrorRecordsAndSkipsPanel(t *testing.T) {
 	}
 	st := LoadState(e.path)
 	if st.AutoRestartResult != "error:core:boom" || st.AutoRestartDay != "2026-11-25" ||
-		st.AutoRestartLastAt != "2026-11-24T20:00:00Z" || st.AutoRestartLastTryAt != "" {
+		st.AutoRestartLastAt != "" || st.AutoRestartLastTryAt != "" {
 		t.Errorf("状态: %+v", st)
 	}
 }
@@ -113,11 +118,8 @@ func TestTickCoreErrorRecordsAndSkipsPanel(t *testing.T) {
 func TestTickUpdateJustStartedSkips(t *testing.T) {
 	e := newTestEnv(t, true, 4, 1)
 	e.updateJustStarted = true
-	// 预置其它字段，验证跳过时原样保留
-	if err := SaveState(e.path, State{
-		Subscriptions: map[string]any{"s": "keep"},
-		Extra:         map[string]json.RawMessage{"openboxUpdate": json.RawMessage(`{"x":1}`)},
-	}); err != nil {
+	// 预置其它字段，验证跳过时 subscriptions 保留
+	if err := SaveState(e.path, State{Subscriptions: map[string]any{"s": "keep"}}); err != nil {
 		t.Fatal(err)
 	}
 	e.sched.TickAt(context.Background(), at(4))
@@ -129,8 +131,8 @@ func TestTickUpdateJustStartedSkips(t *testing.T) {
 		st.AutoRestartLastTryAt != "" || st.AutoRestartResult != "skipped:update-started" {
 		t.Errorf("状态: %+v", st)
 	}
-	if st.Subscriptions["s"] != "keep" || len(st.Extra["openboxUpdate"]) == 0 {
-		t.Errorf("其它字段丢了: %+v", st)
+	if st.Subscriptions["s"] != "keep" {
+		t.Errorf("subscriptions 丢了: %+v", st)
 	}
 }
 
@@ -241,6 +243,11 @@ func TestTickDisabledOrWrongHourOrWrongLocation(t *testing.T) {
 
 func TestTickPanelErrorRecords(t *testing.T) {
 	e := newTestEnv(t, true, 4, 1)
+	if err := SaveState(e.path, State{
+		AutoRestartLastAt: "2026-11-01T00:00:00Z", AutoRestartLastTryAt: "2026-11-24T19:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	e.panelErr = errors.New("restart failed")
 	e.sched.TickAt(context.Background(), at(4))
 	if e.coreCalls != 1 || e.panelCalls != 1 {
@@ -248,7 +255,7 @@ func TestTickPanelErrorRecords(t *testing.T) {
 	}
 	st := LoadState(e.path)
 	if st.AutoRestartResult != "error:panel:restart failed" || st.AutoRestartDay != "2026-11-25" ||
-		st.AutoRestartLastAt != "2026-11-24T20:00:00Z" || st.AutoRestartLastTryAt != "" {
+		st.AutoRestartLastAt != "" || st.AutoRestartLastTryAt != "" {
 		t.Errorf("状态: %+v", st)
 	}
 }
@@ -278,7 +285,6 @@ func TestResetClearsOnlyAutoRestartState(t *testing.T) {
 	if err := SaveState(e.path, State{
 		Subscriptions:  map[string]any{"s": "keep"},
 		AutoRestartDay: "2026-11-25", AutoRestartLastAt: "a", AutoRestartLastTryAt: "b", AutoRestartResult: "c",
-		Extra: map[string]json.RawMessage{"openboxUpdate": json.RawMessage(`{"x":1}`)},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -287,8 +293,8 @@ func TestResetClearsOnlyAutoRestartState(t *testing.T) {
 	if st.AutoRestartDay != "" || st.AutoRestartLastAt != "" || st.AutoRestartLastTryAt != "" || st.AutoRestartResult != "" {
 		t.Errorf("没清干净: %+v", st)
 	}
-	if st.Subscriptions["s"] != "keep" || len(st.Extra["openboxUpdate"]) == 0 {
-		t.Errorf("其它字段不该动: %+v", st)
+	if st.Subscriptions["s"] != "keep" {
+		t.Errorf("subscriptions 不该动: %+v", st)
 	}
 	if e.sched.gen.Load() == 0 {
 		t.Error("Reset 应递增计划代际")

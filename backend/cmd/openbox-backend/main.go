@@ -3325,6 +3325,14 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			if msg == "" {
 				msg = fmt.Sprintf("deploy failed at stage: %s", res.Stage)
 			}
+			// 526 的部署在运行 sing-box 校验时才发现二进制不存在，返回的是 exec 的
+			// "fork/exec <bin>: no such file or directory"；main 自己的校验会先返回
+			// ErrNoSingBox 文案，这里在自动重启的状态文案上对齐 526。
+			if msg == "找不到 sing-box 可执行文件" && filepath.IsAbs(cfg.SingBox) {
+				if _, statErr := os.Stat(cfg.SingBox); errors.Is(statErr, os.ErrNotExist) {
+					msg = fmt.Sprintf("fork/exec %s: no such file or directory", cfg.SingBox)
+				}
+			}
 			return "", true, errors.New(msg)
 		},
 		RestartPanel: func(ctx context.Context) error {

@@ -198,7 +198,7 @@ func (s *Scheduler) TickAt(ctx context.Context, at time.Time) {
 		msg := "error:core:" + err.Error()
 		s.updateState(gen, func(st *State) bool {
 			st.AutoRestartDay = formatDay(now)
-			st.AutoRestartLastAt = formatRFC3339(now)
+			st.AutoRestartLastAt = ""
 			st.AutoRestartLastTryAt = ""
 			st.AutoRestartResult = msg
 			return true
@@ -242,7 +242,7 @@ func (s *Scheduler) TickAt(ctx context.Context, at time.Time) {
 		msg := "error:panel:" + err.Error()
 		s.updateState(gen, func(st *State) bool {
 			st.AutoRestartDay = formatDay(now)
-			st.AutoRestartLastAt = formatRFC3339(now)
+			st.AutoRestartLastAt = ""
 			st.AutoRestartLastTryAt = ""
 			st.AutoRestartResult = msg
 			return true

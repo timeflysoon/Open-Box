@@ -77,12 +77,11 @@ type State struct {
 	AutoRestartLastAt    string
 	AutoRestartLastTryAt string
 	AutoRestartResult    string
-	Extra                map[string]json.RawMessage
 }
 
 // LoadState 读取状态文件；不存在或损坏时返回空状态（当作从没跑过）。
 func LoadState(path string) State {
-	st := State{Extra: map[string]json.RawMessage{}}
+	var st State
 	b, err := os.ReadFile(path)
 	if err != nil || len(b) == 0 {
 		return st
@@ -103,20 +102,16 @@ func LoadState(path string) State {
 			_ = json.Unmarshal(v, &st.AutoRestartLastTryAt)
 		case "autoRestartResult":
 			_ = json.Unmarshal(v, &st.AutoRestartResult)
-		default:
-			st.Extra[k] = v
 		}
 	}
 	return st
 }
 
-// MarshalState 把状态序列化；保留文件里其它顶层字段（subscriptions/openbox* 等）。
+// MarshalState 把状态序列化；上游 526 只保留 subscriptions 与 autoRestart* 字段，
+// 其它顶层字段（openbox* 等）不写回。
 func MarshalState(st State) ([]byte, error) {
 	out := map[string]any{}
-	for k, v := range st.Extra {
-		out[k] = v
-	}
-	if st.Subscriptions != nil {
+	if len(st.Subscriptions) > 0 {
 		out["subscriptions"] = st.Subscriptions
 	}
 	if st.AutoRestartDay != "" {

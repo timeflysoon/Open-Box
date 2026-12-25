@@ -56,7 +56,7 @@ func TestPlanChanged(t *testing.T) {
 	}
 }
 
-func TestStateRoundTripPreservesOtherFields(t *testing.T) {
+func TestStateRoundTripPreservesSubscriptionsDropsUnknown(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data", "schedule-state.json")
 	raw := `{"subscriptions":{"sub1":{"lastRefreshAt":"2026-11-25T04:00:00+08:00","lastResult":"ok"}},"openboxUpdate":{"lastAt":"x"},"autoRestartDay":"2026-11-24","autoRestartLastAt":"2026-11-24T04:00:00+08:00","autoRestartLastTryAt":"2026-11-24T04:00:00+08:00","autoRestartResult":"ok"}`
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -76,9 +76,6 @@ func TestStateRoundTripPreservesOtherFields(t *testing.T) {
 	got := LoadState(path)
 	if got.Subscriptions["sub1"] == nil {
 		t.Errorf("subscriptions 段丢了: %+v", got)
-	}
-	if len(got.Extra["openboxUpdate"]) == 0 {
-		t.Errorf("openbox* 字段丢了: %+v", got.Extra)
 	}
 	if got.AutoRestartResult != "busy:update-running" {
 		t.Errorf("autoRestartResult=%q", got.AutoRestartResult)
@@ -101,6 +98,9 @@ func TestStateRoundTripPreservesOtherFields(t *testing.T) {
 	if _, ok := m["subscriptions"]; !ok {
 		t.Errorf("落盘缺少 subscriptions: %s", b)
 	}
+	if _, ok := m["openboxUpdate"]; ok {
+		t.Errorf("526 不保留未知顶层字段: %s", b)
+	}
 	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,6 @@ func TestClearAutoRestartOnlyClearsFourFields(t *testing.T) {
 	st := State{
 		Subscriptions:  map[string]any{"s": "keep"},
 		AutoRestartDay: "2026-11-25", AutoRestartLastAt: "a", AutoRestartLastTryAt: "b", AutoRestartResult: "c",
-		Extra: map[string]json.RawMessage{"openboxUpdate": json.RawMessage(`{"x":1}`)},
 	}
 	if !ClearAutoRestart(&st) {
 		t.Fatal("应报告有改动")
@@ -121,8 +120,8 @@ func TestClearAutoRestartOnlyClearsFourFields(t *testing.T) {
 	if st.AutoRestartDay != "" || st.AutoRestartLastAt != "" || st.AutoRestartLastTryAt != "" || st.AutoRestartResult != "" {
 		t.Errorf("没清干净: %+v", st)
 	}
-	if st.Subscriptions["s"] != "keep" || len(st.Extra["openboxUpdate"]) == 0 {
-		t.Errorf("其它字段不该动: %+v", st)
+	if st.Subscriptions["s"] != "keep" {
+		t.Errorf("subscriptions 不该动: %+v", st)
 	}
 	if ClearAutoRestart(&st) {
 		t.Error("已经为空时不应报告有改动")
