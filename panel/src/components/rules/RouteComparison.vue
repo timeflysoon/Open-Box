@@ -126,7 +126,7 @@
           last
         >
           <template v-if="ruleError">
-            <span class="text-error text-xs">{{ ruleError }}</span>
+            <span class="text-base-content/50 text-xs">—</span>
           </template>
           <template v-else-if="!rule">
             <span class="text-base-content/50 text-xs">{{ $t('routeCmpWaiting') }}</span>
@@ -171,7 +171,7 @@
           last
         >
           <template v-if="actualError">
-            <span class="text-error text-xs">{{ actualError }}</span>
+            <span class="text-base-content/50 text-xs">—</span>
           </template>
           <template v-else-if="!hasResult">
             <span class="text-base-content/50 text-xs">{{ placeholderText }}</span>
@@ -709,6 +709,7 @@ import RouteStage from '@/components/rules/RouteStage.vue'
 import type { RouteStageState, RouteStageTone } from '@/components/rules/RouteStage.vue'
 import { serviceStatus } from '@/composables/kernelService'
 import { vEaseHeight } from '@/directives/easeHeight'
+import { dismissNotification, showNotification } from '@/helper/notification'
 import { ruleTypeLabelKey } from '@/helper/ruleType'
 import { outboundDisplayName, proxyMap } from '@/store/proxies'
 import { ArrowPathIcon, ArrowRightCircleIcon, BoltIcon, MapIcon, NoSymbolIcon } from '@heroicons/vue/24/outline'
@@ -719,6 +720,9 @@ import { useI18n } from 'vue-i18n'
 const props = defineProps<{ target: string; port?: number | null }>()
 const emit = defineEmits<{ matched: [index: number | null] }>()
 const { t } = useI18n()
+// 请求失败统一走右上角通知（v0.1.512，与上游同 key）；站内只留「—」，不再内联错误原文
+const RULE_ERROR_KEY = 'route-comparison-rule-error'
+const ACTUAL_ERROR_KEY = 'route-comparison-actual-error'
 
 // 「改分流」按钮点开的弹窗:按钮是从祖先 provide 的函数打开的,这个页面自己接住
 const routingTarget = ref('')
@@ -738,18 +742,22 @@ const runRule = async () => {
   const mine = ++ruleSeq
   ruleLoading.value = true
   ruleError.value = ''
+  dismissNotification(RULE_ERROR_KEY)
   try {
     const queried = props.target
     const r = await queryPenetration(queried)
     if (mine !== ruleSeq) return
     rule.value = r
     ruleTarget.value = queried
+    dismissNotification(RULE_ERROR_KEY)
     emit('matched', r.matched ? r.matched.index : null)
   } catch (err) {
     if (mine !== ruleSeq) return
     rule.value = null
     emit('matched', null)
-    ruleError.value = t('penetrationQueryFailed', { message: err instanceof Error ? err.message : String(err) })
+    const message = t('penetrationQueryFailed', { message: err instanceof Error ? err.message : String(err) })
+    ruleError.value = message
+    showNotification({ content: message, key: RULE_ERROR_KEY, type: 'alert-error', raw: true })
   } finally {
     if (mine === ruleSeq) ruleLoading.value = false
   }
@@ -759,6 +767,8 @@ watch(
   () => props.target,
   () => {
     window.clearTimeout(ruleTimer)
+    ruleError.value = ''
+    dismissNotification(RULE_ERROR_KEY)
     ruleTimer = window.setTimeout(runRule, 400)
   },
   { immediate: true },
@@ -795,25 +805,30 @@ const runActual = async () => {
   const mine = ++actualSeq
   actualLoading.value = true
   actualError.value = ''
+  dismissNotification(ACTUAL_ERROR_KEY)
   try {
     if (mode.value === 'terminal') {
       const cap = await loadCapability()
       if (mine !== actualSeq) return
       // 不具备条件:停在这里如实提示,不悄悄改跑内核诊断
-      if (!cap.ok) { terminal.value = null; return }
+      if (!cap.ok) { terminal.value = null; dismissNotification(ACTUAL_ERROR_KEY); return }
       const r = await testTerminal(props.target, props.port ?? undefined, probeMethod.value)
       if (mine !== actualSeq) return
       terminal.value = r
+      dismissNotification(ACTUAL_ERROR_KEY)
     } else {
       const r = await testRoute(props.target, props.port ?? undefined, probeMethod.value)
       if (mine !== actualSeq) return
       actual.value = r
+      dismissNotification(ACTUAL_ERROR_KEY)
     }
   } catch (err) {
     if (mine !== actualSeq) return
     actual.value = null
     terminal.value = null
-    actualError.value = err instanceof Error ? err.message : String(err)
+    const message = (err instanceof Error ? err.message : String(err)) || t('routeCmpPillFailed')
+    actualError.value = message
+    showNotification({ content: message, key: ACTUAL_ERROR_KEY, type: 'alert-error', raw: true })
   } finally {
     if (mine === actualSeq) actualLoading.value = false
   }
@@ -824,6 +839,7 @@ const switchMode = (m: ActualMode) => {
   actual.value = null
   terminal.value = null
   actualError.value = ''
+  dismissNotification(ACTUAL_ERROR_KEY)
   window.clearTimeout(actualTimer)
   void runActual()
 }
@@ -834,6 +850,8 @@ watch(
     window.clearTimeout(actualTimer)
     actual.value = null
     terminal.value = null
+    actualError.value = ''
+    dismissNotification(ACTUAL_ERROR_KEY)
     actualTimer = window.setTimeout(runActual, 600)
   },
   { immediate: true },
@@ -841,6 +859,8 @@ watch(
 onBeforeUnmount(() => {
   window.clearTimeout(ruleTimer)
   window.clearTimeout(actualTimer)
+  dismissNotification(RULE_ERROR_KEY)
+  dismissNotification(ACTUAL_ERROR_KEY)
 })
 
 // ---------- 通用 ----------

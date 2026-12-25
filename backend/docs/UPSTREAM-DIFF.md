@@ -1338,3 +1338,12 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 边界：仅 #1083；后端与 HTTP 路由/字段未改；`config/proxy-sort-type-default-fixed` 为本地既有不同步键。
 - 真机对照（2026-12-25，`.5` 526 vs `.6` 临时新 dist `2d5b1a67…`，测后恢复）：Edge CDP 7 场景（空本地水合远端过滤快照、reload 加载背景、服务端空清背景缓存、离线启动修改恢复 PATCH、离线 pending 跨 reload 恢复、背景保存失败 toast 与成功写入、auth 未验证跳过同步）两机请求序列/方法/头/体、localStorage 键值、pending JSON、toast、IDB 与背景样式归一化一致（仅时间戳与本地既有 2 键差异）。恢复后两机哈希/API 归一化/`pendingRestart=false`/内核运行/无临时文件校验通过；基线 `E:/tmp/unlock/525d-baseline`。
 - 验证：`panel` type-check、build（19.56s，635 个 .gz）、静态断言 13 项、`git diff --check` 通过。
+
+## v0.1.512 路由对比页请求错误统一右上角通知（追加，对齐 526）
+
+- 上游差异：v0.1.526 panel `ConnectionWorkspacePage-DLKjGRU6.js` 的 `RouteComparison` 在两个失败 catch 里发右上角 `showNotification({ content, key, type:"alert-error", raw:true })`（key `route-comparison-rule-error` / `route-comparison-actual-error`，默认 3s），开始/成功/切测法/`[target,port]`/卸载时 `dismissNotification` 对应 key；实际测试空 message 兜底 `routeCmpPillFailed`；模板 ⑤ 出口站出错只显示「—」。
+- 本地差异（补齐前）：仅内联 `ruleError`/`actualError` 原文，无 toast、无 key、成功与切换后不清理、无空消息兜底。
+- 对齐：`panel/src/components/rules/RouteComparison.vue` 增加 `dismissNotification`/`showNotification` 与两枚 key，按 526 时机关闭/弹出 `raw:true` 的 `alert-error` 通知；错误分支内联改「—」；`actualError` 空消息落 `t('routeCmpPillFailed')`；三语与后端未改。
+- 边界：仅面板此组件；不改 514 目标分流弹窗与路由推算/测试逻辑。
+- 真机对照（2026-12-25，`.5` 526 vs `.6` 临时新 dist `6748e0ef…`，测后恢复）：CDP 拦截三个测试接口 500，sing-box 与 mihomo 下 8 场景（错误 toast 文案/类型/数量、同 key 不叠加、3s 自动关、改目标即关、成功即关、内核诊断错误、重测不叠加、卸载关闭）两机一致；差异仅既有 `.5`「按前提推算」/`.6`「已推算」与毫秒数。恢复后两机哈希/API 归一化/`pendingRestart=false`/内核 sing-box 运行/无临时文件校验通过（`bad 0`），基线 `E:/tmp/unlock/512rc-baseline`。
+- 验证：`panel` type-check、build（28.66s，635 个 .gz）、静态断言 12 项、`git diff --check` 通过。
