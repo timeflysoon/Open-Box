@@ -97,7 +97,7 @@
       ghost-class="opacity-40"
       item-key="id"
       class="app-card-gap flex flex-col"
-      @end="persist(rows)"
+      @end="onPolicyDragEnd"
     >
       <template #item="{ element: policy }">
         <div
@@ -766,7 +766,7 @@ const saveFallback = async () => {
 
 // 启用/停用:停用的站点集留在列表里,不进内核配置(重启内核后生效,和别的改动一样)
 const toggleEnabled = async (policy: OpenboxRoutingPolicy) => {
-  if (saving.value) return
+  if (saving.value || policySaving) return
   saving.value = true
   try {
     await persist(rows.value.map((p) => (p.id === policy.id ? { ...p, enabled: p.enabled === false } : p)))
@@ -1001,13 +1001,90 @@ const hasContent = (...values: string[]) => values.some((v) => v.trim())
 const policies = computed<OpenboxRoutingPolicy[]>(() => props.profile.routing.policies || [])
 // 拖拽要求 v-model 绑一个 ref(vuedraggable 会整个替换数组),所以列表在本地存一份
 const rows = ref<OpenboxRoutingPolicy[]>([])
+// 策略顺序保存队列(对齐 v0.1.514/515):
+// - confirmedPolicies:上次服务端确认过的顺序;
+// - policySaveQueue:已经发出/排队中的载荷(用于识别「档案回来了 = 我们的保存回显」);
+// - policySaveGeneration:保存期间外部又改了档案时递增,让旧的确认/失败回滚失效;
+// - policySaving / pendingPolicySave:队列是否在跑、下一次要落盘的列表。
+// 注意这些 let 必须声明在下面的 immediate watch 之前(v0.1.514 写在 watch 之后触发 TDZ,
+// 目标分流页首次进入直接报错、列表空白,#1107/#1110;v0.1.515 把声明挪到 watch 之前)。
+let confirmedPolicies: OpenboxRoutingPolicy[] = []
+let policySaveGeneration = 0
+let policySaveQueue: OpenboxRoutingPolicy[][] = []
+let policySaving = false
+let pendingPolicySave: OpenboxRoutingPolicy[] | null = null
+// 档案回显/外部修改用:比较 id/name/enabled/default(勾固定位字段,不比较规则内容)
+const samePolicyMeta = (a: OpenboxRoutingPolicy[], b: OpenboxRoutingPolicy[]) =>
+  a.length === b.length && a.every((p, i) => p.id === b[i]?.id && p.name === b[i]?.name && p.enabled === b[i]?.enabled && p.default === b[i]?.default)
+// 拖拽是否真的改变了顺序(只比 id 序列)
+const samePolicyIds = (a: OpenboxRoutingPolicy[], b: OpenboxRoutingPolicy[]) =>
+  a.length === b.length && a.every((p, i) => p.id === b[i]?.id)
 watch(
   policies,
   (value) => {
-    rows.value = [...value]
+    confirmedPolicies = [...value]
+    const hit = policySaveQueue.findIndex((q) => samePolicyMeta(q, value))
+    if (hit !== -1) {
+      // 这是我们自己保存的回显:把队列里到这一条为止的都当作已确认
+      policySaveQueue.splice(0, hit + 1)
+      if (!policySaving && !pendingPolicySave) rows.value = [...value]
+      return
+    }
+    if (policySaving) {
+      // 保存期间外部改了档案:让当前这次保存的确认/回滚失效,丢掉排队的旧列表
+      policySaveGeneration += 1
+      pendingPolicySave = null
+      policySaveQueue = []
+    } else if (!pendingPolicySave) {
+      rows.value = [...value]
+    }
   },
   { immediate: true, deep: true },
 )
+// 拖拽结束:没变化不发请求;正在保存就记成下一次(只保留最新的顺序),否则启动串行队列
+const onPolicyDragEnd = () => {
+  if (saving.value) {
+    rows.value = [...confirmedPolicies]
+    return
+  }
+  const next = [...rows.value]
+  if (!policySaving && samePolicyIds(next, confirmedPolicies)) return
+  pendingPolicySave = next
+  if (!policySaving) void runPolicySaveQueue()
+}
+const runPolicySaveQueue = async () => {
+  policySaving = true
+  try {
+    while (pendingPolicySave) {
+      const next = pendingPolicySave
+      pendingPolicySave = null
+      const generation = policySaveGeneration
+      policySaveQueue.push(next)
+      try {
+        await persist(next)
+        if (generation === policySaveGeneration) confirmedPolicies = [...next]
+      } catch (err) {
+        const idx = policySaveQueue.indexOf(next)
+        if (idx !== -1) policySaveQueue.splice(idx, 1)
+        // 只有没有更新的待保存、且期间档案没被外部改过,才回滚界面并提示
+        if (!pendingPolicySave && generation === policySaveGeneration) {
+          rows.value = [...confirmedPolicies]
+          showNotification({
+            content: 'routingSaveFailed',
+            key: 'routing-policy-order-save',
+            params: { message: err instanceof Error ? err.message : String(err) },
+            type: 'alert-error',
+          })
+        }
+      }
+    }
+  } finally {
+    policySaving = false
+    if (!pendingPolicySave && (rows.value.length !== confirmedPolicies.length || rows.value.some((p, i) => p !== confirmedPolicies[i]))) {
+      rows.value = [...confirmedPolicies]
+    }
+  }
+}
 
 const conditionSummary = (policy: { [K in ConditionKey]?: string[] }) => {
   const parts: string[] = []
@@ -1345,7 +1422,7 @@ const persist = async (next: OpenboxRoutingPolicy[]) => {
 }
 
 const saveDraft = async () => {
-  if (!draft.value || saving.value) return
+  if (!draft.value || saving.value || policySaving) return
   // 值框里粘进去没来得及拆的一串,先拆成一行一个再存
   splitAllRules()
   const name = draft.value.name.trim()
@@ -1501,12 +1578,13 @@ const saveDraft = async () => {
 const showDelete = ref(false)
 const pendingDelete = ref<OpenboxRoutingPolicy | null>(null)
 const askDelete = (policy: OpenboxRoutingPolicy) => {
+  if (saving.value || policySaving) return
   pendingDelete.value = policy
   showDelete.value = true
 }
 const confirmDelete = async () => {
   const policy = pendingDelete.value
-  if (!policy || saving.value) return
+  if (!policy || saving.value || policySaving) return
   saving.value = true
   try {
     await persist(rows.value.filter((p) => p.id !== policy.id))

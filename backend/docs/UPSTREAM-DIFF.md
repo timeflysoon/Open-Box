@@ -1347,3 +1347,12 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 边界：仅面板此组件；不改 514 目标分流弹窗与路由推算/测试逻辑。
 - 真机对照（2026-12-25，`.5` 526 vs `.6` 临时新 dist `6748e0ef…`，测后恢复）：CDP 拦截三个测试接口 500，sing-box 与 mihomo 下 8 场景（错误 toast 文案/类型/数量、同 key 不叠加、3s 自动关、改目标即关、成功即关、内核诊断错误、重测不叠加、卸载关闭）两机一致；差异仅既有 `.5`「按前提推算」/`.6`「已推算」与毫秒数。恢复后两机哈希/API 归一化/`pendingRestart=false`/内核 sing-box 运行/无临时文件校验通过（`bad 0`），基线 `E:/tmp/unlock/512rc-baseline`。
 - 验证：`panel` type-check、build（28.66s，635 个 .gz）、静态断言 12 项、`git diff --check` 通过。
+
+## v0.1.515 目标分流页首次进入列表空白与策略顺序保存队列（#1107/#1110，追加，对齐 526）
+
+- 上游差异：514 的 `RoutingPoliciesCard` 把 `let se=!1,Y=null` 写在 immediate watch 之后，首次进入触发 TDZ 报错列表空白（#1107/#1110）；515 把 `let Y=[],ke=0,Z=[],j=false,G=null` 挪到 watch 之前，并补 `Vt`/`It` 比较、队列回显 splice、保存中外部修改代际递增、拖拽保存串行队列与失败回滚（`routingSaveFailed` key `routing-policy-order-save`）、toggle/save/delete `g||j` 守卫。
+- 本地差异（补齐前）：仅 462/511 式 immediate watch 与直发 `persist(rows)`，无队列/回显/代际/回滚。
+- 对齐：`panel/src/components/routing/RoutingPoliciesCard.vue` 按 526 增加 `confirmedPolicies`/`policySaveGeneration`/`policySaveQueue`/`policySaving`/`pendingPolicySave`（均声明在 watch 前）、`samePolicyMeta`/`samePolicyIds`、`onPolicyDragEnd`/`runPolicySaveQueue`，模板 `@end="onPolicyDragEnd"`，四处守卫加 `policySaving`；三语/后端未改。
+- 边界：仅此组件；不改档案接口与其它条目。
+- 真机对照（2026-12-25，`.5` 526 vs `.6` 临时新 dist `54546a53…`，测后恢复）：CDP 拦截 `PUT /api/openbox/profile`，首次进入/reload（12 条既有站点集全渲染、无 JS 异常）、慢保存连续两次拖拽（PUT 串行、最终=最后一次）、失败回滚 + toast、保存中 toggle 不重入、档案全程不变，两机逐项一致（`bad 0`）；基线 `E:/tmp/unlock/515rc-baseline`。
+- 验证：`panel` type-check、build（24.25s，635 个 .gz）、静态断言 11 项、`git diff --check` 通过。

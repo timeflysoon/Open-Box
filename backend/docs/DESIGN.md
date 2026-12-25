@@ -347,3 +347,10 @@
 - 清理时机：规则查询与实际测试开始时先 `dismissNotification`；成功响应后再次关闭；`switchMode`、`props.target` watcher（清 `ruleError`）、`[props.target, props.port]` watcher（清 `actualError`）与 `onBeforeUnmount` 同步关闭对应通知，避免输入/测法切换或离页后残留旧错误提示。
 - 展示：⑤ 出口站错误分支不再内联 `text-error` 原文，只显示「—」（`placeholderText` 在实际测试出错时同为「—」）；徽章/ pill 仍显示「查询失败」。三语无需新增 key。
 - 边界与验证：仅改 `panel/src/components/rules/RouteComparison.vue`；后端/内核/HTTP 路由/三语未改。`npm run type-check`、`npm run build`（635 .gz）、静态断言 12 项、`git diff --check` 通过；真机 `.5` 526 vs `.6` 临时新 dist 的 Edge CDP 8 场景在 sing-box 与 mihomo 下 toast 行为、内联「—」与徽章逐项一致，测后恢复 `.6` 基线 dist 并校验两机哈希/API 基线（`bad 0`）。
+
+## 38. 目标分流页首次进入列表空白与策略顺序保存队列（v0.1.515 #1107/#1110）
+
+- 首次进入不再空白：`RoutingPoliciesCard.vue` 的队列状态（`confirmedPolicies`/`policySaveGeneration`/`policySaveQueue`/`policySaving`/`pendingPolicySave`）全部声明在 `watch(policies, …, { immediate: true, deep: true })` 之前，避免 v0.1.514 的 TDZ 报错；immediate watch 只读已有 `profile.routing.policies`，不改写档案，既有配置原样渲染。
+- 保存串行与回滚：`watch(policies)` 用 `samePolicyMeta`(id/name/enabled/default) 命中 `policySaveQueue` 视为自己的保存回显（`splice(0, hit+1)`，仅在队列空闲且无待保存时同步行）；保存中外部改档案则 `policySaveGeneration += 1` 并清空待保存与队列；否则无待保存时把行同步成档案值。拖拽结束 `onPolicyDragEnd`：`saving` 忙回确认顺序，`!policySaving && samePolicyIds` 视为没变化不发请求，否则 `pendingPolicySave = next` 并启动 `runPolicySaveQueue`。队列循环出队→入队列→`await persist(next)`→代际未变才更新 `confirmedPolicies`；失败且没有更新的待保存、代际未变时回滚 `rows` 并弹带 `key: 'routing-policy-order-save'` 的 `routingSaveFailed`；`finally` 结束若行与确认顺序不一致再回滚。
+- 守卫：`toggleEnabled`/`saveDraft`/`askDelete`/`confirmDelete` 在 `saving || policySaving` 时直接返回，避免队列保存期间重入。
+- 边界与验证：仅改 `panel/src/components/routing/RoutingPoliciesCard.vue`；三语/后端/HTTP 路由未改。`npm run type-check`、`npm run build`（635 .gz）、静态断言 11 项、`git diff --check` 通过；真机 `.5` 526 vs `.6` 临时新 dist 的 Edge CDP 场景（首次进入 12 条既有站点集、reload、慢保存连续拖拽 2 次串行、失败回滚 + toast、保存中 toggle 不重入、档案不变）逐项一致，测后恢复 `.6` 基线 dist 并校验两机哈希/API 基线（`bad 0`）。
