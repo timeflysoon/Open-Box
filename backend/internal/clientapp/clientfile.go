@@ -102,6 +102,8 @@ type ClientBundle struct {
 	Source    map[string]any `json:"source"`
 	RuleSets  []RuleSet      `json:"ruleSets"`
 
+	// GlobalRadius 是面板全局圆角(v0.1.523 起随 bundle 下发给客户端);不参与 Fingerprint。
+	GlobalRadius  int    `json:"globalRadius"`
 	ContentFilter any    `json:"contentFilter,omitempty"`
 	ImportCode    string `json:"importCode,omitempty"`
 }
@@ -251,6 +253,7 @@ func (s *Service) clientBundle(ctx context.Context, importCode string, withData 
 		View:          view,
 		Source:        built.Source,
 		RuleSets:      sets,
+		GlobalRadius:  s.GlobalRadius(),
 		ContentFilter: cf,
 		ImportCode:    importCode,
 	}
@@ -408,15 +411,16 @@ func marshalClientBundle(b ClientBundle) ([]byte, error) {
 			"id": b.Router.ID, "lan": b.Router.LAN, "name": b.Router.Name,
 			"openboxVersion": b.Router.OpenboxVersion, "panelPort": b.Router.PanelPort,
 		},
-		"kernel":    b.Kernel,
-		"config":    b.Config,
-		"flags":     genericJSONValue(b.Flags),
-		"ruleFiles": b.RuleFiles,
-		"directTag": b.DirectTag,
-		"failover":  genericJSONValue(b.Failover),
-		"view":      genericJSONValue(b.View),
-		"source":    b.Source,
-		"ruleSets":  genericJSONValue(b.RuleSets),
+		"kernel":       b.Kernel,
+		"config":       b.Config,
+		"flags":        genericJSONValue(b.Flags),
+		"ruleFiles":    b.RuleFiles,
+		"directTag":    b.DirectTag,
+		"failover":     genericJSONValue(b.Failover),
+		"view":         genericJSONValue(b.View),
+		"source":       b.Source,
+		"ruleSets":     genericJSONValue(b.RuleSets),
+		"globalRadius": b.GlobalRadius,
 	}
 	if b.ContentFilter != nil {
 		m["contentFilter"] = b.ContentFilter

@@ -84,6 +84,7 @@ func (s *Service) PublicGeoPath(ctx context.Context, routerID, tag string) (stri
 // RegionsPayload 是 GET .../regions 的响应(字段对齐上游公开面)。
 type RegionsPayload struct {
 	Version      string       `json:"version"`
+	GlobalRadius int          `json:"globalRadius"`
 	Groups       []Group      `json:"groups"`
 	Nodes        []regionNode `json:"nodes"`
 	Server       regionServer `json:"server"`
@@ -159,7 +160,7 @@ func (s *Service) Regions(ctx context.Context, routerID string) (RegionsPayload,
 		bg = &regionBG{Version: img.Version, Transparent: settingInt(s, "config/dashboard-transparent"), Blur: settingInt(s, "config/blur-intensity")}
 	}
 	return RegionsPayload{
-		Version: ver, Groups: groups, Nodes: nodes,
+		Version: ver, GlobalRadius: s.GlobalRadius(), Groups: groups, Nodes: nodes,
 		Server:     serverView(info),
 		Background: bg, TestSites: s.TestSites(ctx), TestSettings: s.TestSettings(ctx),
 	}, nil

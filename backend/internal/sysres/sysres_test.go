@@ -440,3 +440,65 @@ func TestActiveTerminalsSkipsPanelProbeAndMergesByConnMAC(t *testing.T) {
 		t.Fatalf("应为 2 台,实际 %d", *snap.ActiveTerminals)
 	}
 }
+
+// v0.1.523: Open-Box 常驻内存拆成面板 / 内核 / 桥接,取 RssAnon+RssShmem(不把可回收文件页算进来);
+// openbox 恒等于三项之和;没有 nut-bridge 进程时桥接为 0 且字段仍出现。
+func TestOpenboxMemoryBreakdown(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "stat", statA)
+	write(t, dir, "meminfo", meminfo)
+	write(t, dir, "self/status", "Name:\topenbox-backend\nVmRSS:\t 9000 kB\nRssAnon:\t 1000 kB\nRssShmem:\t 200 kB\n")
+	write(t, dir, "77/comm", "sing-box\n")
+	write(t, dir, "77/status", "Name:\tsing-box\nVmRSS:\t 9000 kB\nRssAnon:\t 3000 kB\nRssShmem:\t 500 kB\n")
+	write(t, dir, "66/comm", "nut-bridge\n")
+	write(t, dir, "66/status", "Name:\tnut-bridge\nVmRSS:\t 9000 kB\nRssAnon:\t 400 kB\nRssShmem:\t 100 kB\n")
+	write(t, dir, "88/comm", "dnsmasq\n")
+	write(t, dir, "88/status", "VmRSS:\t 9999 kB\nRssAnon:\t 9999 kB\nRssShmem:\t 9999 kB\n")
+	now := time.UnixMilli(1_700_000_000_000)
+	s := &Service{ProcDir: dir, Now: func() time.Time { return now }}
+	snap, err := s.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := snap.Memory
+	if m == nil || m.Openbox == nil || m.OpenboxPanel == nil || m.OpenboxKernel == nil || m.OpenboxBridge == nil {
+		t.Fatalf("breakdown fields missing: %+v", m)
+	}
+	if *m.OpenboxPanel != 1200*1024 || *m.OpenboxKernel != 3500*1024 || *m.OpenboxBridge != 500*1024 {
+		t.Fatalf("panel/kernel/bridge = %d/%d/%d", *m.OpenboxPanel, *m.OpenboxKernel, *m.OpenboxBridge)
+	}
+	if *m.Openbox != 5200*1024 || *m.Openbox != *m.OpenboxPanel+*m.OpenboxKernel+*m.OpenboxBridge {
+		t.Fatalf("openbox total = %d", *m.Openbox)
+	}
+}
+
+func TestOpenboxMemoryBreakdownNoBridgeAndKernelSwitch(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "stat", statA)
+	write(t, dir, "meminfo", meminfo)
+	write(t, dir, "self/status", "VmRSS:\t 9000 kB\nRssAnon:\t 1000 kB\nRssShmem:\t 200 kB\n")
+	write(t, dir, "77/comm", "sing-box\n")
+	write(t, dir, "77/status", "VmRSS:\t 9000 kB\nRssAnon:\t 3000 kB\nRssShmem:\t 500 kB\n")
+	write(t, dir, "99/comm", "mihomo\n")
+	write(t, dir, "99/status", "VmRSS:\t 9000 kB\nRssAnon:\t 7000 kB\nRssShmem:\t 1000 kB\n")
+	now := time.UnixMilli(1_700_000_000_000)
+	s := &Service{ProcDir: dir, Now: func() time.Time { return now }, Kernel: func() string { return "sing-box" }}
+	snap, err := s.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := snap.Memory
+	if m == nil || m.OpenboxBridge == nil || *m.OpenboxBridge != 0 || *m.Openbox != 4700*1024 {
+		t.Fatalf("sing-box: %+v", m)
+	}
+	// 立刻切 mihomo:不等 5 秒缓存过期,且旧内核不再计入
+	s.Kernel = func() string { return "mihomo" }
+	snap, err = s.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = snap.Memory
+	if m == nil || *m.OpenboxKernel != 8000*1024 || *m.Openbox != 9200*1024 {
+		t.Fatalf("mihomo: %+v", m)
+	}
+}

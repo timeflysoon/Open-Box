@@ -2760,7 +2760,15 @@ export interface SystemResources {
   at?: number | null
   // usage 为 null = 刚启动、还没有可比的上一次采样(上游 v0.1.462 的第一次 tick 也是 null)
   cpu: { usage: number | null; cores: { id: string; usage: number | null }[] }
-  memory?: { total: number; available: number; used: number; openbox?: number } | null
+  memory?: {
+    total: number
+    available: number
+    used: number
+    openbox?: number
+    openboxPanel?: number
+    openboxKernel?: number
+    openboxBridge?: number
+  } | null
   // 拿不到终端来源时是 null(上游同样有这个键、值为 null)
   activeTerminals?: number | null
 }

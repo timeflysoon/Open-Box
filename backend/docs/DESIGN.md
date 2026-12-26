@@ -410,3 +410,11 @@
 - 浮层重建：`NodeLatencyTip` 与 `helper/nodeTip.ts` 在 rich/非富浮层均监听 `latencyHistoryVersion`（rich 另监听 `getLatencyByName` 与故障转移组 `lastRoundAt`），`replaceChildren(makeHistory())` 重建时间线，非富浮层 `onDestroy` 释放 watch；时间线 DOM 带 `data-node-detection-history="latency"` 与每行 `data-detection-value-bar="latency"`/`data-detection-slot`。
 - 移动端订阅卡片：`SubscriptionCard` 增加隐藏测量 sizer（`subscription-title-measure`，绝对定位/隐藏/nowrap）、名称 `minWidth=min(natural,64)` 与 `title` 全名、计数 `whitespace-nowrap tabular-nums`，ResizeObserver 监听标题行及除名称外子元素；仅做名称宽度保护，不引入多 WAN 胶囊（例外 H）。
 - 验证：本地 type-check/build/i18n/静态断言通过；真机 `.5` vs `.6` sing-box/mihomo 浮层 live 更新、不可达 URL 过滤、有效地址请求、节点/策略/订阅页 DOM、390/360 三语长名布局逐项对照，测后恢复基线；既有 `.5` 历史 >10 与 `.6` 旧基线 collector 样本差异未在本项修改。
+
+## 44. v0.1.523 统一圆角下发、概览 Open-Box 内存分项与带宽取消保留历史（对齐 526）
+
+- 客户端圆角同步：`clientapp.Service.GlobalRadius()` 优先读 `config/corner-radius`，缺失才回退 `config/global-radius`，`math.Round` 后夹 0..50，非法回落 16，旧键 15/16 归一 16；`ClientBundle` 顶层加 `globalRadius`（`marshalClientBundle` 同步输出，`fingerprintOf` 保持不含），`RegionsPayload` 加 `globalRadius`，共享配对 `SharePairPost` 将 `globalRadius` 放进配对码封装的明文（与 `gen/link` 一起），HTTP 外层仍只回 `sealed`。客户侧离线和按路由器分别保存属于客户端行为，路由器按请求/同步时刻下发当前值。
+- 系统资源内存分项：`sysres.Memory` 增加 `openboxPanel/openboxKernel/openboxBridge` 指针字段；`parseResidentMemory` 取 `/proc/<pid>/status` 的 `RssAnon+RssShmem`（任一缺失回退 `VmRSS`）；`readOpenboxBreakdown` 统计后端自己、当前内核（沿用 `runsOurConfig` 过滤一次性命令）与 `nut-bridge` 进程，5 秒缓存并在内核 comm 变化时立刻重算；`openbox` 恒为三项之和，无桥接进程时桥接字段为 0。
+- 带宽取消：`RunOnce` 在首次测量后和限流降档重试循环结束后都检查 `measureCtx.Err()`，被取消（父 ctx 取消/服务停止，及既有的前台抢占）时 `requeue` 保留待测项并直接返回，不调用 `record`，因此不覆盖/追加取消样本，原有 `History` 原样保留；恢复后的成功结果才追加一条。
+- 概览 UI：`HardwareLoadCard.vue` 数据改为 `{metric, detail}` 列表；CPU 卡（多核）与 Open-Box 卡（后端返回任一分项）按 `detail` 渲染可点击按钮，`data-cpu-expand`/`data-openbox-expand` 与 `aria-expanded/aria-controls` 对齐；展开区共用 `ExpandTransition`，`openRows` 固定先 CPU 后内存，CPU 行 `contents`、内存行 `app-card-gap col-span-full grid ... col-start-5 / col-start-6`，分别带 `data-cpu-cores`/`data-openbox-memory-breakdown`；三张内存分项曲线共用历史最大 `openbox` 作纵轴；侧栏未改，仍只显示 Open-Box 合计。三语补 `systemMemoryOpenboxPanel/Kernel/Bridge`。
+- 验证与边界：见 `backend/STATUS.md` 2026-12-26 v0.1.523 段；纯客户端的内容过滤重试/降内存与故障转移复核不在本仓库，仅回归路由器接口；`.5` 与 `.6` 的 bundle/regions/共享配对明文、内存分项与三语 UI 逐项对照，测后恢复基线。

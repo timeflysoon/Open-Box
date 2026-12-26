@@ -51,11 +51,15 @@ type CPU struct {
 }
 
 // Memory 单位字节。Openbox 读不到时为 nil。
+// v0.1.523 起 Openbox 拆成面板 / 内核 / 桥接三项;openbox 是三项之和(RssAnon+RssShmem,缺项回退 VmRSS)。
 type Memory struct {
-	Total     int64  `json:"total"`
-	Used      int64  `json:"used"`
-	Available int64  `json:"available"`
-	Openbox   *int64 `json:"openbox,omitempty"`
+	Total         int64  `json:"total"`
+	Used          int64  `json:"used"`
+	Available     int64  `json:"available"`
+	Openbox       *int64 `json:"openbox,omitempty"`
+	OpenboxPanel  *int64 `json:"openboxPanel,omitempty"`
+	OpenboxKernel *int64 `json:"openboxKernel,omitempty"`
+	OpenboxBridge *int64 `json:"openboxBridge,omitempty"`
 }
 
 // Snapshot 是某一刻的系统资源。At 是毫秒时间戳。
@@ -124,12 +128,14 @@ type Service struct {
 	ident    map[string]string
 	identAt  time.Time
 	hasIdent bool
-	// Open-Box 常驻内存的缓存(上游 memoryIntervalMs = 5s);rssComm 记缓存是按哪个内核算的
-	rss     int64
-	rssOK   bool
-	rssAt   time.Time
-	hasRSS  bool
-	rssComm string
+	// Open-Box 常驻内存分项的缓存(上游 memoryIntervalMs = 5s);rssComm 记缓存是按哪个内核算的
+	rssPanel  int64
+	rssKernel int64
+	rssBridge int64
+	rssOK     bool
+	rssAt     time.Time
+	hasRSS    bool
+	rssComm   string
 }
 
 const (
@@ -428,8 +434,12 @@ func (s *Service) memory() *Memory {
 	}
 	avail = min(max(avail, 0), total)
 	m := &Memory{Total: total, Available: avail, Used: total - avail}
-	if rss, ok := s.openboxRSSCached(); ok {
-		m.Openbox = &rss
+	if bd, ok := s.openboxRSSCached(); ok {
+		totalRSS, panel, kernel, bridge := bd.panel+bd.kernel+bd.bridge, bd.panel, bd.kernel, bd.bridge
+		m.Openbox = &totalRSS
+		m.OpenboxPanel = &panel
+		m.OpenboxKernel = &kernel
+		m.OpenboxBridge = &bridge
 	}
 	return m
 }
@@ -448,62 +458,102 @@ func (s *Service) kernelComm() string {
 	return comm
 }
 
-// openboxRSSCached 是 openboxRSS 的 5 秒缓存(上游 memoryIntervalMs)。读不到时沿用上一次的结果,
+// residentBreakdown 是一次 Open-Box 常驻内存分项读数(字节)。
+type residentBreakdown struct{ panel, kernel, bridge int64 }
+
+// openboxRSSCached 是分项读数的 5 秒缓存(上游 memoryIntervalMs)。读不到时沿用上一次的结果,
 // 免得每个采样都去扫一遍 /proc。换了内核(comm 变了)立刻重算,不等缓存过期。
-func (s *Service) openboxRSSCached() (int64, bool) {
+func (s *Service) openboxRSSCached() (residentBreakdown, bool) {
 	now := s.now()
 	comm := s.kernelComm()
 	s.mu.Lock()
 	if s.hasRSS && s.rssComm == comm && now.Sub(s.rssAt) < rssGap {
-		rss, ok := s.rss, s.rssOK
+		bd, ok := residentBreakdown{panel: s.rssPanel, kernel: s.rssKernel, bridge: s.rssBridge}, s.rssOK
 		s.mu.Unlock()
-		return rss, ok
+		return bd, ok
 	}
 	s.mu.Unlock()
-	rss, ok := s.openboxRSS()
+	bd, ok := s.readOpenboxBreakdown(comm)
 	s.mu.Lock()
-	s.rss, s.rssOK, s.rssAt, s.hasRSS, s.rssComm = rss, ok, now, true, comm
+	s.rssPanel, s.rssKernel, s.rssBridge = bd.panel, bd.kernel, bd.bridge
+	s.rssOK, s.rssAt, s.hasRSS, s.rssComm = ok, now, true, comm
 	s.mu.Unlock()
-	return rss, ok
+	return bd, ok
 }
 
-func (s *Service) rssOf(pid string) (int64, bool) {
-	b, err := os.ReadFile(s.procDir() + "/" + pid + "/status")
-	if err != nil {
-		return 0, false
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if rest, ok := strings.CutPrefix(line, "VmRSS:"); ok {
-			f := strings.Fields(rest)
-			if len(f) > 0 {
-				if v, err := strconv.ParseInt(f[0], 10, 64); err == nil {
-					return v * 1024, true
-				}
-			}
-		}
-	}
-	return 0, false
-}
-
-// openboxRSS 后端自己 + 内核进程的常驻内存之和;一个都读不到返回 false。
-func (s *Service) openboxRSS() (int64, bool) {
-	var sum int64
+// readOpenboxBreakdown 读面板自己 + 当前内核 + 桥接进程的常驻内存(RssAnon+RssShmem,缺项回退 VmRSS)。
+func (s *Service) readOpenboxBreakdown(comm string) (residentBreakdown, bool) {
+	var bd residentBreakdown
 	found := false
-	if v, ok := s.rssOf("self"); ok {
-		sum += v
-		found = true
+	if v, ok := s.residentOf("self"); ok {
+		bd.panel, found = v, true
 	}
-	comm := s.kernelComm()
 	for _, pid := range system.FindProcs(s.procDir(), comm) {
 		if !s.runsOurConfig(pid) {
 			continue
 		}
-		if v, ok := s.rssOf(strconv.Itoa(pid)); ok {
-			sum += v
+		if v, ok := s.residentOf(strconv.Itoa(pid)); ok {
+			bd.kernel += v
 			found = true
 		}
 	}
-	return sum, found
+	// 桥接进程(nut-bridge)由上游客户端内核托管;main 不主动拉起,有进程时照实计入,没有时给 0。
+	for _, pid := range system.FindProcs(s.procDir(), "nut-bridge") {
+		if v, ok := s.residentOf(strconv.Itoa(pid)); ok {
+			bd.bridge += v
+			found = true
+		}
+	}
+	return bd, found
+}
+
+// residentOf 是一个进程的常驻内存(字节)。v0.1.523 起优先 RssAnon+RssShmem(不含可回收文件页),
+// 两项读不到时才回退 VmRSS(老内核 / 测试夹具)。
+func (s *Service) residentOf(pid string) (int64, bool) {
+	b, err := os.ReadFile(s.procDir() + "/" + pid + "/status")
+	if err != nil {
+		return 0, false
+	}
+	return parseResidentMemory(b)
+}
+
+func parseResidentMemory(b []byte) (int64, bool) {
+	var vm, anon, shmem int64
+	var hasVM, hasAnon, hasShmem bool
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		var dst *int64
+		var ok *bool
+		var rest string
+		switch {
+		case strings.HasPrefix(line, "VmRSS:"):
+			dst, ok, rest = &vm, &hasVM, strings.TrimPrefix(line, "VmRSS:")
+		case strings.HasPrefix(line, "RssAnon:"):
+			dst, ok, rest = &anon, &hasAnon, strings.TrimPrefix(line, "RssAnon:")
+		case strings.HasPrefix(line, "RssShmem:"):
+			dst, ok, rest = &shmem, &hasShmem, strings.TrimPrefix(line, "RssShmem:")
+		default:
+			continue
+		}
+		f := strings.Fields(rest)
+		if len(f) == 0 {
+			continue
+		}
+		if v, err := strconv.ParseInt(f[0], 10, 64); err == nil && v >= 0 {
+			*dst = v
+			*ok = true
+		}
+	}
+	if hasAnon && hasShmem {
+		kb := anon + shmem
+		if kb >= 0 && kb <= (int64(^uint64(0)>>1))/1024 {
+			return kb * 1024, true
+		}
+	}
+	if hasVM && vm >= 0 && vm <= (int64(^uint64(0)>>1))/1024 {
+		return vm * 1024, true
+	}
+	return 0, false
 }
 
 // runsOurConfig 判断这个同名进程是不是真的在跑我们的配置。上游用 pidof + cmdline 校验(参数里有 run 和 -c 配置路径),

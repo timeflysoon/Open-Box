@@ -177,6 +177,11 @@ func (s *Service) RunOnce(ctx context.Context) {
 	if requeueIfInterfered() {
 		return
 	}
+	// 路由器主动取消(进程退出 / 上层 ctx 取消)不是一次测速失败:放回队列,不覆盖/追加历史样本。
+	if measureCtx.Err() != nil {
+		s.requeue(name, item)
+		return
+	}
 
 	// 上游 v0.1.493 #1009:Cloudflare 那类测速站在 403 / 429 时会拒绝大盘下载,
 	// 但小体积往往能过。这里按 1/4、再按 1/16 各降一档重试,能拿到数就按「下限」记 ——
@@ -208,6 +213,10 @@ func (s *Service) RunOnce(ctx context.Context) {
 		if requeueIfInterfered() {
 			return
 		}
+	}
+	if measureCtx.Err() != nil {
+		s.requeue(name, item)
+		return
 	}
 	s.record(name, item, settings.Basis(), res)
 }

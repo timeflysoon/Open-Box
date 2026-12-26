@@ -220,6 +220,9 @@ func TestSharePairingFlow(t *testing.T) {
 	}
 	key, _ := shareDeriveKey(sl.PairCode, rid, "a")
 	proof := string(pairProof(key, nonce))
+	if err := e.s.Store.PutSettingRaw("config/corner-radius", "24"); err != nil {
+		t.Fatal(err)
+	}
 	sealed, err := e.s.SharePairPost(ctx, rid, "a", nonce, proof)
 	if err != nil {
 		t.Fatal(err)
@@ -231,13 +234,16 @@ func TestSharePairingFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var doc map[string]string
+	var doc map[string]any
 	if err := json.Unmarshal(plain, &doc); err != nil || doc["gen"] != nonce {
 		t.Fatalf("pair 明文: %s %v", plain, err)
 	}
 	wantLink := shareservers.BuildShareLink((*e.servers)[0].(map[string]any))
 	if doc["link"] != wantLink {
-		t.Fatalf("pair link = %q, 想要 %q", doc["link"], wantLink)
+		t.Fatalf("pair link = %v, 想要 %q", doc["link"], wantLink)
+	}
+	if doc["globalRadius"] != float64(24) {
+		t.Fatalf("pair globalRadius = %v, 想要 24", doc["globalRadius"])
 	}
 	if _, err := e.s.SharePairPost(ctx, rid, "a", "0000000000000000", proof); !errors.Is(err, ErrPairExpired) {
 		t.Fatalf("bad nonce: %v", err)
