@@ -48,6 +48,14 @@ type NodeEntry struct {
 	ScheduleKey string          `json:"scheduleKey,omitempty"`
 	Trigger     string          `json:"trigger,omitempty"`
 	PriorPass   map[string]bool `json:"priorPass,omitempty"`
+	// DecisiveItems/DecisiveAt 保存每个平台最近一次非 failed 的判定(对应上游 record_json 的 decisive* 字段)。
+	// ChatGPT 返回 failed/challenge 时界面照常显示「需人机验证」,但同地区近期通过过的节点在资格判定
+	// (解锁派生组/策略匹配)里仍沿用这里的通过结论,直到出现新的非挑战结论或超过 HoldMaxAge。
+	DecisiveItems map[string]Item  `json:"decisiveItems,omitempty"`
+	DecisiveAt    map[string]int64 `json:"decisiveAt,omitempty"`
+	// ChatGPT 连续挑战计数与单节点重试 hold(524:首次 15 分钟,之后 6 小时,最多保留 3 次)。
+	ChatGPTChallengeCount int   `json:"chatgptChallengeCount,omitempty"`
+	ChatGPTHoldUntil      int64 `json:"chatgptHoldUntil,omitempty"`
 }
 
 // HoldState 记录过期清扫用的关联 hold。
@@ -106,6 +114,9 @@ func NewLedger(st *store.Store) *Ledger {
 			if got.Version <= 0 {
 				got.Version = 1
 			}
+			for _, e := range got.Nodes {
+				l.initDecisiveLocked(e)
+			}
 			l.state = got
 		}
 	}
@@ -125,6 +136,7 @@ func NewLedger(st *store.Store) *Ledger {
 						e.Items[it.ID] = it
 					}
 					e.PriorPass = passedSet(e.Items)
+					l.initDecisiveLocked(e)
 					l.state.Nodes[tag] = e
 				}
 			}
@@ -181,6 +193,7 @@ func (l *Ledger) migrateFromNodeInfoCacheLocked() {
 			e.Items[it.ID] = it
 		}
 		e.PriorPass = passedSet(e.Items)
+		l.initDecisiveLocked(e)
 		l.state.Nodes[tag] = e
 	}
 }
@@ -205,6 +218,55 @@ func itemsToSlice(items map[string]Item) []Item {
 	out := make([]Item, 0, len(items))
 	for _, it := range items {
 		out = append(out, it)
+	}
+	return out
+}
+
+// initDecisiveLocked 补齐旧账本的 decisive 字段(从当前非 failed 结论迁移)。
+func (l *Ledger) initDecisiveLocked(e *NodeEntry) {
+	if e.DecisiveItems == nil {
+		e.DecisiveItems = map[string]Item{}
+	}
+	if e.DecisiveAt == nil {
+		e.DecisiveAt = map[string]int64{}
+	}
+	for id, it := range e.Items {
+		if it.Status == StatusFailed {
+			continue
+		}
+		if _, ok := e.DecisiveItems[id]; !ok {
+			e.DecisiveItems[id] = it
+			if e.DecisiveAt[id] == 0 {
+				e.DecisiveAt[id] = e.At
+			}
+		}
+	}
+}
+
+func isChatGPTChallengeItem(it Item) bool {
+	return it.ID == "chatgpt" && it.Status == StatusFailed && it.Detail == DetailChallenge
+}
+
+// isRateLimitItem:429 在上游 ChatGPT 新检测里是 failed/rate_limit,其余平台仍是 restricted/rate_limit。
+func isRateLimitItem(it Item) bool {
+	return it.Detail == DetailRateLimit
+}
+
+// effectiveItemsLocked 返回用于资格/策略判定的结论:ChatGPT 挑战显示的 failed/challenge 若满足
+// 「同地区、近期通过、未超过连续挑战上限」则用 DecisiveItems 里的上次通过结论代替。
+func (l *Ledger) effectiveItemsLocked(e *NodeEntry, ms int64) map[string]Item {
+	out := make(map[string]Item, len(e.Items))
+	for k, v := range e.Items {
+		out[k] = v
+	}
+	cur, ok := out["chatgpt"]
+	if !ok || !isChatGPTChallengeItem(cur) {
+		return out
+	}
+	d, has := e.DecisiveItems["chatgpt"]
+	at := e.DecisiveAt["chatgpt"]
+	if has && d.Status == StatusYes && d.Region == cur.Region && at > 0 && ms >= at && ms-at <= HoldMaxAgeMs() {
+		out["chatgpt"] = d
 	}
 	return out
 }
@@ -260,6 +322,17 @@ func (l *Ledger) expireStaleHoldsLocked(now time.Time) int {
 			l.dirty = true
 		}
 		_ = id
+	}
+	for _, e := range l.state.Nodes {
+		if e.ChatGPTHoldUntil > 0 && e.ChatGPTHoldUntil <= ms {
+			e.ChatGPTHoldUntil = 0
+			l.dirty = true
+		}
+		if at := e.DecisiveAt["chatgpt"]; at > 0 && ms-at > maxAge {
+			delete(e.DecisiveItems, "chatgpt")
+			delete(e.DecisiveAt, "chatgpt")
+			l.dirty = true
+		}
 	}
 	return removed
 }
@@ -405,7 +478,7 @@ func (l *Ledger) RecordPlatformOutcome(tag, id string, it Item, now time.Time) (
 	ms := now.UnixMilli()
 	ps := l.platformLocked(id)
 	ps.LastCheckedAt = ms
-	if it.Status == StatusRestricted && it.Detail == DetailRateLimit {
+	if isRateLimitItem(it) {
 		ps.RateLimitedAt = ms
 		ps.RateLimitCount++
 		if ps.RateLimitCount >= 2 && !ps.CorrelatedHold {
@@ -489,6 +562,7 @@ func (l *Ledger) RecordNodeItems(tag, fp string, items []Item, scheduleKey, trig
 	if e == nil {
 		e = &NodeEntry{Tag: tag, Items: map[string]Item{}}
 	}
+	l.initDecisiveLocked(e)
 	if fp != "" {
 		e.Fingerprint = fp
 	}
@@ -507,11 +581,23 @@ func (l *Ledger) RecordNodeItems(tag, fp string, items []Item, scheduleKey, trig
 	}
 	allFailed := true
 	seen := map[string]bool{}
-	for _, it := range items {
+	incomingRaw := map[string]Item{}
+	var challenge *Item
+	for i := range items {
+		it := items[i]
 		if it.ID == "" {
 			continue
 		}
 		seen[it.ID] = true
+		incomingRaw[it.ID] = it
+		if isChatGPTChallengeItem(it) {
+			// 524:人机验证是「有结论」的失败,要显示出来(不能当成超时把旧 yes 藏在下面)。
+			allFailed = false
+			cp := it
+			challenge = &cp
+			next[it.ID] = it
+			continue
+		}
 		if it.Status != StatusFailed {
 			allFailed = false
 			next[it.ID] = it
@@ -519,8 +605,17 @@ func (l *Ledger) RecordNodeItems(tag, fp string, items []Item, scheduleKey, trig
 			next[it.ID] = it
 		}
 	}
+	hasNormalDecisive := false
+	for id := range seen {
+		if id == "chatgpt" && challenge != nil {
+			continue
+		}
+		if next[id].Status != StatusFailed {
+			hasNormalDecisive = true
+		}
+	}
 	if len(seen) == 0 || allFailed {
-		// 全 failed:旧结论原样保留,只记录已尝试。
+		// 全 failed(不是人机验证):旧结论原样保留,只记录已尝试。
 		e.AllFailed = true
 		if prev == nil {
 			e.Items = itemsToMap(items)
@@ -529,29 +624,78 @@ func (l *Ledger) RecordNodeItems(tag, fp string, items []Item, scheduleKey, trig
 		l.dirty = true
 		return prev != nil && len(prev.Items) > 0
 	}
+	if challenge != nil {
+		l.applyChatGPTChallengeLocked(e, *challenge, now)
+	}
+	if raw, ok := incomingRaw["chatgpt"]; ok && challenge == nil {
+		e.ChatGPTChallengeCount = 0
+		e.ChatGPTHoldUntil = 0
+		if raw.Status != StatusFailed {
+			e.DecisiveItems["chatgpt"] = raw
+			e.DecisiveAt["chatgpt"] = ms
+		}
+	}
 	// 合并平台结论(未包含的平台保持旧值)。
 	for id, it := range next {
-		if !seen[id] {
+		if !seen[id] || id == "chatgpt" && challenge != nil {
 			continue
 		}
 		if it.Status != StatusFailed {
+			if id != "chatgpt" {
+				e.DecisiveItems[id] = it
+				e.DecisiveAt[id] = ms
+			}
 			l.recordPlatformLocked(tag, id, it, now)
 		}
 	}
 	e.Items = next
 	e.AllFailed = false
-	e.At = ms
-	e.PriorPass = passedSet(next)
+	if hasNormalDecisive {
+		e.At = ms
+	}
+	eff := l.effectiveItemsLocked(e, ms)
+	e.PriorPass = passedSet(eff)
 	l.state.Nodes[tag] = e
 	l.dirty = true
 	return false
+}
+
+// applyChatGPTChallengeLocked 处理 ChatGPT failed/challenge:
+// 同地区近期通过(24h 内)且连续挑战未超过 3 次时保留资格(DecisiveItems),首次 hold 15 分钟,
+// 之后 6 小时;超出上限则清掉保留资格,让派生组不再把该节点当通过。
+func (l *Ledger) applyChatGPTChallengeLocked(e *NodeEntry, it Item, now time.Time) {
+	ms := now.UnixMilli()
+	e.ChatGPTChallengeCount++
+	if e.ChatGPTChallengeCount > 3 {
+		e.ChatGPTChallengeCount = 3
+		delete(e.DecisiveItems, "chatgpt")
+		delete(e.DecisiveAt, "chatgpt")
+		e.ChatGPTHoldUntil = ms + int64(15*time.Minute/time.Millisecond)
+		return
+	}
+	d, has := e.DecisiveItems["chatgpt"]
+	at := e.DecisiveAt["chatgpt"]
+	regionOK := it.Region == "TOR" || chatgptRegions[it.Region]
+	recent := at > 0 && ms >= at && ms-at <= HoldMaxAgeMs()
+	if !has || d.Status != StatusYes || d.Region != it.Region || !regionOK || !recent {
+		delete(e.DecisiveItems, "chatgpt")
+		delete(e.DecisiveAt, "chatgpt")
+		e.ChatGPTChallengeCount = 3
+		e.ChatGPTHoldUntil = ms + int64(15*time.Minute/time.Millisecond)
+		return
+	}
+	delay := int64(15 * time.Minute / time.Millisecond)
+	if e.ChatGPTChallengeCount >= 2 {
+		delay = int64(6 * time.Hour / time.Millisecond)
+	}
+	e.ChatGPTHoldUntil = ms + delay
 }
 
 func (l *Ledger) recordPlatformLocked(tag, id string, it Item, now time.Time) {
 	ms := now.UnixMilli()
 	ps := l.platformLocked(id)
 	ps.LastCheckedAt = ms
-	if it.Status == StatusRestricted && it.Detail == DetailRateLimit {
+	if isRateLimitItem(it) {
 		ps.RateLimitedAt = ms
 		ps.RateLimitCount++
 		if ps.RateLimitCount >= 2 && !ps.CorrelatedHold {
@@ -624,6 +768,25 @@ func (l *Ledger) NodeItems(tag string) (map[string]Item, bool) {
 	return out, true
 }
 
+// EffectiveNodeItems 返回资格/策略判定用的结论(ChatGPT 挑战期间用保留的同地区通过结论)。
+func (l *Ledger) EffectiveNodeItems(tag string) (map[string]Item, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.state.Nodes[tag]
+	if e == nil {
+		return nil, false
+	}
+	return l.effectiveItemsLocked(e, l.nowMs()), true
+}
+
+// ChatGPTPlatformHeld 返回该节点 ChatGPT 挑战 hold 是否仍生效(用于调度器跳过该节点上的 chatgpt)。
+func (l *Ledger) ChatGPTPlatformHeld(tag string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.state.Nodes[tag]
+	return e != nil && e.ChatGPTHoldUntil > now.UnixMilli()
+}
+
 // NodeEntryOf 返回节点账本条目副本。
 func (l *Ledger) NodeEntryOf(tag string) (NodeEntry, bool) {
 	l.mu.Lock()
@@ -637,28 +800,36 @@ func (l *Ledger) NodeEntryOf(tag string) (NodeEntry, bool) {
 	for k, v := range e.Items {
 		cp.Items[k] = v
 	}
-	cp.PriorPass = passedSet(cp.Items)
+	cp.DecisiveItems = make(map[string]Item, len(e.DecisiveItems))
+	for k, v := range e.DecisiveItems {
+		cp.DecisiveItems[k] = v
+	}
+	cp.DecisiveAt = make(map[string]int64, len(e.DecisiveAt))
+	for k, v := range e.DecisiveAt {
+		cp.DecisiveAt[k] = v
+	}
+	cp.PriorPass = passedSet(l.effectiveItemsLocked(e, l.nowMs()))
 	return cp, true
 }
 
 // HasPriorPass 判断节点是否有某个解锁能力项的历史成功结论(平台 ID 归一为能力项)。
 func (l *Ledger) HasPriorPass(tag, platform string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.state.Nodes[tag]
+	if e == nil {
+		return false
+	}
+	items := l.effectiveItemsLocked(e, l.nowMs())
 	tok := NormalizeCapability(platform)
 	if tok == "" {
-		// 兼容调用方传探测平台 ID 的情况(如 netflix):任一能力项通过即算历史成功。
 		if id := strings.ToLower(strings.TrimSpace(platform)); id != "" {
-			if items, ok := l.NodeItems(tag); ok {
-				for _, c := range ItemsCapabilities(itemsToSlice(items)) {
-					if c == id || strings.HasPrefix(c, id+":") {
-						return true
-					}
+			for _, c := range ItemsCapabilities(itemsToSlice(items)) {
+				if c == id || strings.HasPrefix(c, id+":") {
+					return true
 				}
 			}
 		}
-		return false
-	}
-	items, ok := l.NodeItems(tag)
-	if !ok {
 		return false
 	}
 	for _, c := range ItemsCapabilities(itemsToSlice(items)) {
@@ -671,11 +842,13 @@ func (l *Ledger) HasPriorPass(tag, platform string) bool {
 
 // PassedTokens 返回节点当前解锁通过的能力项 token(netflix:full / netflix:originals 等)。
 func (l *Ledger) PassedTokens(tag string) []string {
-	items, ok := l.NodeItems(tag)
-	if !ok {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.state.Nodes[tag]
+	if e == nil {
 		return nil
 	}
-	return ItemsCapabilities(itemsToSlice(items))
+	return ItemsCapabilities(itemsToSlice(l.effectiveItemsLocked(e, l.nowMs())))
 }
 
 // EffectiveTokensForFingerprint 汇总同一指纹节点(改名/重复订阅)的有效解锁 token。
@@ -687,8 +860,8 @@ func (l *Ledger) EffectiveTokensForFingerprint(fp string) []string {
 		if fp == "" || e.Fingerprint != fp {
 			continue
 		}
-		// 判定当前有效:最近一次有效结论仍为通过。
-		for _, c := range ItemsCapabilities(itemsToSlice(e.Items)) {
+		// 判定当前有效:最近一次有效结论仍为通过(挑战保留期内沿用同地区通过资格)。
+		for _, c := range ItemsCapabilities(itemsToSlice(l.effectiveItemsLocked(e, l.nowMs()))) {
 			set[c] = true
 		}
 	}
@@ -705,8 +878,14 @@ func (l *Ledger) InspectNodeForPolicy(tag string, required []string, mode string
 	if len(required) == 0 {
 		return true, ""
 	}
-	items, ok := l.NodeItems(tag)
-	if !ok || len(items) == 0 {
+	l.mu.Lock()
+	e := l.state.Nodes[tag]
+	var items map[string]Item
+	if e != nil {
+		items = l.effectiveItemsLocked(e, l.nowMs())
+	}
+	l.mu.Unlock()
+	if e == nil || len(items) == 0 {
 		return false, "no_result"
 	}
 	toks := map[string]bool{}
@@ -764,12 +943,13 @@ func (l *Ledger) PruneNodes(keep map[string]bool) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	n := 0
-	for tag := range l.state.Nodes {
-		if !keep[tag] {
-			delete(l.state.Nodes, tag)
-			n++
-			l.dirty = true
+	for tag, e := range l.state.Nodes {
+		if keep[tag] || (e.Fingerprint != "" && keep[e.Fingerprint]) {
+			continue
 		}
+		delete(l.state.Nodes, tag)
+		n++
+		l.dirty = true
 	}
 	return n
 }

@@ -20,10 +20,11 @@ export interface AnchoredDropdown {
 }
 
 export const useAnchoredDropdown = (
-  options: { minWidth?: number; maxHeight?: number } = {},
+  options: { minWidth?: number; maxHeight?: number; ignoreRefs?: Ref<HTMLElement | null>[] } = {},
 ): AnchoredDropdown => {
   const minWidth = options.minWidth ?? 288
   const maxHeight = options.maxHeight ?? 320
+  const ignoreRefs = options.ignoreRefs ?? []
 
   const open = ref(false)
   const triggerRef = ref<HTMLElement | null>(null)
@@ -59,11 +60,20 @@ export const useAnchoredDropdown = (
   const onDocumentDown = (event: MouseEvent) => {
     const target = event.target as Node | null
     if (!target) return
-    if (triggerRef.value?.contains(target) || panelRef.value?.contains(target)) return
+    if (
+      triggerRef.value?.contains(target) ||
+      panelRef.value?.contains(target) ||
+      ignoreRefs.some((r) => r.value?.contains(target))
+    )
+      return
     close()
   }
   const onKeydown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') close()
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+    close()
+    triggerRef.value?.focus({ preventScroll: true })
   }
 
   function close() {

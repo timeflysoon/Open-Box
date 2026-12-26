@@ -1,6 +1,9 @@
 package unlockfilter
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func profileWith(policies ...map[string]any) map[string]any {
 	pols := make([]any, len(policies))
@@ -57,33 +60,44 @@ func TestPlanFailClosedReuseAndModes(t *testing.T) {
 	if res.Targets["Netflix"] != DerivedPrefix+"p:a" || res.Targets["Netflix2"] != DerivedPrefix+"p:b" || res.Targets["AI"] != DerivedPrefix+"p:c" {
 		t.Fatalf("targets wrong: %+v", res.Targets)
 	}
-	if len(res.Wrappers) != 3 || res.Wrappers[0].FilteredTag != wantAnd || res.Policies[0].EffectiveOutbound != wantAnd {
+	if len(res.Wrappers) != 5 || res.Wrappers[0].FilteredTag != wantAnd || res.Policies[0].EffectiveOutbound != wantAnd {
 		t.Fatalf("wrappers/effective wrong: %+v %+v", res.Wrappers, res.Policies[0])
 	}
-	if _, has := res.Targets["Man"]; has {
-		t.Fatalf("manual target should be inactive and not rewritten")
+	if res.Targets["Man"] != DerivedPrefix+"p:d" || res.Wrappers[3].FilteredTag != "Man" {
+		t.Fatalf("manual target should point to pass-through wrapper: %+v %+v", res.Targets, res.Wrappers)
 	}
-	if _, has := res.Targets["Dir"]; has {
-		t.Fatalf("builtin target should be inactive and not rewritten")
+	if res.Targets["Dir"] != DerivedPrefix+"p:e" || res.Wrappers[4].FilteredTag != "Dir" {
+		t.Fatalf("builtin target should point to pass-through wrapper: %+v %+v", res.Targets, res.Wrappers)
+	}
+	if res.Policies[3].Kind != "inactive_manual" || res.Policies[4].Kind != "inactive_builtin" {
+		t.Fatalf("inactive policy kinds wrong: %+v %+v", res.Policies[3], res.Policies[4])
 	}
 	// netflix:full 同时满足 netflix:originals(上游实测同一批节点)。
 	orig := Plan(profileWith(map[string]any{"name": "O", "default": "所有-自动", "unlockFilter": []any{"netflix:originals"}}), nodes, tokens, nil, autoResolver("all-auto", nodes))
 	if orig.Policies[0].Matched == nil || len(orig.Policies[0].Matched) != 2 {
 		t.Fatalf("originals should match full nodes: %+v", orig.Policies[0])
 	}
-	// 无匹配时目标直接是 __uf:block,不生成派生组。
+	// 无匹配时仍生成包装 selector(成员指向 __uf:block),不生成派生组。
 	empty := Plan(profileWith(map[string]any{"name": "Empty", "default": "所有-自动", "unlockFilter": []any{"4gtv", "netflix:full"}, "unlockFilterMode": "and"}), nodes, tokens, nil, autoResolver("all-auto", nodes))
-	if len(empty.Groups) != 0 || empty.Targets["Empty"] != BlockTag {
+	if len(empty.Groups) != 0 || empty.Targets["Empty"] != "__uf:p:Empty" {
 		t.Fatalf("blocked plan wrong: %+v", empty)
 	}
-	if empty.Policies[0].Kind != "active" || empty.Policies[0].EffectiveOutbound != BlockTag || len(empty.Policies[0].Candidates) != 3 {
+	if len(empty.Wrappers) != 1 || empty.Wrappers[0].Tag != "__uf:p:Empty" || empty.Wrappers[0].FilteredTag != BlockTag {
+		t.Fatalf("blocked wrapper wrong: %+v", empty.Wrappers)
+	}
+	if empty.Policies[0].Kind != "active" || empty.Policies[0].EffectiveOutbound != BlockTag || empty.Policies[0].DerivedTag == "" || len(empty.Policies[0].Candidates) != 3 {
 		t.Fatalf("blocked policy outcome wrong: %+v", empty.Policies[0])
 	}
 	// 无 token 的当前节点不匹配(改名不继承时),不会回落到直连。
 	none := Plan(prof, []string{"n4"}, map[string][]string{"old-name": {"netflix:full", "claude"}}, nil, autoResolver("all-auto", []string{"n4"}))
 	for name, target := range none.Targets {
-		if target != BlockTag {
-			t.Fatalf("%s target = %q, want %s", name, target, BlockTag)
+		if !strings.HasPrefix(target, "__uf:p:") {
+			t.Fatalf("%s target = %q, want wrapper selector", name, target)
+		}
+	}
+	for _, pp := range none.Policies {
+		if pp.Kind == "active" && pp.EffectiveOutbound != BlockTag {
+			t.Fatalf("%s effective outbound = %q, want %s", pp.Policy.Name, pp.EffectiveOutbound, BlockTag)
 		}
 	}
 }
@@ -131,5 +145,61 @@ func TestParsePoliciesIgnoresEmptyUnknownAndSorts(t *testing.T) {
 	}
 	if active != 1 {
 		t.Fatalf("want 1 active policy, got %d", active)
+	}
+}
+
+func TestPlanFailoverDerivedStripsManualLanes(t *testing.T) {
+	prof := profileWith(map[string]any{"id": "ai", "name": "AI", "default": "主备自动", "unlockFilter": []any{"chatgpt"}})
+	nodes := []string{"n1", "n2", "n3", "n4"}
+	resolve := func(string) TargetInfo {
+		return TargetInfo{
+			Kind: "auto", LogicalTarget: "主备自动", GroupID: "fo1", GroupType: "failover",
+			Lanes: []FailoverLaneInfo{
+				{ID: "l1", Name: "主线", Manual: false, Valid: []string{"n1", "n2", "n3"}, OrigSubTag: "__fo:fo1:l1"},
+				{ID: "l2", Name: "手动", Manual: true, Valid: []string{"n1"}},
+				{ID: "l3", Name: "备用", Manual: false, Valid: []string{"n4"}},
+			},
+			FailoverSettings: map[string]any{"testUrl": "http://www.gstatic.com/generate_204", "interval": "300s", "tolerance": 100, "timeoutMs": 5000},
+		}
+	}
+	plan := Plan(prof, nodes, map[string][]string{"n1": {"chatgpt"}, "n2": {"claude"}, "n3": {"chatgpt"}}, nil, resolve)
+	if len(plan.Policies) != 1 || plan.Policies[0].Kind != "active" {
+		t.Fatalf("policies = %+v", plan.Policies)
+	}
+	pp := plan.Policies[0]
+	if !pp.ExcludedManualLanes || len(pp.Matched) != 2 || len(pp.Candidates) != 4 {
+		t.Fatalf("failover policy plan wrong: %+v", pp)
+	}
+	if !plan.NeedBlock || len(plan.Groups) != 1 {
+		t.Fatalf("plan failover groups wrong: %+v", plan)
+	}
+	g := plan.Groups[0]
+	if g.Failover == nil || g.Type != "failover" || len(g.SubGroups) != 1 {
+		t.Fatalf("group failover wrong: %+v", g)
+	}
+	if g.SubGroups[0].Tag != g.Tag+":l1" || len(g.SubGroups[0].Members) != 2 || g.SubGroups[0].OrigSubTag != "__fo:fo1:l1" {
+		t.Fatalf("subgroup wrong: %+v", g.SubGroups[0])
+	}
+	if len(g.Members) != 2 || g.Members[0] != g.Tag+":l1" || g.Members[1] != BlockTag {
+		t.Fatalf("derived failover selector outbounds = %v", g.Members)
+	}
+	if g.Failover.RejectTag != BlockTag || len(g.Failover.Lanes) != 2 || g.Failover.SourceGroupID != "fo1" || g.Failover.SourceGroupTag != "主备自动" {
+		t.Fatalf("failover def wrong: %+v", g.Failover)
+	}
+	lane0 := g.Failover.Lanes[0]
+	if lane0["mode"] != "urltest" || lane0["subTag"] != g.Tag+":l1" {
+		t.Fatalf("lane0 = %+v", lane0)
+	}
+	lane1 := g.Failover.Lanes[1]
+	if lane1["id"] != "l3" || lane1["mode"] != "empty" || lane1["ref"] != nil {
+		t.Fatalf("lane1 = %+v", lane1)
+	}
+	derived, bindings, hash := BuildMetadata(plan)
+	entry := derived[g.Tag].(map[string]any)
+	if entry["sourceGroupType"] != "failover" || entry["excludedManualLanes"] != true || entry["matchedCount"] != 2 || entry["totalCount"] != 4 || entry["failClosed"] != false {
+		t.Fatalf("metadata derived = %+v", entry)
+	}
+	if bindings["AI"].(map[string]any)["compileStatus"] != "active" || hash == "" {
+		t.Fatalf("metadata bindings/hash wrong: %+v %q", bindings, hash)
 	}
 }

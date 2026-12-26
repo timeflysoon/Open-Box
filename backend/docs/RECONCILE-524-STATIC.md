@@ -1,0 +1,14 @@
+# v0.1.524 静态预检表（462 / main / 526）
+
+范围：`v0.1.524` 发布项中的 ChatGPT 解锁检测、升级/部署读取已保存解锁记录、策略穿透兜底展示，并附 526 相关解锁筛选元数据/前端、带宽日测补测字段对照。
+结论：3 项均需对齐；main 后端/前端已按 526 现行实现补齐，未触碰 A~H 例外。
+
+| 编号 | 524 发布项 | 526 现状（对照基线） | main 实现 | 结论 |
+|---:|---|---|---|---|
+| 1 | ChatGPT 解锁检测修复：正常页面误判、人机验证单独显示「需人机验证」、同地区近期通过节点资格保留、旧版已移除节点重新检测 | 内核检测器按 trace 地区 + 首页正文双探针判定（首页最多 512 KiB）；Cloudflare `cf-mitigated: challenge`/挑战正文记为 failed/challenge；账本对同地区近期通过条目做资格保留（15 分钟 hold）；节点指纹变更/节点被移除后旧记录失效重测 | `internal/nodeunlock/unlock.go`：`kindChatGPT`、`judgeChatGPT`、`chatgptCapture=512<<10`、`DetailChallenge=challenge`；`internal/nodeunlock/ledger.go`：同地区资格保留、旧节点记录清理；`internal/probe/probe.go`：403/挑战页识别；`v524_test.go` 覆盖 | 已对齐；`.5/.6` 真机 12 项节点解锁主状态一致（HK ChatGPT banned/vpn、TW yes/TW 等），challenge/资格保留/旧节点清理由单测覆盖 |
+| 2 | 升级脚本重启内核时读取已保存有效解锁记录，避免匹配节点组暂时消失 | `runDeploy` 以一次性快照读取部署期解锁令牌（`DeploymentUnlockSnapshot`），重启内核前后的匹配结果不因账本重算抖动 | `cmd/openbox-backend/unlock_wiring.go`：`cachedUnlockTokens`；`main.go`：`deployUnlockSnapshotMode` 时 `unlockTokensFn=cachedUnlockTokens(unlockW.tokens)`，传入 `gen.WithUnlockTokens` 与部署服务 | 已对齐；`.5/.6` 的 `openbox-panel deploy` CLI 真机通过，deploy 后解锁 meta active/blocked hash 保持正确 |
+| 3 | 策略穿透：当前策略无匹配节点或未检测时仍显示已配置前置节点组，未启用出口不高亮 | 穿透结果按展示名清理 `__uf:*` 包装/派生标签；fail-closed 标 `unlockFailClosed` 并给出 `unlockReason`；无匹配/未检测仍返回配置前置节点组链，未启用出口不高亮 | `internal/penetration/penetration.go`：`UnlockFailClosed/UnlockReason/CleanDisplayChain/ExecPolicyName`；`internal/routetest/connview.go`：同口径清理；`unlockfilter/meta.go`；前端 `ProxyPenetrationSection.vue`/`ProxyEmbeddedGroup.vue` 状态高亮对齐 | 已对齐；sing-box/mihomo active/blocked 真机链/标志一致；UI active、inactive_manual、blocked_untested 真机验证，blocked_no_match 后端/单测覆盖 |
+| 4 | 关联 526 基线：`unlockDerived` / `policyUnlockBindings` / `unlockEffectiveHash` 与 fail-closed 的 `__uf:block` | 526 内核生成固定包装 selector `__uf:p:<policyID>`、派生组与 `__uf:block`；部署元数据写三字段及 16 位 hash | `internal/unlockfilter/meta.go`、`singbox/unlock.go`、`mihomo/unlock.go`、`system/initdstate.go`、`main.go`；`.5` 真机 active=`ec7aa9f07d7c1a7e`、blocked=`cc028ba8669e6828` 与 `.6` 一致 | 已对齐，已真机对比 |
+| 5 | 关联 526：节点卡 UDP 胶囊；带宽日测补测字段/提示键；三语 | 526 面板节点卡 `data-node-udp-pill`/`data-node-udp-transport`；带宽接口 `maxDailyBytesWithRetries`/`todayDownloadedBytes`/`todayAttemptCount`，按天周期失败 30 分钟后补测最多 2 次、单节点单日最多 3 次；三语含 `bandwidthDailyWithRetry`/`bandwidthTodayUsed` 等键 | `ProxyNodeCard.vue`；`internal/bandwidth` 新增字段、`bandwidth-daily-usage` 持久化、今日用量/自动补测与单测；三语键补齐，`verify-i18n.py` 2793 键通过 | 已对齐；`.5/.6` API 五字段一致，UI 56 节点卡 56 个 UDP 胶囊一致，三语真机切换通过 |
+
+真机证据（2026-12-26，`.5` 526 原版 vs `.6` 临时新后端/新 dist，测后两机恢复基线）：`/e/tmp/unlock/524v-*.json`（sing-box/mihomo active/blocked 配置/meta/穿透结果）、`524probe5-*`、`524-ui-active.json`、`524-ui-inactive.json`、`524-ui-blocked.json`、`524-ui-langs.json`、`524-ui-nodetab.json`。恢复校验：两机 panel/dist/meta/config 四个 sha 与 `524v-baseline/*-sha.txt` 一致，7 个 API 响应除动态 `exportedAt`/`uptimeSeconds` 外一致，AI 运行态 `所有-手动`。

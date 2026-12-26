@@ -361,10 +361,11 @@ func ShouldReprobeExpiredRateLimit(ps *PlatformState, now time.Time) bool {
 // resolvedPolicy 是带上逻辑出口解析结果的解锁策略。
 type resolvedPolicy struct {
 	UnlockPolicy
-	Kind          string // active / inactive_builtin / inactive_manual
-	LogicalTarget string
-	GroupID       string
-	Candidates    []string
+	Kind                string // active / inactive_builtin / inactive_manual
+	LogicalTarget       string
+	GroupID             string
+	Candidates          []string
+	ExcludedManualLanes bool
 }
 
 // resolveTarget 把策略默认出口解析为上游同口径的逻辑目标。
@@ -457,6 +458,33 @@ func resolveTarget(p UnlockPolicy, metas []map[string]any, catalog []CatalogEntr
 		rp.Kind = "inactive_manual"
 		rp.LogicalTarget = name
 		return rp
+	case "failover":
+		rawLanes, _ := found["lanes"].([]any)
+		hasAuto := false
+		for _, rawLane := range rawLanes {
+			lm, _ := rawLane.(map[string]any)
+			if lm == nil {
+				continue
+			}
+			if lm["manual"] == true {
+				rp.ExcludedManualLanes = true
+			} else {
+				hasAuto = true
+			}
+		}
+		if !hasAuto {
+			rp.Kind = "inactive_manual"
+			rp.LogicalTarget = name
+			return rp
+		}
+		rp.Kind = "active"
+		rp.LogicalTarget = name
+		rp.GroupID = id
+		if rp.GroupID == "" {
+			rp.GroupID = name
+		}
+		rp.Candidates = resolveFailoverCandidates(found, catalog)
+		return rp
 	case "urltest", "loadbalance":
 		rp.Kind = "active"
 		rp.LogicalTarget = name
@@ -513,15 +541,10 @@ func resolveGroupCandidates(g map[string]any, metas []map[string]any, catalog []
 	}
 	members := strListAny(g["members"])
 	keywords := strListAny(g["keywords"])
+	_ = byName
 	for _, mem := range members {
 		if valid[mem] {
 			add(mem)
-			continue
-		}
-		if sub, ok := byName[mem]; ok {
-			for _, tag := range resolveGroupCandidates(sub, metas, catalog, depth+1) {
-				add(tag)
-			}
 		}
 	}
 	for _, kw := range keywords {
@@ -539,6 +562,30 @@ func resolveGroupCandidates(g map[string]any, metas []map[string]any, catalog []
 		// 动态组无关键词/成员 = 全部节点(默认「所有-自动」等)。
 		for _, c := range catalog {
 			add(c.Tag)
+		}
+	}
+	return out
+}
+
+// resolveFailoverCandidates 返回故障转移自动组非手动页签里出现的真实节点(并集,保序)。
+func resolveFailoverCandidates(g map[string]any, catalog []CatalogEntry) []string {
+	valid := map[string]bool{}
+	for _, c := range catalog {
+		valid[c.Tag] = true
+	}
+	rawLanes, _ := g["lanes"].([]any)
+	out := []string{}
+	seen := map[string]bool{}
+	for _, rawLane := range rawLanes {
+		lm, _ := rawLane.(map[string]any)
+		if lm == nil || lm["manual"] == true {
+			continue
+		}
+		for _, tag := range strListAny(lm["members"]) {
+			if valid[tag] && !seen[tag] {
+				seen[tag] = true
+				out = append(out, tag)
+			}
 		}
 	}
 	return out
@@ -618,6 +665,7 @@ func (s *Scheduler) ComputePoliciesStatus(resolved []resolvedPolicy) map[string]
 		st := UnlockPolicyStatus{
 			PolicyID: rp.ID, Status: rp.Kind, LogicalTarget: rp.LogicalTarget,
 			EffectiveOutbound: rp.Name, Filter: append([]string{}, rp.Required...), FilterMode: rp.Mode,
+			ExcludedManualLanes: rp.ExcludedManualLanes,
 		}
 		if rp.ID == "" {
 			st.PolicyID = rp.Name
@@ -633,6 +681,7 @@ func (s *Scheduler) ComputePoliciesStatus(resolved []resolvedPolicy) map[string]
 		var updatedAt int64
 		for _, tag := range rp.Candidates {
 			items, has := s.ledger.NodeItems(tag)
+			effective, _ := s.ledger.EffectiveNodeItems(tag)
 			if e, ok := s.ledger.NodeEntryOf(tag); ok && e.CheckedAt > updatedAt {
 				updatedAt = e.CheckedAt
 			}
@@ -640,7 +689,7 @@ func (s *Scheduler) ComputePoliciesStatus(resolved []resolvedPolicy) map[string]
 				untested = append(untested, tag)
 				continue
 			}
-			if nodeMatchesCapabilities(items, rp.Required, rp.Mode) {
+			if nodeMatchesCapabilities(effective, rp.Required, rp.Mode) {
 				matched = append(matched, tag)
 			}
 		}
@@ -782,6 +831,7 @@ func (s *Scheduler) Run(ctx context.Context, opts RunOptions) (*ScheduleStatus, 
 	profile := s.profileNow(ctx)
 	cfg := ParseScheduleConfig(profile)
 	catalog := s.catalogNow(ctx)
+	s.pruneRemovedNodes(catalog)
 	resolved := s.resolvePolicies(ctx, profile, catalog)
 	workPolicies := make([]UnlockPolicy, 0, len(resolved))
 	for _, rp := range resolved {
@@ -901,9 +951,19 @@ func (s *Scheduler) Run(ctx context.Context, opts RunOptions) (*ScheduleStatus, 
 		group := groupsByFP[fp]
 		probeTag := group[0].Tag
 		var items []Item
-		if len(platformsForProbe) > 0 && s.svc != nil {
+		nodePlatforms := platformsForProbe
+		if len(nodePlatforms) > 0 && s.ledger.ChatGPTPlatformHeld(probeTag, now) {
+			filtered := make([]string, 0, len(nodePlatforms))
+			for _, id := range nodePlatforms {
+				if id != "chatgpt" {
+					filtered = append(filtered, id)
+				}
+			}
+			nodePlatforms = filtered
+		}
+		if len(nodePlatforms) > 0 && s.svc != nil {
 			cctx, pcancel := context.WithTimeout(runCtx, probeTimeout)
-			res, err := s.svc.QueryPlatforms(cctx, probeTag, platformsForProbe)
+			res, err := s.svc.QueryPlatforms(cctx, probeTag, nodePlatforms)
 			pcancel()
 			if err != nil {
 				if errors.Is(err, ErrEgressBusy) || errors.Is(err, ErrEgressPreempted) {
@@ -914,14 +974,14 @@ func (s *Scheduler) Run(ctx context.Context, opts RunOptions) (*ScheduleStatus, 
 					runErr = runCtx.Err()
 					break
 				}
-				for _, id := range platformsForProbe {
+				for _, id := range nodePlatforms {
 					items = append(items, Item{ID: id, Status: StatusFailed})
 				}
 				runErr = err
 			} else if res != nil {
 				items = res.AllItems()
 			}
-		} else {
+		} else if len(platformsForProbe) > 0 {
 			s.mu.Lock()
 			for _, id := range requiredPlatforms {
 				if excludedPlatforms[id] {
@@ -1008,6 +1068,26 @@ func scheduleKey(cfg ScheduleConfig, policies []UnlockPolicy) string {
 	return strings.Join(parts, "|")
 }
 
+// pruneRemovedNodes 清掉账本里已不在当前节点目录的条目(tag 或指纹在目录里就保留,改名不丢资格)。
+// 节点被移除后再加回时账本里没有旧结论,调度器会立即重新检测,不会沿用旧版本留下的过期结论。
+func (s *Scheduler) pruneRemovedNodes(catalog []CatalogEntry) {
+	if len(catalog) == 0 {
+		return
+	}
+	keep := make(map[string]bool, len(catalog)*2)
+	for _, c := range catalog {
+		if c.Tag != "" {
+			keep[c.Tag] = true
+		}
+		if c.Fingerprint != "" {
+			keep[c.Fingerprint] = true
+		}
+	}
+	if n := s.ledger.PruneNodes(keep); n > 0 {
+		_ = s.ledger.Save()
+	}
+}
+
 func (s *Scheduler) recordRateSkippedLocked(platform string, now time.Time, delay time.Duration) {
 	until := s.ledger.BackoffUntil(platform)
 	if until <= now.UnixMilli() {
@@ -1041,6 +1121,9 @@ func (s *Scheduler) needsImmediateRun(resolved []resolvedPolicy, catalog []Catal
 			for _, c := range rp.Required {
 				for _, pf := range capabilityProbePlatforms(c) {
 					if s.ledger.IsPlatformBackoff(pf, now) {
+						continue
+					}
+					if pf == "chatgpt" && s.ledger.ChatGPTPlatformHeld(tag, now) {
 						continue
 					}
 					if _, has := items[pf]; !has || !hasEntry {
@@ -1130,6 +1213,7 @@ func (s *Scheduler) tick() {
 	profile := s.profileNow(ctx)
 	cfg := ParseScheduleConfig(profile)
 	catalog := s.catalogNow(ctx)
+	s.pruneRemovedNodes(catalog)
 	resolved := s.resolvePolicies(ctx, profile, catalog)
 	active := len(resolved) > 0
 	work := false

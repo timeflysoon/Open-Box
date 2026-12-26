@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/nodeunlock"
@@ -75,6 +76,20 @@ func (w *unlockWiring) catalog(ctx context.Context) ([]nodeunlock.CatalogEntry, 
 		}
 	}
 	return out, nil
+}
+
+// cachedUnlockTokens 把 token 回调包成只求值一次的只读快照(对齐上游 524 runDeploy 的
+// DeploymentUnlockSnapshot / sync.OnceValues):升级脚本 `openbox-panel deploy` 在重启内核前
+// 读一次已保存的有效解锁记录,整次生成都用同一份,避免生成过程中账本/目录变化导致派生组丢节点。
+func cachedUnlockTokens(fn func(context.Context) map[string][]string) func(context.Context) map[string][]string {
+	var once sync.Once
+	var snap map[string][]string
+	return func(ctx context.Context) map[string][]string {
+		once.Do(func() {
+			snap = fn(ctx)
+		})
+		return snap
+	}
 }
 
 // unlockTokens 返回给配置生成器用的 tag → 已解锁平台列表。

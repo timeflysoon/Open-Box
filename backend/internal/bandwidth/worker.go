@@ -17,6 +17,8 @@ type MeasureResult struct {
 	LowerBound bool
 	Error      string
 	Reason     string
+	// Bytes 是本次探测实际读到的字节数(526 今日下载量统计;失败时可能为部分字节或 0)。
+	Bytes int64
 }
 
 // Measurer 对某个节点名做带宽探测(真实环境应走该节点出站;测试可注入假实现)。
@@ -52,10 +54,10 @@ func DefaultHTTPMeasurer(url string) Measurer {
 			n = maxBytes
 		}
 		if err != nil && err != io.EOF {
-			return MeasureResult{Failed: true, Error: err.Error(), Reason: "network"}
+			return MeasureResult{Failed: true, Error: err.Error(), Reason: "network", Bytes: n}
 		}
 		mbps := (float64(n) * 8) / elapsed / 1e6
-		return MeasureResult{Mbps: mbps, LowerBound: lower}
+		return MeasureResult{Mbps: mbps, LowerBound: lower, Bytes: n}
 	}
 }
 
@@ -182,6 +184,7 @@ func (s *Service) RunOnce(ctx context.Context) {
 		s.requeue(name, item)
 		return
 	}
+	s.recordTodayUsage(res.Bytes, true)
 
 	// 上游 v0.1.493 #1009:Cloudflare 那类测速站在 403 / 429 时会拒绝大盘下载,
 	// 但小体积往往能过。这里按 1/4、再按 1/16 各降一档重试,能拿到数就按「下限」记 ——
@@ -197,17 +200,19 @@ func (s *Service) RunOnce(ctx context.Context) {
 			if measureCtx.Err() != nil {
 				break
 			}
-			if retry := measurer(measureCtx, name, smaller); !retry.Failed {
-				if requeueIfInterfered() {
-					return
-				}
+			retry := measurer(measureCtx, name, smaller)
+			if requeueIfInterfered() {
+				return
+			}
+			if measureCtx.Err() != nil {
+				break
+			}
+			s.recordTodayUsage(retry.Bytes, true)
+			if !retry.Failed {
 				// 降档测出来的数只保证「至少这么快」,标成 LowerBound 以免被当成精确值
 				retry.LowerBound = true
 				res = retry
 				break
-			}
-			if requeueIfInterfered() {
-				return
 			}
 		}
 		if requeueIfInterfered() {
@@ -242,7 +247,9 @@ func isRateLimitReason(reason string) bool {
 const minDowngradeBytes = 2 << 20 // 2 MiB
 
 func (s *Service) record(name string, item queueItem, basis string, res MeasureResult) {
-	ts := s.now().UnixMilli()
+	now := s.now()
+	ts := now.UnixMilli()
+	day := usageDayKey(now)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// 上游 v0.1.493 #1010:测到一半时这个节点又被重新排了(用户手动点重测,或后台又排了一次),
@@ -250,6 +257,26 @@ func (s *Service) record(name string, item queueItem, basis string, res MeasureR
 	// 否则界面上会出现「刚点重测,结果却立刻变成上一次的数」。
 	if q, again := s.pending[name]; again && q.RequestedAt > item.RequestedAt {
 		return
+	}
+	if s.attempts == nil {
+		s.attempts = map[string]*nodeAttemptState{}
+	}
+	st := s.attempts[name]
+	if st == nil || st.Day != day {
+		st = &nodeAttemptState{Day: day}
+		s.attempts[name] = st
+	}
+	st.Attempts++
+	if res.Failed && !item.Manual {
+		// 526:测速失败当日最多自动补测 2 次(间隔 30 分钟),单节点单日最多 3 次尝试。
+		if st.Attempts < bandwidthMaxDailyPerNode && st.Retries < bandwidthMaxAutoRetries {
+			st.Retries++
+			st.RetryAt = now.Add(bandwidthRetryDelay).UnixMilli()
+		} else {
+			st.RetryAt = 0
+		}
+	} else if !res.Failed {
+		st.RetryAt = 0
 	}
 	if s.measures == nil {
 		s.measures = map[string]Measurement{}

@@ -20,11 +20,13 @@
       <span
         v-if="lbUsage?.recent"
         class="text-base-content/60 shrink-0 text-xs"
-      >{{ $t('loadBalanceRecentConnection') }}</span>
+        >{{ $t('loadBalanceRecentConnection') }}</span
+      >
       <span
         v-else-if="lbUsage && lbUsage.activeNodes > 1"
         class="text-base-content/60 shrink-0 text-xs"
-      >{{ $t('loadBalanceActiveNodes', { count: lbUsage.activeNodes }) }}</span>
+        >{{ $t('loadBalanceActiveNodes', { count: lbUsage.activeNodes }) }}</span
+      >
       <ExclamationTriangleIcon
         v-if="isStale"
         class="text-warning h-4 w-4 shrink-0"
@@ -60,14 +62,27 @@ const props = defineProps<{
   wrap?: boolean
   includeSelf?: boolean
   embedded?: boolean
+  nowOverride?: string
+  blocked?: boolean
+  balanceGroupName?: string
 }>()
 const { t } = useI18n()
 const { showTip } = useTooltip()
 const proxyGroup = computed(() => proxyMap.value[props.name])
-const isLoadBalance = computed(() => proxyGroup.value?.type?.toLowerCase() === 'loadbalance')
-const currentNode = computed(() => getProxyCurrentNode(props.name))
-const lbUsage = computed(() => getLoadBalanceUsage(props.name))
-const isFixed = computed(() => Boolean(proxyGroup.value?.fixed && proxyGroup.value.fixed === proxyGroup.value.now))
+const isLoadBalance = computed(
+  () => !props.blocked && proxyGroup.value?.type?.toLowerCase() === 'loadbalance',
+)
+const currentNode = computed(() =>
+  props.nowOverride !== undefined ? (props.nowOverride ?? '') : getProxyCurrentNode(props.name),
+)
+const lbUsage = computed(() => {
+  if (props.blocked) return undefined
+  const group = props.balanceGroupName !== undefined ? props.balanceGroupName : props.name
+  return group ? getLoadBalanceUsage(group) : undefined
+})
+const isFixed = computed(() =>
+  Boolean(proxyGroup.value?.fixed && proxyGroup.value.fixed === proxyGroup.value.now),
+)
 const routeNames = computed(() => {
   const current = currentNode.value
   if (!current) return []
@@ -76,7 +91,11 @@ const routeNames = computed(() => {
   if (!props.includeSelf || base[0] === props.name) return base
   return [props.name, ...base]
 })
-const isStale = computed(() => isUrlTestGroupStale(props.name))
+const isStale = computed(() => {
+  if (props.blocked) return false
+  const group = props.balanceGroupName !== undefined ? props.balanceGroupName : props.name
+  return group ? isUrlTestGroupStale(group) : false
+})
 const typeName = computed(() => {
   const type = proxyGroup.value?.type || ''
   const key = groupTypeLabelKey(type, isFailoverGroup(props.name))

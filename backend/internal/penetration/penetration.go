@@ -21,6 +21,7 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/dnsdecide"
 	"github.com/timeflysoon/Open-Box/backend/internal/routedecide"
 	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
+	"github.com/timeflysoon/Open-Box/backend/internal/unlockfilter"
 )
 
 // InputError 是用户输入的问题(接口回 400)。
@@ -58,6 +59,8 @@ type Service struct {
 	Mihomo func(ctx context.Context) bool
 	// Builtin 返回内置直连 / 拒绝在配置里的名字;nil 或读不到 = 链里原样保留内核的名字。
 	Builtin func(ctx context.Context) (direct, block string)
+	// UnlockMeta 返回 config.meta.json 的解锁派生元数据;nil = 不做 __uf: 显示清理。
+	UnlockMeta func(ctx context.Context) map[string]any
 	// Stale 报告「内核还在跑旧的分流配置」;nil = 否。
 	Stale func(ctx context.Context) bool
 	// CustomName 返回前置自定义分流(固定置顶那一条)的名字。只在命中的规则落在自定义分流那一段时才调用;
@@ -112,19 +115,22 @@ type Resolved struct {
 }
 
 type Result struct {
-	Matched       *Matched                 `json:"matched"`
-	Owner         *Owner                   `json:"owner,omitempty"`
-	Assumed       []routedecide.Assumption `json:"assumed,omitempty"`
-	PreResolve    bool                     `json:"preResolve,omitempty"`
-	DNS           any                      `json:"dns,omitempty"`
-	Resolved      *Resolved                `json:"resolved,omitempty"`
-	Chain         []string                 `json:"chain"`
-	FinalOutbound *string                  `json:"finalOutbound"`
-	ChainError    string                   `json:"chainError,omitempty"`
-	MatchError    string                   `json:"matchError,omitempty"`
-	RoutingStale  bool                     `json:"routingStale,omitempty"`
-	FirstLayer    map[string]any           `json:"firstLayer,omitempty"`
-	PreMatch      *PreMatch                `json:"preMatch,omitempty"`
+	Matched          *Matched                 `json:"matched"`
+	Owner            *Owner                   `json:"owner,omitempty"`
+	Assumed          []routedecide.Assumption `json:"assumed,omitempty"`
+	PreResolve       bool                     `json:"preResolve,omitempty"`
+	DNS              any                      `json:"dns,omitempty"`
+	Resolved         *Resolved                `json:"resolved,omitempty"`
+	Chain            []string                 `json:"chain"`
+	FinalOutbound    *string                  `json:"finalOutbound"`
+	ChainError       string                   `json:"chainError,omitempty"`
+	MatchError       string                   `json:"matchError,omitempty"`
+	RoutingStale     bool                     `json:"routingStale,omitempty"`
+	FailClosed       bool                     `json:"failClosed,omitempty"`
+	UnlockFailClosed bool                     `json:"unlockFailClosed,omitempty"`
+	UnlockReason     string                   `json:"unlockReason,omitempty"`
+	FirstLayer       map[string]any           `json:"firstLayer,omitempty"`
+	PreMatch         *PreMatch                `json:"preMatch,omitempty"`
 }
 
 // ParseTarget 校验并规范化目标:IP 字面量,或域名(小写、去掉末尾的点)。
@@ -304,6 +310,26 @@ func (s *Service) query(ctx context.Context, raw string, port int, network strin
 			a.Leaf = leaf
 			same := finalLeaf != "" && leaf == finalLeaf
 			a.SameOutcome = &same
+		}
+	}
+	if s.UnlockMeta != nil {
+		if meta := s.UnlockMeta(ctx); len(meta) > 0 {
+			if policyName := unlockfilter.ExecPolicyName(meta, d.Outbound); policyName != "" {
+				if res.Owner != nil && res.Owner.Kind == "policy" && res.Owner.Name == d.Outbound {
+					res.Owner.Name = policyName
+				}
+				if res.FinalOutbound != nil && *res.FinalOutbound == d.Outbound {
+					name := policyName
+					res.FinalOutbound = &name
+				}
+			}
+			clean := unlockfilter.CleanDisplayChain(res.Chain, meta)
+			res.Chain = clean.Chain
+			if clean.FailClosed {
+				res.FailClosed = true
+				res.UnlockFailClosed = true
+				res.UnlockReason = clean.Reason
+			}
 		}
 	}
 	return res, nil

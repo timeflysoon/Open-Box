@@ -223,6 +223,8 @@ type Service struct {
 	// Builtin 返回内置直连 / 拒绝在配置里的名字(内核链路里的 DIRECT / REJECT 要换成它们再给界面看,
 	// 上游就是这么显示的);nil = 原样显示内核对这两个出站的叫法。
 	Builtin func(ctx context.Context) (direct, block string)
+	// UnlockMeta 返回 config.meta.json 的解锁派生元数据;nil = 不做 __uf: 显示清理。
+	UnlockMeta func(ctx context.Context) map[string]any
 	// RecentRoutes 读内核记的最近拨号记录(Open-Box mihomo 补丁的 /openbox/recent-routes);
 	// 连接表里查不到这次探测时用补规则与线路(见 routehistory.go);nil = 不做补充。
 	RecentRoutes func(ctx context.Context) ([]singbox.RecentRoute, error)
@@ -258,6 +260,9 @@ func (s *Service) viewConfig(ctx context.Context) ViewConfig {
 	}
 	if s.Builtin != nil {
 		cfg.Direct, cfg.Block = s.Builtin(ctx)
+	}
+	if s.UnlockMeta != nil {
+		cfg.UnlockMeta = s.UnlockMeta(ctx)
 	}
 	return cfg
 }

@@ -67,6 +67,8 @@ type Result struct {
 	Bytes    int64  `json:"-"` // Discard 模式下实际读到的字节数
 	Status   int    `json:"-"` // 取正文时对方答的 HTTP 状态码(0 = 没拿到响应);解锁检测按它判可用 / 封禁 / 限流
 	Location string `json:"-"` // 3xx 的 Location 头;解锁检测靠它看「跳到了哪个地区 / 哪个域名」
+	// CfMitigated 表示响应头 cf-mitigated 是 challenge(ChatGPT 的 Cloudflare 人机验证页)。
+	CfMitigated bool `json:"-"`
 }
 
 // Job 是一次测速任务。
@@ -576,7 +578,8 @@ func fetch(ctx context.Context, proxyAddr, user string, spec reqSpec, timeout ti
 		// 「Cloudflare 人机验证」和「真的封了这个地区」。OK 仍为 false,调用方照旧按失败处理。
 		buf, _ := io.ReadAll(io.LimitReader(resp.Body, int64(capture)))
 		return Result{Error: fmt.Sprintf("HTTP %d", resp.StatusCode), Reason: "failed", Status: resp.StatusCode,
-			Location: resp.Header.Get("Location"), Body: strings.ToValidUTF8(string(buf), "\uFFFD")}
+			Location: resp.Header.Get("Location"), Body: strings.ToValidUTF8(string(buf), "\uFFFD"),
+			CfMitigated: strings.EqualFold(strings.TrimSpace(resp.Header.Get("cf-mitigated")), "challenge")}
 	}
 	buf, err := io.ReadAll(io.LimitReader(resp.Body, int64(capture)))
 	if err != nil {
@@ -586,7 +589,8 @@ func fetch(ctx context.Context, proxyAddr, user string, spec reqSpec, timeout ti
 		return Result{Error: "响应是空的", Reason: "failed", Status: resp.StatusCode}
 	}
 	return Result{OK: true, Ms: msOf(time.Since(start)), Body: strings.ToValidUTF8(string(buf), "\uFFFD"),
-		Status: resp.StatusCode, Location: resp.Header.Get("Location")}
+		Status: resp.StatusCode, Location: resp.Header.Get("Location"),
+		CfMitigated: strings.EqualFold(strings.TrimSpace(resp.Header.Get("cf-mitigated")), "challenge")}
 }
 
 func fetchDiscard(ctx context.Context, proxyAddr, user, target string, timeout time.Duration, maxBytes int64) Result {

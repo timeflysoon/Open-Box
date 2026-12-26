@@ -3,6 +3,7 @@
 package unlockfilter
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -34,17 +35,67 @@ type Policy struct {
 // Active 判断策略是否启用了非空的解锁筛选。
 func (p Policy) Active() bool { return p.Enabled && len(p.Required) > 0 }
 
+// FailoverLaneInfo 是源故障转移组的一条页签(供派生规划按页签过滤)。
+type FailoverLaneInfo struct {
+	ID         string
+	Name       string
+	Icon       string
+	Manual     bool
+	Valid      []string
+	OrigSubTag string
+}
+
 // TargetInfo 是策略逻辑出口的解析结果。
 type TargetInfo struct {
 	// Kind: builtin(直连/拒绝等内置) / manual(手动 selector 组) / auto(自动组) / unknown
-	Kind          string
-	LogicalTarget string
-	GroupID       string
-	Candidates    []string
+	Kind             string
+	LogicalTarget    string
+	GroupID          string
+	GroupType        string
+	Candidates       []string
+	Lanes            []FailoverLaneInfo
+	FailoverSettings map[string]any
 }
 
 // TargetResolver 由内核配置生成器提供:把策略默认出口解析成逻辑目标、组 id 与候选节点。
 type TargetResolver func(target string) TargetInfo
+
+// FailoverLaneState / FailoverState 是 core 返回的故障转移计划(JSON 形状)。
+type FailoverLaneState struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Icon    string   `json:"icon"`
+	Index   int      `json:"index"`
+	Members []string `json:"members"`
+	Valid   []string `json:"valid"`
+	Mode    string   `json:"mode"`
+	Ref     *string  `json:"ref"`
+	SubTag  *string  `json:"subTag"`
+}
+
+type FailoverState struct {
+	ID        string              `json:"id"`
+	Tag       string              `json:"tag"`
+	Lanes     []FailoverLaneState `json:"lanes"`
+	RejectTag string              `json:"rejectTag"`
+	Settings  map[string]any      `json:"settings"`
+}
+
+// ParseFailoverStates 把 core 的 failover(任意 JSON 值)解析成状态数组;读不出来返回 nil。
+func ParseFailoverStates(raw any) []FailoverState {
+	if raw == nil {
+		return nil
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var out []FailoverState
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil
+	}
+	return out
+}
 
 // NormalizeMode 规范化模式(空按 and)。
 func NormalizeMode(mode string) string {
@@ -196,10 +247,30 @@ func Match(token map[string]bool, required []string, mode string) bool {
 	return true
 }
 
+// SubGroup 是故障转移派生组的页签子组(自动 urltest 页签多于一个匹配节点时生成)。
+type SubGroup struct {
+	Tag        string
+	Members    []string
+	OrigSubTag string
+	Settings   map[string]any
+}
+
+// FailoverPlan 是故障转移源组派生出的 failover 运行计划。
+type FailoverPlan struct {
+	ID             string
+	Tag            string
+	RejectTag      string
+	Lanes          []map[string]any
+	Settings       map[string]any
+	SourceGroupID  string
+	SourceGroupTag string
+}
+
 // Group 是一个过滤后的基础组克隆(同目标组 + 同能力指纹多策略复用同一个)。
 type Group struct {
 	Tag         string
 	BaseTag     string // 原始自动组 tag(如「所有-自动」),克隆其类型与选项
+	Type        string // 源组类型:urltest / loadbalance / failover
 	PolicyNames []string
 	Policies    []Policy
 	Members     []string
@@ -207,9 +278,11 @@ type Group struct {
 	Blocked     bool
 	Required    []string
 	Mode        string
+	Failover    *FailoverPlan
+	SubGroups   []SubGroup
 }
 
-// Wrapper 是每条策略私有的单成员 selector(__uf:p:<policyID>),规则改指它以便清理/对账。
+// Wrapper 是每条策略私有的固定中转 selector(__uf:p:<policyID>)。
 type Wrapper struct {
 	Tag         string
 	PolicyName  string
@@ -218,14 +291,17 @@ type Wrapper struct {
 
 // PolicyPlan 是单条启用策略的解锁路由规划结果。
 type PolicyPlan struct {
-	Policy            Policy
-	Kind              string // active / inactive_builtin / inactive_manual
-	LogicalTarget     string
-	EffectiveOutbound string // 派生组 tag、__uf:block 或策略名
-	WrapperTag        string // 规则实际指向的包装 selector tag(__uf:p:<id>)或 __uf:block
-	Matched           []string
-	Candidates        []string
-	GroupID           string
+	Policy              Policy
+	Kind                string // active / inactive_builtin / inactive_manual
+	LogicalTarget       string
+	LogicalGroupType    string
+	EffectiveOutbound   string // 派生组 tag、__uf:block 或策略名
+	WrapperTag          string // 规则实际指向的包装 selector tag(__uf:p:<id>)
+	DerivedTag          string // 目标组+能力指纹算出的派生组 tag(blocked 时也保留给页面/穿透显示)
+	Matched             []string
+	Candidates          []string
+	GroupID             string
+	ExcludedManualLanes bool
 }
 
 // PlanResult 是整份配置的解锁规划。
@@ -233,13 +309,14 @@ type PlanResult struct {
 	Groups   []Group
 	Wrappers []Wrapper
 	Policies []PolicyPlan
-	// Targets:策略名 -> 包装 selector tag(__uf:p:<id>) / __uf:block
-	// (仅 active 策略;inactive 不在表里,规则保持策略名)
+	// Targets:策略名 -> 包装 selector tag(__uf:p:<id>)
+	// (所有启用且带 unlockFilter 的策略;inactive 指向包装 selector -> 策略自身)
 	Targets map[string]string
+	// NeedBlock 表示需要生成 __uf:block 内部拒绝出站。
+	NeedBlock bool
 }
 
 // Plan 计算所有派生组与策略目标。resolve 为 nil 时退回到把所有真实节点当自动组的默认解析。
-// 没有匹配节点时策略目标直接是 __uf:block(严格 fail-closed,不放行直连/未过滤出站)。
 func Plan(profile map[string]any, nodeTags []string, tokens map[string][]string, selected map[string]string, resolve TargetResolver) *PlanResult {
 	res := &PlanResult{Groups: []Group{}, Wrappers: []Wrapper{}, Policies: []PolicyPlan{}, Targets: map[string]string{}}
 	policies := ParsePolicies(profile)
@@ -255,6 +332,7 @@ func Plan(profile map[string]any, nodeTags []string, tokens map[string][]string,
 	}
 	byTag := map[string]*Group{}
 	order := []string{}
+
 	for _, p := range policies {
 		if !p.Active() {
 			continue
@@ -263,7 +341,7 @@ func Plan(profile map[string]any, nodeTags []string, tokens map[string][]string,
 		if resolve != nil {
 			info = resolve(p.Default)
 		} else {
-			info = TargetInfo{Kind: "auto", LogicalTarget: p.Default, GroupID: "auto", Candidates: nodeTags}
+			info = TargetInfo{Kind: "auto", LogicalTarget: p.Default, GroupID: "auto", GroupType: "urltest", Candidates: nodeTags}
 		}
 		if info.Kind == "" {
 			info.Kind = "unknown"
@@ -271,59 +349,127 @@ func Plan(profile map[string]any, nodeTags []string, tokens map[string][]string,
 		if info.LogicalTarget == "" {
 			info.LogicalTarget = p.Default
 		}
-		plan := PolicyPlan{Policy: p, LogicalTarget: info.LogicalTarget, EffectiveOutbound: p.Name, GroupID: info.GroupID}
+		pid := p.ID
+		if pid == "" {
+			pid = p.Name
+		}
+		wrapperTag := DerivedPrefix + "p:" + pid
+		res.Targets[p.Name] = wrapperTag
+		plan := PolicyPlan{
+			Policy: p, LogicalTarget: info.LogicalTarget, LogicalGroupType: info.GroupType,
+			WrapperTag: wrapperTag, GroupID: info.GroupID,
+		}
 		switch info.Kind {
 		case "builtin":
 			plan.Kind = "inactive_builtin"
 			if plan.LogicalTarget == "" {
 				plan.LogicalTarget = "直连"
 			}
+			plan.EffectiveOutbound = p.Name
+			res.Wrappers = append(res.Wrappers, Wrapper{Tag: wrapperTag, PolicyName: p.Name, FilteredTag: p.Name})
 			res.Policies = append(res.Policies, plan)
 			continue
 		case "manual":
 			plan.Kind = "inactive_manual"
+			plan.EffectiveOutbound = p.Name
+			res.Wrappers = append(res.Wrappers, Wrapper{Tag: wrapperTag, PolicyName: p.Name, FilteredTag: p.Name})
 			res.Policies = append(res.Policies, plan)
 			continue
-		default:
-			// auto(以及未知目标按自动处理会由 resolver 返回 builtin)
-			plan.Kind = "active"
-			cands := make([]string, 0, len(info.Candidates))
-			seen := map[string]bool{}
-			for _, c := range info.Candidates {
-				if !validNode[c] || seen[c] || strings.HasPrefix(c, DerivedPrefix) {
+		}
+
+		plan.Kind = "active"
+		tag := DerivedTag(info.GroupID, p.Required, p.Mode)
+		plan.DerivedTag = tag
+
+		// 故障转移自动组:按页签过滤(排除手动页签),生成派生页签子组与派生 failover 计划。
+		if info.GroupType == "failover" && len(info.Lanes) > 0 {
+			excludedManual := false
+			candSeen := map[string]bool{}
+			matchedSeen := map[string]bool{}
+			candidates := make([]string, 0)
+			matched := make([]string, 0)
+			refs := make([]string, 0)
+			subGroups := make([]SubGroup, 0)
+			lanes := make([]map[string]any, 0, len(info.Lanes))
+			addUnique := func(dst *[]string, seen map[string]bool, tag string) {
+				if tag == "" || seen[tag] {
+					return
+				}
+				seen[tag] = true
+				*dst = append(*dst, tag)
+			}
+			for _, ln := range info.Lanes {
+				if ln.Manual {
+					excludedManual = true
 					continue
 				}
-				seen[c] = true
-				cands = append(cands, c)
-			}
-			plan.Candidates = cands
-			matched := make([]string, 0)
-			for _, node := range cands {
-				if Match(ts[node], p.Required, p.Mode) && !contains(matched, node) {
-					matched = append(matched, node)
+				valid := make([]string, 0, len(ln.Valid))
+				seenValid := map[string]bool{}
+				for _, v := range ln.Valid {
+					if !validNode[v] || seenValid[v] {
+						continue
+					}
+					seenValid[v] = true
+					valid = append(valid, v)
+					addUnique(&candidates, candSeen, v)
 				}
+				laneMatched := make([]string, 0)
+				for _, v := range valid {
+					if Match(ts[v], p.Required, p.Mode) {
+						laneMatched = append(laneMatched, v)
+						addUnique(&matched, matchedSeen, v)
+					}
+				}
+				dLane := map[string]any{
+					"id": ln.ID, "name": ln.Name, "icon": ln.Icon, "index": len(lanes),
+					"members": valid, "valid": laneMatched, "mode": "empty", "ref": nil, "subTag": nil,
+				}
+				switch len(laneMatched) {
+				case 0:
+				case 1:
+					dLane["mode"] = "single"
+					dLane["ref"] = laneMatched[0]
+					refs = append(refs, laneMatched[0])
+				default:
+					subTag := tag + ":" + ln.ID
+					dLane["mode"] = "urltest"
+					dLane["ref"] = subTag
+					dLane["subTag"] = subTag
+					refs = append(refs, subTag)
+					subGroups = append(subGroups, SubGroup{
+						Tag: subTag, Members: laneMatched, OrigSubTag: ln.OrigSubTag, Settings: cloneMap(info.FailoverSettings),
+					})
+				}
+				lanes = append(lanes, dLane)
 			}
+			refs = uniqueStrings(refs)
+			plan.Candidates = candidates
 			plan.Matched = matched
-			if len(matched) == 0 {
+			plan.ExcludedManualLanes = excludedManual
+			res.NeedBlock = true // 派生 failover 的 rejectTag / failClosed 都依赖 __uf:block
+			failClosed := len(refs) == 0
+			if failClosed {
 				plan.EffectiveOutbound = BlockTag
-				plan.WrapperTag = BlockTag
-				res.Targets[p.Name] = BlockTag
+				res.Wrappers = append(res.Wrappers, Wrapper{Tag: wrapperTag, PolicyName: p.Name, FilteredTag: BlockTag})
 				res.Policies = append(res.Policies, plan)
 				continue
 			}
-			tag := DerivedTag(info.GroupID, p.Required, p.Mode)
 			plan.EffectiveOutbound = tag
-			pid := p.ID
-			if pid == "" {
-				pid = p.Name
-			}
-			wrapperTag := DerivedPrefix + "p:" + pid
-			plan.WrapperTag = wrapperTag
-			res.Targets[p.Name] = wrapperTag
 			res.Wrappers = append(res.Wrappers, Wrapper{Tag: wrapperTag, PolicyName: p.Name, FilteredTag: tag})
 			g := byTag[tag]
 			if g == nil {
-				g = &Group{Tag: tag, BaseTag: info.LogicalTarget, Required: append([]string{}, p.Required...), Mode: p.Mode}
+				refsWithBlock := append(append([]string{}, refs...), BlockTag)
+				g = &Group{
+					Tag: tag, BaseTag: info.LogicalTarget, Type: "failover",
+					Required: append([]string{}, p.Required...), Mode: p.Mode,
+					Members: refsWithBlock, Default: refs[0],
+					SubGroups: subGroups,
+					Failover: &FailoverPlan{
+						ID: "uf:" + info.GroupID + ":" + Hash8(p.Required, p.Mode), Tag: tag,
+						RejectTag: BlockTag, Lanes: lanes, Settings: cloneMap(info.FailoverSettings),
+						SourceGroupID: info.GroupID, SourceGroupTag: info.LogicalTarget,
+					},
+				}
 				byTag[tag] = g
 				order = append(order, tag)
 			}
@@ -331,24 +477,71 @@ func Plan(profile map[string]any, nodeTags []string, tokens map[string][]string,
 				g.PolicyNames = append(g.PolicyNames, p.Name)
 			}
 			g.Policies = append(g.Policies, p)
-			// 同指纹多策略共用目标组(通常相同),成员取并集保序。
-			for _, m := range matched {
-				if !contains(g.Members, m) {
-					g.Members = append(g.Members, m)
-				}
-			}
 			res.Policies = append(res.Policies, plan)
+			continue
 		}
+
+		// urltest / loadbalance 自动组。
+		cands := make([]string, 0, len(info.Candidates))
+		seen := map[string]bool{}
+		for _, c := range info.Candidates {
+			if !validNode[c] || seen[c] || strings.HasPrefix(c, DerivedPrefix) {
+				continue
+			}
+			seen[c] = true
+			cands = append(cands, c)
+		}
+		plan.Candidates = cands
+		matched := make([]string, 0)
+		for _, node := range cands {
+			if Match(ts[node], p.Required, p.Mode) && !contains(matched, node) {
+				matched = append(matched, node)
+			}
+		}
+		plan.Matched = matched
+		if len(matched) == 0 {
+			plan.EffectiveOutbound = BlockTag
+			res.NeedBlock = true
+			res.Wrappers = append(res.Wrappers, Wrapper{Tag: wrapperTag, PolicyName: p.Name, FilteredTag: BlockTag})
+			res.Policies = append(res.Policies, plan)
+			continue
+		}
+		plan.EffectiveOutbound = tag
+		res.Wrappers = append(res.Wrappers, Wrapper{Tag: wrapperTag, PolicyName: p.Name, FilteredTag: tag})
+		g := byTag[tag]
+		if g == nil {
+			gt := info.GroupType
+			if gt == "" {
+				gt = "urltest"
+			}
+			g = &Group{
+				Tag: tag, BaseTag: info.LogicalTarget, Type: gt,
+				Required: append([]string{}, p.Required...), Mode: p.Mode,
+			}
+			byTag[tag] = g
+			order = append(order, tag)
+		}
+		if p.Name != "" && !contains(g.PolicyNames, p.Name) {
+			g.PolicyNames = append(g.PolicyNames, p.Name)
+		}
+		g.Policies = append(g.Policies, p)
+		for _, m := range matched {
+			if !contains(g.Members, m) {
+				g.Members = append(g.Members, m)
+			}
+		}
+		res.Policies = append(res.Policies, plan)
 	}
 	for _, tag := range order {
 		g := byTag[tag]
 		g.Blocked = len(g.Members) == 0
-		if g.Blocked {
+		if g.Failover != nil {
+			// failover 派生组 Members 已是 refs + __uf:block,Default 是首个 ref。
+		} else if g.Blocked {
 			g.Members = []string{BlockTag}
 			g.Default = BlockTag
 		} else {
 			g.Default = g.Members[0]
-			// 优先把策略当前选中且命中的节点放首位。
 			for _, p := range g.Policies {
 				pick := ""
 				if selected != nil {
@@ -365,11 +558,10 @@ func Plan(profile map[string]any, nodeTags []string, tokens map[string][]string,
 		}
 		res.Groups = append(res.Groups, *g)
 	}
-	sort.Slice(res.Groups, func(i, j int) bool { return res.Groups[i].Tag < res.Groups[j].Tag })
 	return res
 }
 
-// TargetMap 返回 策略名 -> 派生组/block 的映射(只含 active 策略)。
+// TargetMap 返回 策略名 -> 包装 selector 的映射(只含启用且带筛选的策略)。
 func TargetMap(res *PlanResult) map[string]string {
 	if res == nil {
 		return map[string]string{}
@@ -381,6 +573,30 @@ func TargetMap(res *PlanResult) map[string]string {
 	return out
 }
 
+func cloneMap(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func uniqueStrings(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, v := range in {
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out
+}
+
 func contains(list []string, s string) bool {
 	for _, x := range list {
 		if x == s {
@@ -388,4 +604,45 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// jsonText 对齐上游 canonicalCompactJSON 的标量/对象编码(不转义 HTML)。
+func jsonText(v any) string {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	if e.Encode(v) != nil {
+		return ""
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func canonicalCompactJSON(v any) string {
+	switch x := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, jsonText(k)+":"+canonicalCompactJSON(x[k]))
+		}
+		return "{" + strings.Join(parts, ",") + "}"
+	case []any:
+		parts := make([]string, len(x))
+		for i, item := range x {
+			parts[i] = canonicalCompactJSON(item)
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	case []string:
+		parts := make([]string, len(x))
+		for i, item := range x {
+			parts[i] = jsonText(item)
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	default:
+		return jsonText(x)
+	}
 }

@@ -56,10 +56,11 @@ type Group struct {
 	Lanes     []Lane   `json:"lanes"`
 	RejectTag string   `json:"rejectTag"`
 	Settings  Settings `json:"settings"`
-	// Derived / SourceGroupID 对应 526 的派生故障转移组(例如解锁策略按源组派生,id 以 uf: 开头)。
+	// Derived / SourceGroupID / SourceGroupTag 对应 526 的派生故障转移组(例如解锁策略按源组派生,id 以 uf: 开头)。
 	// 本项不生成派生组;这里只识别它们,确保派生组状态不落盘、定义移除后不残留。
-	Derived       bool   `json:"derived,omitempty"`
-	SourceGroupID string `json:"sourceGroupId,omitempty"`
+	Derived        bool   `json:"derived,omitempty"`
+	SourceGroupID  string `json:"sourceGroupId,omitempty"`
+	SourceGroupTag string `json:"sourceGroupTag,omitempty"`
 }
 
 // Plan 是已部署配置里所有故障转移组的计划。

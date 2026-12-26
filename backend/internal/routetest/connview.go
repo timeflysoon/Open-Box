@@ -1,6 +1,9 @@
 package routetest
 
-import "github.com/timeflysoon/Open-Box/backend/internal/singbox"
+import (
+	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
+	"github.com/timeflysoon/Open-Box/backend/internal/unlockfilter"
+)
 
 // ConnView 是内核连接表里一条连接,按前端要的样子整理后的视图(route-test 的 exit 和 terminal-test 的 kernel 共用)。
 type ConnView struct {
@@ -24,6 +27,8 @@ type ViewConfig struct {
 	Mihomo bool   // 内核是 mihomo
 	Direct string // 内置直连在配置里的名字(DIRECT 换成它);空 = 原样
 	Block  string // 内置拒绝在配置里的名字(REJECT 换成它);空 = 原样
+	// UnlockMeta 是 config.meta.json 的解锁派生元数据:展示前把 __uf: 包装/派生 tag 换回策略/组名。
+	UnlockMeta map[string]any
 }
 
 // chainName 把内核链路里的内置出站点换成配置里的名字。
@@ -47,6 +52,9 @@ func (c ViewConfig) chainName(tag string) string {
 // 或配置里的名字(直连 / 拒绝)。上游判 viaProxy 用的就是「末尾既不是直连也不是拒绝」
 // (api/route-test.mjs:`leaf !== tags.direct && leaf !== tags.block`),拒绝的连接因此不算走代理。
 func (c ViewConfig) isBuiltinLeaf(raw, mapped string) bool {
+	if raw == unlockfilter.BlockTag {
+		return true
+	}
 	switch raw {
 	case "DIRECT", "REJECT", "REJECT-DROP":
 		return true
@@ -89,6 +97,9 @@ func ViewOf(c *singbox.KernelConn, direct []string, cfg ViewConfig) (ConnView, b
 	chains := make([]string, 0, len(c.Chains))
 	for i := len(c.Chains) - 1; i >= 0; i-- {
 		chains = append(chains, cfg.chainName(c.Chains[i]))
+	}
+	if len(cfg.UnlockMeta) > 0 {
+		chains = unlockfilter.CleanDisplayChain(chains, cfg.UnlockMeta).Chain
 	}
 	rule, noDomain := stripRuleGuards(c.Rule)
 	if cfg.Mihomo {

@@ -178,6 +178,29 @@ func ReadNodeDirectResolution(configDir string) (map[string]any, bool) {
 	return map[string]any{"key": doc.Resolution.Key, "cidrs": doc.Resolution.CIDRs}, true
 }
 
+// ReadUnlockMeta 读 config.meta.json 里的解锁派生元数据(unlockDerived / policyUnlockBindings),
+// 给策略穿透与真实路由展示前清理 __uf: 内部 tag 用。没有记录或读不懂返回 nil。
+func ReadUnlockMeta(configDir string) map[string]any {
+	raw, err := os.ReadFile(filepath.Join(configDir, initdMetaFile))
+	if err != nil {
+		return nil
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil
+	}
+	out := map[string]any{}
+	for _, k := range []string{"unlockDerived", "policyUnlockBindings", "unlockEffectiveHash"} {
+		if v, ok := doc[k]; ok && v != nil {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // dnsForwardKeys 是 firstLayer 里由 DNS 接管流程(RecordForward)写的键:接管应用之后才知道实际形态,
 // 写第一层判定时要保留它们。
 var dnsForwardKeys = []string{

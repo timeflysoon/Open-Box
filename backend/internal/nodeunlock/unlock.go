@@ -26,8 +26,10 @@ package nodeunlock
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -44,8 +46,14 @@ const (
 	runTimeout = 55 * time.Second // 与面板的 55 秒一致
 	// 取回的正文字节数:trace 约 300 字节、copilot 的 JSON 约 500 字节,4KB 足够。
 	captureBytes = 4096
-	// 迪士尼的授权响应要大得多(见 Service.disney),16KB 才装得下 refresh_token / countryCode。
-	disneyCapture = 16 << 10
+	// ChatGPT 首页正文要完整读入(上游 524 最多读 0x80000 = 512KiB):VPN/不支持地区/挑战提示可能在 4KB 之后,
+	// 截断会把 banned/vpn 误判成 no。trace 本身仍按 captureBytes 读。
+	chatgptCapture = 512 << 10
+	// 迪士尼三步的响应上游都按 1MiB 读;GraphQL 授权响应会超过旧注释估的 16KB。
+	disneyCapture = 1 << 20
+	// 4gtv 的接口响应上游按 1MiB 读;Gemini 首页上游按 2MiB 读(内嵌地区配置在后面)。
+	gtv4Capture   = 1 << 20
+	geminiCapture = 2 << 20
 )
 
 // Source 是返回里 source 字段的值(与上游字面量一致;不代表真的用了那个开源项目,见包注释)。
@@ -64,6 +72,8 @@ const (
 	DetailRateLimit = "rate_limit"
 	DetailVPN       = "vpn"
 	DetailTimeout   = "timeout"
+	// DetailChallenge 是 ChatGPT 的 Cloudflare 人机验证(failed/challenge),前端单独显示「需人机验证」。
+	DetailChallenge = "challenge"
 )
 
 // 探测时用的浏览器 UA。primevideo / netflix 这类站点对非浏览器 UA 直接断连(实测 EOF)。
@@ -114,10 +124,11 @@ const (
 type kind string
 
 const (
-	kindStatus  kind = "status" // 只看状态码(通用规则)
-	kindTrace   kind = "trace"  // Cloudflare /cdn-cgi/trace:读 loc= 当地区
-	kindJSON    kind = "json"   // 读 JSON 里的 regionCode 当地区
-	kindTikTok  kind = "tiktok" // 302 到 /<地区>/about = 该地区不提供
+	kindStatus  kind = "status"  // 只看状态码(通用规则)
+	kindChatGPT kind = "chatgpt" // ChatGPT:并行取 trace 地区 + 首页正文,按 524 的页面/挑战判定
+	kindTrace   kind = "trace"   // Cloudflare /cdn-cgi/trace:读 loc= 当地区
+	kindJSON    kind = "json"    // 读 JSON 里的 regionCode 当地区
+	kindTikTok  kind = "tiktok"  // 302 到 /<地区>/about = 该地区不提供
 	kindNetflix kind = "netflix"
 	kindGemini  kind = "gemini"
 	kindMax     kind = "max"
@@ -150,17 +161,21 @@ var (
 	disneyRefresh   = regexp.MustCompile(`"refresh_token"\s*:\s*"([^"]+)"`)
 	disneyCountry   = regexp.MustCompile(`"countryCode"\s*:\s*"([A-Za-z]{2})"`)
 	disneySupported = regexp.MustCompile(`"inSupportedLocation"\s*:\s*(true|false)`)
+	// geminiInnerRegion 是上游 checkGemini 从 Gemini 首页 JSON 配置里抓 ISO3 地区的模式。
+	geminiInnerRegion = regexp.MustCompile(`,2,1,200,"([A-Z]{3})"`)
 )
 
 // provider 是一个要探的服务:顺序与前端的两张表一致。
 type provider struct {
-	id     string
-	name   string
-	kind   kind
-	method string // 留空按 GET
-	url    string
-	body   string
-	extra  []string // 补充探测(接在所有首页之后),目前只有 netflix 用
+	id      string
+	name    string
+	kind    kind
+	method  string // 留空按 GET
+	url     string
+	body    string
+	headers map[string]string
+	capture int      // 0 用 captureBytes
+	extra   []string // 补充探测(接在所有首页之后),目前只有 netflix 用
 }
 
 // streaming 与 ai 是两张表,前端按同样的顺序渲染(流媒体在前)。
@@ -179,15 +194,23 @@ var streamingProviders = []provider{
 	// 4gtv 的 Vod 接口只认 POST;GET 会 405。上游探的就是这个接口。
 	{
 		id: "4gtv", name: "4GTV", kind: kind4GTV, method: "POST",
-		url:  "https://api2.4gtv.tv//Vod/GetVodUrl3",
-		body: "assetId=1",
+		url:     "https://api2.4gtv.tv//Vod/GetVodUrl3",
+		body:    "value=D33jXJ0JVFkBqV%2BZSi1mhPltbejAbPYbDnyI9hmfqjKaQwRQdj7ZKZRAdb16%2FRUrE8vGXLFfNKBLKJv%2BfDSiD%2BZJlUa5Msps2P4IWuTrUP1%2BCnS255YfRadf%2BKLUhIPj",
+		headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+		capture: gtv4Capture,
 	},
 }
 
 var aiProviders = []provider{
-	{id: "chatgpt", name: "ChatGPT", kind: kindTrace, url: "https://chatgpt.com/cdn-cgi/trace"},
+	{id: "chatgpt", name: "ChatGPT", kind: kindChatGPT, url: "https://chatgpt.com/cdn-cgi/trace",
+		extra: []string{"https://chatgpt.com/"}},
 	{id: "claude", name: "Claude", kind: kindTrace, url: "https://claude.ai/cdn-cgi/trace"},
-	{id: "gemini", name: "Gemini", kind: kindGemini, url: "https://gemini.google.com/?hl=en"},
+	{id: "gemini", name: "Gemini", kind: kindGemini, url: "https://gemini.google.com/?hl=en",
+		headers: map[string]string{
+			"Cookie": "SOCS=CAESHAgBEhJnd3NfMjAyNDA4MTEtMF9SQzIaAmVuIAEaBgiA5--1Bg",
+			"Accept": "text/html",
+		},
+		capture: geminiCapture},
 	{id: "copilot", name: "Copilot", kind: kindJSON, url: "https://copilot.microsoft.com/c/api/user?api-version=2"},
 	{id: "grok", name: "Grok", kind: kindTrace, url: "https://grok.com/cdn-cgi/trace"},
 	{id: "dola", name: "Dola", kind: kindStatus, url: "https://www.dola.com/chat/"},
@@ -232,7 +255,7 @@ type entry struct {
 }
 
 // traceLoc 从 /cdn-cgi/trace 的正文里取 loc=(两位国家码)。
-var traceLoc = regexp.MustCompile(`(?m)^loc=([A-Za-z]{2})\s*$`)
+var traceLoc = regexp.MustCompile(`(?m)^loc=([A-Za-z0-9]{2})\s*$`)
 
 // jsonRegion 取 JSON 里的 "regionCode":"XX"。
 var jsonRegion = regexp.MustCompile(`"regionCode"\s*:\s*"([A-Za-z]{2})"`)
@@ -252,6 +275,198 @@ var (
 	grokBlocked    = map[string]bool{"TW": true, "HK": true, "MO": true, "CN": true, "SG": true}
 )
 
+// chatgptRegions 是上游 v0.1.524 内置的 ChatGPT 支持地区集合(从 524 二进制初始化表逐项读出,共 161 个)。
+// 首页正常且出口地区在这个集合里才算可用;不支持的地区判 no(被墙页/403 也按此区分 no 与 failed)。
+var chatgptRegions = map[string]bool{
+	"AL": true, "DZ": true, "AD": true, "AO": true, "AG": true, "AR": true, "AM": true, "AU": true,
+	"AT": true, "AZ": true, "BS": true, "BD": true, "BB": true, "BE": true, "BZ": true, "BJ": true,
+	"BT": true, "BA": true, "BW": true, "BR": true, "BG": true, "BF": true, "CV": true, "CA": true,
+	"CL": true, "CO": true, "KM": true, "CR": true, "HR": true, "CY": true, "DK": true, "DJ": true,
+	"DM": true, "DO": true, "EC": true, "SV": true, "EE": true, "FJ": true, "FI": true, "FR": true,
+	"GA": true, "GM": true, "GE": true, "DE": true, "GH": true, "GR": true, "GD": true, "GT": true,
+	"GN": true, "GW": true, "GY": true, "HT": true, "HN": true, "HU": true, "IS": true, "IN": true,
+	"ID": true, "IQ": true, "IE": true, "IL": true, "IT": true, "JM": true, "JP": true, "JO": true,
+	"KZ": true, "KE": true, "KI": true, "KW": true, "KG": true, "LV": true, "LB": true, "LS": true,
+	"LR": true, "LI": true, "LT": true, "LU": true, "MG": true, "MW": true, "MY": true, "MV": true,
+	"ML": true, "MT": true, "MH": true, "MR": true, "MU": true, "MX": true, "MC": true, "MN": true,
+	"ME": true, "MA": true, "MZ": true, "MM": true, "NA": true, "NR": true, "NP": true, "NL": true,
+	"NZ": true, "NI": true, "NE": true, "NG": true, "MK": true, "NO": true, "OM": true, "PK": true,
+	"PW": true, "PA": true, "PG": true, "PE": true, "PH": true, "PL": true, "PT": true, "QA": true,
+	"RO": true, "RW": true, "KN": true, "LC": true, "VC": true, "WS": true, "SM": true, "ST": true,
+	"SN": true, "RS": true, "SC": true, "SL": true, "SG": true, "SK": true, "SI": true, "SB": true,
+	"ZA": true, "ES": true, "LK": true, "SR": true, "SE": true, "CH": true, "TH": true, "TG": true,
+	"TO": true, "TT": true, "TN": true, "TR": true, "TV": true, "UG": true, "AE": true, "US": true,
+	"UY": true, "VU": true, "ZM": true, "BO": true, "BN": true, "CG": true, "CZ": true, "VA": true,
+	"FM": true, "MD": true, "PS": true, "KR": true, "TW": true, "TZ": true, "TL": true, "GB": true,
+	"AQ": true,
+}
+
+// normalizeChatGPTRegion 统一地区码(去空白、转大写);trace 对 Tor 出口报 T1,页面显示按上游用 TOR。
+func normalizeChatGPTRegion(s string) string {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	if s == "T1" {
+		return "TOR"
+	}
+	return s
+}
+
+// isCloudflareChallengeResponse 与上游同名函数同口径:cf-mitigated: challenge 或正文里的挑战页特征。
+// body 需为小写。函数从 523 起就存在,524 的 checkChatGPT 仍沿用。
+func isCloudflareChallengeResponse(cfMitigated bool, lowerBody string) bool {
+	if cfMitigated {
+		return true
+	}
+	for _, marker := range []string{
+		"just a moment", "cf-challenge", "challenge-platform",
+		"attention required! | cloudflare", "__cf_chl_",
+	} {
+		if strings.Contains(lowerBody, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// isHealthyChatGPTWebResponse 对齐上游同名函数的返回:(是否健康, 不健康原因)。
+// 200:正文长度不在 1..4095 时直接视为健康(抓取上限内看不到坏页特征就不误杀);
+// 否则出现 500/502/503/504 的错误页标题或正文时判 bad_response。
+// 3xx:仅允许 https/无协议 且主机为 chatgpt.com / *.chatgpt.com / auth.openai.com / auth0.openai.com,
+// 带 userinfo/反斜杠/其它主机分别判 invalid_redirect / unexpected_redirect;落到 /error、/blocked、
+// /forbidden、/unavailable、cf-challenge 路径时按 http_<status> 失败。其它状态按 http_<status> 失败。
+func isHealthyChatGPTWebResponse(status int, location, lowerBody string) (bool, string) {
+	if status == 200 {
+		if len(lowerBody) < 1 || len(lowerBody) > 4095 {
+			return true, ""
+		}
+		for _, marker := range []string{
+			"<title>500", "<title>502", "<title>503", "<title>504",
+			"500 internal server error", "502 bad gateway", "503 service unavailable",
+		} {
+			if strings.Contains(lowerBody, marker) {
+				return false, "bad_response"
+			}
+		}
+		return true, ""
+	}
+	if status >= 300 && status <= 399 {
+		if location == "" {
+			return false, "invalid_redirect"
+		}
+		u, err := url.Parse(location)
+		if err != nil || u.User != nil || strings.Contains(location, "\\") {
+			return false, "invalid_redirect"
+		}
+		host := strings.ToLower(u.Hostname())
+		hostOK := host == "chatgpt.com" || strings.HasSuffix(host, ".chatgpt.com") ||
+			host == "auth.openai.com" || host == "auth0.openai.com"
+		if u.Scheme != "" && u.Scheme != "https" {
+			return false, "invalid_redirect"
+		}
+		if !hostOK {
+			return false, "unexpected_redirect"
+		}
+		if u.Path != "" && !strings.HasPrefix(u.Path, "/") {
+			return false, "invalid_redirect"
+		}
+		target := strings.ToLower(u.Path)
+		if u.RawQuery != "" {
+			target += "?" + strings.ToLower(u.RawQuery)
+		}
+		for _, marker := range []string{"/error", "/blocked", "/forbidden", "/unavailable", "cf-challenge"} {
+			if strings.Contains(target, marker) {
+				return false, fmt.Sprintf("http_%d", status)
+			}
+		}
+		return true, ""
+	}
+	return false, fmt.Sprintf("http_%d", status)
+}
+
+// judgeChatGPT 是 524 的 ChatGPT 判定:同时看 trace(地区)与首页正文。
+//   - 挑战:failed/challenge(前端显示「需人机验证」),并保留同地区近期通过节点的资格;
+//   - VPN/代理出口页:banned/vpn;地区不支持:no;429:failed/rate_limit;
+//   - 正常首页再按支持地区表判 yes/no,坏页/异常跳转按 failed/<reason>。
+func judgeChatGPT(p provider, trace, web probe.Result) Item {
+	it := Item{ID: p.id, Name: p.name, Status: StatusFailed}
+	if trace.Status == 0 || web.Status == 0 {
+		if trace.Status == 0 {
+			it.Status, it.Detail = failedOf(trace)
+		} else {
+			it.Status, it.Detail = failedOf(web)
+		}
+		return it
+	}
+	loc := strings.ToUpper(strings.TrimSpace(locOf(trace.Body)))
+	if loc == "" {
+		return it
+	}
+	region := normalizeChatGPTRegion(loc)
+	it.Region = region
+	if web.Status == 429 {
+		it.Status, it.Detail = StatusFailed, DetailRateLimit
+		return it
+	}
+	raw := web.Body
+	lower := strings.ToLower(raw)
+	location := strings.ToLower(strings.TrimSpace(web.Location))
+	titleChatGPT := web.Status == 200 &&
+		(strings.Contains(lower, "<title>chatgpt</title>") || strings.Contains(lower, "<title>chatgpt - "))
+	challenge := web.CfMitigated ||
+		strings.Contains(lower, "window._cf_chl_opt") ||
+		strings.Contains(lower, "<title>just a moment") ||
+		strings.Contains(lower, "attention required! | cloudflare") ||
+		isCloudflareChallengeResponse(false, lower)
+	if challenge {
+		it.Status, it.Detail = StatusFailed, DetailChallenge
+		return it
+	}
+	vpn := false
+	if !titleChatGPT && strings.Contains(raw, "VPN") {
+		vpn = true
+	}
+	for _, marker := range []string{
+		"disallowed isp", "anonymous proxy", "disable your vpn", "using a vpn", "using vpn",
+	} {
+		if strings.Contains(lower, marker) {
+			vpn = true
+		}
+	}
+	if web.Status >= 400 && strings.Contains(lower, "vpn") {
+		vpn = true
+	}
+	if vpn {
+		it.Status, it.Detail = StatusBanned, DetailVPN
+		return it
+	}
+	for _, marker := range []string{
+		"unavailable in your country", "not available in your country",
+		"unsupported_country", "unsupported country", "unsupported-country",
+	} {
+		if strings.Contains(lower, marker) {
+			it.Status = StatusNo
+			return it
+		}
+	}
+	if web.Status == 403 && loc != "T1" && !chatgptRegions[loc] {
+		it.Status = StatusNo
+		return it
+	}
+	if ok, reason := isHealthyChatGPTWebResponse(web.Status, location, lower); !ok {
+		it.Status, it.Detail = StatusFailed, reason
+		return it
+	}
+	if loc == "T1" {
+		it.Status, it.Region = StatusYes, "TOR"
+		return it
+	}
+	if chatgptRegions[loc] {
+		it.Status = StatusYes
+		return it
+	}
+	it.Status = StatusNo
+	return it
+}
+
 func locOf(body string) string {
 	if m := traceLoc.FindStringSubmatch(body); len(m) == 2 {
 		return strings.ToUpper(m[1])
@@ -259,11 +474,54 @@ func locOf(body string) string {
 	return ""
 }
 
+// followGeminiRedirects 按上游 checkGemini 跟随最多 2 跳允许的 Gemini 重定向。
+func (s *Service) followGeminiRedirects(ctx context.Context, tag string, home probe.Result) probe.Result {
+	for hop := 0; hop < 2; hop++ {
+		if home.Status < 300 || home.Status > 399 {
+			break
+		}
+		loc := strings.TrimSpace(home.Location)
+		if loc == "" || isGeminiLoginRedirect(loc) {
+			break
+		}
+		u, err := url.Parse(loc)
+		if err != nil || u == nil || !isGeminiAllowedRedirectHost(u.Hostname(), "gemini.google.com") {
+			break
+		}
+		if s.ProbesJobs == nil {
+			if s.Probes == nil {
+				break
+			}
+			got, err := s.Probes(ctx, tag, []string{u.String()})
+			if err != nil || len(got) == 0 {
+				return probe.Result{}
+			}
+			home = got[0]
+			continue
+		}
+		got, err := s.ProbesJobs(ctx, tag, []probe.Job{{
+			Tag: tag, URL: u.String(), Capture: geminiCapture, UA: browserUA, Headers: aiProviders[2].headers,
+		}})
+		if err != nil || len(got) == 0 {
+			return probe.Result{}
+		}
+		home = got[0]
+	}
+	return home
+}
+
 // judge 把一次探测(首页 + 补充)折成一项。exitRegion 是同一次检测里 trace 报的出口地区,
 // 只有 4gtv 用得上(见 kind4GTV 分支)。
 func judge(p provider, home probe.Result, extra []probe.Result, exitRegion string) Item {
-	it := Item{ID: p.id, Name: p.name}
+	it := Item{ID: p.id, Name: p.name, Status: StatusFailed}
 	switch p.kind {
+	case kindChatGPT:
+		var web probe.Result
+		if len(extra) > 0 {
+			web = extra[0]
+		}
+		return judgeChatGPT(p, home, web)
+
 	case kindTrace:
 		if home.Status == 0 {
 			it.Status, it.Detail = failedOf(home)
@@ -372,24 +630,60 @@ func judge(p provider, home probe.Result, extra []probe.Result, exitRegion strin
 		return it
 
 	case kindGemini:
-		// 302 到 google.com/sorry 是 Google 的异常流量验证页(实测 TW/KR/JP 都这样),上游判 failed。
+		// 526 上游 checkGemini 的完整判定:
+		//   429 → failed/rate_limit;403 → banned;
+		//   301/302/303/307/308 跟随 gemini/google 同意页重定向(最多 2 跳),跳 accounts.google.com → failed/login_redirect;
+		//   正文里 `,2,1,200,"XXX"` 的 ISO3 映射成 ISO2,再按 Gemini 可用地区表判 yes/no(地区显示 ISO2);
+		//   没有地区字段但出现 unsupported 文案 → no;其余 → failed。
+		if home.Status == 429 {
+			it.Status, it.Detail = StatusFailed, DetailRateLimit
+			return it
+		}
+		if home.Status == 403 {
+			it.Status = StatusBanned
+			return it
+		}
 		if home.Status >= 300 && home.Status <= 399 {
-			if strings.Contains(home.Location, "google.com/sorry") || strings.Contains(home.Location, "/sorry/") {
-				it.Status = StatusFailed
+			loc := strings.TrimSpace(home.Location)
+			if loc == "" {
 				return it
 			}
-			it.Status = StatusYes
+			if isGeminiLoginRedirect(loc) {
+				it.Status, it.Detail = StatusFailed, "login_redirect"
+				return it
+			}
+			if _, err := url.Parse(loc); err != nil {
+				it.Detail = "invalid_redirect"
+				return it
+			}
 			return it
 		}
 		if home.Status == 0 {
 			it.Status, it.Detail = failedOf(home)
 			return it
 		}
-		if home.Status >= 200 && home.Status <= 299 {
-			it.Status = StatusYes
+		body := home.Body
+		lower := strings.ToLower(body)
+		if m := geminiInnerRegion.FindStringSubmatch(body); len(m) == 2 {
+			iso3 := strings.ToUpper(m[1])
+			iso2 := geminiISO3ToISO2[iso3]
+			if iso2 == "" {
+				it.Status = StatusFailed
+				return it
+			}
+			it.Region = iso2
+			if geminiSupportedRegions[iso2] {
+				it.Status = StatusYes
+			} else {
+				it.Status = StatusNo
+			}
 			return it
 		}
-		it.Status, it.Detail = classifyStatus(home.Status)
+		if isGeminiUnsupportedText(lower) {
+			it.Status = StatusNo
+			return it
+		}
+		it.Status = StatusFailed
 		return it
 
 	case kindMax:
@@ -402,23 +696,24 @@ func judge(p provider, home probe.Result, extra []probe.Result, exitRegion strin
 		return it
 
 	case kind4GTV:
-		// 4gtv 是台湾本地服务:接口在哪个地区都回 202 + {"Success":false,"ErrMessage":"失敗"}
-		// (实测 TW / KR / JP 三家响应逐字相同),状态码和正文都分不出地区。
-		// 上游的结论只有 TW 判 yes、其余地区判 no,所以这里按本次检测的出口地区判:
-		// 拿不到地区(所有 trace 都失败)时退回「接口可达即 yes」。
+		// 526 上游 check4GTV:POST 固定表单体,解析响应 JSON 的首字段 success(bool):
+		// true → yes,false → no,连不上/解析失败 → failed。不再按出口地区猜。
 		if home.Status == 0 {
 			it.Status, it.Detail = failedOf(home)
 			return it
 		}
-		if home.Status >= 200 && home.Status <= 299 {
-			if exitRegion != "" && exitRegion != "TW" {
-				it.Status = StatusNo
-				return it
-			}
-			it.Status = StatusYes
+		var payload struct {
+			Success bool `json:"success"`
+		}
+		if err := json.Unmarshal([]byte(home.Body), &payload); err != nil {
+			it.Status = StatusFailed
 			return it
 		}
-		it.Status, it.Detail = classifyStatus(home.Status)
+		if payload.Success {
+			it.Status = StatusYes
+		} else {
+			it.Status = StatusNo
+		}
 		return it
 
 	case kindDisney:
@@ -434,6 +729,44 @@ func judge(p provider, home probe.Result, extra []probe.Result, exitRegion strin
 	}
 	it.Status, it.Detail = classifyStatus(home.Status)
 	return it
+}
+
+// isGeminiLoginRedirect 报告重定向是否落到 Google 登录页(Gemini 的登录重定向按上游算 failed/login_redirect)。
+func isGeminiLoginRedirect(loc string) bool {
+	u, err := url.Parse(strings.TrimSpace(loc))
+	if err != nil || u == nil {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), "accounts.google.com")
+}
+
+// isGeminiAllowedRedirectHost 是上游 isAllowedGeminiRedirectHost:允许 gemini.google.com、
+// consent.google.com 与原主机;accounts.google.com 由调用方单独判成 login_redirect。
+func isGeminiAllowedRedirectHost(host, origHost string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	switch h {
+	case "gemini.google.com", "consent.google.com":
+		return true
+	}
+	return h != "" && h == strings.ToLower(strings.TrimSpace(origHost))
+}
+
+// isGeminiUnsupportedText 是上游 isGeminiRegionUnsupportedText 的 7 条地区不支持提示。
+func isGeminiUnsupportedText(lower string) bool {
+	for _, marker := range []string{
+		"gemini isn't currently supported in your country",
+		"gemini is not currently supported in your country",
+		"isn't currently supported in your country",
+		"not currently supported in your country",
+		"gemini is not available in your country",
+		"not available in your country",
+		"not currently supported in your country",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // isOpen:这个标题页是不是「能打开」(2xx,或 3xx 且跳转里带地区段)。
@@ -542,13 +875,18 @@ func (s *Service) disney(ctx context.Context, tag string) Item {
 
 	dev := call("POST", disneyDevicesURL, disneyDeviceBody, jsonHdr)
 	m := disneyAssertion.FindStringSubmatch(dev.Body)
-	if dev.Status != 201 || len(m) != 2 {
+	if len(m) != 2 {
 		it.Status = StatusFailed
 		return it
 	}
+	if strings.Contains(dev.Body, "403 ERROR") {
+		it.Status = StatusNo
+		return it
+	}
 
-	tok := call("POST", disneyTokenURL, disneyTokenForm+m[1], formHdr)
-	if tok.Status == 400 && strings.Contains(tok.Body, "forbidden-location") {
+	// 上游对 assertion 做 QueryEscape(含 '='/'+' 等字符,不转义会让换令牌端点回 400)。
+	tok := call("POST", disneyTokenURL, disneyTokenForm+url.QueryEscape(m[1]), formHdr)
+	if tok.Status == 403 || strings.Contains(tok.Body, "forbidden-location") {
 		// 该地区不在迪士尼的授权范围里:站点可达,但用不了。
 		it.Status = StatusNo
 		return it
@@ -558,8 +896,17 @@ func (s *Service) disney(ctx context.Context, tag string) Item {
 		it.Status = StatusFailed
 		return it
 	}
-
-	gq := call("POST", disneyGraphQLURL, fmt.Sprintf(disneyRefreshQuery, rt[1]), jsonHdr)
+	gqlBody, _ := json.Marshal(map[string]any{
+		"query": `mutation refreshToken($input: RefreshTokenInput!) {
+            refreshToken(refreshToken: $input) {
+                activeSession {
+                    sessionId
+                }
+            }
+        }`,
+		"variables": map[string]any{"input": map[string]any{"refreshToken": rt[1]}},
+	})
+	gq := call("POST", disneyGraphQLURL, string(gqlBody), jsonHdr)
 	if gq.Status < 200 || gq.Status > 299 {
 		it.Status = StatusFailed
 		return it
@@ -759,8 +1106,12 @@ func (s *Service) query(ctx context.Context, tag string, allow map[string]bool, 
 			continue
 		}
 		jobAt[i] = len(jobs)
-		jobs = append(jobs, probe.Job{Tag: tag, URL: p.url, Capture: captureBytes, UA: browserUA,
-			Method: p.method, Body: p.body})
+		jobCap := captureBytes
+		if p.capture > 0 {
+			jobCap = p.capture
+		}
+		jobs = append(jobs, probe.Job{Tag: tag, URL: p.url, Capture: jobCap, UA: browserUA,
+			Method: p.method, Body: p.body, Headers: p.headers})
 	}
 	extraAt := make(map[int]int, 1)
 	// traceAt 记下所有 trace 任务的结果位置,出口地区就从这些里取第一个成功的。
@@ -771,8 +1122,12 @@ func (s *Service) query(ctx context.Context, tag string, allow map[string]bool, 
 		}
 		if len(p.extra) > 0 {
 			extraAt[i] = len(jobs)
+			extraCap := captureBytes
+			if p.kind == kindChatGPT {
+				extraCap = chatgptCapture
+			}
 			for _, u := range p.extra {
-				jobs = append(jobs, probe.Job{Tag: tag, URL: u, Capture: captureBytes, UA: browserUA})
+				jobs = append(jobs, probe.Job{Tag: tag, URL: u, Capture: extraCap, UA: browserUA})
 			}
 		}
 	}
@@ -815,6 +1170,9 @@ func (s *Service) query(ctx context.Context, tag string, allow map[string]bool, 
 			it = s.disney(runCtx, tag)
 		} else {
 			home := resultAt(got, jobAt[i])
+			if p.kind == kindGemini {
+				home = s.followGeminiRedirects(runCtx, tag, home)
+			}
 			var extra []probe.Result
 			if at, ok := extraAt[i]; ok {
 				extra = resultsBetween(got, at, len(p.extra))

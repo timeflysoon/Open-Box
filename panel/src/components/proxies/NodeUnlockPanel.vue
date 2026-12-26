@@ -104,11 +104,29 @@ const styleOf = (item: OpenboxNodeUnlockItem) => {
         ? { labelKey: 'nodeUnlockVpnBanned', dotClass: 'bg-error', textClass: 'text-error' }
         : { labelKey: 'nodeUnlockBanned', dotClass: 'bg-error', textClass: 'text-error' }
     case 'no':
-      return { labelKey: 'nodeUnlockUnavailable', dotClass: 'bg-base-content/25', textClass: 'text-base-content/50' }
+      return {
+        labelKey: 'nodeUnlockUnavailable',
+        dotClass: 'bg-base-content/25',
+        textClass: 'text-base-content/50',
+      }
     default:
-      return detail === 'timeout'
-        ? { labelKey: 'nodeUnlockTimeout', dotClass: 'bg-base-content/25', textClass: 'text-base-content/50' }
-        : { labelKey: 'nodeUnlockFailed', dotClass: 'bg-base-content/25', textClass: 'text-base-content/50' }
+      return item.id === 'chatgpt' && detail === 'challenge'
+        ? {
+            labelKey: 'nodeUnlockChallenge',
+            dotClass: 'bg-base-content/25',
+            textClass: 'text-base-content/50',
+          }
+        : detail === 'timeout'
+          ? {
+              labelKey: 'nodeUnlockTimeout',
+              dotClass: 'bg-base-content/25',
+              textClass: 'text-base-content/50',
+            }
+          : {
+              labelKey: 'nodeUnlockFailed',
+              dotClass: 'bg-base-content/25',
+              textClass: 'text-base-content/50',
+            }
   }
 }
 
@@ -140,7 +158,8 @@ const load = async (refresh = false) => {
     } else {
       result.value = res
       if (decisive(res)) {
-        if (refresh) showNotification({ content: 'nodeUnlockRefreshComplete', type: 'alert-success' })
+        if (refresh)
+          showNotification({ content: 'nodeUnlockRefreshComplete', type: 'alert-success' })
       } else {
         showNotification({ content: 'nodeUnlockAllFailed', type: 'alert-warning' })
       }

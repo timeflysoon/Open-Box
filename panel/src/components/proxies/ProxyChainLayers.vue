@@ -116,6 +116,7 @@
             :loading="targetLatencyTesting"
             :name="now"
             :group-name="groupName"
+            :timeline-name="derivedTag || groupName"
             @click.stop="handlerTargetLatencyTest"
           />
           <div class="text-base-content/80 mt-auto w-full text-right text-xs">
@@ -138,6 +139,7 @@
             :loading="targetLatencyTesting"
             :name="now"
             :group-name="groupName"
+            :timeline-name="derivedTag || groupName"
             @click.stop="handlerTargetLatencyTest"
           />
         </div>
@@ -159,9 +161,10 @@
         :class="flushBottom ? 'pb-0' : 'pb-[var(--app-card-space)]'"
       >
         <ProxyPreview
-          :nodes="chainMembers"
+          :nodes="sortedChainMembers"
           :now="now"
           :group-name="groupName"
+          :balance-group-name="derivedTag"
           :relaxed-dots-spacing="true"
         />
       </div>
@@ -171,8 +174,8 @@
       :class="['pt-[var(--app-card-space)]', flushBottom ? 'pb-0' : 'pb-[var(--app-card-space)]']"
     >
       <ProxyNodeList
-        :nodes="chainMembers"
-        :member-count="chainMembers.length"
+        :nodes="sortedChainMembers"
+        :member-count="sortedChainMembers.length"
         :selected="now"
       >
         <template #default="{ node, autoScroll }">
@@ -180,7 +183,9 @@
             :auto-scroll="autoScroll"
             :name="node"
             :group-name="groupName"
+            :balance-group-name="derivedTag"
             :active="node === now"
+            :unlock-state="unlockPolicyName ? unlockPolicyMatchState(unlockPolicyName, node) : null"
             @click.stop="selectNode(node)"
           />
         </template>
@@ -197,6 +202,7 @@ import { prettyBytesHelper } from '@/helper/utils'
 import { chainDownloadSpeed } from '@/store/connections'
 import { loadNodeScores } from '@/store/nodeScore'
 import { failoverCurrentLaneId, failoverLanesOf, isFailoverGroup } from '@/store/openboxFailover'
+import { unlockPolicyMatchState } from '@/store/openboxPolicyState'
 import { nodeUpstreams } from '@/store/openboxSiteSets'
 import {
   handlerProxySelect,
@@ -230,6 +236,8 @@ const props = withDefaults(
     chainMembers: string[]
     count: string
     flushBottom?: boolean
+    unlockPolicyName?: string
+    derivedTag?: string
     collapseKeyPrefix?: string
     defaultExpanded?: boolean
   }>(),
@@ -237,6 +245,16 @@ const props = withDefaults(
 )
 const emit = defineEmits<{ select: [nodeName: string] }>()
 const { t } = useI18n()
+const sortedChainMembers = computed(() => {
+  if (!props.unlockPolicyName) return props.chainMembers
+  const matched: string[] = []
+  const rest: string[] = []
+  for (const name of props.chainMembers) {
+    if (unlockPolicyMatchState(props.unlockPolicyName, name) === 'matched') matched.push(name)
+    else rest.push(name)
+  }
+  return [...matched, ...rest]
+})
 
 const upstreamName = computed(() => nodeUpstreams.value.get(props.now) ?? '')
 const upstreamProxy = computed(() =>
@@ -321,7 +339,9 @@ const handlerTargetLatencyTest = async () => {
     targetLatencyTesting.value = false
   }
 }
-const targetDownload = computed(() => chainDownloadSpeed.value.get(props.groupName) ?? 0)
+const targetDownload = computed(
+  () => chainDownloadSpeed.value.get(props.derivedTag || props.groupName) ?? 0,
+)
 const selectNode = async (nodeName: string) => {
   if (await handlerProxySelect(props.groupName, nodeName)) emit('select', nodeName)
 }

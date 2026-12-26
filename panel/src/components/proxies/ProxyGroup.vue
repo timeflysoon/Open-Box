@@ -33,6 +33,7 @@
               :wrap="wrapHeader"
               :failover-rejected="isRejected"
               :failover-rejected-tip="rejectedTip"
+              :unlock-status="unlockStatus"
               class="flex-1"
             />
             <button
@@ -53,9 +54,9 @@
               v-if="proxyGroup"
               :class="twMerge('bg-base-200/50 hover:bg-base-200 z-10 ml-1')"
               :loading="isLatencyTesting"
-              :name="proxyGroup.name"
-              :group-name="proxyGroup.name"
-              :timeline-name="proxyGroup.name"
+              :name="latencyNames.name"
+              :group-name="latencyNames.groupName"
+              :timeline-name="latencyNames.timelineName"
               @click.stop="handlerLatencyTest"
             />
           </div>
@@ -70,7 +71,8 @@
             <span
               v-if="testMeta"
               class="text-base-content/60 hidden shrink-0 text-xs whitespace-nowrap tabular-nums md:@min-[22rem]:inline"
-            >{{ testMeta }}</span>
+              >{{ testMeta }}</span
+            >
           </div>
         </div>
       </div>
@@ -93,7 +95,8 @@
           <span
             v-tip="$t('groupNodeCountHint')"
             class="text-base-content/60 shrink-0 text-xs tabular-nums"
-          >({{ nodeStats.valid }}/{{ nodeStats.total }})</span>
+            >({{ nodeStats.valid }}/{{ nodeStats.total }})</span
+          >
           <button
             v-if="manageHiddenGroup"
             class="btn btn-ghost btn-circle btn-xs z-10 ml-1"
@@ -113,9 +116,9 @@
           v-if="proxyGroup"
           :class="twMerge('bg-base-200/50 hover:bg-base-200 z-10')"
           :loading="isLatencyTesting"
-          :name="proxyGroup.name"
-          :group-name="proxyGroup.name"
-          :timeline-name="proxyGroup.name"
+          :name="latencyNames.name"
+          :group-name="latencyNames.groupName"
+          :timeline-name="latencyNames.timelineName"
           @click.stop="handlerLatencyTest"
         />
       </div>
@@ -145,28 +148,28 @@
 </template>
 
 <script setup lang="ts">
+import type { OpenboxUnlockSchedulePolicyStatus } from '@/api/openbox'
 import { useBounceOnVisible } from '@/composables/bouncein'
 import { useGroupNodeStats } from '@/composables/groupNodeStats'
 import { useRenderProxies } from '@/composables/renderProxies'
-import { groupTypeLabelKey } from '@/helper/proxyGroupType'
 import { isHiddenGroup } from '@/helper'
+import { groupTypeLabelKey } from '@/helper/proxyGroupType'
 import { isWindowResizing } from '@/helper/windowResizeState'
 import { loadNodeScores } from '@/store/nodeScore'
 import {
-  failoverCurrentLaneId,
   failoverFailReasons,
-  failoverLanesOf,
   failoverMembersOf,
   isFailoverGroup,
   isFailoverRejected,
   watchFailoverStatus,
 } from '@/store/openboxFailover'
-import { managedOutbounds, siteSetNames } from '@/store/openboxSiteSets'
 import {
-  hiddenGroupMap,
-  proxyGroupLatencyTest,
-  proxyMap,
-} from '@/store/proxies'
+  resolveUnlockPolicyState,
+  unlockExecTag,
+  unlockPolicyStatusByName,
+} from '@/store/openboxPolicyState'
+import { managedOutbounds, siteSetNames } from '@/store/openboxSiteSets'
+import { hiddenGroupMap, proxyGroupLatencyTest, proxyMap } from '@/store/proxies'
 import {
   manageHiddenGroup,
   proxyGroupIconMargin,
@@ -208,12 +211,31 @@ const rejectedTip = computed(() => {
     : t('failoverRejectedHint')
 })
 const allProxies = computed(() =>
-  isFailover.value ? failoverMembersOf(props.name, proxyGroup.value?.all ?? []) : (proxyGroup.value?.all ?? []),
+  isFailover.value
+    ? failoverMembersOf(props.name, proxyGroup.value?.all ?? [])
+    : (proxyGroup.value?.all ?? []),
 )
 const { renderProxies } = useRenderProxies(allProxies, props.name)
 const nodeStats = useGroupNodeStats(allProxies, props.name)
 const typeKey = computed(() => groupTypeLabelKey(proxyGroup.value?.type, isFailover.value))
 const typeText = computed(() => (typeKey.value ? t(typeKey.value) : (proxyGroup.value?.type ?? '')))
+const unlockStatus = computed<OpenboxUnlockSchedulePolicyStatus | null>(() =>
+  siteSetNames.value.has(props.name) ? unlockPolicyStatusByName(props.name) : null,
+)
+const latencyNames = computed(() => {
+  const name = proxyGroup.value?.name
+  if (!name) return { name: undefined, groupName: undefined, timelineName: undefined }
+  const state = resolveUnlockPolicyState(
+    props.name,
+    unlockStatus.value,
+    proxyMap.value,
+    unlockExecTag(props.name),
+  )
+  if (state.kind === 'blocked')
+    return { name: undefined, groupName: undefined, timelineName: undefined }
+  if (state.kind === 'derived') return { name, groupName: state.tag, timelineName: state.tag }
+  return { name, groupName: name, timelineName: name }
+})
 
 const isLatencyTesting = ref(false)
 const handlerLatencyTest = async () => {

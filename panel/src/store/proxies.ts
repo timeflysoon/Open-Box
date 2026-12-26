@@ -38,6 +38,7 @@ import {
   isFailoverInternalTag,
   isManualFailoverLaneTag,
 } from '@/store/openboxFailover'
+import { unlockPolicyDisplayName } from '@/store/openboxPolicyState'
 import {
   loadOpenboxNodeGroups,
   loadOpenboxSiteSets,
@@ -866,8 +867,21 @@ export const isManualSelectable = (groupName?: string) => {
   return !managedOutbounds.value.some((m) => m.name === groupName && m.type === 'failover')
 }
 
+// 手动切换的乐观目标(对齐上游 v0.1.524 的共享 target map):发出切换请求前先记下来,
+// 代理卡片/策略穿透立即按新选择显示;请求成功后清掉等内核 /proxies 确认,失败则回滚到 confirmedNow。
+export interface PendingProxySelection {
+  target: string
+  seq: number
+  confirmedNow: string
+}
+export const pendingProxySelections = ref<Record<string, PendingProxySelection>>({})
+export const pendingProxySelectionFor = (groupName: string) =>
+  pendingProxySelections.value[groupName]?.target ?? ''
+const proxySelectionSeq = new Map<string, number>()
+
 export const handlerProxySelect = async (proxyGroupName: string, proxyName: string) => {
   const proxyGroup = proxyMap.value[proxyGroupName]
+  if (!proxyGroup) return false
 
   if (proxyGroup.type.toLowerCase() === PROXY_TYPE.LoadBalance) return false
   // 内核只允许对 selector 下发选择,对自动择优组会直接回 "Must be a Selector"。
@@ -891,10 +905,23 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
     })
     return false
   }
-  if (proxyGroup.now === proxyName) {
+  const pending = pendingProxySelections.value[proxyGroupName]
+  if (pending?.target === proxyName) return false
+  if (proxyGroup.now === proxyName && !pending) {
     await fetchProxies()
     if (proxyGroup.now === proxyName) return false
   }
+
+  const previousNow = proxyGroup.now
+  const confirmedNow = pending?.confirmedNow ?? previousNow
+  const seq = (proxySelectionSeq.get(proxyGroupName) ?? 0) + 1
+  proxySelectionSeq.set(proxyGroupName, seq)
+  pendingProxySelections.value = {
+    ...pendingProxySelections.value,
+    [proxyGroupName]: { target: proxyName, seq, confirmedNow },
+  }
+  // 乐观更新:策略穿透的嵌套层和卡片立即跟着用户点的目标走,不等切换请求返回。
+  proxyGroup.now = proxyName
 
   // 切换通常很快,超过 350ms 还没返回才弹「正在切换」,返回后立即关掉
   const switchingKey = `policy-switching:${proxyGroupName}`
@@ -909,13 +936,30 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
       timeout: 0,
     })
   }, 350)
+  let ok = false
   try {
     await selectProxyAPI(proxyGroupName, proxyName)
+    ok = true
+  } catch (error) {
+    if (proxySelectionSeq.get(proxyGroupName) === seq) {
+      const rest = { ...pendingProxySelections.value }
+      delete rest[proxyGroupName]
+      pendingProxySelections.value = rest
+      const current = proxyMap.value[proxyGroupName]
+      if (current && current.now === proxyName) current.now = confirmedNow
+    }
+    throw error
   } finally {
     clearTimeout(switchingTimer)
     if (switchingShown) dismissNotification(switchingKey)
   }
-  proxyMap.value[proxyGroupName].now = proxyName
+  if (ok && proxySelectionSeq.get(proxyGroupName) === seq) {
+    const rest = { ...pendingProxySelections.value }
+    delete rest[proxyGroupName]
+    pendingProxySelections.value = rest
+    const current = proxyMap.value[proxyGroupName]
+    if (current) current.now = proxyName
+  }
 
   if (automaticDisconnection.value) {
     activeConnections.value
@@ -1475,6 +1519,9 @@ const builtinOutboundKind = (name: string): 'direct' | 'block' | undefined => {
 // 出站名在界面里怎么显示:内置直连 / 拒绝换成当前语言的「直连」「拒绝」(用户在节点管理里改过名就用改后的),
 // 故障转移页签的内部 tag 走 failoverDisplayName,其余原样返回
 export const outboundDisplayName = (name: string): string => {
+  if (name.startsWith('__uf:')) {
+    return unlockPolicyDisplayName(name, (key) => i18n.global.t(key as never))
+  }
   const entry = proxyMap.value[name]
   let kind = builtinOutboundKind(name)
   if (entry && kind && entry.type?.toLowerCase() !== (kind === 'direct' ? 'direct' : 'reject'))

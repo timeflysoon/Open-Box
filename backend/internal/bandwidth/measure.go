@@ -65,14 +65,14 @@ func NewProbeMeasurer(mat ConfigMaterial, run ProbeRunner, url TestURL) Measurer
 		}
 		r := res[0]
 		if !r.OK {
-			return MeasureResult{Failed: true, Error: r.Error, Reason: r.Reason}
+			return MeasureResult{Failed: true, Error: r.Error, Reason: r.Reason, Bytes: r.Bytes}
 		}
 		if r.Ms < 1 {
 			r.Ms = 1
 		}
 		mbps := (float64(r.Bytes) * 8) / (float64(r.Ms) / 1000.0) / 1e6
 		lower := r.Bytes >= maxBytes
-		return MeasureResult{Mbps: mbps, LowerBound: lower}
+		return MeasureResult{Mbps: mbps, LowerBound: lower, Bytes: r.Bytes}
 	}
 }
 

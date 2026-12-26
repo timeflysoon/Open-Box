@@ -144,6 +144,10 @@ type BuildResult struct {
 	Warnings []string
 	// Fingerprint 是这次装配输入对应的 mihomo.inputs 64 位输入指纹(对齐 511 kernel.MihomoInputsFingerprint)。
 	Fingerprint string
+	// UnlockDerived / PolicyUnlockBindings / UnlockEffectiveHash 写进 config.meta.json 的解锁元数据。
+	UnlockDerived        map[string]any
+	PolicyUnlockBindings map[string]any
+	UnlockEffectiveHash  string
 	// Nodes / Subscriptions 是这次装配用到的节点与订阅:校验失败时 DescribeConfigError 用它们把
 	// 内核的编号报错说成「节点「X」，订阅「Y」，原名「Z」」(与 singbox.Built 的同名字段同义)。
 	Nodes         []map[string]any `json:"-"`
@@ -225,7 +229,7 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 
 	// 目标分流解锁筛选(v0.1.514):在生成规则之前改写 model.Targets 并追加 __uf: 派生组,
 	// 策略名对应的规则/终端/目标覆写全部改指派生组;无匹配节点时派生组指向 __uf:block。
-	applyUnlockRoutingMihomo(model, proxies, in.Groups, profile, in.UnlockTokens, in.Selections, blockTag)
+	_, unlockDerived, policyUnlockBindings, unlockEffectiveHash := applyUnlockRoutingMihomoWithMeta(model, proxies, in.Groups, profile, in.UnlockTokens, in.Selections, blockTag)
 
 	dnsMode := nestedString(profile, "dns", "mode")
 	if dnsMode == "" {
@@ -727,6 +731,7 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 
 	return &BuildResult{
 		Config: cfg, Entry: entry, Failover: nonEmptyJSON(model.Failover),
+		UnlockDerived: unlockDerived, PolicyUnlockBindings: policyUnlockBindings, UnlockEffectiveHash: unlockEffectiveHash,
 		Monitoring: nil, NodeDirectResolution: nodeDirect, Providers: providers,
 		Selections: cloneSelections(model.First),
 		Warnings:   warnings,

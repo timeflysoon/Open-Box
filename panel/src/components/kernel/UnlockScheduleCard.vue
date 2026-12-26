@@ -1,45 +1,58 @@
 <template>
-  <div class="app-card-inset app-card-gap flex flex-col" data-unlock-schedule>
+  <div
+    class="app-card-inset app-card-gap flex flex-col"
+    data-unlock-schedule
+  >
     <div class="flex items-center gap-2">
-      <h2 class="text-base font-semibold">{{ $t('unlockScheduleTitle') }}</h2>
+      <h2 class="text-base font-semibold">{{ t('unlockScheduleTitle') }}</h2>
+      <HelpTrigger
+        ref="helpTrigger"
+        aria-haspopup="dialog"
+        :aria-label="t('unlockMatchHelpTitle')"
+        @click="showHelp = true"
+      />
     </div>
 
-    <div class="app-card-gap flex flex-wrap items-end text-sm">
+    <div
+      class="app-card-gap flex flex-wrap items-end text-sm"
+      :class="!active && 'opacity-50'"
+    >
       <div class="flex flex-col gap-1">
-        <label
-          for="unlock-schedule-interval"
-          class="text-xs font-medium"
+        <label class="text-xs font-medium">{{ t('unlockScheduleInterval') }}</label>
+        <div
+          role="tablist"
+          :aria-label="t('unlockScheduleInterval')"
+          class="tabs-box tabs tabs-sm w-fit shrink-0"
+          :class="!active && 'pointer-events-none'"
         >
-          {{ $t('unlockScheduleIntervalLabel') }}
-        </label>
-        <select
-          id="unlock-schedule-interval"
-          v-model.number="intervalDays"
-          class="select select-sm w-32"
-          :aria-label="$t('unlockScheduleIntervalLabel')"
-          @change="saveSchedule"
-        >
-          <option
+          <button
             v-for="d in INTERVAL_DAYS"
             :key="d"
-            :value="d"
+            type="button"
+            role="tab"
+            :disabled="!active || saving"
+            :aria-selected="intervalDays === d"
+            class="tab"
+            :class="intervalDays === d && 'tab-active'"
+            @click="selectInterval(d)"
           >
-            {{ $t('unlockScheduleEveryDays', { days: d }) }}
-          </option>
-        </select>
+            {{ t('unlockScheduleEveryNDays', { days: d }) }}
+          </button>
+        </div>
       </div>
       <div class="flex flex-col gap-1">
         <label
           for="unlock-schedule-start-hour"
           class="text-xs font-medium"
         >
-          {{ $t('unlockScheduleStartHourLabel') }}
+          {{ t('unlockScheduleStartHour') }}
         </label>
         <select
           id="unlock-schedule-start-hour"
           v-model.number="startHour"
           class="select select-sm w-24 truncate pe-8 tabular-nums"
-          :aria-label="$t('unlockScheduleStartHourLabel')"
+          :aria-label="t('unlockScheduleStartHour')"
+          :disabled="!active || saving"
           @change="saveSchedule"
         >
           <option
@@ -53,8 +66,8 @@
       </div>
       <button
         type="button"
-        class="btn btn-sm shrink-0"
-        :disabled="triggering || status?.running"
+        class="btn btn-sm"
+        :disabled="!active || triggering || status?.running"
         data-unlock-schedule-run
         @click="runNow"
       >
@@ -62,83 +75,79 @@
           v-if="triggering || status?.running"
           class="loading loading-spinner loading-xs"
         />
-        {{ $t('unlockScheduleRunNow') }}
+        {{ runLabel }}
       </button>
     </div>
 
     <div
-      v-if="status"
-      class="text-base-content/80 flex flex-col gap-1 text-xs"
+      class="border-base-content/10 grid grid-cols-2 gap-3 rounded-lg border px-3 py-2 text-xs tabular-nums sm:grid-cols-4"
+      :class="!active && 'opacity-50'"
     >
-      <div class="flex flex-wrap items-center gap-2">
-        <span
-          class="badge badge-xs"
-          :class="status.active ? 'badge-success' : 'badge-ghost'"
-        >
-          {{ status.active ? $t('unlockScheduleActive') : $t('unlockScheduleInactive') }}
-        </span>
-        <span
-          v-if="status.running"
-          class="badge badge-xs badge-info"
-        >
-          {{ $t('unlockScheduleRunning') }}
-          <template v-if="status.progress.total > 0">
-            {{ status.progress.done }}/{{ status.progress.total }}
-          </template>
-        </span>
-        <span v-if="status.lastError">{{ $t('unlockScheduleLastError') }}: {{ status.lastError }}</span>
-      </div>
-      <div class="flex flex-wrap gap-x-4 gap-y-1">
-        <span>{{ $t('unlockScheduleLastRun') }}: {{ formatTime(status.lastRunAt) }}</span>
-        <span>{{ $t('unlockScheduleNextRun') }}: {{ formatTime(status.nextRunAt) }}</span>
-        <span v-if="status.dedupedNodes > 0">
-          {{ $t('unlockScheduleDeduped', { nodes: status.dedupedNodes, checks: status.dedupedChecks }) }}
+      <div class="flex flex-col gap-0.5">
+        <span class="text-base-content/60">{{ t('unlockScheduleScopeLabel') }}</span>
+        <span class="font-medium">
+          {{
+            t('unlockScheduleScopeValue', {
+              nodes: status?.dedupedNodes ?? 0,
+              checks: status?.dedupedChecks ?? 0,
+            })
+          }}
         </span>
       </div>
-      <div v-if="status.correlatedHoldPlatforms?.length">
-        {{ $t('unlockScheduleHoldPlatforms') }}: {{ status.correlatedHoldPlatforms.join(', ') }}
+      <div class="flex flex-col gap-0.5">
+        <span class="text-base-content/60">{{ t('unlockScheduleStatusLabel') }}</span>
+        <span class="font-medium">{{ statusText }}</span>
       </div>
-      <div
-        v-for="(ps, key) in status.policies"
-        :key="key"
-        class="flex flex-wrap items-center gap-2"
-      >
-        <span class="font-medium">{{ key }}</span>
-        <span>{{ $t('unlockSchedulePolicyMatched', { count: ps.matchedCount || 0 }) }} / {{ ps.totalCount || 0 }}</span>
-        <span
-          v-if="ps.status === 'blocked_no_match' || ps.status === 'blocked_untested'"
-          class="text-warning"
-        >{{ $t('unlockSchedulePolicyBlocked') }}</span>
-        <span
-          v-else-if="ps.status === 'inactive_builtin' || ps.status === 'inactive_manual'"
-          class="text-base-content/50"
-        >{{ ps.status === 'inactive_manual' ? $t('unlockScheduleInactiveManual') : $t('unlockScheduleInactiveBuiltin') }}</span>
+      <div class="flex flex-col gap-0.5">
+        <span class="text-base-content/60">{{ t('unlockScheduleLastRunLabel') }}</span>
+        <span class="font-medium">{{ formatTime(status?.lastRunAt ?? 0) }}</span>
+      </div>
+      <div class="flex flex-col gap-0.5">
+        <span class="text-base-content/60">{{ t('unlockScheduleNextRunLabel') }}</span>
+        <span class="font-medium">{{ active ? formatTime(status?.nextRunAt ?? 0) : '—' }}</span>
       </div>
     </div>
-    <p
-      v-else-if="loadError"
-      class="text-error text-xs"
-    >
-      {{ $t('unlockScheduleLoadFailed', { message: loadError }) }}
-    </p>
+
     <p class="text-base-content/60 text-xs leading-relaxed">
-      {{ $t('unlockScheduleHint') }}
+      {{ t(active ? 'unlockScheduleActiveHint' : 'unlockScheduleInactiveHint') }}
     </p>
+
+    <DialogWrapper
+      v-model="showHelp"
+      :title="t('unlockMatchHelpTitle')"
+      box-class="w-full max-w-lg"
+    >
+      <p class="text-base-content/80 text-sm leading-relaxed whitespace-pre-line">
+        {{ t('unlockMatchHelpBody') }}
+      </p>
+      <template #footer>
+        <div class="flex justify-end">
+          <button
+            type="button"
+            class="btn btn-sm"
+            @click="showHelp = false"
+          >
+            {{ t('close') }}
+          </button>
+        </div>
+      </template>
+    </DialogWrapper>
   </div>
 </template>
 
 <script setup lang="ts">
 import type { OpenboxProfile } from '@/api/openbox'
+import DialogWrapper from '@/components/common/DialogWrapper.vue'
+import HelpTrigger from '@/components/common/HelpTrigger.vue'
 import { showNotification } from '@/helper/notification'
 import {
   refreshUnlockScheduleStatus,
   runUnlockScheduleNow,
-  subscribeUnlockSchedule,
-  unlockScheduleError,
-  unlockScheduleErrorText,
   unlockScheduleStatus as status,
+  subscribeUnlockSchedule,
 } from '@/store/unlockSchedule'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import dayjs from 'dayjs'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
@@ -148,75 +157,138 @@ const props = defineProps<{
 
 const { t } = useI18n()
 const INTERVAL_DAYS = [1, 3, 7]
-const intervalDays = ref(Number(props.profile.unlockSchedule?.intervalDays) || 3)
-const startHour = ref(Number.isFinite(Number(props.profile.unlockSchedule?.startHour)) ? Number(props.profile.unlockSchedule?.startHour) : 4)
-const loadError = computed(() => (unlockScheduleError.value ? unlockScheduleErrorText.value : ''))
-const triggering = ref(false)
+const normalizeInterval = (value: unknown) => {
+  const n = Number(value)
+  return n === 1 || n === 3 || n === 7 ? n : 3
+}
+const normalizeStartHour = (value: unknown) => {
+  const n = Number(value)
+  return Number.isInteger(n) && n >= 0 && n <= 23 ? n : 4
+}
+
+const intervalDays = ref(normalizeInterval(props.profile.unlockSchedule?.intervalDays))
+const startHour = ref(normalizeStartHour(props.profile.unlockSchedule?.startHour))
 const saving = ref(false)
+const triggering = ref(false)
+const showHelp = ref(false)
+const helpTrigger = ref<InstanceType<typeof HelpTrigger> | null>(null)
 let unsubscribeSchedule: (() => void) | null = null
+
+const profileHasUnlockPolicy = computed(() =>
+  (props.profile.routing?.policies ?? []).some(
+    (p) => p.enabled !== false && Array.isArray(p.unlockFilter) && p.unlockFilter.length > 0,
+  ),
+)
+const active = computed(() => (status.value ? status.value.active : profileHasUnlockPolicy.value))
+const running = computed(() => !!status.value?.running)
+const total = computed(() => status.value?.progress?.total ?? 0)
+const done = computed(() => status.value?.progress?.done ?? 0)
+const statusText = computed(() =>
+  running.value
+    ? total.value > 0
+      ? t('unlockScheduleRunning', { done: done.value, total: total.value })
+      : t('unlockScheduleRunNow')
+    : t('unlockScheduleIdle'),
+)
+const runLabel = computed(() =>
+  running.value && total.value > 0
+    ? t('unlockScheduleRunning', { done: done.value, total: total.value })
+    : t('unlockScheduleRunNow'),
+)
 
 watch(
   () => props.profile.unlockSchedule,
   (next) => {
-    const d = Number(next?.intervalDays)
-    if ([1, 3, 7].includes(d)) intervalDays.value = d
-    const h = Number(next?.startHour)
-    if (Number.isInteger(h) && h >= 0 && h <= 23) startHour.value = h
+    intervalDays.value = normalizeInterval(next?.intervalDays)
+    startHour.value = normalizeStartHour(next?.startHour)
   },
   { deep: true },
 )
+watch(showHelp, (open) => {
+  if (!open) nextTick(() => helpTrigger.value?.$el?.focus?.({ preventScroll: true }))
+})
 
-const refresh = async () => {
-  await refreshUnlockScheduleStatus({ force: true })
+const formatTime = (ms: number) => {
+  if (!ms || !Number.isFinite(ms)) return t('unlockScheduleNever')
+  return dayjs(ms).format('MM-DD HH:mm')
 }
 
 const saveSchedule = async () => {
-  if (saving.value) return
+  if (!active.value || saving.value) return
   saving.value = true
   try {
-    await props.patchProfile({
+    const res = await props.patchProfile({
       unlockSchedule: {
-        intervalDays: Number(intervalDays.value),
-        startHour: Number(startHour.value),
+        intervalDays: intervalDays.value,
+        startHour: startHour.value,
       },
     })
-    showNotification({ content: 'unlockScheduleSaved', type: 'alert-success' })
-    await refresh()
+    showNotification({
+      content: 'unlockScheduleSaved',
+      type: 'alert-success',
+      key: 'unlock-schedule-save',
+    })
+    intervalDays.value = normalizeInterval(res.unlockSchedule?.intervalDays)
+    startHour.value = normalizeStartHour(res.unlockSchedule?.startHour)
+    await refreshUnlockScheduleStatus({ force: true })
   } catch (error) {
     showNotification({
       content: 'unlockScheduleSaveFailed',
       params: { message: error instanceof Error ? error.message : String(error) },
       type: 'alert-error',
+      key: 'unlock-schedule-save',
     })
   } finally {
     saving.value = false
   }
 }
 
+const selectInterval = (d: number) => {
+  if (!active.value || saving.value || intervalDays.value === d) return
+  intervalDays.value = d
+  void saveSchedule()
+}
+
 const runNow = async () => {
-  if (triggering.value || status.value?.running) return
+  if (!active.value || running.value || triggering.value) return
   triggering.value = true
   try {
-    const res = await runUnlockScheduleNow(true)
-    status.value = res.status
-    showNotification({ content: 'unlockScheduleTriggered', type: 'alert-success' })
+    const res = await runUnlockScheduleNow()
+    if (res.started) {
+      showNotification({
+        content: 'unlockScheduleRunStarted',
+        type: 'alert-success',
+        key: 'unlock-schedule-run',
+      })
+    } else if (res.reason === 'already_running') {
+      showNotification({
+        content: 'unlockScheduleRunAlreadyRunning',
+        type: 'alert-info',
+        key: 'unlock-schedule-run',
+      })
+    } else if (res.reason === 'inactive') {
+      showNotification({
+        content: 'unlockScheduleRunInactive',
+        type: 'alert-warning',
+        key: 'unlock-schedule-run',
+      })
+    } else {
+      showNotification({
+        content: 'unlockScheduleRunFailed',
+        params: { message: res.reason || 'unknown' },
+        type: 'alert-warning',
+        key: 'unlock-schedule-run',
+      })
+    }
   } catch (error) {
     showNotification({
       content: 'unlockScheduleRunFailed',
       params: { message: error instanceof Error ? error.message : String(error) },
       type: 'alert-error',
+      key: 'unlock-schedule-run',
     })
   } finally {
     triggering.value = false
-  }
-}
-
-const formatTime = (ms: number) => {
-  if (!ms) return t('unlockScheduleNever')
-  try {
-    return new Date(ms).toLocaleString()
-  } catch {
-    return String(ms)
   }
 }
 

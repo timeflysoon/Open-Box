@@ -462,3 +462,86 @@ func TestQueryPolicyOwnerForGuardIPRule(t *testing.T) {
 		t.Fatalf("matched.rule 应按 511 摊平: %#v", r.Matched.Rule)
 	}
 }
+
+func unlockMetaFixture(blocked bool) map[string]any {
+	tag := "__uf:all-auto:6b0d6a9a"
+	effective := tag
+	status := "active"
+	if blocked {
+		tag = "__uf:all-auto:701d2b41"
+		effective = "__uf:block"
+		status = "blocked"
+	}
+	return map[string]any{
+		"unlockDerived": map[string]any{
+			tag: map[string]any{
+				"sourceGroupTag": "所有-自动", "sourceGroupType": "urltest", "filter": []string{"chatgpt"}, "filterMode": "and",
+				"matchedCount": 2, "totalCount": 14, "failClosed": blocked,
+			},
+		},
+		"policyUnlockBindings": map[string]any{
+			"AI": map[string]any{
+				"policyId": "policy-ai", "execTag": "__uf:p:policy-ai", "logicalTarget": "所有-自动",
+				"effectiveOutbound": effective, "derivedTag": tag, "compileStatus": status,
+			},
+		},
+	}
+}
+
+func TestQueryUnlockDisplayCleanupActiveAndFailClosed(t *testing.T) {
+	const activeCfg = `{
+	 "route": {"final": "其他", "rules": [{"domain_suffix": ["openai.com"], "outbound": "__uf:p:policy-ai"}]},
+	 "outbounds": [{"tag":"__uf:all-auto:6b0d6a9a","type":"urltest"},{"tag":"__uf:p:policy-ai","type":"selector"},{"tag":"AI","type":"selector"},{"tag":"hk-01","type":"shadowsocks"}]
+	}`
+	s := svc(t, []singbox.KernelProxy{
+		{Name: "__uf:p:policy-ai", Now: "__uf:all-auto:6b0d6a9a"},
+		{Name: "__uf:all-auto:6b0d6a9a", Now: "hk-01"},
+		{Name: "hk-01"},
+	}, nil)
+	s.Config = func() (map[string]any, error) {
+		var m map[string]any
+		return m, json.Unmarshal([]byte(activeCfg), &m)
+	}
+	s.UnlockMeta = func(context.Context) map[string]any { return unlockMetaFixture(false) }
+	r, err := s.Query(context.Background(), "chat.openai.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(r.Chain, ">") != "AI>所有-自动>hk-01" {
+		t.Fatalf("active chain = %v", r.Chain)
+	}
+	if r.Owner == nil || r.Owner.Kind != "policy" || r.Owner.Name != "AI" {
+		t.Fatalf("owner = %+v", r.Owner)
+	}
+	if r.FinalOutbound == nil || *r.FinalOutbound != "AI" {
+		t.Fatalf("finalOutbound = %v", r.FinalOutbound)
+	}
+	if r.Matched == nil || r.Matched.Outbound != "__uf:p:policy-ai" {
+		t.Fatalf("matched raw outbound should remain wrapper: %+v", r.Matched)
+	}
+	if r.FailClosed || r.UnlockFailClosed || r.UnlockReason != "" {
+		t.Fatalf("active result should not be failClosed: %+v", r)
+	}
+
+	// fail-closed:内核选择 wrapper -> __uf:block
+	s.Proxies = func(context.Context) ([]singbox.KernelProxy, error) {
+		return []singbox.KernelProxy{
+			{Name: "__uf:p:policy-ai", Now: "__uf:block"},
+			{Name: "__uf:block"},
+		}, nil
+	}
+	s.UnlockMeta = func(context.Context) map[string]any { return unlockMetaFixture(true) }
+	r, err = s.Query(context.Background(), "chat.openai.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(r.Chain, ">") != "AI>__uf:block" {
+		t.Fatalf("blocked chain = %v", r.Chain)
+	}
+	if !r.FailClosed || !r.UnlockFailClosed || r.UnlockReason != "目标分流「AI」要求解锁 [chatgpt]，当前组内无匹配节点（已拒绝）" {
+		t.Fatalf("blocked flags/reason wrong: failClosed=%v unlock=%v reason=%q", r.FailClosed, r.UnlockFailClosed, r.UnlockReason)
+	}
+	if r.Owner == nil || r.Owner.Name != "AI" || r.FinalOutbound == nil || *r.FinalOutbound != "AI" {
+		t.Fatalf("blocked owner/finalOutbound wrong: %+v %v", r.Owner, r.FinalOutbound)
+	}
+}

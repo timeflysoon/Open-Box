@@ -56,20 +56,22 @@
 import { NOT_CONNECTED, PROXY_PREVIEW_TYPE } from '@/constant'
 import { getLatencyByName, isLoadBalanceNodeInUse } from '@/store/proxies'
 import { lowLatency, mediumLatency, proxyPreviewType } from '@/store/settings'
-import { useElementSize, useElementVisibility, useResizeObserver } from '@vueuse/core'
+import { useElementVisibility, useResizeObserver } from '@vueuse/core'
 import { computed, onMounted, ref, watch } from 'vue'
 
 const props = defineProps<{
   nodes: string[]
   now?: string
   groupName?: string
+  balanceGroupName?: string
   forceDots?: boolean
   relaxedDotsSpacing?: boolean
   flushTop?: boolean
 }>()
 
 const previewRef = ref<HTMLElement>()
-const isCurrent = (node: string) => isLoadBalanceNodeInUse(props.groupName, node) ?? props.now === node
+const isCurrent = (node: string) =>
+  isLoadBalanceNodeInUse(props.balanceGroupName ?? props.groupName, node) ?? props.now === node
 
 const width = ref(0)
 const rootFontSize = ref(16)
@@ -93,14 +95,21 @@ useResizeObserver(previewRef, (entries) => {
 })
 
 // 511 的占位高度公式:圆点 1rem、间距 0.25rem,按容器宽度算行数,加上卡片顶部内边距(12px)
-const reservedHeightFor = (count: number, containerWidth: number, rem: number, topPadding: number) => {
+const reservedHeightFor = (
+  count: number,
+  containerWidth: number,
+  rem: number,
+  topPadding: number,
+) => {
   const unit = Number.isFinite(rem) && rem > 0 ? rem : 16
   const gap = unit / 4
   const perRow = Math.max(1, Math.floor((Math.max(0, containerWidth) + gap) / (unit + gap)))
   const rows = Math.ceil(Math.max(0, count) / perRow)
   return rows * unit + Math.max(0, rows - 1) * gap + topPadding
 }
-const showDots = computed(() => Boolean(props.forceDots) || proxyPreviewType.value !== PROXY_PREVIEW_TYPE.BAR)
+const showDots = computed(
+  () => Boolean(props.forceDots) || proxyPreviewType.value !== PROXY_PREVIEW_TYPE.BAR,
+)
 const deferred = computed(() => showDots.value && props.nodes.length > 64 && !everVisible.value)
 const reservedHeight = computed(() =>
   reservedHeightFor(props.nodes.length, width.value, rootFontSize.value, props.flushTop ? 0 : 12),
@@ -115,11 +124,21 @@ const getBgColor = (latency: number) => {
   return 'bg-high-latency'
 }
 const goodsCounts = computed(
-  () => nodesLatency.value.filter((node) => node.latency < lowLatency.value && node.latency > NOT_CONNECTED).length,
+  () =>
+    nodesLatency.value.filter(
+      (node) => node.latency < lowLatency.value && node.latency > NOT_CONNECTED,
+    ).length,
 )
 const mediumCounts = computed(
-  () => nodesLatency.value.filter((node) => node.latency >= lowLatency.value && node.latency <= mediumLatency.value).length,
+  () =>
+    nodesLatency.value.filter(
+      (node) => node.latency >= lowLatency.value && node.latency <= mediumLatency.value,
+    ).length,
 )
-const badCounts = computed(() => nodesLatency.value.filter((node) => node.latency > mediumLatency.value).length)
-const notConnectedCounts = computed(() => nodesLatency.value.filter((node) => node.latency === NOT_CONNECTED).length)
+const badCounts = computed(
+  () => nodesLatency.value.filter((node) => node.latency > mediumLatency.value).length,
+)
+const notConnectedCounts = computed(
+  () => nodesLatency.value.filter((node) => node.latency === NOT_CONNECTED).length,
+)
 </script>

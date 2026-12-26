@@ -316,10 +316,20 @@
 
     <DialogWrapper
       v-model="showEditor"
-      :title="$t(editingCustom ? 'routingCustomEditTitle' : editing ? 'routingPolicyEditTitle' : 'routingPolicyAddTitle')"
-      :box-class="editingCustom
-        ? 'w-full max-w-4xl [&>.dialog-toolbar]:[scrollbar-gutter:stable] [&>.dialog-content]:[scrollbar-gutter:stable]'
-        : 'w-full max-w-4xl'"
+      :title="
+        $t(
+          editingCustom
+            ? 'routingCustomEditTitle'
+            : editing
+              ? 'routingPolicyEditTitle'
+              : 'routingPolicyAddTitle',
+        )
+      "
+      :box-class="
+        editingCustom
+          ? 'w-full max-w-4xl [&>.dialog-toolbar]:[scrollbar-gutter:stable] [&>.dialog-content]:[scrollbar-gutter:stable]'
+          : 'w-full max-w-4xl'
+      "
       mobile-fullscreen
     >
       <!-- 图标 / 名称 / 规则表头固定在上面,规则再多也只滚下面那块 -->
@@ -357,42 +367,247 @@
             </div>
           </div>
 
-          <!-- 目标分流解锁条件(v0.1.514):只对站点集生效;命中后规则改走 __uf: 派生组。 -->
+          <!-- 目标分流解锁条件(v0.1.524):只对站点集生效;命中后规则改走 __uf: 派生组。 -->
           <div
             v-if="!editingCustom && draft"
-            class="flex flex-col gap-2"
+            class="flex flex-col gap-1.5"
             data-unlock-filter
           >
-            <div class="flex flex-wrap items-center gap-2">
-              <label class="text-xs font-medium">{{ $t('routingUnlockFilterLabel') }}</label>
-              <select
-                v-model="draft.unlockFilterMode"
-                class="select select-xs w-auto"
-                :aria-label="$t('routingUnlockFilterModeLabel')"
-                :disabled="!draft.unlockFilter?.length"
-              >
-                <option value="and">{{ $t('routingUnlockFilterModeAnd') }}</option>
-                <option value="or">{{ $t('routingUnlockFilterModeOr') }}</option>
-              </select>
-            </div>
-            <div class="flex flex-wrap gap-1.5">
-              <label
-                v-for="p in UNLOCK_PLATFORMS"
-                :key="p.id"
-                class="border-base-300 hover:border-primary flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-xs"
-                :class="draft.unlockFilter?.includes(p.id) && 'bg-primary/10 border-primary'"
-              >
-                <input
-                  type="checkbox"
-                  class="checkbox checkbox-xs"
-                  :checked="draft.unlockFilter?.includes(p.id)"
-                  :aria-label="p.name"
-                  @change="toggleUnlockFilter(p.id)"
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-1">
+                <label class="flex min-h-8 cursor-pointer items-center gap-2 text-xs font-medium">
+                  <span>{{ $t('unlockMatchToggle') }}</span>
+                  <input
+                    v-model="unlockEnabled"
+                    type="checkbox"
+                    class="toggle toggle-sm"
+                  />
+                </label>
+                <HelpTrigger
+                  ref="unlockHelpTrigger"
+                  aria-haspopup="dialog"
+                  :aria-label="$t('unlockMatchHelpTitle')"
+                  @click.stop="showUnlockHelp = true"
                 />
-                <span>{{ p.name }}</span>
-              </label>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-base-content/60 text-xs tabular-nums">
+                  {{
+                    $t('unlockMatchScheduleBrief', {
+                      days: unlockScheduleBrief.days,
+                      hour: unlockScheduleBrief.hour,
+                    })
+                  }}
+                </span>
+                <div
+                  role="tablist"
+                  :aria-label="$t('unlockMatchModeLabel')"
+                  class="tabs-box tabs tabs-xs w-fit shrink-0"
+                  :class="!unlockEnabled && 'pointer-events-none opacity-50'"
+                >
+                  <button
+                    v-for="mode in ['or', 'and']"
+                    :key="mode"
+                    type="button"
+                    role="tab"
+                    :disabled="!unlockEnabled"
+                    :aria-selected="(unlockMode ?? 'or') === mode"
+                    class="tab"
+                    :class="(unlockMode ?? 'or') === mode && 'tab-active'"
+                    @click="setUnlockMode(mode)"
+                  >
+                    {{ mode.toUpperCase() }}
+                  </button>
+                </div>
+              </div>
             </div>
-            <p class="text-base-content/50 text-xs">{{ $t('routingUnlockFilterHint') }}</p>
+            <div
+              class="flex flex-wrap items-start gap-2 sm:flex-nowrap"
+              :class="!unlockEnabled && 'opacity-50'"
+            >
+              <div
+                class="input input-sm flex h-auto min-h-8 min-w-0 flex-1 flex-wrap items-center gap-1 p-1"
+                :class="!unlockEnabled && 'cursor-not-allowed'"
+              >
+                <button
+                  v-for="token in unlockFilter"
+                  :key="token"
+                  type="button"
+                  class="badge hover:bg-base-200 relative h-auto max-w-full shrink-0 cursor-pointer gap-1 p-1 ps-[7px] text-sm leading-4"
+                  :disabled="!unlockEnabled"
+                  :aria-label="$t('tagRemove', { item: unlockFilterLabel(token) })"
+                  @click="removeUnlockToken(token)"
+                >
+                  <span class="min-w-0 truncate">{{ unlockFilterLabel(token) }}</span>
+                  <XMarkIcon
+                    class="size-4 shrink-0"
+                    aria-hidden="true"
+                  />
+                </button>
+                <span
+                  v-if="!unlockFilter.length"
+                  class="text-base-content/40 px-2 text-xs"
+                >
+                  {{ $t('unlockMatchSelectedPlaceholder') }}
+                </span>
+              </div>
+              <button
+                ref="unlockTriggerRef"
+                type="button"
+                class="input input-sm hover:border-base-content/30 flex w-44 shrink-0 items-center gap-1.5 max-sm:w-full"
+                :class="unlockEnabled ? 'cursor-pointer' : 'cursor-not-allowed'"
+                :disabled="!unlockEnabled"
+                aria-haspopup="listbox"
+                :aria-expanded="unlockOpen"
+                @click="toggleUnlockPicker"
+              >
+                <span class="text-base-content/60 min-w-0 flex-1 truncate text-left text-xs">
+                  {{ $t('unlockMatchAddPlaceholder') }}
+                </span>
+                <ChevronDownIcon class="text-base-content/40 h-3.5 w-3.5 shrink-0" />
+              </button>
+            </div>
+            <p class="text-base-content/50 text-xs leading-relaxed">{{ $t('unlockMatchHint') }}</p>
+
+            <Teleport to="#app-content">
+              <div
+                v-if="unlockOpen && unlockEnabled && !editingCustom"
+                ref="unlockPanelRef"
+                class="app-popover border-base-content/10 z-[1000] flex flex-col gap-1.5 rounded-lg border p-2 shadow-lg"
+                :style="unlockStyle"
+              >
+                <TextInput
+                  v-model="unlockSearch"
+                  class="w-full"
+                  input-class="input-xs"
+                  :placeholder="$t('unlockMatchSearchPlaceholder')"
+                  clearable
+                />
+                <ul
+                  class="min-h-0 flex-1 overflow-y-auto text-sm"
+                  @scroll="onUnlockListScroll"
+                >
+                  <template v-if="filteredMediaPlatforms.length">
+                    <li
+                      v-for="platform in filteredMediaPlatforms"
+                      :key="platform.id"
+                    >
+                      <template v-if="platform.id === 'netflix'">
+                        <button
+                          ref="netflixRowRef"
+                          type="button"
+                          class="hover:bg-base-200 flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left"
+                          :class="(netflixSelected || netflixSubmenuOpen) && 'bg-base-200'"
+                          aria-haspopup="menu"
+                          :aria-expanded="netflixSubmenuOpen"
+                          @pointerenter="onNetflixRowEnter"
+                          @click="toggleNetflixSubmenu"
+                          @keydown.right.prevent="openNetflixSubmenu"
+                          @keydown.left.prevent="netflixSubmenuOpen = false"
+                        >
+                          <span class="min-w-0 flex-1 truncate">{{ platform.name }}</span>
+                          <ChevronRightIcon
+                            class="text-base-content/50 h-3.5 w-3.5 shrink-0 transition-transform duration-150"
+                            :class="netflixSubmenuInline && netflixSubmenuOpen && 'rotate-90'"
+                          />
+                        </button>
+                        <div
+                          v-if="netflixSubmenuOpen && netflixSubmenuInline"
+                          class="border-base-content/10 mt-0.5 mb-1 ml-3 flex flex-col gap-0.5 border-l pl-2"
+                        >
+                          <button
+                            v-for="item in NETFLIX_OPTIONS"
+                            :key="item.token"
+                            type="button"
+                            class="hover:bg-base-200 flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left text-xs"
+                            :class="netflixSelected === item.token && 'bg-base-200'"
+                            @click="toggleNetflixToken(item.token)"
+                          >
+                            <span class="min-w-0 flex-1">{{ $t(item.labelKey) }}</span>
+                            <CheckIcon
+                              v-if="netflixSelected === item.token"
+                              class="text-success h-3.5 w-3.5 shrink-0"
+                            />
+                          </button>
+                        </div>
+                      </template>
+                      <button
+                        v-else
+                        type="button"
+                        class="hover:bg-base-200 flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left"
+                        :class="unlockFilter.includes(platform.id) && 'bg-base-200'"
+                        @pointerenter="closeNetflixSubmenu"
+                        @click="toggleUnlockToken(platform.id)"
+                      >
+                        <span class="min-w-0 flex-1 truncate">{{ platform.name }}</span>
+                        <CheckIcon
+                          v-if="unlockFilter.includes(platform.id)"
+                          class="text-success h-4 w-4 shrink-0"
+                        />
+                      </button>
+                    </li>
+                  </template>
+                  <li
+                    v-if="filteredMediaPlatforms.length && filteredAiPlatforms.length"
+                    role="separator"
+                    class="border-base-content/10 my-1 border-t"
+                  />
+                  <li
+                    v-for="platform in filteredAiPlatforms"
+                    :key="platform.id"
+                  >
+                    <button
+                      type="button"
+                      class="hover:bg-base-200 flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left"
+                      :class="unlockFilter.includes(platform.id) && 'bg-base-200'"
+                      @pointerenter="closeNetflixSubmenu"
+                      @click="toggleUnlockToken(platform.id)"
+                    >
+                      <span class="min-w-0 flex-1 truncate">{{ platform.name }}</span>
+                      <CheckIcon
+                        v-if="unlockFilter.includes(platform.id)"
+                        class="text-success h-4 w-4 shrink-0"
+                      />
+                    </button>
+                  </li>
+                  <li
+                    v-if="!filteredMediaPlatforms.length && !filteredAiPlatforms.length"
+                    class="text-base-content/50 px-2 py-3 text-center text-xs"
+                  >
+                    {{ $t('unlockMatchNoSearchResult') }}
+                  </li>
+                </ul>
+              </div>
+              <div
+                v-if="
+                  unlockOpen &&
+                  netflixSubmenuOpen &&
+                  !netflixSubmenuInline &&
+                  netflixRowVisible &&
+                  unlockEnabled &&
+                  !editingCustom
+                "
+                ref="netflixSubmenuRef"
+                class="app-popover border-base-content/10 z-[1001] flex flex-col gap-0.5 rounded-lg border p-1.5 shadow-lg"
+                :style="netflixSubmenuStyle"
+                @keydown.left.prevent="netflixSubmenuOpen = false"
+              >
+                <button
+                  v-for="item in NETFLIX_OPTIONS"
+                  :key="item.token"
+                  type="button"
+                  class="hover:bg-base-200 flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left text-sm whitespace-nowrap"
+                  :class="netflixSelected === item.token && 'bg-base-200'"
+                  @click="toggleNetflixToken(item.token)"
+                >
+                  <span class="min-w-0 flex-1">{{ $t(item.labelKey) }}</span>
+                  <CheckIcon
+                    v-if="netflixSelected === item.token"
+                    class="text-success h-4 w-4 shrink-0"
+                  />
+                </button>
+              </div>
+            </Teleport>
           </div>
 
           <!-- 一条规则一行:拖动柄 + 类型 + 值 + 备注(前置自定义分流还多一列这一行自己的出口)。
@@ -472,7 +687,9 @@
                     @click="activeTabId = tab.id"
                   >
                     <Bars3Icon class="h-3 w-3 shrink-0 opacity-50" />
-                    <span class="max-w-36 shrink-0 truncate">{{ tab.outbound || $t('routingCustomUnassigned') }}</span>
+                    <span class="max-w-36 shrink-0 truncate">{{
+                      tab.outbound || $t('routingCustomUnassigned')
+                    }}</span>
                     <span class="shrink-0 opacity-60">({{ tabRuleCount(tab.id) }})</span>
                   </button>
                 </div>
@@ -483,7 +700,11 @@
               class="btn btn-ghost btn-square btn-sm hover:text-error ml-auto shrink-0"
               :disabled="!activeTab"
               v-tip="$t('routingCustomDeleteTabTitle')"
-              :aria-label="$t('routingCustomDeleteTabLabel', { name: activeTab?.outbound || $t('routingCustomUnassigned') })"
+              :aria-label="
+                $t('routingCustomDeleteTabLabel', {
+                  name: activeTab?.outbound || $t('routingCustomUnassigned'),
+                })
+              "
               @click="askDeleteTab"
             >
               <TrashIcon class="h-4 w-4" />
@@ -504,104 +725,106 @@
           {{ $t(editingCustom && !activeTab ? 'routingCustomNoTab' : 'routingPolicyNoRuleYet') }}
         </p>
 
-          <Draggable
-            v-if="visibleRules.length"
-            v-model="visibleRules"
-            :animation="150"
-            :force-fallback="true"
-            :fallback-tolerance="5"
-            :fallback-on-body="true"
-            handle=".drag-handle"
-            ghost-class="opacity-40"
-            item-key="key"
-            class="flex flex-col gap-2"
-            @end="sortRules"
-          >
-            <template #item="{ element: rule }">
-              <div
-                :data-rule-key="rule.key"
-                class="flex flex-wrap items-center gap-2 sm:flex-nowrap"
-              >
-            <Bars3Icon class="drag-handle text-base-content/40 h-4 w-4 shrink-0 cursor-move" />
-            <select
-              v-model="rule.type"
-              class="select select-sm w-36 shrink-0 max-sm:w-auto max-sm:min-w-0 max-sm:grow max-sm:basis-[35%]"
+        <Draggable
+          v-if="visibleRules.length"
+          v-model="visibleRules"
+          :animation="150"
+          :force-fallback="true"
+          :fallback-tolerance="5"
+          :fallback-on-body="true"
+          handle=".drag-handle"
+          ghost-class="opacity-40"
+          item-key="key"
+          class="flex flex-col gap-2"
+          @end="sortRules"
+        >
+          <template #item="{ element: rule }">
+            <div
+              :data-rule-key="rule.key"
+              class="flex flex-wrap items-center gap-2 sm:flex-nowrap"
             >
-              <option
-                v-for="opt in ruleTypeOptions(rule.type)"
-                :key="opt.type"
-                :value="opt.type"
+              <Bars3Icon class="drag-handle text-base-content/40 h-4 w-4 shrink-0 cursor-move" />
+              <select
+                v-model="rule.type"
+                class="select select-sm w-36 shrink-0 max-sm:w-auto max-sm:min-w-0 max-sm:grow max-sm:basis-[35%]"
               >
-                {{ $t(opt.labelKey) }}
-              </option>
-            </select>
-            <!-- geosite/geoip 的值来自上游真有的那份名单,给带搜索的下拉框,
+                <option
+                  v-for="opt in ruleTypeOptions(rule.type)"
+                  :key="opt.type"
+                  :value="opt.type"
+                >
+                  {{ $t(opt.labelKey) }}
+                </option>
+              </select>
+              <!-- geosite/geoip 的值来自上游真有的那份名单,给带搜索的下拉框,
                  外加一个「详情」看它到底包含哪些域名/IP -->
-            <div class="flex min-w-0 flex-1 items-center gap-2 max-sm:order-3 max-sm:grow max-sm:basis-[60%]">
-              <GeoRuleValue
-                v-if="rule.type === 'geosite' || rule.type === 'geoip'"
-                v-model="rule.value"
-                :kind="rule.type"
-                :placeholder="$t(placeholderKey(rule.type))"
-                :exclude="pickedElsewhere(rule)"
-              />
-              <!-- 规则集链接:填完网址自动拉回来解析,后面跟「详情(N)」,和上面同一个弹窗 -->
-              <RuleUrlValue
-                v-else-if="rule.type === 'ruleUrl'"
-                v-model="rule.value"
-                :placeholder="$t(placeholderKey(rule.type))"
-              />
-              <!-- 域名后缀 / 域名 / 域名关键词 / IP 段 / 端口这五类用标签输入(对齐上游 v0.1.500):
-                   一个值一个 chip、字号 text-sm,和上游外观一致 -->
-              <TagInput
-                v-else-if="TAG_INPUT_TYPES.includes(rule.type)"
-                :key="rule.key"
-                :model-value="splitTagsOf(rule.value)"
-                :placeholder="$t(placeholderKey(rule.type))"
-                :separator="SPLIT_PATTERN"
-                @update:model-value="(tags: string[]) => (rule.value = tags.join(','))"
-              />
-              <input
-                v-else
-                v-model="rule.value"
-                data-rule-value
-                type="text"
-                class="input input-sm min-w-0 flex-1 font-mono text-xs"
-                :placeholder="$t(placeholderKey(rule.type))"
-                @change="splitRule(rules.findIndex((r) => r.key === rule.key))"
-              />
-              <!-- 格式化:粘贴整条 URL 或带路径的域名,点一下按类型削成域名 / 后缀 / 关键词 -->
-              <button
-                v-if="canFormatRule(rule.type)"
-                type="button"
-                data-rule-format
-                class="btn btn-ghost btn-xs shrink-0"
-                @mousedown.prevent
-                @click="formatRuleRow(rule)"
+              <div
+                class="flex min-w-0 flex-1 items-center gap-2 max-sm:order-3 max-sm:grow max-sm:basis-[60%]"
               >
-                {{ $t('routingPolicyRuleFormat') }}
+                <GeoRuleValue
+                  v-if="rule.type === 'geosite' || rule.type === 'geoip'"
+                  v-model="rule.value"
+                  :kind="rule.type"
+                  :placeholder="$t(placeholderKey(rule.type))"
+                  :exclude="pickedElsewhere(rule)"
+                />
+                <!-- 规则集链接:填完网址自动拉回来解析,后面跟「详情(N)」,和上面同一个弹窗 -->
+                <RuleUrlValue
+                  v-else-if="rule.type === 'ruleUrl'"
+                  v-model="rule.value"
+                  :placeholder="$t(placeholderKey(rule.type))"
+                />
+                <!-- 域名后缀 / 域名 / 域名关键词 / IP 段 / 端口这五类用标签输入(对齐上游 v0.1.500):
+                   一个值一个 chip、字号 text-sm,和上游外观一致 -->
+                <TagInput
+                  v-else-if="TAG_INPUT_TYPES.includes(rule.type)"
+                  :key="rule.key"
+                  :model-value="splitTagsOf(rule.value)"
+                  :placeholder="$t(placeholderKey(rule.type))"
+                  :separator="SPLIT_PATTERN"
+                  @update:model-value="(tags: string[]) => (rule.value = tags.join(','))"
+                />
+                <input
+                  v-else
+                  v-model="rule.value"
+                  data-rule-value
+                  type="text"
+                  class="input input-sm min-w-0 flex-1 font-mono text-xs"
+                  :placeholder="$t(placeholderKey(rule.type))"
+                  @change="splitRule(rules.findIndex((r) => r.key === rule.key))"
+                />
+                <!-- 格式化:粘贴整条 URL 或带路径的域名,点一下按类型削成域名 / 后缀 / 关键词 -->
+                <button
+                  v-if="canFormatRule(rule.type)"
+                  type="button"
+                  data-rule-format
+                  class="btn btn-ghost btn-xs shrink-0"
+                  @mousedown.prevent
+                  @click="formatRuleRow(rule)"
+                >
+                  {{ $t('routingPolicyRuleFormat') }}
+                </button>
+              </div>
+              <!-- 备注:给这一行写一句说明,存在这一行自己身上 -->
+              <input
+                v-model="rule.note"
+                type="text"
+                class="input input-sm w-28 shrink-0 text-xs max-sm:order-1 max-sm:w-auto max-sm:min-w-0 max-sm:grow max-sm:basis-[40%]"
+                :placeholder="$t('routingPolicyRuleNotePlaceholder')"
+                :maxlength="NOTE_MAX"
+              />
+              <button
+                type="button"
+                class="btn btn-ghost btn-square btn-sm hover:text-error max-sm:order-2"
+                v-tip="$t('delete')"
+                :aria-label="$t('delete')"
+                @click="removeRule(rule.key)"
+              >
+                <TrashIcon class="h-4 w-4" />
               </button>
             </div>
-            <!-- 备注:给这一行写一句说明,存在这一行自己身上 -->
-            <input
-              v-model="rule.note"
-              type="text"
-              class="input input-sm w-28 shrink-0 text-xs max-sm:order-1 max-sm:w-auto max-sm:min-w-0 max-sm:grow max-sm:basis-[40%]"
-              :placeholder="$t('routingPolicyRuleNotePlaceholder')"
-              :maxlength="NOTE_MAX"
-            />
-            <button
-              type="button"
-              class="btn btn-ghost btn-square btn-sm hover:text-error max-sm:order-2"
-              v-tip="$t('delete')"
-              :aria-label="$t('delete')"
-              @click="removeRule(rule.key)"
-            >
-              <TrashIcon class="h-4 w-4" />
-            </button>
-              </div>
-            </template>
-          </Draggable>
+          </template>
+        </Draggable>
       </div>
 
       <!-- 取消 / 保存固定在底栏,规则多了只滚中间 -->
@@ -680,6 +903,27 @@
       :max="RULE_IMPORT_MAX"
       @import="applyImportedRules"
     />
+
+    <DialogWrapper
+      v-model="showUnlockHelp"
+      :title="$t('unlockMatchHelpTitle')"
+      box-class="w-full max-w-lg"
+    >
+      <p class="text-base-content/80 text-sm leading-relaxed whitespace-pre-line">
+        {{ $t('unlockMatchHelpBody') }}
+      </p>
+      <template #footer>
+        <div class="flex justify-end">
+          <button
+            type="button"
+            class="btn btn-sm"
+            @click="showUnlockHelp = false"
+          >
+            {{ $t('close') }}
+          </button>
+        </div>
+      </template>
+    </DialogWrapper>
   </div>
 </template>
 
@@ -696,18 +940,31 @@ import { fetchNodeGroups, RULESET_TAG_PATTERN } from '@/api/openbox'
 import RuleImportDialog from '@/components/clientapp/RuleImportDialog.vue'
 import CountryFlag from '@/components/common/CountryFlag.vue'
 import CountrySelect from '@/components/common/CountrySelect.vue'
+import DialogWrapper from '@/components/common/DialogWrapper.vue'
+import HelpTrigger from '@/components/common/HelpTrigger.vue'
 import IconScaleInput from '@/components/common/IconScaleInput.vue'
 import OutboundPicker, { type OutboundPickerOptions } from '@/components/common/OutboundPicker.vue'
+import StatusBadge from '@/components/common/StatusBadge.vue'
 import TagInput from '@/components/common/TagInput.vue'
-import DialogWrapper from '@/components/common/DialogWrapper.vue'
+import TextInput from '@/components/common/TextInput.vue'
 import GeoRuleValue from '@/components/routing/GeoRuleValue.vue'
 import RuleUrlValue from '@/components/routing/RuleUrlValue.vue'
+import { useAnchoredDropdown } from '@/composables/anchoredDropdown'
 import { showNotification } from '@/helper/notification'
 import { isInvalidOutboundName } from '@/helper/outboundName'
 import { canFormatRule, formatRuleTags } from '@/helper/ruleFormat'
-import StatusBadge from '@/components/common/StatusBadge.vue'
-import { Bars3Icon, PencilSquareIcon, PlusIcon, PowerIcon, TrashIcon } from '@heroicons/vue/24/outline'
-import { computed, ref, watch } from 'vue'
+import {
+  Bars3Icon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  PencilSquareIcon,
+  PlusIcon,
+  PowerIcon,
+  TrashIcon,
+  XMarkIcon,
+} from '@heroicons/vue/24/outline'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Draggable from 'vuedraggable'
 
@@ -720,14 +977,22 @@ const props = defineProps<{
 // 名字直接当内核里的出站 tag 用,用户可以改;图标也可以改。存在本身是固定的。
 const DEFAULT_FALLBACK_NAME = '其他'
 const DEFAULT_FALLBACK_ICON = 'globe:earth-meridians'
-const fallbackName = computed(() => props.profile.routing.fallbackName?.trim() || DEFAULT_FALLBACK_NAME)
-const fallbackIcon = computed(() => props.profile.routing.fallbackIcon?.trim() || DEFAULT_FALLBACK_ICON)
+const fallbackName = computed(
+  () => props.profile.routing.fallbackName?.trim() || DEFAULT_FALLBACK_NAME,
+)
+const fallbackIcon = computed(
+  () => props.profile.routing.fallbackIcon?.trim() || DEFAULT_FALLBACK_ICON,
+)
 const fallbackIconScale = computed(() => Number(props.profile.routing.fallbackIconScale) || 0)
 
 const showFallbackEditor = ref(false)
 const fallbackDraft = ref<{ name: string; icon: string; iconScale: number } | null>(null)
 const openFallbackEditor = () => {
-  fallbackDraft.value = { name: fallbackName.value, icon: fallbackIcon.value, iconScale: fallbackIconScale.value }
+  fallbackDraft.value = {
+    name: fallbackName.value,
+    icon: fallbackIcon.value,
+    iconScale: fallbackIconScale.value,
+  }
   showFallbackEditor.value = true
 }
 const saveFallback = async () => {
@@ -750,7 +1015,13 @@ const saveFallback = async () => {
   }
   saving.value = true
   try {
-    await props.patchProfile({ routing: { fallbackName: name, fallbackIcon: d.icon || '', fallbackIconScale: d.iconScale || 0 } })
+    await props.patchProfile({
+      routing: {
+        fallbackName: name,
+        fallbackIcon: d.icon || '',
+        fallbackIconScale: d.iconScale || 0,
+      },
+    })
     showNotification({ content: 'routingPolicySaved', type: 'alert-success' })
     showFallbackEditor.value = false
   } catch (err) {
@@ -769,7 +1040,9 @@ const toggleEnabled = async (policy: OpenboxRoutingPolicy) => {
   if (saving.value || policySaving) return
   saving.value = true
   try {
-    await persist(rows.value.map((p) => (p.id === policy.id ? { ...p, enabled: p.enabled === false } : p)))
+    await persist(
+      rows.value.map((p) => (p.id === policy.id ? { ...p, enabled: p.enabled === false } : p)),
+    )
   } catch (err) {
     showNotification({
       content: 'routingSaveFailed',
@@ -783,14 +1056,16 @@ const toggleEnabled = async (policy: OpenboxRoutingPolicy) => {
 
 const { t } = useI18n()
 
-// 目标分流解锁平台(与后端 nodeunlock.PlatformIDs 一致;品牌名不进语言包)。
-const UNLOCK_PLATFORMS = [
+// 目标分流解锁平台(对齐上游 runtime-streams 的 d0/g0/cg;品牌名不进语言包)。
+const UNLOCK_MEDIA_PLATFORMS = [
   { id: 'tiktok', name: 'TikTok' },
   { id: 'primevideo', name: 'Amazon Prime' },
   { id: 'disneyplus', name: 'Disney+' },
   { id: 'netflix', name: 'Netflix' },
   { id: 'max', name: 'HBO MAX' },
   { id: '4gtv', name: '4GTV' },
+]
+const UNLOCK_AI_PLATFORMS = [
   { id: 'chatgpt', name: 'ChatGPT' },
   { id: 'claude', name: 'Claude' },
   { id: 'gemini', name: 'Gemini' },
@@ -798,11 +1073,59 @@ const UNLOCK_PLATFORMS = [
   { id: 'grok', name: 'Grok' },
   { id: 'dola', name: 'Dola' },
 ]
-const toggleUnlockFilter = (id: string) => {
-  if (!draft.value) return
-  const cur = draft.value.unlockFilter || []
-  draft.value.unlockFilter = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
-  if (!draft.value.unlockFilterMode) draft.value.unlockFilterMode = 'and'
+const NETFLIX_OPTIONS = [
+  { token: 'netflix:full', labelKey: 'nodeUnlockFull' },
+  { token: 'netflix:originals', labelKey: 'nodeUnlockOriginals' },
+]
+const UNLOCK_FILTER_TOKENS = [
+  'tiktok',
+  'primevideo',
+  'disneyplus',
+  'netflix:full',
+  'netflix:originals',
+  'max',
+  '4gtv',
+  'chatgpt',
+  'claude',
+  'gemini',
+  'copilot',
+  'grok',
+  'dola',
+]
+const UNLOCK_FILTER_TOKEN_SET = new Set(UNLOCK_FILTER_TOKENS)
+const normalizeUnlockFilter = (input: unknown): string[] => {
+  if (!Array.isArray(input)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  let hasFull = false
+  for (const raw of input) {
+    const token = String(raw ?? '')
+      .trim()
+      .toLowerCase()
+    if (!UNLOCK_FILTER_TOKEN_SET.has(token) || seen.has(token)) continue
+    if (token === 'netflix:full') hasFull = true
+    seen.add(token)
+    out.push(token)
+  }
+  return (hasFull ? out.filter((t) => t !== 'netflix:originals') : out).sort()
+}
+const unlockFilterLabel = (token: string, translate: (key: string) => string = t) => {
+  if (token === 'netflix:full') return `Netflix - ${translate('nodeUnlockFull')}`
+  if (token === 'netflix:originals') return `Netflix - ${translate('nodeUnlockOriginals')}`
+  return (
+    [...UNLOCK_MEDIA_PLATFORMS, ...UNLOCK_AI_PLATFORMS].find((p) => p.id === token)?.name ?? token
+  )
+}
+const formatUnlockSummary = (
+  input: unknown,
+  mode: string | undefined,
+  translate: (key: string) => string = t,
+) => {
+  const tokens = normalizeUnlockFilter(input)
+  if (!tokens.length) return ''
+  return tokens
+    .map((token) => unlockFilterLabel(token, translate))
+    .join(mode === 'or' ? ' / ' : ' + ')
 }
 
 type ConditionKey =
@@ -925,10 +1248,7 @@ const placeholderKey = (type: RuleType) =>
 // 已经全覆盖,而且带搜索、带说明、能先看「详情」。它只剩兼容作用——老档案里存过别的
 // 前缀的名字,打开时才让它出现在自己那一行,换成别的类型之后就再也选不回来。
 const ruleTypeOptions = (current: RuleType) =>
-  RULE_TYPES.filter(
-    (r) =>
-      (r.type !== 'ruleset' || current === 'ruleset'),
-  )
+  RULE_TYPES.filter((r) => r.type !== 'ruleset' || current === 'ruleset')
 
 interface RuleRow {
   // 列表渲染要一个稳定的 key:类型和值都会被改,不能拿它们当 key
@@ -947,7 +1267,9 @@ let ruleKeySeed = 0
 // ---------- 前置自定义分流的出口页签 ----------
 // 一个页签 = 一个出口。同出口的页签合并成第一个;规则按页签顺序排列,出口以页签为准。
 const flattenTabs = (tabs: OpenboxCustomTab[], rows: RuleRow[]): RuleRow[] =>
-  tabs.flatMap((tab) => rows.filter((r) => r.tabId === tab.id).map((r) => ({ ...r, outbound: tab.outbound })))
+  tabs.flatMap((tab) =>
+    rows.filter((r) => r.tabId === tab.id).map((r) => ({ ...r, outbound: tab.outbound })),
+  )
 const normalizeTabs = (tabs: OpenboxCustomTab[], rows: RuleRow[]) => {
   const merged: OpenboxCustomTab[] = []
   const byOutbound = new Map<string, OpenboxCustomTab>()
@@ -990,7 +1312,11 @@ const seedTabs = (rows: RuleRow[], saved: OpenboxCustomTab[] | undefined, newId:
 // 页签内拖拽排序:只重排这个页签的规则,别的页签原位不动
 const reorderWithinTab = (all: RuleRow[], next: RuleRow[], tabId: string) => {
   const keys = new Set(all.filter((r) => r.tabId === tabId).map((r) => r.key))
-  if (next.length !== keys.size || new Set(next.map((r) => r.key)).size !== keys.size || next.some((r) => r.tabId !== tabId || !keys.has(r.key))) {
+  if (
+    next.length !== keys.size ||
+    new Set(next.map((r) => r.key)).size !== keys.size ||
+    next.some((r) => r.tabId !== tabId || !keys.has(r.key))
+  ) {
     return [...all]
   }
   let i = 0
@@ -1015,7 +1341,14 @@ let policySaving = false
 let pendingPolicySave: OpenboxRoutingPolicy[] | null = null
 // 档案回显/外部修改用:比较 id/name/enabled/default(勾固定位字段,不比较规则内容)
 const samePolicyMeta = (a: OpenboxRoutingPolicy[], b: OpenboxRoutingPolicy[]) =>
-  a.length === b.length && a.every((p, i) => p.id === b[i]?.id && p.name === b[i]?.name && p.enabled === b[i]?.enabled && p.default === b[i]?.default)
+  a.length === b.length &&
+  a.every(
+    (p, i) =>
+      p.id === b[i]?.id &&
+      p.name === b[i]?.name &&
+      p.enabled === b[i]?.enabled &&
+      p.default === b[i]?.default,
+  )
 // 拖拽是否真的改变了顺序(只比 id 序列)
 const samePolicyIds = (a: OpenboxRoutingPolicy[], b: OpenboxRoutingPolicy[]) =>
   a.length === b.length && a.every((p, i) => p.id === b[i]?.id)
@@ -1080,18 +1413,29 @@ const runPolicySaveQueue = async () => {
     }
   } finally {
     policySaving = false
-    if (!pendingPolicySave && (rows.value.length !== confirmedPolicies.length || rows.value.some((p, i) => p !== confirmedPolicies[i]))) {
+    if (
+      !pendingPolicySave &&
+      (rows.value.length !== confirmedPolicies.length ||
+        rows.value.some((p, i) => p !== confirmedPolicies[i]))
+    ) {
       rows.value = [...confirmedPolicies]
     }
   }
 }
 
-const conditionSummary = (policy: { [K in ConditionKey]?: string[] }) => {
+const conditionSummary = (
+  policy: { [K in ConditionKey]?: string[] } & {
+    unlockFilter?: string[]
+    unlockFilterMode?: 'and' | 'or'
+  },
+) => {
   const parts: string[] = []
   for (const field of CONDITION_FIELDS) {
     const values = policy[field.key] || []
     if (values.length) parts.push(`${t(field.labelKey)}: ${values.join(', ')}`)
   }
+  const unlockSummary = formatUnlockSummary(policy.unlockFilter, policy.unlockFilterMode, t)
+  if (unlockSummary) parts.push(`${t('unlockMatchSummaryPrefix')}: ${unlockSummary}`)
   return parts.length ? parts.join(' · ') : t('routingPolicyNoCondition')
 }
 
@@ -1104,7 +1448,11 @@ const DEFAULT_CUSTOM_NAME = '前置自定义分流'
 const DEFAULT_CUSTOM_ICON = 'misc:pin'
 const customPolicy = computed<OpenboxCustomPolicy>(() => {
   const c = props.profile.routing.custom || {}
-  return { ...c, name: c.name?.trim() || DEFAULT_CUSTOM_NAME, icon: c.icon?.trim() || DEFAULT_CUSTOM_ICON }
+  return {
+    ...c,
+    name: c.name?.trim() || DEFAULT_CUSTOM_NAME,
+    icon: c.icon?.trim() || DEFAULT_CUSTOM_ICON,
+  }
 })
 
 // 卡片副标题:逐行列出「条件 → 出口」,这条的重点就是每行各走各的
@@ -1170,12 +1518,16 @@ const activeTabId = ref('')
 const activeTab = computed(() => customTabs.value.find((tab) => tab.id === activeTabId.value))
 // 编辑区显示的规则:前置自定义分流只显示当前页签的,站点集显示全部
 const visibleRules = computed<RuleRow[]>({
-  get: () => (editingCustom.value ? rules.value.filter((r) => r.tabId === activeTabId.value) : rules.value),
+  get: () =>
+    editingCustom.value ? rules.value.filter((r) => r.tabId === activeTabId.value) : rules.value,
   set: (next) => {
-    rules.value = editingCustom.value ? reorderWithinTab(rules.value, next, activeTabId.value) : next
+    rules.value = editingCustom.value
+      ? reorderWithinTab(rules.value, next, activeTabId.value)
+      : next
   },
 })
-const tabRuleCount = (id: string) => rules.value.filter((r) => r.tabId === id && r.value.trim()).length
+const tabRuleCount = (id: string) =>
+  rules.value.filter((r) => r.tabId === id && r.value.trim()).length
 const newTabId = () => `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`
 const currentOutbound = () => (editingCustom.value && activeTab.value?.outbound) || ''
 
@@ -1195,13 +1547,17 @@ const setTabOutbound = (outbound: string) => {
   customTabs.value = next.tabs
   rules.value = next.rows
   activeTabId.value =
-    next.tabs.find((x) => x.id === tab.id)?.id || next.tabs.find((x) => x.outbound === outbound)?.id || ''
+    next.tabs.find((x) => x.id === tab.id)?.id ||
+    next.tabs.find((x) => x.outbound === outbound)?.id ||
+    ''
 }
 
 const showDeleteTab = ref(false)
 const deleteTabId = ref('')
 const deleteTabName = computed(
-  () => customTabs.value.find((tab) => tab.id === deleteTabId.value)?.outbound || t('routingCustomUnassigned'),
+  () =>
+    customTabs.value.find((tab) => tab.id === deleteTabId.value)?.outbound ||
+    t('routingCustomUnassigned'),
 )
 const removeTab = () => {
   const id = deleteTabId.value
@@ -1254,13 +1610,24 @@ const applyImportedRules = (entries: ImportedRule[]) => {
   const imported = entries.flatMap((entry) => {
     const type = importTypeMap[entry.type]
     return type
-      ? [{ key: ++ruleKeySeed, type, value: entry.value, outbound, note: '', ...(editingCustom.value ? { tabId: activeTabId.value } : {}) }]
+      ? [
+          {
+            key: ++ruleKeySeed,
+            type,
+            value: entry.value,
+            outbound,
+            note: '',
+            ...(editingCustom.value ? { tabId: activeTabId.value } : {}),
+          },
+        ]
       : []
   })
   // 导入是追加本地明细:原有的规则集链接必须保留,两种来源可以同时生效。
   // 前置自定义分流只清当前页签里的空行,别的页签原样保留。
   rules.value = [
-    ...rules.value.filter((rule) => (editingCustom.value && rule.tabId !== activeTabId.value) || rule.value.trim()),
+    ...rules.value.filter(
+      (rule) => (editingCustom.value && rule.tabId !== activeTabId.value) || rule.value.trim(),
+    ),
     ...imported,
   ]
   showRuleImport.value = false
@@ -1270,7 +1637,10 @@ const applyImportedRules = (entries: ImportedRule[]) => {
 // (前置自定义分流只在同一个页签内去重)
 const pickedElsewhere = (row: RuleRow) =>
   rules.value
-    .filter((r) => r.key !== row.key && r.type === row.type && (!editingCustom.value || r.tabId === row.tabId))
+    .filter(
+      (r) =>
+        r.key !== row.key && r.type === row.type && (!editingCustom.value || r.tabId === row.tabId),
+    )
     .map((r) => r.value)
 const saving = ref(false)
 
@@ -1289,7 +1659,13 @@ const addRule = (type: RuleType = 'domainSuffix', value = '', note = '') => {
   })
 }
 
-const ruleRow = (type: RuleType, value: string, note = ''): RuleRow => ({ key: ++ruleKeySeed, type, value, outbound: '', note })
+const ruleRow = (type: RuleType, value: string, note = ''): RuleRow => ({
+  key: ++ruleKeySeed,
+  type,
+  value,
+  outbound: '',
+  note,
+})
 
 // 存下来的规则集 tag → 界面上的一行。geosite-cn 显示成 geosite + cn,
 // 其余前缀原样落到 ruleset 那一档。
@@ -1316,7 +1692,10 @@ const SPLIT_PATTERN = /[\s,，;；、]+/
 // 这五类用标签输入(chip),与上游 v0.1.500 一致(geosite/geoip 有搜索下拉、ruleUrl 要自动解析,不走这里)
 const TAG_INPUT_TYPES: RuleType[] = ['domainSuffix', 'domain', 'domainKeyword', 'ipCidr', 'port']
 const splitTagsOf = (value: string) =>
-  value.split(SPLIT_PATTERN).map((x) => x.trim()).filter(Boolean)
+  value
+    .split(SPLIT_PATTERN)
+    .map((x) => x.trim())
+    .filter(Boolean)
 const SPLITTABLE = new Set<RuleType>(['domainSuffix', 'domain', 'domainKeyword', 'ipCidr'])
 // 「格式化」:把这一行里的每个值按类型削一遍(URL → 域名、co.uk 不被削成 co.uk、去重)。
 // 只对 domain / domainSuffix / domainKeyword 三种出现(上游同款,其余类型没有可削的)。
@@ -1328,7 +1707,10 @@ const formatRuleRow = (row: { type: RuleType; value: string }) => {
 const splitRule = (index: number) => {
   const row = rules.value[index]
   if (!row || !SPLITTABLE.has(row.type)) return
-  const parts = row.value.split(SPLIT_PATTERN).map((x) => x.trim()).filter(Boolean)
+  const parts = row.value
+    .split(SPLIT_PATTERN)
+    .map((x) => x.trim())
+    .filter(Boolean)
   if (parts.length <= 1) {
     row.value = parts[0] ?? ''
     return
@@ -1363,6 +1745,156 @@ const sortRules = () => {
   rules.value = [...rules.value].sort((a, b) => rank(a) - rank(b))
 }
 
+const unlockScheduleBrief = computed(() => {
+  const sched = props.profile.unlockSchedule
+  const days =
+    sched && (sched.intervalDays === 1 || sched.intervalDays === 3 || sched.intervalDays === 7)
+      ? sched.intervalDays
+      : 3
+  const hour =
+    sched && Number.isInteger(sched.startHour) && sched.startHour >= 0 && sched.startHour <= 23
+      ? sched.startHour
+      : 4
+  return { days, hour: String(hour).padStart(2, '0') }
+})
+
+const unlockEnabled = ref(false)
+const unlockFilter = ref<string[]>([])
+const unlockMode = ref<'and' | 'or'>('and')
+const unlockSearch = ref('')
+const showUnlockHelp = ref(false)
+const unlockHelpTrigger = ref<InstanceType<typeof HelpTrigger> | null>(null)
+const netflixSubmenuRef = ref<HTMLElement | null>(null)
+const netflixRowRef = ref<HTMLElement | null>(null)
+const netflixSubmenuOpen = ref(false)
+const netflixSubmenuInline = ref(false)
+const netflixSubmenuStyle = ref<Record<string, string>>({})
+const {
+  open: unlockOpen,
+  triggerRef: unlockTriggerRef,
+  panelRef: unlockPanelRef,
+  style: unlockStyle,
+  toggle: toggleUnlockPickerBase,
+  close: closeUnlockPicker,
+} = useAnchoredDropdown({ minWidth: 224, maxHeight: 340, ignoreRefs: [netflixSubmenuRef] })
+
+const netflixSelected = computed(() =>
+  unlockFilter.value.includes('netflix:full')
+    ? 'netflix:full'
+    : unlockFilter.value.includes('netflix:originals')
+      ? 'netflix:originals'
+      : null,
+)
+const filterUnlockPlatforms = (list: typeof UNLOCK_MEDIA_PLATFORMS) => {
+  const q = unlockSearch.value.trim().toLowerCase()
+  return list.filter((p) => {
+    if (!q || p.id.includes(q) || p.name.toLowerCase().includes(q)) return true
+    return p.id === 'netflix'
+      ? t('nodeUnlockFull').toLowerCase().includes(q) ||
+          t('nodeUnlockOriginals').toLowerCase().includes(q)
+      : false
+  })
+}
+const filteredMediaPlatforms = computed(() => filterUnlockPlatforms(UNLOCK_MEDIA_PLATFORMS))
+const filteredAiPlatforms = computed(() => filterUnlockPlatforms(UNLOCK_AI_PLATFORMS))
+const netflixRowVisible = computed(() =>
+  filteredMediaPlatforms.value.some((p) => p.id === 'netflix'),
+)
+
+const placeNetflixSubmenu = () => {
+  const row = netflixRowRef.value
+  const panel = unlockPanelRef.value
+  if (!row || !panel) return
+  const rowRect = row.getBoundingClientRect()
+  const panelRect = panel.getBoundingClientRect()
+  const width = 148
+  const rightFits = panelRect.right + 6 + width <= window.innerWidth - 8
+  const leftFits = panelRect.left - width - 6 >= 8
+  if (!rightFits && !leftFits) {
+    netflixSubmenuInline.value = true
+    return
+  }
+  netflixSubmenuInline.value = false
+  const left = rightFits ? panelRect.right + 6 : panelRect.left - width - 6
+  const top = Math.max(8, Math.min(rowRect.top - 4, window.innerHeight - 96))
+  netflixSubmenuStyle.value = {
+    position: 'fixed',
+    left: `${left}px`,
+    top: `${top}px`,
+    minWidth: `${width}px`,
+    animation: 'ob-pop-in 150ms var(--ease-out)',
+  }
+}
+const onUnlockListScroll = () => {
+  if (netflixSubmenuOpen.value && !netflixSubmenuInline.value) placeNetflixSubmenu()
+}
+const openNetflixSubmenu = () => {
+  netflixSubmenuOpen.value = true
+  nextTick(placeNetflixSubmenu)
+}
+const closeNetflixSubmenu = () => {
+  netflixSubmenuOpen.value = false
+}
+const onNetflixRowEnter = (event: PointerEvent) => {
+  if (event.pointerType === 'mouse') openNetflixSubmenu()
+}
+const toggleNetflixSubmenu = () => {
+  if (netflixSubmenuOpen.value) netflixSubmenuOpen.value = false
+  else openNetflixSubmenu()
+}
+const setUnlockMode = (mode: string) => {
+  if (!unlockEnabled.value) return
+  unlockMode.value = mode === 'or' ? 'or' : 'and'
+}
+const toggleUnlockToken = (id: string) => {
+  unlockFilter.value = normalizeUnlockFilter(
+    unlockFilter.value.includes(id)
+      ? unlockFilter.value.filter((x) => x !== id)
+      : [...unlockFilter.value, id],
+  )
+}
+const toggleNetflixToken = (token: string) => {
+  const rest = unlockFilter.value.filter((x) => !x.startsWith('netflix:'))
+  unlockFilter.value = normalizeUnlockFilter(
+    netflixSelected.value === token ? rest : [...rest, token],
+  )
+  netflixSubmenuOpen.value = false
+}
+const removeUnlockToken = (token: string) => {
+  if (!unlockEnabled.value) return
+  unlockFilter.value = unlockFilter.value.filter((x) => x !== token)
+}
+const toggleUnlockPicker = () => {
+  if (!unlockEnabled.value) return
+  unlockSearch.value = ''
+  netflixSubmenuOpen.value = false
+  netflixSubmenuInline.value = false
+  toggleUnlockPickerBase()
+}
+watch(unlockOpen, (open) => {
+  if (!open) {
+    netflixSubmenuOpen.value = false
+    netflixSubmenuInline.value = false
+  }
+})
+watch(unlockEnabled, (enabled) => {
+  if (!enabled) {
+    closeUnlockPicker()
+    netflixSubmenuOpen.value = false
+  }
+})
+watch(unlockSearch, () => {
+  if (netflixRowVisible.value) {
+    if (netflixSubmenuOpen.value && !netflixSubmenuInline.value) nextTick(placeNetflixSubmenu)
+  } else {
+    netflixSubmenuOpen.value = false
+  }
+})
+watch(showUnlockHelp, (open) => {
+  if (!open) nextTick(() => unlockHelpTrigger.value?.$el?.focus?.({ preventScroll: true }))
+})
+onBeforeUnmount(closeUnlockPicker)
+
 const openEditor = (policy: OpenboxRoutingPolicy | null) => {
   editingCustom.value = false
   customTabs.value = []
@@ -1370,12 +1902,21 @@ const openEditor = (policy: OpenboxRoutingPolicy | null) => {
   editing.value = policy
   draft.value = policy
     ? JSON.parse(JSON.stringify(policy))
-    : { id: '', name: '', icon: '', iconScale: 0, unlockFilter: [], unlockFilterMode: 'and' }
+    : { id: '', name: '', icon: '', iconScale: 0 }
+  const normalizedUnlock = normalizeUnlockFilter(policy?.unlockFilter)
+  unlockEnabled.value = normalizedUnlock.length > 0
+  unlockFilter.value = normalizedUnlock
+  unlockMode.value = policy?.unlockFilterMode === 'or' ? 'or' : 'and'
+  unlockSearch.value = ''
+  netflixSubmenuOpen.value = false
+  closeUnlockPicker()
   rules.value = []
   if (policy) {
     const notes = policy.notes || {}
-    for (const url of policy.ruleUrls || []) rules.value.push(ruleRow('ruleUrl', url, notes[`ruleUrl:${url}`] || ''))
-    for (const tag of policy.rulesets || []) rules.value.push(rulesetToRow(tag, notes[`ruleset:${tag}`] || ''))
+    for (const url of policy.ruleUrls || [])
+      rules.value.push(ruleRow('ruleUrl', url, notes[`ruleUrl:${url}`] || ''))
+    for (const tag of policy.rulesets || [])
+      rules.value.push(rulesetToRow(tag, notes[`ruleset:${tag}`] || ''))
     for (const type of ['domainSuffix', 'domain', 'domainKeyword', 'ipCidr'] as const) {
       for (const value of policy[type] || []) addRule(type, value, notes[`${type}:${value}`] || '')
     }
@@ -1390,7 +1931,18 @@ const openCustomEditor = () => {
   const c = customPolicy.value
   editingCustom.value = true
   editing.value = null
-  draft.value = { id: '', name: c.name || DEFAULT_CUSTOM_NAME, icon: c.icon || DEFAULT_CUSTOM_ICON, iconScale: c.iconScale || 0 }
+  draft.value = {
+    id: '',
+    name: c.name || DEFAULT_CUSTOM_NAME,
+    icon: c.icon || DEFAULT_CUSTOM_ICON,
+    iconScale: c.iconScale || 0,
+  }
+  unlockEnabled.value = false
+  unlockFilter.value = []
+  unlockMode.value = 'and'
+  unlockSearch.value = ''
+  closeUnlockPicker()
+  netflixSubmenuOpen.value = false
   // 存的是一行一条规则 + 出口页签;老档案没有页签,按相邻同出口的规则归并
   const seeded = seedTabs(
     (c.rules || []).map((r) => ({
@@ -1453,7 +2005,8 @@ const saveDraft = async () => {
     }
     // 规则集名会被拼进 .srs 路径,和服务端同一道校验(路径穿越防线,不是排版讲究)
     const badTag = kept.some((r) => {
-      if (r.type === 'geosite' || r.type === 'geoip') return !RULESET_TAG_PATTERN.test(`${r.type}-${r.value.trim()}`)
+      if (r.type === 'geosite' || r.type === 'geoip')
+        return !RULESET_TAG_PATTERN.test(`${r.type}-${r.value.trim()}`)
       if (r.type === 'ruleset') return !RULESET_TAG_PATTERN.test(r.value.trim())
       return false
     })
@@ -1541,6 +2094,16 @@ const saveDraft = async () => {
     return
   }
 
+  const selectedUnlock = unlockEnabled.value ? normalizeUnlockFilter(unlockFilter.value) : []
+  if (unlockEnabled.value && !selectedUnlock.length) {
+    showNotification({
+      content: 'unlockMatchRequiredError',
+      type: 'alert-error',
+      key: 'routing-policy-unlock-required',
+    })
+    return
+  }
+
   const item: OpenboxRoutingPolicy = {
     ...draft.value,
     id: draft.value.id || `policy-${Date.now()}`,
@@ -1548,10 +2111,10 @@ const saveDraft = async () => {
     ...collected,
     notes,
   }
-  const unlockFilter = (draft.value.unlockFilter || []).filter((id) => UNLOCK_PLATFORMS.some((p) => p.id === id))
-  if (unlockFilter.length) {
-    item.unlockFilter = unlockFilter
-    item.unlockFilterMode = draft.value.unlockFilterMode === 'or' ? 'or' : 'and'
+  if (selectedUnlock.length) {
+    item.unlockFilter = selectedUnlock
+    if (unlockMode.value === 'or') item.unlockFilterMode = 'or'
+    else delete item.unlockFilterMode
   } else {
     delete item.unlockFilter
     delete item.unlockFilterMode

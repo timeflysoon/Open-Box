@@ -48,6 +48,9 @@ MISSING_PREFIXES = (
     "wanExit",
     "wanExits",
     "preferredWan",
+    "nodeTipTabWanExit",
+    "nodeTipWanExit",
+    "subscriptionTabWanExit",
 )
 # 例外 B:键保留但上游 en 就是空串(main 也不引用它);空值检查对它放行,别的键仍不许空。
 EMPTY_OK = {"chainProxyEmptyHintSuffix"}

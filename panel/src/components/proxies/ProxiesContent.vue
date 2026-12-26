@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useCalculateMaxProxies } from '@/composables/proxiesScroll'
 import { PROXY_TAB_TYPE } from '@/constant'
 import {
   buildProxyCategoryGroups,
@@ -7,16 +8,9 @@ import {
   isProxyCategoryEnabled,
   sortProxyCategoryGroups,
 } from '@/helper/proxyCategory'
-import { useCalculateMaxProxies } from '@/composables/proxiesScroll'
-import {
-  handlerProxySelect,
-  proxiesTabShow,
-  proxyNodesLatencyTest,
-} from '@/store/proxies'
-import {
-  providerProxyCategoryCollapseMap,
-  providerProxyCategoryOrderMap,
-} from '@/store/settings'
+import { unlockPolicyMatchState } from '@/store/openboxPolicyState'
+import { handlerProxySelect, proxiesTabShow, proxyNodesLatencyTest } from '@/store/proxies'
+import { providerProxyCategoryCollapseMap, providerProxyCategoryOrderMap } from '@/store/settings'
 import { Bars3Icon } from '@heroicons/vue/24/outline'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -37,6 +31,8 @@ const props = defineProps<{
   renderAll?: boolean
   providerCategoryEnabled?: boolean
   providerCategoryWildcard?: string
+  unlockPolicyName?: string
+  balanceGroupName?: string
 }>()
 
 const { maxProxies } = useCalculateMaxProxies(
@@ -78,7 +74,9 @@ const orderedProxyCategories = computed({
       providerProxyCategoryOrderMap.value[proxyCategoryOrderKey.value] ?? [],
     ),
   set: (newOrder) => {
-    providerProxyCategoryOrderMap.value[proxyCategoryOrderKey.value] = newOrder.map(({ name }) => name)
+    providerProxyCategoryOrderMap.value[proxyCategoryOrderKey.value] = newOrder.map(
+      ({ name }) => name,
+    )
   },
 })
 
@@ -92,7 +90,8 @@ const toggleCategoryCollapsed = (categoryName: string) => {
 }
 
 const categoryLatencyTestingMap = ref<Record<string, boolean>>({})
-const isCategoryLatencyTesting = (categoryName: string) => categoryLatencyTestingMap.value[categoryName] ?? false
+const isCategoryLatencyTesting = (categoryName: string) =>
+  categoryLatencyTestingMap.value[categoryName] ?? false
 const handlerCategoryLatencyTest = async (categoryName: string, categoryProxies: string[]) => {
   if (isCategoryLatencyTesting(categoryName)) return
   categoryLatencyTestingMap.value[categoryName] = true
@@ -156,6 +155,7 @@ const selectProxy = (nodeName: string) => {
               :nodes="element.proxies"
               :now="now"
               :group-name="name"
+              :balance-group-name="balanceGroupName"
               :force-dots="true"
             />
           </template>
@@ -169,7 +169,11 @@ const selectProxy = (nodeName: string) => {
                 :auto-scroll="autoScroll"
                 :name="node"
                 :group-name="name"
+                :balance-group-name="balanceGroupName"
                 :active="node === now"
+                :unlock-state="
+                  unlockPolicyName ? unlockPolicyMatchState(unlockPolicyName, node) : null
+                "
                 @click.stop="selectProxy(node)"
               />
             </template>
@@ -189,7 +193,9 @@ const selectProxy = (nodeName: string) => {
         :auto-scroll="autoScroll"
         :name="node"
         :group-name="name"
+        :balance-group-name="balanceGroupName"
         :active="node === now"
+        :unlock-state="unlockPolicyName ? unlockPolicyMatchState(unlockPolicyName, node) : null"
         @click.stop="selectProxy(node)"
       />
     </template>

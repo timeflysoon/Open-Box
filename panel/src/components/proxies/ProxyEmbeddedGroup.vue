@@ -26,6 +26,11 @@
         </div>
         <div class="flex min-w-0 flex-1 flex-col gap-1">
           <div class="flex min-w-0 items-center gap-1">
+            <span
+              v-if="configuredUpstream"
+              class="badge badge-ghost badge-xs shrink-0"
+              >{{ $t('chainUpstreamLayer') }}</span
+            >
             <span class="shrink-0 text-base">{{ displayName }}</span>
             <span class="text-base-content/60 min-w-0 flex-1 truncate text-xs">
               {{ typeText }} ({{ proxiesCount }})
@@ -49,6 +54,9 @@
             <div class="flex min-w-0 flex-1 items-center gap-1 truncate pr-3 text-sm">
               <ProxyGroupNow
                 :name="name"
+                :now-override="nowOverride"
+                :blocked="blocked"
+                :balance-group-name="balanceGroupName"
                 embedded
                 plain
               />
@@ -60,8 +68,9 @@
             v-if="proxyGroup"
             :class="twMerge('bg-base-200/50 hover:bg-base-200 z-10')"
             :loading="isLatencyTesting"
-            :name="proxyGroup.name"
-            :group-name="proxyGroup.name"
+            :name="policyActive ? effectiveNow || undefined : proxyGroup.name"
+            :group-name="blocked ? undefined : proxyGroup.name"
+            :timeline-name="blocked ? undefined : derivedTag || proxyGroup.name"
             @click.stop="handlerLatencyTest"
           />
           <div class="text-base-content/80 mt-auto w-full text-right text-xs">
@@ -74,6 +83,11 @@
         class="relative flex items-center gap-2"
       >
         <div class="flex flex-1 items-center gap-1">
+          <span
+            v-if="configuredUpstream"
+            class="badge badge-ghost badge-xs shrink-0"
+            >{{ $t('chainUpstreamLayer') }}</span
+          >
           <ProxyName
             :name="name"
             :icon-size="proxyGroupIconSize"
@@ -101,8 +115,9 @@
           v-if="proxyGroup"
           :class="twMerge('bg-base-200/50 hover:bg-base-200 z-10')"
           :loading="isLatencyTesting"
-          :name="proxyGroup.name"
-          :group-name="proxyGroup.name"
+          :name="policyActive ? effectiveNow || undefined : proxyGroup.name"
+          :group-name="blocked ? undefined : proxyGroup.name"
+          :timeline-name="blocked ? undefined : derivedTag || proxyGroup.name"
           @click.stop="handlerLatencyTest"
         />
       </div>
@@ -113,6 +128,9 @@
         <div class="flex flex-1 items-center gap-1 truncate text-sm">
           <ProxyGroupNow
             :name="name"
+            :now-override="nowOverride"
+            :blocked="blocked"
+            :balance-group-name="balanceGroupName"
             embedded
             plain
           />
@@ -148,6 +166,20 @@
         manyProxies && 'motion-safe:animate-[ob-fade-in_160ms_ease-out]',
       ]"
     >
+      <p
+        v-if="policyActive && targetStatus"
+        class="text-base-content/60 mb-2 text-xs tabular-nums"
+      >
+        {{
+          $t('unlockPenetrationMatched', {
+            matched: targetStatus.matchedCount ?? 0,
+            total: targetStatus.totalCount ?? 0,
+          })
+        }}
+        <template v-if="targetStatus.excludedManualLanes">
+          · {{ $t('unlockPopoverManualLanesExcluded') }}
+        </template>
+      </p>
       <template v-if="isFailover">
         <FailoverLaneCards
           :group-name="name"
@@ -163,6 +195,8 @@
           :chain-members="chainMembers"
           :count="String(proxiesCount)"
           :flush-bottom="!normalMembers.length"
+          :unlock-policy-name="policyActive && rootGroupName ? rootGroupName : undefined"
+          :derived-tag="derivedTag"
           :collapse-key-prefix="currentPenetrationKeyPrefix || undefined"
           :default-expanded="defaultExpanded"
           @select="handleSelectionChange"
@@ -175,9 +209,11 @@
           :is="groupProxiesByProvider ? ProxiesByProvider : ProxiesContent"
           v-if="normalMembers.length"
           :name="name"
-          :now="proxyGroup.now ?? ''"
-          :render-proxies="normalMembers"
+          :now="effectiveNow"
+          :render-proxies="sortedNormalMembers"
           :render-all="true"
+          :unlock-policy-name="policyActive && rootGroupName ? rootGroupName : undefined"
+          :balance-group-name="balanceGroupName"
           @select="handleSelectionChange"
         />
       </template>
@@ -197,8 +233,15 @@ import { isWindowResizing } from '@/helper/windowResizeState'
 import { chainDownloadSpeed } from '@/store/connections'
 import { loadNodeScores } from '@/store/nodeScore'
 import { failoverMembersOf, isFailoverGroup } from '@/store/openboxFailover'
+import {
+  resolveUnlockPolicyState,
+  unlockExecTag,
+  unlockPolicyMatchState,
+  unlockPolicyStatusByName,
+} from '@/store/openboxPolicyState'
 import { nodeUpstreams } from '@/store/openboxSiteSets'
 import {
+  getProxyCurrentNode,
   hiddenGroupMap,
   outboundDisplayName,
   proxyGroupLatencyTest,
@@ -234,6 +277,7 @@ const emit = defineEmits<{
 const props = withDefaults(
   defineProps<{
     name: string
+    configuredUpstream?: boolean
     level?: number
     rootGroupName?: string
     selectedLaneId?: string | null
@@ -242,6 +286,7 @@ const props = withDefaults(
     defaultExpanded?: boolean
   }>(),
   {
+    configuredUpstream: false,
     level: 1,
     rootGroupName: '',
     selectedLaneId: null,
@@ -260,6 +305,50 @@ const typeKey = computed(() =>
 )
 const typeText = computed(() => (typeKey.value ? t(typeKey.value) : (proxyGroup.value?.type ?? '')))
 const isFailover = computed(() => isFailoverGroup(props.name))
+
+const targetStatus = computed(() => {
+  if (!props.rootGroupName) return null
+  const status = unlockPolicyStatusByName(props.rootGroupName)
+  if (
+    !status ||
+    status.logicalTarget !== props.name ||
+    status.status === 'inactive_manual' ||
+    status.status === 'inactive_builtin'
+  )
+    return null
+  return status
+})
+const policyState = computed(() => {
+  if (!targetStatus.value || !props.rootGroupName) return null
+  return resolveUnlockPolicyState(
+    props.rootGroupName,
+    targetStatus.value,
+    proxyMap.value,
+    unlockExecTag(props.rootGroupName),
+  )
+})
+const derivedTag = computed(() =>
+  policyState.value?.kind === 'derived' ? policyState.value.tag : undefined,
+)
+const blocked = computed(() => policyState.value?.kind === 'blocked')
+const policyActive = computed(
+  () => Boolean(targetStatus.value) && policyState.value?.kind !== 'passthrough',
+)
+const balanceGroupName = computed(() => (blocked.value ? '' : derivedTag.value))
+const effectiveNow = computed(() => {
+  const state = policyState.value
+  if (!state) return ''
+  if (state.kind === 'blocked') return ''
+  if (state.kind === 'derived') {
+    return getProxyCurrentNode(state.tag) || state.proxy.now || ''
+  }
+  return getProxyCurrentNode(props.name)
+})
+const nowOverride = computed(() => {
+  if (!policyActive.value) return undefined
+  return blocked.value ? '' : effectiveNow.value
+})
+
 const allProxies = computed(() =>
   isFailover.value
     ? failoverMembersOf(props.name, proxyGroup.value?.all ?? [])
@@ -302,6 +391,16 @@ const normalMembers = computed(() =>
     ? renderProxies.value.filter((name) => !chainNodeNames.value.has(name))
     : renderProxies.value,
 )
+const sortedNormalMembers = computed(() => {
+  if (!policyActive.value || !props.rootGroupName) return normalMembers.value
+  const matched: string[] = []
+  const rest: string[] = []
+  for (const member of normalMembers.value) {
+    if (unlockPolicyMatchState(props.rootGroupName, member) === 'matched') matched.push(member)
+    else rest.push(member)
+  }
+  return [...matched, ...rest]
+})
 const hideHeader = computed(() => !isFailover.value && chainMembers.value.length > 0)
 
 const isLatencyTesting = ref(false)

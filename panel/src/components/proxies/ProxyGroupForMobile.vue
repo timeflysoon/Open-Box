@@ -13,7 +13,9 @@
       class="card absolute transition-[width,transform,max-height] duration-200 ease-out will-change-transform"
       :class="[
         modalMode && blurIntensity < 5 && 'backdrop-blur-sm!',
-        popping ? ['popup-scroll overflow-y-auto overscroll-contain', SCROLLABLE_PARENT_CLASS] : 'overflow-hidden',
+        popping
+          ? ['popup-scroll overflow-y-auto overscroll-contain', SCROLLABLE_PARENT_CLASS]
+          : 'overflow-hidden',
       ]"
       :style="cardStyle"
       @contextmenu.prevent.stop="handlerLatencyTest"
@@ -31,6 +33,7 @@
           :site-set="isSiteSet"
           :failover-rejected="isRejected"
           :failover-rejected-tip="rejectedTip"
+          :unlock-status="unlockStatus"
           :class="proxyGroup?.icon && 'mr-10'"
         />
         <div class="flex items-center">
@@ -58,9 +61,9 @@
             v-if="proxyGroup"
             :class="twMerge('bg-base-200/50 hover:bg-base-200 z-10')"
             :loading="isLatencyTesting"
-            :name="proxyGroup.name"
-            :group-name="proxyGroup.name"
-            :timeline-name="proxyGroup.name"
+            :name="latencyNames.name"
+            :group-name="latencyNames.groupName"
+            :timeline-name="latencyNames.timelineName"
             @click.stop="handlerLatencyTest"
           />
         </div>
@@ -88,9 +91,10 @@
 <script setup lang="ts">
 import { useBounceOnVisible } from '@/composables/bouncein'
 import { useGroupNodeStats } from '@/composables/groupNodeStats'
+import { disableProxiesPageScroll } from '@/composables/proxies'
 import { useRenderProxies } from '@/composables/renderProxies'
-import { groupTypeLabelKey } from '@/helper/proxyGroupType'
 import { isHiddenGroup } from '@/helper'
+import { groupTypeLabelKey } from '@/helper/proxyGroupType'
 import { SCROLLABLE_PARENT_CLASS } from '@/helper/utils'
 import { loadNodeScores } from '@/store/nodeScore'
 import {
@@ -100,10 +104,14 @@ import {
   isFailoverRejected,
   watchFailoverStatus,
 } from '@/store/openboxFailover'
+import {
+  resolveUnlockPolicyState,
+  unlockExecTag,
+  unlockPolicyStatusByName,
+} from '@/store/openboxPolicyState'
 import { siteSetNames } from '@/store/openboxSiteSets'
 import { hiddenGroupMap, proxyGroupLatencyTest, proxyMap } from '@/store/proxies'
 import { blurIntensity, largeProxyGroupIcon, manageHiddenGroup } from '@/store/settings'
-import { disableProxiesPageScroll } from '@/composables/proxies'
 import { EyeIcon, EyeSlashIcon } from '@heroicons/vue/24/outline'
 import { twMerge } from 'tailwind-merge'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -117,15 +125,36 @@ import ProxyIcon from './ProxyIcon.vue'
 const props = defineProps<{ name: string }>()
 const { t } = useI18n()
 const proxyGroup = computed(() => proxyMap.value[props.name])
+const unlockStatus = computed(() =>
+  siteSetNames.value.has(props.name) ? unlockPolicyStatusByName(props.name) : null,
+)
+const latencyNames = computed(() => {
+  const name = proxyGroup.value?.name
+  if (!name) return { name: undefined, groupName: undefined, timelineName: undefined }
+  const state = resolveUnlockPolicyState(
+    props.name,
+    unlockStatus.value,
+    proxyMap.value,
+    unlockExecTag(props.name),
+  )
+  if (state.kind === 'blocked')
+    return { name: undefined, groupName: undefined, timelineName: undefined }
+  if (state.kind === 'derived') return { name, groupName: state.tag, timelineName: state.tag }
+  return { name, groupName: name, timelineName: name }
+})
 const isFailover = computed(() => isFailoverGroup(props.name))
 const isRejected = computed(() => isFailover.value && isFailoverRejected(props.name))
 const rejectedTip = computed(() => {
   if (!isRejected.value) return ''
   const reasons = failoverFailReasons(props.name)
-  return reasons ? `${t('failoverRejectedHint')}\n${t('failoverFailReason', { reasons })}` : t('failoverRejectedHint')
+  return reasons
+    ? `${t('failoverRejectedHint')}\n${t('failoverFailReason', { reasons })}`
+    : t('failoverRejectedHint')
 })
 const allProxies = computed(() =>
-  isFailover.value ? failoverMembersOf(props.name, proxyGroup.value?.all ?? []) : (proxyGroup.value?.all ?? []),
+  isFailover.value
+    ? failoverMembersOf(props.name, proxyGroup.value?.all ?? [])
+    : (proxyGroup.value?.all ?? []),
 )
 const { renderProxies } = useRenderProxies(allProxies, props.name)
 const nodeStats = useGroupNodeStats(allProxies, props.name)
@@ -172,7 +201,13 @@ const calcCardStyle = () => {
   requestAnimationFrame(() => {
     if (!cardWrapperRef.value) return
     if (!modalMode.value) {
-      cardStyle.value = { ...cardStyle.value, width: '100%', maxHeight: '100%', transform: 'translate3d(0, 0, 0) scale(1)', zIndex: 50 }
+      cardStyle.value = {
+        ...cardStyle.value,
+        width: '100%',
+        maxHeight: '100%',
+        transform: 'translate3d(0, 0, 0) scale(1)',
+        zIndex: 50,
+      }
       return
     }
     const manyProxies = renderProxies.value.length > 4
@@ -183,7 +218,13 @@ const calcCardStyle = () => {
     const maxSafeArea = innerHeight * 0.3
     const isLeft = left < innerWidth / 3
     const isTop = (top + bottom) * 0.5 < innerHeight * (manyProxies ? 0.7 : 0.5)
-    const origin = isLeft ? (isTop ? 'top left' : 'bottom left') : isTop ? 'top right' : 'bottom right'
+    const origin = isLeft
+      ? isTop
+        ? 'top left'
+        : 'bottom left'
+      : isTop
+        ? 'top right'
+        : 'bottom right'
     const posX = isLeft ? 'left' : 'right'
     const posY = isTop ? 'top' : 'bottom'
     let translateY = 0
@@ -195,7 +236,8 @@ const calcCardStyle = () => {
       const minSafeBottom = innerHeight - minSafeArea
       const maxSafeBottom = innerHeight - maxSafeArea
       const baseLineBottom = innerHeight - baseLine
-      if (bottom > minSafeBottom || (bottom < maxSafeBottom && manyProxies)) translateY = baseLineBottom - bottom
+      if (bottom > minSafeBottom || (bottom < maxSafeBottom && manyProxies))
+        translateY = baseLineBottom - bottom
       verticalOffset = innerHeight - bottom - translateY
     }
     cardStyle.value = {
@@ -273,5 +315,4 @@ onBeforeUnmount(() => {
   releaseStatus?.()
 })
 useBounceOnVisible(cardRef as never)
-
 </script>

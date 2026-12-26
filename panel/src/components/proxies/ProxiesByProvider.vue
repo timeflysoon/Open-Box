@@ -6,6 +6,7 @@ import {
   isProxyCategoryEnabled,
   sortProxyCategoryGroups,
 } from '@/helper/proxyCategory'
+import { unlockPolicyMatchState } from '@/store/openboxPolicyState'
 import {
   getProxyProviderName,
   handlerProxySelect,
@@ -33,6 +34,8 @@ const props = defineProps<{
   now?: string
   renderProxies: string[]
   renderAll?: boolean
+  unlockPolicyName?: string
+  balanceGroupName?: string
 }>()
 
 type ProviderSection =
@@ -73,8 +76,9 @@ const flattenedSections = computed<ProviderSection[]>(() => {
     }
     const wildcard = providerProxyCategoryWildcardMap.value[providerName] ?? ''
     const providerAllProxies =
-      proxyProviederList.value.find((provider) => provider.name === providerName)?.proxies.map((node) => node.name) ??
-      proxies
+      proxyProviederList.value
+        .find((provider) => provider.name === providerName)
+        ?.proxies.map((node) => node.name) ?? proxies
     const categoryEnabled =
       providerProxyCategoryFeatureEnabled.value &&
       isProxyCategoryEnabled(
@@ -83,7 +87,12 @@ const flattenedSections = computed<ProviderSection[]>(() => {
         providerProxyCategoryEnabledMap.value[providerName] ?? false,
       )
     if (!categoryEnabled) {
-      sections.push({ kind: 'provider', key: `provider:${providerName}`, title: providerName, proxies })
+      sections.push({
+        kind: 'provider',
+        key: `provider:${providerName}`,
+        title: providerName,
+        proxies,
+      })
       continue
     }
     const categories = sortProxyCategoryGroups(
@@ -110,7 +119,10 @@ const renderedSections = computed(() => {
   const out: ProviderSection[] = []
   for (const section of flattenedSections.value) {
     if (count + section.proxies.length > props.renderProxies.length) {
-      out.push({ ...section, proxies: section.proxies.slice(0, props.renderProxies.length - count) })
+      out.push({
+        ...section,
+        proxies: section.proxies.slice(0, props.renderProxies.length - count),
+      })
       break
     }
     out.push(section)
@@ -132,7 +144,8 @@ const toggleSectionCollapsed = (section: ProviderSection) => {
   sectionCollapseMap.value[key] = !isSectionCollapsed(section)
 }
 const sectionLatencyTestingMap = ref<Record<string, boolean>>({})
-const isSectionLatencyTesting = (section: ProviderSection) => sectionLatencyTestingMap.value[section.key] ?? false
+const isSectionLatencyTesting = (section: ProviderSection) =>
+  sectionLatencyTestingMap.value[section.key] ?? false
 const handleSectionLatencyTest = async (section: ProviderSection) => {
   if (section.title === '' || isSectionLatencyTesting(section)) return
   sectionLatencyTestingMap.value[section.key] = true
@@ -179,6 +192,7 @@ const selectProxy = (nodeName: string) => {
             :nodes="section.proxies"
             :now="now"
             :group-name="name"
+            :balance-group-name="balanceGroupName"
             :force-dots="true"
           />
         </template>
@@ -192,7 +206,11 @@ const selectProxy = (nodeName: string) => {
               :auto-scroll="autoScroll"
               :name="node"
               :group-name="name"
+              :balance-group-name="balanceGroupName"
               :active="node === now"
+              :unlock-state="
+                unlockPolicyName ? unlockPolicyMatchState(unlockPolicyName, node) : null
+              "
               @click.stop="selectProxy(node)"
             />
           </template>
@@ -218,7 +236,11 @@ const selectProxy = (nodeName: string) => {
               :auto-scroll="autoScroll"
               :name="node"
               :group-name="name"
+              :balance-group-name="balanceGroupName"
               :active="node === now"
+              :unlock-state="
+                unlockPolicyName ? unlockPolicyMatchState(unlockPolicyName, node) : null
+              "
               @click.stop="selectProxy(node)"
             />
           </template>
@@ -247,6 +269,7 @@ const selectProxy = (nodeName: string) => {
             :nodes="section.proxies"
             :now="now"
             :group-name="name"
+            :balance-group-name="balanceGroupName"
             :force-dots="true"
           />
         </template>
@@ -260,7 +283,11 @@ const selectProxy = (nodeName: string) => {
               :auto-scroll="autoScroll"
               :name="node"
               :group-name="name"
+              :balance-group-name="balanceGroupName"
               :active="node === now"
+              :unlock-state="
+                unlockPolicyName ? unlockPolicyMatchState(unlockPolicyName, node) : null
+              "
               @click.stop="selectProxy(node)"
             />
           </template>

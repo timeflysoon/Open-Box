@@ -30,7 +30,7 @@
           v-if="level.kind === 'lane'"
           :group-name="level.groupName"
           :lane-id="level.laneId"
-          :collapse-key="`${penetrationLevelKey(groupNameRoot, level.groupLevel)}:lane:${level.groupName}:${level.laneId}`"
+          :collapse-key="level.key"
           :default-expanded="false"
         />
         <ProxyEmbeddedGroup
@@ -38,10 +38,11 @@
           :name="level.groupName"
           :level="level.groupLevel"
           :root-group-name="groupNameRoot"
-          :penetration-key-prefix="penetrationLevelKey(groupNameRoot, level.groupLevel)"
+          :collapse-key="level.key"
+          :penetration-key-prefix="level.key"
+          :configured-upstream="level.configuredUpstream"
           :default-expanded="false"
-          :selected-lane-id="selectedLaneFor(level.groupName)"
-          @selection-change="handleSelectionChange"
+          :selected-lane-id="level.selectedLaneId"
           @lane-change="handleLaneChange"
         />
       </div>
@@ -56,7 +57,14 @@ import {
   isFailoverGroup,
   isFailoverInternalTag,
 } from '@/store/openboxFailover'
-import { getProxyGroupChains, proxyMap } from '@/store/proxies'
+import {
+  resolveUnlockPolicyState,
+  unlockConfiguredUpstreams,
+  unlockExecTag,
+  unlockPolicyStatusByName,
+} from '@/store/openboxPolicyState'
+import { nodeUpstreams } from '@/store/openboxSiteSets'
+import { getProxyGroupChains, pendingProxySelectionFor, proxyMap } from '@/store/proxies'
 import { collapseGroupMap } from '@/store/settings'
 import { ChevronDownIcon } from '@heroicons/vue/24/outline'
 import { computed, ref, watch } from 'vue'
@@ -68,14 +76,13 @@ const props = defineProps<{ groupName: string }>()
 const { t } = useI18n()
 const isExpanded = ref(false)
 const groupNameRoot = props.groupName
-const selectedPenetrationGroupMap = ref<Record<string, string>>({})
 
 const actualNextGroupName = (groupName: string) => {
   const next = getProxyGroupChains(groupName)[1] ?? ''
   return isFailoverInternalTag(next) ? '' : next
 }
 const selectedNextGroupName = (groupName: string) => {
-  const selected = selectedPenetrationGroupMap.value[groupName]
+  const selected = pendingProxySelectionFor(groupName)
   if (!selected) return ''
   if (isFailoverInternalTag(selected)) return ''
   return (proxyMap.value[groupName]?.all ?? []).includes(selected) &&
@@ -131,43 +138,89 @@ const handleLaneChange = (groupName: string, laneId: string) => {
   selectedLaneMap.value = { ...selectedLaneMap.value, [groupName]: laneId }
 }
 type Level =
-  | { key: string; kind: 'group'; groupName: string; groupLevel: number }
+  | {
+      key: string
+      kind: 'group'
+      groupName: string
+      groupLevel: number
+      configuredUpstream: boolean
+      selectedLaneId: string | null
+    }
   | { key: string; kind: 'lane'; groupName: string; groupLevel: number; laneId: string }
 const renderedLevels = computed<Level[]>(() => {
+  const root = groupNameRoot
   const out: Level[] = []
+  const policyStatus = unlockPolicyStatusByName(root)
+  const policyState = resolveUnlockPolicyState(
+    root,
+    policyStatus,
+    proxyMap.value,
+    unlockExecTag(root),
+  )
+  const pushGroup = (
+    groupName: string,
+    groupLevel: number,
+    key: string,
+    configuredUpstream: boolean,
+    selectedLaneId: string | null,
+  ) => {
+    out.push({
+      key,
+      kind: 'group',
+      groupName,
+      groupLevel,
+      configuredUpstream,
+      selectedLaneId,
+    })
+    if (selectedLaneId) {
+      out.push({
+        key: `${key}:lane:${groupName}:${selectedLaneId}`,
+        kind: 'lane',
+        groupName,
+        groupLevel,
+        laneId: selectedLaneId,
+      })
+    }
+  }
   penetratedGroups.value.forEach((groupName, index) => {
     const groupLevel = index + 1
-    out.push({ key: groupName, kind: 'group', groupName, groupLevel })
-    if (isFailoverGroup(groupName)) {
-      const laneId = selectedLaneFor(groupName)
-      if (laneId)
-        out.push({
-          key: `lane:${groupName}:${laneId}`,
-          kind: 'lane',
-          groupName,
+    const baseKey = penetrationLevelKey(root, groupLevel)
+    const laneId = selectedLaneFor(groupName)
+    if (policyStatus?.logicalTarget === groupName) {
+      const lane =
+        laneId && isFailoverGroup(groupName)
+          ? (failoverLanesOf(groupName, proxyMap.value) ?? []).find((item) => item.id === laneId)
+          : null
+      const members = lane ? lane.valid : (proxyMap.value[groupName]?.all ?? [])
+      const upstreams = unlockConfiguredUpstreams({
+        policy: root,
+        group: groupName,
+        status: policyStatus,
+        proxies: proxyMap.value,
+        upstreams: nodeUpstreams.value,
+        members,
+        path: penetratedGroups.value,
+        execTag: unlockExecTag(root),
+      })
+      for (const upstream of upstreams) {
+        pushGroup(
+          upstream,
           groupLevel,
-          laneId,
-        })
+          `${baseKey}:chain-upstream:${groupName}:${upstream}`,
+          true,
+          selectedLaneFor(upstream),
+        )
+      }
     }
+    // 策略被拒绝也要保留配置的前置上游组(上面已按 configuredUpstream 列出),普通层照旧显示。
+    if (policyState.kind === 'blocked' && policyStatus?.logicalTarget === groupName) {
+      // 目标层本身仍显示(让用户看见它被拒绝);其成员卡片由 ProxyEmbeddedGroup 按 blocked 处理。
+    }
+    pushGroup(groupName, groupLevel, baseKey, false, laneId)
   })
   return out
 })
 
-const handleSelectionChange = (groupName: string, nodeName: string) => {
-  const next = { ...selectedPenetrationGroupMap.value }
-  for (const key of Object.keys(next)) {
-    if (key !== groupName && (proxyMap.value[groupName]?.all ?? []).includes(key)) delete next[key]
-  }
-  if (
-    (proxyMap.value[groupName]?.all ?? []).includes(nodeName) &&
-    proxyMap.value[nodeName]?.all?.length
-  ) {
-    next[groupName] = nodeName
-  } else {
-    delete next[groupName]
-  }
-  selectedPenetrationGroupMap.value = next
-}
 const penetrationKeyPrefix = (groupName: string) => `penetration:${groupName}:`
 const penetrationLevelKey = (groupName: string, level: number) =>
   `penetration:${groupName}:level-${level}`
@@ -197,7 +250,6 @@ const clearRenderedGroupKeys = (levels?: number[]) => {
 watch(canPenetrate, (value) => {
   if (!value) {
     isExpanded.value = false
-    selectedPenetrationGroupMap.value = {}
   }
 })
 watch(

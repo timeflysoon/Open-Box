@@ -198,6 +198,10 @@ type Built struct {
 	// FirstLayer 是这次部署要写进 config.meta.json 的 firstLayer(除 DNS 转发那 7 个键之外的部分),
 	// 由 kernelgen 生成后算好;部署流程在 DNS 接管之后合并写盘。nil = 不算。
 	FirstLayer map[string]any `json:"-"`
+	// UnlockDerived / PolicyUnlockBindings / UnlockEffectiveHash 写进 config.meta.json 的解锁元数据。
+	UnlockDerived        map[string]any
+	PolicyUnlockBindings map[string]any
+	UnlockEffectiveHash  string
 	// ListIssues:规则集链接没处理好的(tag → 原因),只有 ListedBuilder 会填;部署据此把原因写给用户。
 	ListIssues     map[string]string `json:"-"`
 	rawConfigBytes []byte
@@ -556,8 +560,22 @@ func (g *Generator) BuildWith(ctx context.Context, o *Override) (*Built, error) 
 				tokens = t
 			}
 		}
-		if ApplyUnlockRouting(b.Config, p, groups, tokens, selections) {
+		if changed, derivedMeta, bindingsMeta, effectiveHash, combinedFailover := ApplyUnlockRoutingWithMeta(b.Config, p, groups, tokens, selections, res.Failover); changed {
 			b.InvalidateRaw()
+			b.UnlockDerived = derivedMeta
+			b.PolicyUnlockBindings = bindingsMeta
+			b.UnlockEffectiveHash = effectiveHash
+			if combinedFailover != nil {
+				b.Failover = combinedFailover
+			}
+		} else if len(tokens) > 0 || hasUnlockPolicies(p) {
+			// 无变化也记录当前绑定,穿透/路由结果显示用
+			b.UnlockDerived = derivedMeta
+			b.PolicyUnlockBindings = bindingsMeta
+			b.UnlockEffectiveHash = effectiveHash
+			if combinedFailover != nil {
+				b.Failover = combinedFailover
+			}
 		}
 	}
 	// 入口旁路(etc/entry-bypass.nft):端口放行与不进内核的终端。

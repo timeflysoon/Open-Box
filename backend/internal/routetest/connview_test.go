@@ -1,6 +1,7 @@
 package routetest
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
@@ -113,5 +114,33 @@ func TestViewOfMihomoNoDomain(t *testing.T) {
 	v, _ = ViewOf(conn, []string{"DIRECT"}, ViewConfig{Mihomo: true})
 	if !v.NoDomain || v.Rule != "IPCIDR(1.1.1.1/32)" {
 		t.Errorf("带前提的 IP-CIDR 应该标 noDomain:%+v", v)
+	}
+}
+
+func TestViewOfUnlockDisplayCleanup(t *testing.T) {
+	meta := map[string]any{
+		"unlockDerived": map[string]any{
+			"__uf:all-auto:6b0d6a9a": map[string]any{"sourceGroupTag": "所有-自动", "filter": []string{"chatgpt"}, "failClosed": false},
+		},
+		"policyUnlockBindings": map[string]any{
+			"AI": map[string]any{"execTag": "__uf:p:policy-ai", "derivedTag": "__uf:all-auto:6b0d6a9a", "logicalTarget": "所有-自动", "effectiveOutbound": "__uf:all-auto:6b0d6a9a"},
+		},
+	}
+	conn := &singbox.KernelConn{Chains: []string{"hk-01", "__uf:all-auto:6b0d6a9a", "__uf:p:policy-ai"}, Rule: "rule_set=geosite-ai"}
+	v, ok := ViewOf(conn, nil, ViewConfig{UnlockMeta: meta})
+	if !ok || strings.Join(v.Chains, ",") != "AI,所有-自动,hk-01" {
+		t.Fatalf("active chains = %v", v.Chains)
+	}
+	if v.Owner == nil || v.Owner.Kind != "policy" || v.Owner.Name != "AI" || !v.ViaProxy {
+		t.Fatalf("active owner/via = %+v %v", v.Owner, v.ViaProxy)
+	}
+
+	blocked := &singbox.KernelConn{Chains: []string{"__uf:block", "__uf:p:policy-ai"}, Rule: "rule_set=geosite-ai"}
+	v, ok = ViewOf(blocked, nil, ViewConfig{UnlockMeta: meta})
+	if !ok || strings.Join(v.Chains, ",") != "AI,__uf:block" {
+		t.Fatalf("blocked chains = %v", v.Chains)
+	}
+	if v.Owner == nil || v.Owner.Name != "AI" || v.ViaProxy {
+		t.Fatalf("blocked owner/via = %+v %v", v.Owner, v.ViaProxy)
 	}
 }
