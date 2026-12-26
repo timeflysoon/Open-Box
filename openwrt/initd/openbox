@@ -178,11 +178,106 @@ openbox_dnsmasq_restart() {
 # 每次启动都会被重新接管,面板显示 none、实际 dnsmasq 又指回内核)。没有状态文件才是老版本
 # 没记录,照旧全量接管兜底。
 # 幂等:已经是目标状态就一个字不动,面板 deploy 之后的 restart 不会多重启一次 dnsmasq。
+openbox_ensure_dnsmasq_backup() {
+	: "${DATA:=${OPENBOX_ROOT:-/opt/open-box}/data}"
+	: "${DNSMASQ_BACKUP:=$DATA/dnsmasq-backup.txt}"
+	: "${DNSMASQ_TAKEOVER:=$DATA/dnsmasq-takeover.txt}"
+	: "${DNSMASQ_FORWARD_CONF:=open-box.conf}"
+	: "${OPENBOX_DNS_UPSTREAM:=127.0.0.1#7853}"
+	mkdir -p "$DATA"
+	if [ ! -f "$DNSMASQ_BACKUP" ]; then
+		{
+			echo '# openbox-backup-fields=server,noresolv,cachesize,max_cache_ttl'
+			uci -q show dhcp.@dnsmasq[0]
+		} > "$DNSMASQ_BACKUP"
+		return 0
+	fi
+	if ! grep -q '^# openbox-backup-fields=' "$DNSMASQ_BACKUP" 2>/dev/null; then
+		_ob_bsec="$(uci -q show dhcp.@dnsmasq[0] | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq.*/\1/p' | head -n 1)"
+		[ -n "$_ob_bsec" ] || _ob_bsec=dnsmasq
+		_ob_bcs=""
+		_ob_bttl=""
+		# 若旧备份来自完整的 `uci show`(已含其它 dnsmasq 基础项),未出现 cachesize/max_cache_ttl 说明接管前本就未设置,不从运行态回填;
+		# 若旧备份来自旧版面板精简格式,则读取运行态但必须剔除已被接管改写的值(cachesize=0 / max_cache_ttl=600 等),防止将接管态固化进备份。
+		if ! grep -qE '^dhcp\.[^.=]+\.(domainneeded|local|leasefile|resolvfile|authoritative)=' "$DNSMASQ_BACKUP" 2>/dev/null; then
+			_ob_bcs="$(uci -q get dhcp.@dnsmasq[0].cachesize)"
+			_ob_bttl="$(uci -q get dhcp.@dnsmasq[0].max_cache_ttl)"
+			_ob_tplan=""
+			_ob_thas_cs=""
+			_ob_tcs=""
+			_ob_thas_ttl=""
+			_ob_tttl=""
+			if [ -f "$DNSMASQ_TAKEOVER" ]; then
+				while IFS= read -r _ob_tline || [ -n "$_ob_tline" ]; do
+					case "$_ob_tline" in
+						plan=*) _ob_tplan="${_ob_tline#plan=}" ;;
+						cachesize=*) _ob_tcs="${_ob_tline#cachesize=}"; _ob_thas_cs=1 ;;
+						max_cache_ttl=*) _ob_tttl="${_ob_tline#max_cache_ttl=}"; _ob_thas_ttl=1 ;;
+					esac
+				done < "$DNSMASQ_TAKEOVER"
+			fi
+			_ob_twas_all=""
+			if [ "$_ob_tplan" = "all" ]; then
+				_ob_twas_all=1
+			elif [ -z "$_ob_tplan" ]; then
+				_ob_bservers="$(uci -q get dhcp.@dnsmasq[0].server)"
+				if [ -n "$_ob_bservers" ]; then
+					_ob_all_ours=1
+					for _ob_bsrv in $_ob_bservers; do
+						[ "$_ob_bsrv" = "$OPENBOX_DNS_UPSTREAM" ] || { _ob_all_ours=""; break; }
+					done
+					[ -n "$_ob_all_ours" ] && _ob_twas_all=1
+				fi
+			fi
+			_ob_twas_dom=""
+			if [ "$_ob_tplan" = "domains" ]; then
+				_ob_twas_dom=1
+			elif [ -z "$_ob_tplan" ] && [ -z "$_ob_twas_all" ]; then
+				_ob_bconfdir="$(openbox_dnsmasq_confdir)"
+				[ -f "$_ob_bconfdir/$DNSMASQ_FORWARD_CONF" ] && _ob_twas_dom=1
+			fi
+			if [ -n "$_ob_thas_cs" ] && [ "$_ob_bcs" = "$_ob_tcs" ]; then
+				_ob_bcs=""
+			elif [ -n "$_ob_twas_all" ] && [ "$_ob_bcs" = "0" ]; then
+				_ob_bcs=""
+			fi
+			if [ -n "$_ob_thas_ttl" ] && [ "$_ob_bttl" = "$_ob_tttl" ]; then
+				_ob_bttl=""
+			elif [ -n "$_ob_twas_dom" ] && [ "$_ob_bttl" = "600" ]; then
+				_ob_bttl=""
+			fi
+		fi
+		{
+			echo '# openbox-backup-fields=server,noresolv,cachesize,max_cache_ttl'
+			cat "$DNSMASQ_BACKUP"
+			if [ -n "$_ob_bcs" ] && ! grep -q '\.cachesize=' "$DNSMASQ_BACKUP" 2>/dev/null; then
+				echo "dhcp.$_ob_bsec.cachesize='$_ob_bcs'"
+			fi
+			if [ -n "$_ob_bttl" ] && ! grep -q '\.max_cache_ttl=' "$DNSMASQ_BACKUP" 2>/dev/null; then
+				echo "dhcp.$_ob_bsec.max_cache_ttl='$_ob_bttl'"
+			fi
+		} > "$DNSMASQ_BACKUP.ob-new" && mv -f "$DNSMASQ_BACKUP.ob-new" "$DNSMASQ_BACKUP"
+	fi
+}
+
 openbox_apply_takeover() {
+	: "${DATA:=${OPENBOX_ROOT:-/opt/open-box}/data}"
+	: "${DNSMASQ_BACKUP:=$DATA/dnsmasq-backup.txt}"
+	: "${DNSMASQ_TAKEOVER:=$DATA/dnsmasq-takeover.txt}"
+	: "${DNSMASQ_FORWARD_SRC:=$DATA/dnsmasq-forward.conf}"
+	: "${DNSMASQ_FORWARD_CONF:=open-box.conf}"
+	: "${DNSMASQ_QUERY_LOG:=/var/run/dnsmasq/open-box-query.log}"
+	: "${DNSMASQ_QUERY_LOG_FAILED:=$DATA/dnsmasq-query-log.failed}"
+	: "${CONF_META:=${OPENBOX_ROOT:-/opt/open-box}/etc/config.meta.json}"
+	: "${OPENBOX_DNS_UPSTREAM:=127.0.0.1#7853}"
 	openbox_dnsmasq_mode || return 0
 	command -v uci >/dev/null 2>&1 || return 0
 	_ob_want=""
 	_ob_want_noresolv=""
+	_ob_want_cachesize=""
+	_ob_has_cachesize=""
+	_ob_want_max_ttl=""
+	_ob_has_max_ttl=""
 	_ob_plan=""
 	if [ -f "$DNSMASQ_TAKEOVER" ]; then
 		while IFS= read -r _ob_line || [ -n "$_ob_line" ]; do
@@ -190,6 +285,8 @@ openbox_apply_takeover() {
 				plan=*) _ob_plan="${_ob_line#plan=}" ;;
 				server=*) _ob_want="$_ob_want ${_ob_line#server=}" ;;
 				noresolv=1) _ob_want_noresolv=1 ;;
+				cachesize=*) _ob_want_cachesize="${_ob_line#cachesize=}"; _ob_has_cachesize=1 ;;
+				max_cache_ttl=*) _ob_want_max_ttl="${_ob_line#max_cache_ttl=}"; _ob_has_max_ttl=1 ;;
 			esac
 		done < "$DNSMASQ_TAKEOVER"
 	fi
@@ -201,6 +298,8 @@ openbox_apply_takeover() {
 	fi
 	_ob_have_noresolv="$(uci -q get dhcp.@dnsmasq[0].noresolv)"
 	[ "$_ob_have_noresolv" = "1" ] || _ob_have_noresolv=""
+	_ob_have_cachesize="$(uci -q get dhcp.@dnsmasq[0].cachesize)"
+	_ob_have_max_ttl="$(uci -q get dhcp.@dnsmasq[0].max_cache_ttl)"
 	_ob_confdir="$(openbox_dnsmasq_confdir)"
 	_ob_installed="$_ob_confdir/$DNSMASQ_FORWARD_CONF"
 	# 两种接管模式都重放受管文件:all 没有逐域名 server 条目,但仍需要重写的 rebind 例外。
@@ -228,14 +327,40 @@ openbox_apply_takeover() {
 			ln -sf /dev/null "$DNSMASQ_QUERY_LOG"
 		fi
 	fi
-	# 按域名转发:uci 里是用户自己的上游,一个字不碰;只保证转发文件在 conf-dir 里(那是 /tmp,开机是空的)
-	# 且和正本一致、noresolv 和状态文件一致。都对就不重启 dnsmasq
+	[ -f "$DNSMASQ_BACKUP" ] && openbox_ensure_dnsmasq_backup
+	# 按域名转发:uci 里是用户自己的上游,不改 server;只保证转发文件在 conf-dir 里且 noresolv/cachesize/max_cache_ttl 与目标一致。
 	if [ "$_ob_plan" = "domains" ]; then
-		if [ "$_ob_want_noresolv" != "$_ob_have_noresolv" ]; then
+		if [ -z "$_ob_has_max_ttl" ]; then
+			case "$_ob_have_max_ttl" in
+				''|*[!0-9]*) _ob_want_max_ttl=600 ;;
+				*) if [ "$_ob_have_max_ttl" -gt 0 ] && [ "$_ob_have_max_ttl" -lt 600 ]; then _ob_want_max_ttl="$_ob_have_max_ttl"; else _ob_want_max_ttl=600; fi ;;
+			esac
+			_ob_has_max_ttl=1
+		fi
+		_ob_dom_uci_diff=""
+		[ "$_ob_want_noresolv" != "$_ob_have_noresolv" ] && _ob_dom_uci_diff=1
+		[ -n "$_ob_has_cachesize" ] && [ "$_ob_want_cachesize" != "$_ob_have_cachesize" ] && _ob_dom_uci_diff=1
+		[ -n "$_ob_has_max_ttl" ] && [ "$_ob_want_max_ttl" != "$_ob_have_max_ttl" ] && _ob_dom_uci_diff=1
+		if [ -n "$_ob_dom_uci_diff" ]; then
+			openbox_ensure_dnsmasq_backup
 			if [ -n "$_ob_want_noresolv" ]; then
 				uci -q set dhcp.@dnsmasq[0].noresolv=1
 			else
 				uci -q delete dhcp.@dnsmasq[0].noresolv
+			fi
+			if [ -n "$_ob_has_cachesize" ]; then
+				if [ -n "$_ob_want_cachesize" ]; then
+					uci -q set dhcp.@dnsmasq[0].cachesize="$_ob_want_cachesize"
+				else
+					uci -q delete dhcp.@dnsmasq[0].cachesize
+				fi
+			fi
+			if [ -n "$_ob_has_max_ttl" ]; then
+				if [ -n "$_ob_want_max_ttl" ]; then
+					uci -q set dhcp.@dnsmasq[0].max_cache_ttl="$_ob_want_max_ttl"
+				else
+					uci -q delete dhcp.@dnsmasq[0].max_cache_ttl
+				fi
 			fi
 			uci -q commit dhcp
 			_ob_restart=1
@@ -243,26 +368,43 @@ openbox_apply_takeover() {
 		[ -n "$_ob_restart" ] && openbox_dnsmasq_restart
 		return 0
 	fi
-	# 全量接管(plan=all / 老版本没记录):上游只能剩内核这一个,noresolv=1。比的是完整列表——只看
-	# 我们自己的条目在不在,列表里混着原上游也会被当成"已经到位"而放过(复审 S1):dnsmasq 会挑
-	# "最快的"那台去问,走代理的域名就被原上游答了
+	# 全量接管(plan=all / 老版本没记录):上游只能剩内核这一个,noresolv=1,cachesize=0。
 	[ -z "$_ob_want" ] && _ob_want=" $OPENBOX_DNS_UPSTREAM"
 	_ob_want_noresolv=1
+	if [ -z "$_ob_has_cachesize" ]; then
+		_ob_want_cachesize=0
+		_ob_has_cachesize=1
+	fi
 	_ob_have="$(uci -q get dhcp.@dnsmasq[0].server)"
+	_ob_ttl_ok=1
+	if [ -n "$_ob_has_max_ttl" ] && [ "$_ob_want_max_ttl" != "$_ob_have_max_ttl" ]; then
+		_ob_ttl_ok=""
+	fi
 	if [ "$(printf '%s\n' $_ob_want | sort)" = "$(printf '%s\n' $_ob_have | sort)" ] \
-		&& [ "$_ob_want_noresolv" = "$_ob_have_noresolv" ] && [ -z "$_ob_restart" ]; then
+		&& [ "$_ob_want_noresolv" = "$_ob_have_noresolv" ] \
+		&& [ "$_ob_want_cachesize" = "$_ob_have_cachesize" ] \
+		&& [ -n "$_ob_ttl_ok" ] && [ -z "$_ob_restart" ]; then
 		return 0
 	fi
-	# 备份文件是 stop 清理与面板还原的依据:第一次接管前先留底
-	if [ ! -f "$DNSMASQ_BACKUP" ]; then
-		mkdir -p "$DATA"
-		uci -q show dhcp.@dnsmasq[0] > "$DNSMASQ_BACKUP"
-	fi
+	# 备份文件是 stop 清理与面板还原的依据:第一次接管或旧版备份升级前先留底
+	openbox_ensure_dnsmasq_backup
 	uci -q delete dhcp.@dnsmasq[0].server
 	for _ob_server in $_ob_want; do
 		uci -q add_list dhcp.@dnsmasq[0].server="$_ob_server"
 	done
 	uci -q set dhcp.@dnsmasq[0].noresolv=1
+	if [ -n "$_ob_want_cachesize" ]; then
+		uci -q set dhcp.@dnsmasq[0].cachesize="$_ob_want_cachesize"
+	else
+		uci -q delete dhcp.@dnsmasq[0].cachesize
+	fi
+	if [ -n "$_ob_has_max_ttl" ]; then
+		if [ -n "$_ob_want_max_ttl" ]; then
+			uci -q set dhcp.@dnsmasq[0].max_cache_ttl="$_ob_want_max_ttl"
+		else
+			uci -q delete dhcp.@dnsmasq[0].max_cache_ttl
+		fi
+	fi
 	uci -q commit dhcp
 	openbox_dnsmasq_restart
 	echo "openbox: dnsmasq upstream re-pointed to sing-box ($_ob_want )" >&2
@@ -643,17 +785,22 @@ openbox_cleanup() {
 	# noresolv(AdGuard Home / Pi-hole 之类会自行设置)、或者仅因用户自己配置了
 	# server 列表就触发一次无谓的 uci commit + dnsmasq 重启。
 	if [ -f "$DNSMASQ_BACKUP" ]; then
-		# 按备份把 dnsmasq 还原到接管前:整段清空后重建 server 列表和 noresolv——和面板的
-		# restoreDnsTakeover 同一语义。以前只摘掉我们自己写的条目、删掉 noresolv:接管前用户若配置了
-		# 显式上游(server=9.9.9.9 + noresolv=1),停止之后上游列表就是空的,原值只留在备份里——
-		# 没有 WAN 自动 DNS 的设备(禁用 peerdns、静态组网)从此没有解析,有 WAN DNS 的也被改了路径。
-		# 备份是 `uci -q show dhcp.@dnsmasq[0]` 的原样输出:list 值形如 .server='1.1.1.1' '8.8.8.8',
-		# 每个值单独加引号、空格分隔;noresolv 形如 .noresolv='1'。
+		# 按备份把 dnsmasq 还原到接管前:整段清空后重建 server 列表、noresolv、cachesize 与 max_cache_ttl——
+		# 和面板的 RestoreDNSTakeover 同一语义。兼容未包含 cachesize 元信息头的旧版备份文件。
 		uci -q delete dhcp.@dnsmasq[0].server
 		uci -q delete dhcp.@dnsmasq[0].noresolv
 		_ob_noresolv=""
+		_ob_cachesize=""
+		_ob_max_ttl=""
+		_ob_has_cache_meta=""
 		while IFS= read -r _ob_line || [ -n "$_ob_line" ]; do
 			case "$_ob_line" in
+				'# openbox-backup-fields='*cachesize*)
+					_ob_has_cache_meta=1
+					;;
+				*.domainneeded=*|*.local=*|*.leasefile=*|*.resolvfile=*|*.authoritative=*)
+					_ob_has_cache_meta=1
+					;;
 				*.server=*)
 					_ob_rhs="${_ob_line#*.server=}"
 					while [ -n "$_ob_rhs" ]; do
@@ -661,7 +808,7 @@ openbox_cleanup() {
 							"'"*) _ob_rhs="${_ob_rhs#\'}"; _ob_val="${_ob_rhs%%\'*}"; _ob_rhs="${_ob_rhs#*\'}"; _ob_rhs="${_ob_rhs# }" ;;
 							*) _ob_val="$_ob_rhs"; _ob_rhs="" ;;
 						esac
-						[ -n "$_ob_val" ] && uci -q add_list dhcp.@dnsmasq[0].server="$_ob_val"
+						[ -n "$_ob_val" ] && [ "$_ob_val" != "$OPENBOX_DNS_UPSTREAM" ] && uci -q add_list dhcp.@dnsmasq[0].server="$_ob_val"
 					done
 					;;
 				*.noresolv=*)
@@ -669,9 +816,32 @@ openbox_cleanup() {
 					_ob_noresolv="${_ob_noresolv#\'}"
 					_ob_noresolv="${_ob_noresolv%\'}"
 					;;
+				*.cachesize=*)
+					_ob_cachesize="${_ob_line#*.cachesize=}"
+					_ob_cachesize="${_ob_cachesize#\'}"
+					_ob_cachesize="${_ob_cachesize%\'}"
+					_ob_has_cache_meta=1
+					;;
+				*.max_cache_ttl=*)
+					_ob_max_ttl="${_ob_line#*.max_cache_ttl=}"
+					_ob_max_ttl="${_ob_max_ttl#\'}"
+					_ob_max_ttl="${_ob_max_ttl%\'}"
+					_ob_has_cache_meta=1
+					;;
 			esac
 		done < "$DNSMASQ_BACKUP"
 		[ -n "$_ob_noresolv" ] && uci -q set dhcp.@dnsmasq[0].noresolv="$_ob_noresolv"
+		_ob_cur_cs="$(uci -q get dhcp.@dnsmasq[0].cachesize)"
+		_ob_cur_ttl="$(uci -q get dhcp.@dnsmasq[0].max_cache_ttl)"
+		_ob_takeover_file="${DNSMASQ_TAKEOVER:-${DATA:+$DATA/dnsmasq-takeover.txt}}"
+		if [ -n "$_ob_has_cache_meta" ] || { [ -n "$_ob_takeover_file" ] && grep -q '^cachesize=' "$_ob_takeover_file" 2>/dev/null; } || [ "$_ob_cur_cs" = "0" ]; then
+			uci -q delete dhcp.@dnsmasq[0].cachesize
+			[ -n "$_ob_cachesize" ] && uci -q set dhcp.@dnsmasq[0].cachesize="$_ob_cachesize"
+		fi
+		if [ -n "$_ob_has_cache_meta" ] || { [ -n "$_ob_takeover_file" ] && grep -q '^max_cache_ttl=' "$_ob_takeover_file" 2>/dev/null; } || [ "$_ob_cur_ttl" = "600" ]; then
+			uci -q delete dhcp.@dnsmasq[0].max_cache_ttl
+			[ -n "$_ob_max_ttl" ] && uci -q set dhcp.@dnsmasq[0].max_cache_ttl="$_ob_max_ttl"
+		fi
 		if [ -n "$(uci -q changes dhcp)" ]; then
 			# commit 成功(dnsmasq 真的回到接管前)才删备份;闪存写满 commit 失败就把暂存的改动
 			# 撤掉、备份留着,下次 stop 或面板还原还能重来

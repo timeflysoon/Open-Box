@@ -187,7 +187,7 @@ func rtPolicies(ps ...string) string { return `{"policies":[` + strings.Join(ps,
 
 func TestBuildRouteSkeletonAndDNS(t *testing.T) {
 	hijackDirect := `{"inbound":["dns-in","dns-in-direct"],"action":"hijack-dns"}`
-	dnsmasqRoute := `{"ip_cidr":["` + rtTun + `"],"port":[53],"action":"route","outbound":"dnsmasq-out","override_address":"127.0.0.1"}`
+	dnsmasq53 := `{"ip_cidr":["` + rtTun + `"],"port":[53],"action":"hijack-dns"}`
 	tunReject := `{"ip_cidr":["` + rtTun + `"],"action":"reject"}`
 	rtRun(t, []rtCase{
 		{name: "空配置(nil 与 {}):hijack 缺省,只有骨架,没有规则集", rules: rtRules(nil)},
@@ -197,24 +197,20 @@ func TestBuildRouteSkeletonAndDNS(t *testing.T) {
 			rules: rtList(rtSniff, rtProto, hijackDirect, rtForeign, rtPriv, rtNTP)},
 		{name: "off:只有 dns-in,专用入站不写", o: RouteOptions{DNSMode: "off", DNSDirectInbound: "dns-in-direct"},
 			rules: rtList(rtSniff, rtIn, rtForeign, rtPriv, rtNTP)},
-		{name: "dnsmasq:只写入站接管,没有协议接管", o: RouteOptions{DNSMode: "dnsmasq"},
-			rules: rtList(rtSniff, rtIn, rtForeign, rtPriv, rtNTP)},
+		{name: "dnsmasq:协议与入站都接管,不再把 53 路由给 dnsmasq 出站", o: RouteOptions{DNSMode: "dnsmasq"},
+			rules: rtList(rtSniff, rtProto, rtIn, rtForeign, rtPriv, rtNTP)},
 		{name: "dnsmasq:专用入站一起接管", o: RouteOptions{DNSMode: "dnsmasq", DNSDirectInbound: "dns-in-direct"},
-			rules: rtList(rtSniff, hijackDirect, rtForeign, rtPriv, rtNTP)},
-		{name: "dnsmasq + tun 网段 + dnsmasq 出站:先改写 53 端口再防回环 reject",
-			o:     RouteOptions{DNSMode: "dnsmasq", TunCidrs: []string{rtTun}, DnsmasqTag: "dnsmasq-out"},
-			rules: rtList(rtSniff, rtIn, dnsmasqRoute, tunReject, rtForeign, rtPriv, rtNTP)},
-		{name: "dnsmasq 有 tun 网段但没有 dnsmasq 出站:只有 reject",
-			o: RouteOptions{DNSMode: "dnsmasq", TunCidrs: []string{rtTun}}, rules: rtList(rtSniff, rtIn, tunReject, rtForeign, rtPriv, rtNTP)},
-		{name: "dnsmasq 有出站但没有 tun 网段:两条都不写",
-			o: RouteOptions{DNSMode: "dnsmasq", DnsmasqTag: "dnsmasq-out"}, rules: rtList(rtSniff, rtIn, rtForeign, rtPriv, rtNTP)},
-		{name: "多个 tun 网段整体进同一条规则",
-			o:     RouteOptions{DNSMode: "dnsmasq", TunCidrs: []string{rtTun, "fd00::/126"}, DnsmasqTag: "dnsmasq-out"},
-			rules: rtList(rtSniff, rtIn, `{"ip_cidr":["`+rtTun+`","fd00::/126"],"port":[53],"action":"route","outbound":"dnsmasq-out","override_address":"127.0.0.1"}`, `{"ip_cidr":["`+rtTun+`","fd00::/126"],"action":"reject"}`, rtForeign, rtPriv, rtNTP)},
-		{name: "hijack + tun 网段:不写 dnsmasq 改写,reject 排在接管后面",
-			o: RouteOptions{TunCidrs: []string{rtTun}, DnsmasqTag: "dnsmasq-out"}, rules: rtRules([]string{tunReject})},
-		{name: "off + tun 网段:同样只有 reject",
-			o: RouteOptions{DNSMode: "off", TunCidrs: []string{rtTun}, DnsmasqTag: "dnsmasq-out"}, rules: rtList(rtSniff, rtIn, tunReject, rtForeign, rtPriv, rtNTP)},
+			rules: rtList(rtSniff, rtProto, hijackDirect, rtForeign, rtPriv, rtNTP)},
+		{name: "dnsmasq + tun 网段:53 查询 hijack 进内核,再防回环 reject",
+			o:     RouteOptions{DNSMode: "dnsmasq", TunCidrs: []string{rtTun}},
+			rules: rtList(rtSniff, rtProto, rtIn, dnsmasq53, tunReject, rtForeign, rtPriv, rtNTP)},
+		{name: "多个 tun 网段整体进同一条 53 hijack 规则",
+			o:     RouteOptions{DNSMode: "dnsmasq", TunCidrs: []string{rtTun, "fd00::/126"}},
+			rules: rtList(rtSniff, rtProto, rtIn, `{"ip_cidr":["`+rtTun+`","fd00::/126"],"port":[53],"action":"hijack-dns"}`, `{"ip_cidr":["`+rtTun+`","fd00::/126"],"action":"reject"}`, rtForeign, rtPriv, rtNTP)},
+		{name: "hijack + tun 网段:不写 53 hijack,reject 排在接管后面",
+			o: RouteOptions{DNSMode: "hijack", TunCidrs: []string{rtTun}}, rules: rtList(rtSniff, rtProto, rtIn, tunReject, rtForeign, rtPriv, rtNTP)},
+		{name: "off + tun 网段:不写 53 hijack",
+			o: RouteOptions{DNSMode: "off", TunCidrs: []string{rtTun}}, rules: rtList(rtSniff, rtIn, tunReject, rtForeign, rtPriv, rtNTP)},
 		{name: "不认识的模式:没有任何 DNS 规则,tun 防回环照写",
 			o: RouteOptions{DNSMode: "bogus", TunCidrs: []string{rtTun}}, rules: rtList(rtSniff, tunReject, rtForeign, rtPriv, rtNTP)},
 		{name: "不认识的模式、没有 tun:只剩 sniff 与两条直连",
@@ -631,8 +627,9 @@ func TestBuildRouteFullOrder(t *testing.T) {
 	}
 	rules := rtList(
 		rtSniff,
+		rtProto,
 		`{"inbound":["dns-in","dns-in-direct"],"action":"hijack-dns"}`,
-		`{"ip_cidr":["`+rtTun+`"],"port":[53],"action":"route","outbound":"dnsmasq-out","override_address":"127.0.0.1"}`,
+		`{"ip_cidr":["`+rtTun+`"],"port":[53],"action":"hijack-dns"}`,
 		`{"ip_cidr":["`+rtTun+`"],"action":"reject"}`,
 		rtForeign,
 		`{"domain_suffix":["qq.com"],"ip_version":6,"action":"reject"}`,

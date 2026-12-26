@@ -738,3 +738,23 @@ func domainRuleOf(line string, kinds map[string]string) (typ, value string, ok b
 	}
 	return "", "", false
 }
+
+// mihomoDNSUpstreamBypassIPs 收集 mihomo 入口旁路要放行的直连 DNS 上游 IP:
+// 直连主上游、直连备用(含 v0.1.521 自动并入的其余系统 DNS)以及它们各自的 bootstrap。
+// 只给真实 IP 文本,域名 / DoH URL 交给 BuildEntryNft 的 upstreamIPList 过滤。
+func mihomoDNSUpstreamBypassIPs(set DNSUpstreamSet) []string {
+	out := []string{}
+	add := func(u DNSUpstreamServer) {
+		if u.Server != "" {
+			out = append(out, u.Server)
+		}
+		if u.Bootstrap != nil && u.Bootstrap.Server != "" {
+			out = append(out, u.Bootstrap.Server)
+		}
+	}
+	add(set.Direct)
+	for _, u := range set.DirectExtras {
+		add(u)
+	}
+	return out
+}

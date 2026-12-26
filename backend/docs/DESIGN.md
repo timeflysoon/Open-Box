@@ -433,3 +433,10 @@
 - Docker：`docker/bin/entrypoint` 的 `openbox_docker` `postrouting` 规则改为 `meta iif != 0 iifname != "openbox-tun" oifname "eth0" masquerade`，排除内核 TUN 入向流量进入伪装，避免局域网终端 Full Cone/STUN/WebRTC 的异源新入向 UDP 源地址被改写成容器地址；`OPENBOX_MASQUERADE=0` 仍完全不安装该表。
 - Debian/Ubuntu：`debian/bin/openbox-ctl` 的 `openbox_enable_forward`/`openbox_restore_forward` 支持 fake proc root 环境变量；启动时保留原有 ip_forward/ipv6 forwarding 开关记录（追加去重，不覆盖已记值），并遍历 `conf/*/send_redirects`，跳过 `lo`、`openbox-tun`、非法字符与超过 15 字符的接口名，只把原值 1 的改为 0 并记 `send_redirects:<scope>=1`；停止时从不含符号链接的状态文件恢复 1 并删除，可写 proc 文件直接写，否则回退 sysctl（带点接口名用 slash 形式）。不引入例外 H 的多 WAN 清理。
 - 验证与边界：见 `backend/docs/RECONCILE-520-STATIC.md` 与 `backend/STATUS.md` 2026-12-26 v0.1.520 段；shell 单测进入 CI，真机用 `.5` 526 原版脚本 vs `.6` main 脚本执行同一 fake-proc 脚本（43/43）与真实内核 `nft -c`；`.5`/`.6` 无 Docker/Debian systemd，容器 Full Cone 与 systemd 启停未实测。
+
+## 47. v0.1.521 DNS 刷新与缓存残留（对齐 526）
+
+- DNS 刷新链路：`dnscache.Result` 增 `rewrite/nodeDirectUpdated`，成功判定仍只含内核/dnsmasq/resolved；清缓存前刷新节点直连 IP（sing-box 重写 source 规则集；mihomo 路径不伪报更新），随后内核 flush → `dnsrewrite.Server.Invalidate()` → dnsmasq/resolved。
+- 缓存与 dnsmasq：`EffectiveDomainsMaxCacheTTL` 1..600 默认 600；`system/dnstakeover` 与 initd 支持 `cachesize/max_cache_ttl` 接管、状态、比较、备份头升级与还原，不固化 domains 默认 TTL；不带入 WAN 清理。
+- 内核/入口：core 移除 dnsmasq 出站与 53 回送改 `hijack-dns`；mihomo 纯 TUN 写 DNS 上游 bypass；节点直连解析（`kernelgen.lookupDirectHosts` 与 `mihomo.FilterProfileFakeDirectCIDRs`）过滤 FakeIP 占位段（198.18/15、2001:2::/48、fc00::/18、自定义 `fakeIpRange`），避免 `.6` 旧 main 写出 `198.18.x` 直连 IP。
+- 验证与边界：见 `backend/STATUS.md` 2026-12-26 v0.1.521 DNS 段与 `docs/RECONCILE-521-DNS-STATIC.md`；`.5` `.6` 真机逐项对照并恢复基线，mihomo 节点直连 IP 刷新仅保持不写文件/返回 false。

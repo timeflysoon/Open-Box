@@ -39,6 +39,8 @@ type RouteOptions struct {
 	GhfastDirect bool
 	DirectTag    string // 内置直连当前的名字;空 = "direct"
 	BlockTag     string // 空 = "block"
+	// DnsmasqTag 保留字段兼容旧调用方;v0.1.521 起不再生成 dnsmasq 出站/route 规则。
+	DnsmasqTag string
 	// 订阅和节点站点直连:部署的配置用两份本地规则集(DirectHostSets),直接给地址的(DirectHosts,测试)照旧写进规则
 	DirectHosts    *DirectHosts
 	DirectHostSets *DirectHostSets
@@ -48,7 +50,6 @@ type RouteOptions struct {
 	RejectV6For   func(tag string) bool
 	RejectQuicFor func(tag string) bool
 	TunCidrs      []string
-	DnsmasqTag    string
 	// 名单外终端的专用 DNS 入站(「只让这些终端进内核」),和 dns-in 一起劫持
 	DNSDirectInbound string
 	ClientRoutes     []clientroutes.Route
@@ -402,12 +403,12 @@ func BuildRoute(routing any, rulesetDir string, o RouteOptions) (map[string]any,
 	case "off":
 		rules = append(rules, map[string]any{"inbound": []string{"dns-in"}, "action": "hijack-dns"})
 	case "dnsmasq":
+		// v0.1.521:去掉 dnsmasq 出站把 172.19.0.0/30:53 送回 127.0.0.1:53 的旧路径(dnsmasq 上游
+		// 同时指向内核时形成 53 端口自环)。协议 DNS 与去往 tun 网段 53 的查询都直接 hijack 进内核。
+		rules = append(rules, map[string]any{"protocol": "dns", "action": "hijack-dns"})
 		rules = append(rules, map[string]any{"inbound": dnsInbound, "action": "hijack-dns"})
-		if len(o.TunCidrs) > 0 && o.DnsmasqTag != "" {
-			rules = append(rules, map[string]any{
-				"ip_cidr": o.TunCidrs, "port": []int{53}, "action": "route",
-				"outbound": o.DnsmasqTag, "override_address": "127.0.0.1",
-			})
+		if len(o.TunCidrs) > 0 {
+			rules = append(rules, map[string]any{"ip_cidr": o.TunCidrs, "port": []int{53}, "action": "hijack-dns"})
 		}
 	}
 	// 防回环:目标是 tun 自己的网段的连接直接拒绝,必须排在 ip_is_private 前面

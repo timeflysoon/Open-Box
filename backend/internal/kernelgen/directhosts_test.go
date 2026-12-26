@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,6 +22,21 @@ func TestResolverServers(t *testing.T) {
 	want := []string{"223.5.5.5:53", "1.1.1.1:53", "8.8.8.8:53", "[2001:4860:4860::8888]:53"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+// 521：节点域名解析结果落在 FakeIP 占位段时不能写成直连 IP（.5 真机
+// obnode-direct-ip 为空；.6 旧实现把 198.18.x 写了进去）。
+func TestUsableDirectAddrFiltersFakeIP(t *testing.T) {
+	for _, s := range []string{"198.18.11.249", "198.19.255.1", "2001:2::1", "2001:2:0:8000::1", "fc00::1", "127.0.0.1", "::1", "fe80::1", "224.0.0.1"} {
+		if usableDirectAddr(netip.MustParseAddr(s)) {
+			t.Errorf("%s 不应作为节点直连地址", s)
+		}
+	}
+	for _, s := range []string{"203.0.113.7", "223.5.5.5", "10.0.0.8", "2001:db8::1"} {
+		if !usableDirectAddr(netip.MustParseAddr(s)) {
+			t.Errorf("%s 应作为节点直连地址", s)
+		}
 	}
 }
 

@@ -161,11 +161,13 @@ func TestBuildDNSSplitSkeleton(t *testing.T) {
 			[]any{dnsDirect("223.5.5.5"), skProxy},
 			[]any{skHTTPS, skFbProxy},
 			"ipv4_only", "dns-direct", skOwner(1, 2, "其他")},
-		{"代理上游写 wan:取系统第一个真值,固定 udp 53,不写 detour;直连缺省也是 wan",
+		{"代理上游写 wan:取系统第一个真值,固定 udp 53,不写 detour;直连缺省也是 wan 且把其余系统 DNS 当备用竞速",
 			skProfile(skDM(obj{"proxy": "wan"}), nil), DNSOptions{Builtin: defaultBuiltin, SystemDNS: []any{nil, "10.0.0.1", "10.0.0.2"}},
-			[]any{dnsDirect("10.0.0.1"), obj{"type": "udp", "tag": "dns-proxy", "server": "10.0.0.1"}},
-			[]any{skHTTPS, skFbProxy},
-			"ipv4_only", "dns-direct", skOwner(1, 2, "其他")},
+			[]any{dnsDirect("10.0.0.1"), skDirectTag("10.0.0.2", "dns-direct__alt1"), obj{"type": "udp", "tag": "dns-proxy", "server": "10.0.0.1"}},
+			[]any{skHTTPS, skFbProxy,
+				skEval(nil, "dns-direct", "race-0-0"), skEval(nil, "dns-direct__alt1", "race-0-1"),
+				skRespond("race-0-0"), skRespond("race-0-1")},
+			"ipv4_only", "dns-direct", skOwner(1, 6, "其他")},
 
 		// ---- 兜底改名 ----
 		{"兜底改名:代理解析器的 detour、规则归属的名字都跟着改",

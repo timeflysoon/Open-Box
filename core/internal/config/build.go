@@ -244,9 +244,6 @@ func BuildDetailed(args any) (map[string]any, error) {
 	}
 
 	dnsMode := routing.DNSMode(profile)
-	if dnsMode == "dnsmasq" {
-		outbounds = append(outbounds, map[string]any{"type": "direct", "tag": DNSMasqOutboundTag, "bind_interface": "lo"})
-	}
 	if dup, found := FindDuplicateTag(append(append([]any{}, outbounds...), endpoints...)); found {
 		return nil, fmt.Errorf("出站名称重复:「%s」——节点组、站点集、节点、内置直连/拒绝之间不能同名,请改名后再启动", dup)
 	}
@@ -307,9 +304,10 @@ func BuildDetailed(args any) (map[string]any, error) {
 		SystemDNS: asList(get("systemDns")), GroupTags: groupTags, Builtin: b, Selections: selections,
 		DirectHostSets: directHostSets, RuleLists: routing.ParseRuleLists(get("ruleLists")), ClientRoutes: clientRoutes,
 		KnownOutbounds: knownOutbounds, FilterRules: filtering.Rules, SkipRuleSetRows: skipRuleSetRows,
-		GhfastDirect:     jsx.Truthy(get("ghfastDirect")),
-		ClientDNSServers: clientDNSServers,
-		Terminal:         routing.TerminalDNS{AutoRedirect: autoRedirect, DirectBypassOff: !directBypass, AdmitDirect: admitTag},
+		GhfastDirect:         jsx.Truthy(get("ghfastDirect")),
+		ClientDNSServers:     clientDNSServers,
+		Terminal:             routing.TerminalDNS{AutoRedirect: autoRedirect, DirectBypassOff: !directBypass, AdmitDirect: admitTag},
+		DnsmasqLocalTunRules: dnsMode == "dnsmasq",
 	}
 	if inlineHosts != nil {
 		dnsOpts.DirectDomains = inlineHosts.Domains
@@ -331,10 +329,6 @@ func BuildDetailed(args any) (map[string]any, error) {
 	if v6InTun {
 		tunCidrs = []string{TunV4Net, TunV6Net}
 	}
-	dnsmasqTag := ""
-	if dnsMode == "dnsmasq" {
-		dnsmasqTag = DNSMasqOutboundTag
-	}
 	geoCacheDir := ""
 	// 生产布局是 <DataDir>/rulesets(随包 geo 集缓存在同级 geo-cache);测试/旧布局不拆。
 	if strings.HasSuffix(rulesetDir, "/rulesets") {
@@ -350,7 +344,7 @@ func BuildDetailed(args any) (map[string]any, error) {
 		GeoCacheDir: geoCacheDir,
 		DNSMode:     dnsMode, DirectTag: b.Direct(), BlockTag: b.Block(), DirectHostSets: directHostSets, DirectHosts: inlineHosts,
 		SubscriptionProxyRoutes: subProxyRoutes,
-		RejectV6For:             rejectV6For, RejectQuicFor: rejectQuicFor, TunCidrs: tunCidrs, DnsmasqTag: dnsmasqTag,
+		RejectV6For:             rejectV6For, RejectQuicFor: rejectQuicFor, TunCidrs: tunCidrs,
 		ClientRoutes: clientRoutes, KnownOutbounds: knownOutbounds, RuleLists: routing.ParseRuleLists(get("ruleLists")),
 		PreMatchBypass: autoRedirect && directBypass, DNSDirectInbound: admitTag,
 		GhfastDirect: jsx.Truthy(get("ghfastDirect")),

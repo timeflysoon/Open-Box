@@ -2,6 +2,7 @@ package mihomo
 
 import (
 	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -97,7 +98,9 @@ func BuildEntryNft(in EntryNftInput) string {
 	auto, pure := in.AutoRedirect, in.PureTun
 
 	// 路由器自己的 DNS 查询从本机发出,要打上记号免得被当成终端流量。
-	if auto {
+	// v0.1.521:纯 TUN 下也要写(之前只在 auto_redirect 下生成,导致 dnsmasq 上游查询
+	// 被内核入口拦回自身形成 53 自环);sing-box / mihomo 共用此入口生成器。
+	{
 		v4, v6 := splitFamily(upstreamIPList(in.DNSUpstreamIPs))
 		if len(v4) > 0 {
 			s = append(s, "meta skuid 0 ip daddr "+addrList(v4)+" "+nftDNSProto+" "+nftMarkRule)
@@ -561,6 +564,8 @@ func upstreamIPList(list []string) []string {
 		}
 		out = append(out, s)
 	}
+	// v0.1.521:入口旁路里的 DNS 上游集合按字典序输出(与 .5 真机 119.29.29.29, 223.5.5.5 一致)。
+	sort.Strings(out)
 	return out
 }
 

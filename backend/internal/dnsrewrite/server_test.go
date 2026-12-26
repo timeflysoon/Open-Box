@@ -295,3 +295,22 @@ func TestRunReportsListenError(t *testing.T) {
 		t.Fatal("端口被占用应返回 error")
 	}
 }
+
+func TestInvalidateClearsRuleCache(t *testing.T) {
+	calls := 0
+	rules := []Rule{{Source: "a.example", Domain: "b.example"}}
+	s := &Server{Rules: func(context.Context) ([]Rule, error) { calls++; return rules, nil }}
+	now := time.Unix(100, 0)
+	s.now = func() time.Time { return now }
+	if got, err := s.rules(context.Background()); err != nil || len(got) != 1 {
+		t.Fatalf("first: %v %v", got, err)
+	}
+	now = now.Add(time.Second)
+	if _, err := s.rules(context.Background()); err != nil || calls != 1 {
+		t.Fatalf("cached calls=%d err=%v", calls, err)
+	}
+	s.Invalidate()
+	if _, err := s.rules(context.Background()); err != nil || calls != 2 {
+		t.Fatalf("after invalidate calls=%d err=%v", calls, err)
+	}
+}

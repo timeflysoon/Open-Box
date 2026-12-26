@@ -329,19 +329,25 @@ func (t *DNSTakeover) installedForwardPath(ctx context.Context) string {
 // ---- 用户基线与备份 ----
 
 type dnsmasqBaseline struct {
-	Servers  []string
-	Noresolv *string
+	Servers     []string
+	Noresolv    *string
+	Cachesize   *string
+	MaxCacheTTL *string
 }
 
 type dnsmasqCurrent struct {
-	Servers  []string
-	Noresolv *string
+	Servers     []string
+	Noresolv    *string
+	Cachesize   *string
+	MaxCacheTTL *string
 }
 
 // parseBackup:备份(uci show 形态)→ { servers, noresolv }。list 型选项在 `uci show` 里同一行以空格
 // 分隔、逐个加引号:dhcp.cfg.server='1.1.1.1' '8.8.8.8' —— 必须把 '=' 之后的所有引号组都取出。
 var quotedRe = regexp.MustCompile(`'([^']*)'`)
 var noresolvRe = regexp.MustCompile(`\.noresolv='?([^'\n]+)'?`)
+var cachesizeRe = regexp.MustCompile(`\.cachesize='?([^'\n]*)'?`)
+var maxCacheTTLRe = regexp.MustCompile(`\.max_cache_ttl='?([^'\n]*)'?`)
 
 func parseBackup(text string) dnsmasqBaseline {
 	var out dnsmasqBaseline
@@ -360,6 +366,14 @@ func parseBackup(text string) dnsmasqBaseline {
 		if m := noresolvRe.FindStringSubmatch(line); m != nil {
 			v := m[1]
 			out.Noresolv = &v
+		}
+		if m := cachesizeRe.FindStringSubmatch(line); m != nil {
+			v := m[1]
+			out.Cachesize = &v
+		}
+		if m := maxCacheTTLRe.FindStringSubmatch(line); m != nil {
+			v := m[1]
+			out.MaxCacheTTL = &v
 		}
 	}
 	return out
@@ -382,15 +396,25 @@ func (t *DNSTakeover) readCurrent(ctx context.Context) dnsmasqCurrent {
 	if nr != "" {
 		out.Noresolv = &nr
 	}
+	if cs := strings.TrimSpace(t.quiet(ctx, "uci", "-q", "get", "dhcp.@dnsmasq[0].cachesize")); cs != "" {
+		out.Cachesize = &cs
+	}
+	if ttl := strings.TrimSpace(t.quiet(ctx, "uci", "-q", "get", "dhcp.@dnsmasq[0].max_cache_ttl")); ttl != "" {
+		out.MaxCacheTTL = &ttl
+	}
 	return out
 }
 
 // takeoverStateFile 是 dnsmasq-takeover.txt 读出来的样子。
 type takeoverStateFile struct {
-	Plan     string
-	Servers  []string
-	Forward  string
-	Noresolv bool
+	Plan           string
+	Servers        []string
+	Forward        string
+	Noresolv       bool
+	Cachesize      string
+	HasCachesize   bool
+	MaxCacheTTL    string
+	HasMaxCacheTTL bool
 }
 
 func (t *DNSTakeover) readState() (takeoverStateFile, bool) {
@@ -409,6 +433,12 @@ func (t *DNSTakeover) readState() (takeoverStateFile, bool) {
 			st.Forward = line[len("forward="):]
 		case line == "noresolv=1":
 			st.Noresolv = true
+		case strings.HasPrefix(line, "cachesize="):
+			st.Cachesize = line[len("cachesize="):]
+			st.HasCachesize = true
+		case strings.HasPrefix(line, "max_cache_ttl="):
+			st.MaxCacheTTL = line[len("max_cache_ttl="):]
+			st.HasMaxCacheTTL = true
 		}
 	}
 	return st, true
@@ -422,25 +452,36 @@ func (t *DNSTakeover) readState() (takeoverStateFile, bool) {
 //	                删了算删;noresolv 也是用户此刻的(domains 写的就是基线值)
 //	没接管过 / none  此刻的就是用户的
 //	老版本现场      没有状态文件却有我们的条目:按 all 处理;备份里若残留我们的条目一律剔掉
-func (t *DNSTakeover) readBaseline(ctx context.Context, current dnsmasqCurrent, prevPlan string) dnsmasqBaseline {
-	var backupServers []string
-	var backupNoresolv *string
+func (t *DNSTakeover) readBaseline(ctx context.Context, current dnsmasqCurrent, prev takeoverStateFile) dnsmasqBaseline {
+	var backup dnsmasqBaseline
 	backupHadOurs := false
 	hasBackup := false
 	if text, ok := readIfExists(t.backupPath()); ok {
 		hasBackup = true
-		b := parseBackup(text)
-		for _, v := range b.Servers {
+		parsed := parseBackup(text)
+		for _, v := range parsed.Servers {
 			if t.isOurs(v) {
 				backupHadOurs = true
 				continue
 			}
-			backupServers = append(backupServers, v)
+			backup.Servers = append(backup.Servers, v)
 		}
-		backupNoresolv = b.Noresolv
+		backup.Noresolv = parsed.Noresolv
+		backup.Cachesize = parsed.Cachesize
+		backup.MaxCacheTTL = parsed.MaxCacheTTL
 	}
-	if backupHadOurs && len(backupServers) == 0 && backupNoresolv != nil && *backupNoresolv == "1" {
-		backupNoresolv = nil
+	// 旧版备份可能把接管态的值当成用户基线:若备份里已有我们的上游条目,清掉明显的
+	// 接管默认值(cachesize=0 / max_cache_ttl=600 / noresolv=1),避免还原后留下缓存限制。
+	if backupHadOurs {
+		if len(backup.Servers) == 0 && backup.Noresolv != nil && *backup.Noresolv == "1" {
+			backup.Noresolv = nil
+		}
+		if backup.Cachesize != nil && strings.TrimSpace(*backup.Cachesize) == "0" {
+			backup.Cachesize = nil
+		}
+		if backup.MaxCacheTTL != nil && strings.TrimSpace(*backup.MaxCacheTTL) == "600" {
+			backup.MaxCacheTTL = nil
+		}
 	}
 	var userNow []string
 	oursCount := 0
@@ -452,23 +493,34 @@ func (t *DNSTakeover) readBaseline(ctx context.Context, current dnsmasqCurrent, 
 		userNow = append(userNow, v)
 	}
 	currentHasOurs := oursCount > 0
+	prevPlan := prev.Plan
 	wasAll := prevPlan == PlanAll ||
 		(prevPlan == "" && currentHasOurs && !hasBackup) ||
 		(prevPlan == "" && currentHasOurs && len(current.Servers) == oursCount)
 	if wasAll {
-		servers := append([]string{}, backupServers...)
+		servers := append([]string{}, backup.Servers...)
 		for _, v := range userNow {
-			if !containsString(backupServers, v) {
+			if !containsString(backup.Servers, v) {
 				servers = append(servers, v)
 			}
 		}
-		var nr *string
-		if hasBackup {
-			nr = backupNoresolv
-		}
-		return dnsmasqBaseline{Servers: servers, Noresolv: nr}
+		// all 接管会把 cachesize 改成 0、删掉 max_cache_ttl;用户基线只能来自备份。
+		// noresolv 同旧规则:有备份取备份,没备份(老现场)视为未显式设置。
+		return dnsmasqBaseline{Servers: servers, Noresolv: backup.Noresolv,
+			Cachesize: backup.Cachesize, MaxCacheTTL: backup.MaxCacheTTL}
 	}
-	return dnsmasqBaseline{Servers: userNow, Noresolv: current.Noresolv}
+	// domains/none:用户的上游与缓存字段都在此刻 uci 里;domains 会写 max_cache_ttl(默认 600),
+	// 若它正好等于上次接管写入的值,基线要取备份里的原值,不能把接管态固化成用户基线。
+	cache, maxTTL := current.Cachesize, current.MaxCacheTTL
+	if prevPlan == PlanDomains {
+		// domains 模式不写 cachesize,它始终是用户原值;只有 max_cache_ttl 是接管写入的,
+		// 当前值等于上次状态记录的值时,基线要回到备份(可能没有)而不是把 600 当成用户设置。
+		if prev.HasMaxCacheTTL && samePtr(maxTTL, &prev.MaxCacheTTL) {
+			maxTTL = backup.MaxCacheTTL
+		}
+	}
+	return dnsmasqBaseline{Servers: userNow, Noresolv: current.Noresolv,
+		Cachesize: cache, MaxCacheTTL: maxTTL}
 }
 
 func containsString(list []string, v string) bool {
@@ -488,7 +540,10 @@ func (t *DNSTakeover) serializeBackup(ctx context.Context, baseline dnsmasqBasel
 	if m := dnsmasqSectionRe.FindStringSubmatch(show); m != nil {
 		section = m[1]
 	}
-	lines := []string{"dhcp." + section + "=dnsmasq"}
+	lines := []string{
+		"# openbox-backup-fields=server,noresolv,cachesize,max_cache_ttl",
+		"dhcp." + section + "=dnsmasq",
+	}
 	if len(baseline.Servers) > 0 {
 		q := make([]string, 0, len(baseline.Servers))
 		for _, v := range baseline.Servers {
@@ -499,14 +554,48 @@ func (t *DNSTakeover) serializeBackup(ctx context.Context, baseline dnsmasqBasel
 	if baseline.Noresolv != nil {
 		lines = append(lines, "dhcp."+section+".noresolv='"+*baseline.Noresolv+"'")
 	}
+	if baseline.Cachesize != nil {
+		lines = append(lines, "dhcp."+section+".cachesize='"+*baseline.Cachesize+"'")
+	}
+	if baseline.MaxCacheTTL != nil {
+		lines = append(lines, "dhcp."+section+".max_cache_ttl='"+*baseline.MaxCacheTTL+"'")
+	}
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// EffectiveDomainsMaxCacheTTL 对齐上游 v0.1.521 EffectiveDomainsMaxCacheTTL:
+// 空 / 非数字 / 不在 1..600 -> "600";合法的 1..600 原样保留。
+func EffectiveDomainsMaxCacheTTL(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "600"
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
+			return "600"
+		}
+	}
+	n := 0
+	for i := 0; i < len(v); i++ {
+		n = n*10 + int(v[i]-'0')
+		if n > 600 {
+			return "600"
+		}
+	}
+	if n < 1 {
+		return "600"
+	}
+	return v
 }
 
 // stateTextFor:状态文件第一行写这次实际执行的计划(none / domains / all),init 脚本开机照抄时靠它
 // 分辨「面板明确要求什么都别动」和「老版本没有记录」;后面是我们写进 uci 的上游条目 / 转发文件位置、
-// 以及目标 noresolv。
-func stateTextFor(plan string, servers []string, forward string, noresolv bool) string {
+// 目标 noresolv 以及 v0.1.521 的 cachesize / max_cache_ttl(即使值为空也写,init 脚本据此删旧值)。
+func stateTextFor(plan string, servers []string, forward string, noresolv bool, cachesize, maxCacheTTL string) string {
 	lines := []string{"plan=" + plan}
+	if plan == PlanNone {
+		return "plan=none\n"
+	}
 	for _, s := range servers {
 		lines = append(lines, "server="+s)
 	}
@@ -516,7 +605,15 @@ func stateTextFor(plan string, servers []string, forward string, noresolv bool) 
 	if noresolv {
 		lines = append(lines, "noresolv=1")
 	}
+	lines = append(lines, "cachesize="+cachesize, "max_cache_ttl="+maxCacheTTL)
 	return strings.Join(lines, "\n") + "\n"
+}
+
+func ptrString(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
 }
 
 func sameList(a, b []string) bool {
@@ -539,7 +636,8 @@ func samePtr(a, b *string) bool {
 
 // sameUci 按原值比、按原值写:用户显式写的 '0' 和没设过是两回事,还原时不能把 '0' 变成「删掉」。
 func sameUci(current dnsmasqCurrent, target dnsmasqBaseline) bool {
-	return sameList(current.Servers, target.Servers) && samePtr(current.Noresolv, target.Noresolv)
+	return sameList(current.Servers, target.Servers) && samePtr(current.Noresolv, target.Noresolv) &&
+		samePtr(current.Cachesize, target.Cachesize) && samePtr(current.MaxCacheTTL, target.MaxCacheTTL)
 }
 
 func (t *DNSTakeover) writeUci(ctx context.Context, target dnsmasqBaseline) error {
@@ -549,14 +647,20 @@ func (t *DNSTakeover) writeUci(ctx context.Context, target dnsmasqBaseline) erro
 			return err
 		}
 	}
-	if target.Noresolv != nil {
-		if err := t.must(ctx, "uci", []string{"set", "dhcp.@dnsmasq[0].noresolv=" + *target.Noresolv}, "uci set noresolv"); err != nil {
-			return err
+	setOrDelete := func(key string, value *string, what string) error {
+		if value == nil {
+			_, _ = t.exec(ctx, "uci", "-q", "delete", "dhcp.@dnsmasq[0]."+key)
+			return nil
 		}
-		return nil
+		return t.must(ctx, "uci", []string{"set", "dhcp.@dnsmasq[0]." + key + "=" + *value}, what)
 	}
-	_, _ = t.exec(ctx, "uci", "-q", "delete", "dhcp.@dnsmasq[0].noresolv")
-	return nil
+	if err := setOrDelete("noresolv", target.Noresolv, "uci set noresolv"); err != nil {
+		return err
+	}
+	if err := setOrDelete("cachesize", target.Cachesize, "uci set cachesize"); err != nil {
+		return err
+	}
+	return setOrDelete("max_cache_ttl", target.MaxCacheTTL, "uci set max_cache_ttl")
 }
 
 // removeInstalledForward 把 conf-dir 里的受管文件拿掉;返回原来有没有。
@@ -1015,7 +1119,7 @@ func (t *DNSTakeover) restoreSnapshot(ctx context.Context, snap takeoverSnapshot
 	var problems []string
 	if snap.hasUCI && t.Kind == InitOpenWrt && t.Exec != nil {
 		cur := t.readCurrent(ctx)
-		target := dnsmasqBaseline{Servers: snap.uci.Servers, Noresolv: snap.uci.Noresolv}
+		target := dnsmasqBaseline{Servers: snap.uci.Servers, Noresolv: snap.uci.Noresolv, Cachesize: snap.uci.Cachesize, MaxCacheTTL: snap.uci.MaxCacheTTL}
 		if !sameUci(cur, target) {
 			if err := t.writeUci(ctx, target); err != nil {
 				problems = append(problems, err.Error())
@@ -1130,7 +1234,7 @@ func (t *DNSTakeover) applyLockedInner(ctx context.Context, in TakeoverInput) (T
 	current := t.readCurrent(ctx)
 	// 用户基线先算、先落盘:不管这次要不要改 uci,用户后来加的上游都得进备份,
 	// 否则「重复应用同一计划」提前返回时它进不了备份,下一次 none 就把它还原没了。
-	baseline := t.readBaseline(ctx, current, prev.Plan)
+	baseline := t.readBaseline(ctx, current, prev)
 	if err := os.MkdirAll(t.DataDir, 0o755); err != nil {
 		return res, fmt.Errorf("建数据目录失败:%w", err)
 	}
@@ -1207,7 +1311,7 @@ func (t *DNSTakeover) applyLockedInner(ctx context.Context, in TakeoverInput) (T
 	// ---------- none:原 DNS 原样。接管过就按(刚刷新过的)基线还原;转发文件拿掉 ----------
 	if plan.Mode == PlanNone {
 		hadBackup := fileExists(t.backupPath())
-		target := dnsmasqBaseline{Servers: baseline.Servers, Noresolv: baseline.Noresolv}
+		target := dnsmasqBaseline{Servers: baseline.Servers, Noresolv: baseline.Noresolv, Cachesize: baseline.Cachesize, MaxCacheTTL: baseline.MaxCacheTTL}
 		removed, err := t.removeInstalledForward(ctx)
 		if err != nil {
 			return res, fmt.Errorf("拿掉 %s 失败:%w", DNSForwardConfName, err)
@@ -1236,7 +1340,7 @@ func (t *DNSTakeover) applyLockedInner(ctx context.Context, in TakeoverInput) (T
 		if hadBackup {
 			_ = os.Remove(t.backupPath())
 		}
-		if err := t.writeStateText(stateTextFor(PlanNone, nil, "", false)); err != nil {
+		if err := t.writeStateText(stateTextFor(PlanNone, nil, "", false, "", "")); err != nil {
 			return res, err
 		}
 		return res, nil
@@ -1253,9 +1357,12 @@ func (t *DNSTakeover) applyLockedInner(ctx context.Context, in TakeoverInput) (T
 		}
 		// domains 模式 uci 保持用户基线原样(server 与 noresolv 都保留):dnsmasq 只按转发文件把
 		// 名单内域名交给内核,其余域名仍走路由器原有上游与 no-resolv 基线的组合。
-		target := dnsmasqBaseline{Servers: baseline.Servers, Noresolv: baseline.Noresolv}
+		maxTTL := EffectiveDomainsMaxCacheTTL(ptrString(baseline.MaxCacheTTL))
+		target := dnsmasqBaseline{Servers: baseline.Servers, Noresolv: baseline.Noresolv,
+			Cachesize: baseline.Cachesize, MaxCacheTTL: &maxTTL}
 		uciSame := sameUci(current, target)
-		stateText := stateTextFor(PlanDomains, nil, installed, target.Noresolv != nil && *target.Noresolv == "1")
+		stateText := stateTextFor(PlanDomains, nil, installed, target.Noresolv != nil && *target.Noresolv == "1",
+			ptrString(target.Cachesize), maxTTL)
 		if _, err := t.writeManagedFiles(ctx, text); err != nil {
 			return res, err
 		}
@@ -1320,8 +1427,9 @@ func (t *DNSTakeover) applyLockedInner(ctx context.Context, in TakeoverInput) (T
 		t.ensureQueryLogFile()
 	}
 	nr := "1"
-	target := dnsmasqBaseline{Servers: []string{t.upstream()}, Noresolv: &nr}
-	stateText := stateTextFor(PlanAll, target.Servers, "", true)
+	cachesize := "0"
+	target := dnsmasqBaseline{Servers: []string{t.upstream()}, Noresolv: &nr, Cachesize: &cachesize}
+	stateText := stateTextFor(PlanAll, target.Servers, "", true, cachesize, "")
 	uciSame := sameUci(current, target)
 	if uciSame && !confChanged {
 		if err := checkRunning(rebind); err != nil {
@@ -1419,6 +1527,8 @@ func (t *DNSTakeover) restoreLocked(ctx context.Context) (bool, error) {
 			// 「卸载/停用后等于安装前」才是这里的取舍,接管期间别人加的上游随整表重建一起消失。
 			_, _ = t.exec(ctx, "uci", "-q", "delete", "dhcp.@dnsmasq[0].server")
 			_, _ = t.exec(ctx, "uci", "-q", "delete", "dhcp.@dnsmasq[0].noresolv")
+			_, _ = t.exec(ctx, "uci", "-q", "delete", "dhcp.@dnsmasq[0].cachesize")
+			_, _ = t.exec(ctx, "uci", "-q", "delete", "dhcp.@dnsmasq[0].max_cache_ttl")
 			text, _ := readIfExists(bp)
 			b := parseBackup(text)
 			for _, s := range b.Servers {
@@ -1431,6 +1541,16 @@ func (t *DNSTakeover) restoreLocked(ctx context.Context) (bool, error) {
 			}
 			if b.Noresolv != nil {
 				if err := t.must(ctx, "uci", []string{"set", "dhcp.@dnsmasq[0].noresolv=" + *b.Noresolv}, "uci set noresolv"); err != nil {
+					return err
+				}
+			}
+			if b.Cachesize != nil {
+				if err := t.must(ctx, "uci", []string{"set", "dhcp.@dnsmasq[0].cachesize=" + *b.Cachesize}, "uci set cachesize"); err != nil {
+					return err
+				}
+			}
+			if b.MaxCacheTTL != nil {
+				if err := t.must(ctx, "uci", []string{"set", "dhcp.@dnsmasq[0].max_cache_ttl=" + *b.MaxCacheTTL}, "uci set max_cache_ttl"); err != nil {
 					return err
 				}
 			}

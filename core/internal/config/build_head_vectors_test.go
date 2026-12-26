@@ -434,15 +434,11 @@ func TestBuildHeadNodeOutbounds(t *testing.T) {
 	if got := bhOutbounds(t, res); !strings.Contains(got, `{"detour":"A","domain_resolver":{"server":"dns-direct","strategy":"prefer_ipv4"},"server":"d.example.com","server_port":1,"tag":"D","type":"socks"}`) {
 		t.Errorf("detour: %s", got)
 	}
-	// dnsmasq 模式:末尾多一个 dnsmasq 回送出站
+	// v0.1.521:dnsmasq 模式不再生成名为 dnsmasq 的回送出站(改由 hijack-dns 接管)
 	res = bhMust(t, `{"nodes":[`+a+`],"profile":{"dns":{"mode":"dnsmasq"}}}`)
 	tags := bhTags(t, res)
-	if tags[len(tags)-1] != "dnsmasq" {
-		t.Errorf("dnsmasq 模式末尾应是 dnsmasq 出站: %v", tags)
-	}
-	last := bhCfg(res)["outbounds"].([]any)
-	if bhJSON(t, last[len(last)-1]) != `{"bind_interface":"lo","tag":"dnsmasq","type":"direct"}` {
-		t.Errorf("dnsmasq 出站: %s", bhJSON(t, last[len(last)-1]))
+	if tags[len(tags)-1] == "dnsmasq" {
+		t.Errorf("dnsmasq 模式不应再有 dnsmasq 出站: %v", tags)
 	}
 }
 
@@ -519,7 +515,6 @@ func TestBuildHeadDuplicateTag(t *testing.T) {
 		{"节点与站点集同名", `{"nodes":[` + sk("P", "s.example.com", 1) + `],"profile":{"dns":{},"routing":{"policies":[{"id":"p","name":"P","domainSuffix":["x.example"]}]}}}`, "P"},
 		{"节点叫兜底名", bhArgs("", sk("其他", "s2.example.com", 2)), "其他"},
 		{"节点与 wireguard 同名(endpoint 也算)", bhArgs("", a, strings.Replace(`{"tag":"A","type":"wireguard","server":"w.example.com","server_port":1,"fields":{"peer_public_key":"p","private_key":"k","local_address":["10.0.0.2"]}}`, `"A"`, `"A"`, 1)), "A"},
-		{"节点叫 dnsmasq 且开着 dnsmasq 模式", `{"nodes":[` + sk("dnsmasq", "s2.example.com", 2) + `],"profile":{"dns":{"mode":"dnsmasq"}}}`, "dnsmasq"},
 		{"链式候选之间同名", bhArgs(`"chainNodes":[{"tag":"C","type":"socks","server":"c.example.com","server_port":1,"detour":"A"},{"tag":"C","type":"socks","server":"c2.example.com","server_port":2,"detour":"A"}]`, a), "C"},
 	}
 	for _, c := range cases {
@@ -528,9 +523,11 @@ func TestBuildHeadDuplicateTag(t *testing.T) {
 			t.Errorf("%s: 该报 %q,得到 %v", c.name, want(c.dup), err)
 		}
 	}
-	// 不重名:dnsmasq 这个名字在非 dnsmasq 模式下是普通节点名
-	if _, err := bhRun(t, `{"nodes":[`+sk("dnsmasq", "s2.example.com", 2)+`],"profile":{"dns":{}}}`); err != nil {
-		t.Errorf("非 dnsmasq 模式的 dnsmasq 节点不该报重名: %v", err)
+	// 521 起没有内置 dnsmasq 出站:两种模式下叫 dnsmasq 的普通节点都合法
+	for _, mode := range []string{"{}", `{"mode":"dnsmasq"}`} {
+		if _, err := bhRun(t, `{"nodes":[`+sk("dnsmasq", "s2.example.com", 2)+`],"profile":{"dns":`+mode+`}}`); err != nil {
+			t.Errorf("dnsmasq 节点(%s)不该报重名: %v", mode, err)
+		}
 	}
 	// 节点与停用的组同名不算(停用的组不生成出站)
 	if _, err := bhRun(t, bhArgs(`"userGroups":[{"id":"o","name":"A","enabled":false}]`, a)); err != nil {

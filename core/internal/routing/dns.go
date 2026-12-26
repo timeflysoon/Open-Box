@@ -116,6 +116,10 @@ type DNSOptions struct {
 	// ClientDNSServers:终端自己配的自定义 DNS 服务器(dns-terminal-custom-<id>.upstream;由 config.PlanClientDNS 生成)。
 	// 511 实测排在代理侧解析器之后、FakeIP 服务器之前。
 	ClientDNSServers []map[string]any
+	// DnsmasqLocalTunRules:v0.1.521 起正式装配(dnsmasq 模式)给 tun-in 进来的本地主机名
+	// 追加 dns-local 两条规则,避免 53 改 hijack-dns 后被 FakeIP/直连上游吞掉。直接调 BuildDNS 的
+	// 旧向量默认 false,由 config.BuildDetailed 置 true,生产行为与真机 .5 一致。
+	DnsmasqLocalTunRules bool
 }
 
 // Resolvers 是「谁用哪台解析器」:站点集名 → 解析器 tag、前置自定义分流每一行 → tag(拒绝行 / 纯 IP 行为 null)、
@@ -393,7 +397,13 @@ func BuildDNS(profile any, o DNSOptions) (DNSResult, error) {
 	// dnsmasq 模式下转进来的终端不再经过 dnsmasq:本地主机名照劫持模式的办法交回 dnsmasq,只管这些终端。
 	terminalLocalRules := []any{}
 	if dnsMode == "dnsmasq" {
+		// v0.1.521:53 端口改由 hijack-dns 接管后,从 tun-in 进来的本地主机名查询不再经过
+		// dnsmasq 出站回送;本地后缀 / 单标签名字统一交给 dns-local(系统 resolver → dnsmasq),
+		// 与劫持模式和 mihomo 的本地域名处理保持一致,避免被 FakeIP / 直连上游吞掉。
 		matches := []map[string]any{}
+		if o.DnsmasqLocalTunRules {
+			matches = append(matches, map[string]any{"inbound": []string{"tun-in"}})
+		}
 		for _, cr := range o.ClientRoutes {
 			// 511 split=false:只有配了自定义 DNS 的终端才生成这类本地主机名规则(「只让这些进内核」名单不生成)。
 			if !split && cr.DNSTag == "" {

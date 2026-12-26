@@ -1485,10 +1485,42 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		First:     shareCountries,
 	}
 
-	// 清 DNS 缓存:内核(读正式配置里的控制接口)、dnsmasq(给进程发 SIGHUP)、systemd-resolved
+	// DNS 重写服务(127.0.0.1:7854):flush 时要能同步让它丢掉规则缓存(上游 v0.1.521)。
+	kernelDNS := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "udp", system.DefaultKernelDNSAddr)
+	}}
+	dnsRewriteSrv := &dnsrewrite.Server{
+		Log: log,
+		Rules: func(ctx context.Context) ([]dnsrewrite.Rule, error) {
+			p, err := profileSvc.Get(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return dnsrewrite.RulesFromProfile(p), nil
+		},
+		Resolve: func(ctx context.Context, host string, ipv6 bool) ([]netip.Addr, error) {
+			network := "ip4"
+			if ipv6 {
+				network = "ip6"
+			}
+			return kernelDNS.LookupNetIP(ctx, network, host)
+		},
+	}
+	var refreshNodeDirectForFlush func(context.Context) bool
+	// 清 DNS 缓存顺序对齐上游 v0.1.521:节点直连 IP → 内核 → 7854 重写 → dnsmasq → systemd-resolved。
 	dnsFlushLayers := dnscache.Layers{
+		NodeDirect: func(ctx context.Context) bool {
+			if refreshNodeDirectForFlush != nil {
+				return refreshNodeDirectForFlush(ctx)
+			}
+			return false
+		},
 		Kernel: func(ctx context.Context) error {
 			return kctl.FlushDNS(ctx)
+		},
+		Rewrite: func(context.Context) bool {
+			dnsRewriteSrv.Invalidate()
+			return true
 		},
 		Dnsmasq:  func(context.Context) bool { return system.FlushDnsmasq("/proc", system.SignalHUP) },
 		Resolved: func(ctx context.Context) bool { return system.FlushResolved(ctx, system.ExecRunner) },
@@ -2455,6 +2487,28 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 	// 同一份生成器:正常部署用它 BuildMihomo(与 sing-box 那条的 Build 同形)。
 	mihomoBuilder := recordingMihomoBuilder{inner: kernelgen.MihomoBuilder{Gen: kg}}
+	// v0.1.521:清 DNS 缓存前刷新节点直连 IP。sing-box 的 obnode-direct / obnode-direct-ip
+	// 是 source 规则集,内核 fswatch 自动重载,只需按当前档案重新解析并写回(内容变了才算 updated)。
+	// mihomo 的直连 IP 内联在 yaml 规则中,不能只改 meta 冒充已生效。
+	refreshNodeDirectForFlush = func(ctx context.Context) bool {
+		if k, err := kernelOf(); err == nil && k == system.KernelMihomo {
+			return false
+		}
+		built, err := gen.Build(ctx)
+		if err != nil || built == nil || built.Config == nil || built.DirectHosts == nil {
+			return false
+		}
+		raw, err := os.ReadFile(filepath.Join(cfg.ConfigDir, "config.json"))
+		if err != nil {
+			return false
+		}
+		var deployed map[string]any
+		if json.Unmarshal(raw, &deployed) != nil {
+			return false
+		}
+		written, err := (singbox.Files{SingBox: cfg.SingBox, GeoDir: cfg.GeoDir}).WriteNodeDirectSets(ctx, deployed, built.DirectHosts)
+		return err == nil && len(written) > 0
+	}
 	// mihomo 的在线更新:只在差异限于 proxies / proxy-groups(只有节点变了)时重载,别的段落一变就
 	// 交给重启(见 hotapply.MihomoSwap 的说明)。
 	hotSvc.Mihomo = &hotapply.MihomoSwap{
@@ -4023,30 +4077,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		if withRewrite != nil {
 			wait = withRewrite(ctx)
 		}
-		kernelDNS := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "udp", system.DefaultKernelDNSAddr)
-		}}
-		rw := &dnsrewrite.Server{
-			Log: log,
-			Rules: func(ctx context.Context) ([]dnsrewrite.Rule, error) {
-				p, err := profileSvc.Get(ctx)
-				if err != nil {
-					return nil, err
-				}
-				return dnsrewrite.RulesFromProfile(p), nil
-			},
-			Resolve: func(ctx context.Context, host string, ipv6 bool) ([]netip.Addr, error) {
-				network := "ip4"
-				if ipv6 {
-					network = "ip6"
-				}
-				return kernelDNS.LookupNetIP(ctx, network, host)
-			},
-		}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			if err := rw.Run(ctx); err != nil {
+			if err := dnsRewriteSrv.Run(ctx); err != nil {
 				log.Warn("DNS 重写服务没能监听,配置里有重写规则时这些域名会解析失败", "addr", dnsrewrite.DefaultAddr, "error", err)
 			}
 		}()

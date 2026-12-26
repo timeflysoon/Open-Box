@@ -34,22 +34,22 @@ func TestInitdTakeoverSnapshotsBeforeRewritingUci(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读 init 脚本失败:%v", err)
 	}
+	// v0.1.521:留底逻辑移到 openbox_ensure_dnsmasq_backup(同时负责给旧备份补字段头);
+	// openbox_apply_takeover 在改写 uci 之前必须先调用它。
+	ensure := shellFunc(t, string(raw), "openbox_ensure_dnsmasq_backup")
+	if !strings.Contains(ensure, `if [ ! -f "$DNSMASQ_BACKUP" ]; then`) ||
+		!strings.Contains(ensure, `uci -q show dhcp.@dnsmasq[0]`) || !strings.Contains(ensure, `} > "$DNSMASQ_BACKUP"`) {
+		t.Fatalf("openbox_ensure_dnsmasq_backup 里缺首次接管前留底")
+	}
 	body := shellFunc(t, string(raw), "openbox_apply_takeover")
-
-	guard := `if [ ! -f "$DNSMASQ_BACKUP" ]; then`
-	snapshot := `uci -q show dhcp.@dnsmasq[0] > "$DNSMASQ_BACKUP"`
+	call := `openbox_ensure_dnsmasq_backup`
 	rewrite := `uci -q delete dhcp.@dnsmasq[0].server`
-
-	gi := strings.Index(body, guard)
-	si := strings.Index(body, snapshot)
+	ci := strings.Index(body, call)
 	ri := strings.Index(body, rewrite)
-	if gi < 0 || si < 0 {
-		t.Fatalf("openbox_apply_takeover 里没有「接管前先留底」的备份块(上游 462/509 都有,别删)")
+	if ci < 0 || ri < 0 || ci > ri {
+		t.Fatalf("ensure backup 必须在改写 uci 之前(call=%d rewrite=%d)", ci, ri)
 	}
-	if ri < 0 {
-		t.Fatalf("openbox_apply_takeover 里找不到改写 dnsmasq 上游的那一步")
-	}
-	if !(gi < si && si < ri) {
-		t.Errorf("备份必须排在改写 uci 之前(guard=%d snapshot=%d rewrite=%d)", gi, si, ri)
+	if !strings.Contains(body, `openbox_ensure_dnsmasq_backup()`) && !strings.Contains(ensure, "cachesize") {
+		t.Fatal("新备份逻辑缺 cachesize/max_cache_ttl 字段")
 	}
 }

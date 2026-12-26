@@ -631,3 +631,15 @@ func TestBuildConfigNodePortsPortConflictWarns(t *testing.T) {
 		t.Error("跳过节点端口必须给警告")
 	}
 }
+
+func TestFilterProfileFakeDirectCIDRs(t *testing.T) {
+	in := []string{"198.18.13.22/32", "198.19.0.5/32", "2001:2::5/128", "fc00::1/128", "192.168.77.8/32", "203.0.113.7/32", ""}
+	wantDefault := []string{"192.168.77.8/32", "203.0.113.7/32"}
+	if got := FilterProfileFakeDirectCIDRs(map[string]any{}, in); len(got) != 2 || got[0] != wantDefault[0] || got[1] != wantDefault[1] {
+		t.Fatalf("默认占位段过滤=%v，期望 %v", got, wantDefault)
+	}
+	profile := map[string]any{"dns": map[string]any{"fakeIpRange": "192.168.77.0/24"}}
+	if got := FilterProfileFakeDirectCIDRs(profile, in); len(got) != 1 || got[0] != "203.0.113.7/32" {
+		t.Fatalf("自定义 FakeIP 段过滤=%v，期望 [203.0.113.7/32]", got)
+	}
+}

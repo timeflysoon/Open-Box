@@ -23,6 +23,31 @@ import (
 // 这些查询是面板进程自己发起的,必须给 socket 打上内核出站标记(见 newDirectLookupDialer):
 // 否则开了 tun 的路由器会把面板发往 223.5.5.5:53 的 UDP 再次抓进内核,每次刷新订阅都在
 // /connections 里多出一批不会立刻消失的 DNS 记录,右下角连接数看起来越刷新越多。
+// nodeDirectBlockedPrefixes 是 521 起节点直连解析必须排除的 FakeIP/占位网段。
+// 上游 ResolveHostsToCIDRs 会用 isUsableNodeDirectAddr 过滤占位地址：节点域名
+// 若被上游 DNS 回了 FakeIP，绝不能把 198.18/15 等占位段写进 obnode-direct-ip，
+// 否则会被当成真实直连 IP 绕过代理。sing-box/mihomo 的 v4/v6 FakeIP 默认段均在此列。
+var nodeDirectBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("fc00::/18"),
+}
+
+// usableDirectAddr 对应上游 isUsableNodeDirectAddr：跳过非法、未指定、环回、
+// 组播、链路本地以及 FakeIP 占位段地址。
+func usableDirectAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	if !a.IsValid() || a.IsUnspecified() || a.IsLoopback() || a.IsMulticast() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() {
+		return false
+	}
+	for _, p := range nodeDirectBlockedPrefixes {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
+}
+
 func lookupDirectHosts(ctx context.Context, hosts []string, servers []any) ([]string, error) {
 	upstreams := resolverServers(servers)
 	var wg sync.WaitGroup
@@ -63,7 +88,7 @@ func lookupDirectHosts(ctx context.Context, hosts []string, servers []any) ([]st
 					return
 				}
 				for _, a := range addrs {
-					if a.IsValid() && !a.IsUnspecified() {
+					if usableDirectAddr(a) {
 						add(a)
 					}
 				}
@@ -83,7 +108,7 @@ func lookupDirectHosts(ctx context.Context, hosts []string, servers []any) ([]st
 						return
 					}
 					for _, a := range addrs {
-						if a.IsValid() && !a.IsUnspecified() {
+						if usableDirectAddr(a) {
 							add(a)
 						}
 					}
@@ -175,5 +200,5 @@ func (g *Generator) ResolveDirectHostCIDRs(ctx context.Context, nodes, subs []an
 	if err != nil {
 		return nil
 	}
-	return mihomo.FilterDirectCIDRs(cidrs)
+	return mihomo.FilterProfileFakeDirectCIDRs(prof, mihomo.FilterDirectCIDRs(cidrs))
 }

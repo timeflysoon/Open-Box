@@ -289,7 +289,34 @@ func extraUpstreams(profile, list any, primary upstream, fallbackProtocol string
 }
 
 func directExtraUpstreams(profile any, systemDNS []any) []upstream {
-	return extraUpstreams(profile, jsx.Get(jsx.Get(profile, "dns"), "directExtras"), directUpstream(profile, systemDNS), "udp", systemDNS)
+	primary := directUpstream(profile, systemDNS)
+	out := extraUpstreams(profile, jsx.Get(jsx.Get(profile, "dns"), "directExtras"), primary, "udp", systemDNS)
+	// v0.1.521 直连 DNS 旁路:系统 resolv.conf.auto 里除主上游外的其余 DNS(如运营商给的备用)
+	// 也作为直连侧备用上游参与并发竞速,避免主上游慢 / 单台故障时直连解析被拖住。
+	// 档案显式 directExtras 优先,总数仍受 MaxDNSExtras 限制,去重沿用同一 key。
+	if !primary.Wan || len(out) >= MaxDNSExtras {
+		return out
+	}
+	seen := map[string]bool{serverKey(primary.Server): true}
+	for _, up := range out {
+		seen[serverKey(up.Server)] = true
+	}
+	for _, raw := range systemDNS {
+		if len(out) >= MaxDNSExtras {
+			break
+		}
+		s := normalizeDNSUpstream(raw)
+		if s == "" {
+			continue
+		}
+		k := serverKey(s)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, upstream{Protocol: "udp", Server: s, Port: DefaultDNSPort, Wan: true})
+	}
+	return out
 }
 
 func proxyExtraUpstreams(profile any, systemDNS []any) []upstream {

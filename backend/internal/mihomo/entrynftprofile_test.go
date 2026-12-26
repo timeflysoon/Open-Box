@@ -205,3 +205,18 @@ func TestEntryNftFromProfileProtectTunDNS(t *testing.T) {
 		t.Errorf("DoT 直连 DNS 应取 bootstrap IP:\n%s", out)
 	}
 }
+
+func TestEntryNftFromProfilePureTunDNSUpstreamBypass(t *testing.T) {
+	cfg := tunCfg(false)
+	cfg["dns"] = map[string]any{"servers": []any{
+		map[string]any{"tag": "dns-direct", "server": "223.5.5.5", "type": "udp"},
+		map[string]any{"tag": "dns-direct__alt1", "server": "119.29.29.29", "type": "udp"},
+	}}
+	out, err := BuildEntryNftFromProfile(singbox.EntryNftRequest{Profile: map[string]any{}, Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "meta skuid 0 ip daddr { 119.29.29.29, 223.5.5.5 } meta l4proto { tcp, udp } th dport 53") {
+		t.Fatalf("纯 TUN 缺直连 DNS 上游放行(521):\n%s", out)
+	}
+}

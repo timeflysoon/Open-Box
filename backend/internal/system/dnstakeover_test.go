@@ -18,6 +18,8 @@ import (
 type fakeDnsmasq struct {
 	Servers     []string // uci 里的 dhcp.@dnsmasq[0].server
 	Noresolv    string   // "" = 没设
+	Cachesize   string   // "" = 没设
+	MaxCacheTTL string   // "" = 没设
 	LogQueries  string
 	LogFacility string
 	ResolvFile  string
@@ -94,6 +96,16 @@ func (f *fakeDnsmasq) uci(args []string) (RunResult, error) {
 				return RunResult{Code: 1}, nil
 			}
 			return RunResult{Stdout: f.Noresolv + "\n"}, nil
+		case strings.HasSuffix(key, ".cachesize"):
+			if f.Cachesize == "" {
+				return RunResult{Code: 1}, nil
+			}
+			return RunResult{Stdout: f.Cachesize + "\n"}, nil
+		case strings.HasSuffix(key, ".max_cache_ttl"):
+			if f.MaxCacheTTL == "" {
+				return RunResult{Code: 1}, nil
+			}
+			return RunResult{Stdout: f.MaxCacheTTL + "\n"}, nil
 		case strings.HasSuffix(key, ".logqueries"):
 			if f.LogQueries == "" {
 				return RunResult{Code: 1}, nil
@@ -124,6 +136,12 @@ func (f *fakeDnsmasq) uci(args []string) (RunResult, error) {
 		if f.Noresolv != "" {
 			b.WriteString("dhcp.dnsmasq.noresolv='" + f.Noresolv + "'\n")
 		}
+		if f.Cachesize != "" {
+			b.WriteString("dhcp.dnsmasq.cachesize='" + f.Cachesize + "'\n")
+		}
+		if f.MaxCacheTTL != "" {
+			b.WriteString("dhcp.dnsmasq.max_cache_ttl='" + f.MaxCacheTTL + "'\n")
+		}
 		return RunResult{Stdout: b.String()}, nil
 	case "delete":
 		if len(a) >= 2 {
@@ -132,6 +150,10 @@ func (f *fakeDnsmasq) uci(args []string) (RunResult, error) {
 				f.Servers = nil
 			case strings.HasSuffix(a[1], ".noresolv"):
 				f.Noresolv = ""
+			case strings.HasSuffix(a[1], ".cachesize"):
+				f.Cachesize = ""
+			case strings.HasSuffix(a[1], ".max_cache_ttl"):
+				f.MaxCacheTTL = ""
 			}
 		}
 		return RunResult{}, nil
@@ -161,8 +183,18 @@ func (f *fakeDnsmasq) uci(args []string) (RunResult, error) {
 		}
 		return RunResult{}, nil
 	case "set":
-		if len(a) >= 2 && strings.HasSuffix(strings.SplitN(a[1], "=", 2)[0], ".noresolv") {
-			f.Noresolv = a[1][strings.LastIndex(a[1], "=")+1:]
+		if len(a) >= 2 {
+			kv := strings.SplitN(a[1], "=", 2)
+			if len(kv) == 2 {
+				switch {
+				case strings.HasSuffix(kv[0], ".noresolv"):
+					f.Noresolv = kv[1]
+				case strings.HasSuffix(kv[0], ".cachesize"):
+					f.Cachesize = kv[1]
+				case strings.HasSuffix(kv[0], ".max_cache_ttl"):
+					f.MaxCacheTTL = kv[1]
+				}
+			}
 		}
 		return RunResult{}, nil
 	case "commit":
@@ -638,5 +670,97 @@ func TestDetectDNSHoldersFallsBackToNetstat(t *testing.T) {
 	got := svc.DetectDNSHolders(context.Background())
 	if len(got) != 1 || got[0].Process != "smartdns" {
 		t.Fatalf("应当认出 smartdns,得到 %+v", got)
+	}
+}
+
+func TestEffectiveDomainsMaxCacheTTL(t *testing.T) {
+	cases := map[string]string{"": "600", "0": "600", "1": "1", "599": "599", "600": "600", "601": "600", "999999": "600", "abc": "600", "-1": "600", " 60 ": "60"}
+	for in, want := range cases {
+		if got := EffectiveDomainsMaxCacheTTL(in); got != want {
+			t.Errorf("EffectiveDomainsMaxCacheTTL(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+func TestTakeoverDomainsCapsTTLAndKeepsCachesize(t *testing.T) {
+	fx := newFixture(t, "1.1.1.1")
+	fx.fake.Cachesize = "8000"
+	res, err := fx.tk.ApplyWith(context.Background(), TakeoverInput{Mode: "dnsmasq", Forward: &TakeoverPlan{Mode: PlanDomains, Domains: []string{"example.com"}}})
+	if err != nil || res.Effective.Mode != PlanDomains {
+		t.Fatalf("apply: %+v %v", res, err)
+	}
+	if fx.fake.MaxCacheTTL != "600" || fx.fake.Cachesize != "8000" {
+		t.Fatalf("uci cachesize=%q max_ttl=%q", fx.fake.Cachesize, fx.fake.MaxCacheTTL)
+	}
+	state := fx.read(filepath.Join(fx.dataDir, dnsTakeoverStateName))
+	if !strings.Contains(state, "cachesize=8000\n") || !strings.Contains(state, "max_cache_ttl=600\n") {
+		t.Fatalf("state:\n%s", state)
+	}
+	backup := fx.read(filepath.Join(fx.dataDir, dnsTakeoverBackupName))
+	if !strings.HasPrefix(backup, "# openbox-backup-fields=server,noresolv,cachesize,max_cache_ttl\n") ||
+		!strings.Contains(backup, ".cachesize='8000'") {
+		t.Fatalf("backup:\n%s", backup)
+	}
+	// 已有 1..599 保留,不再被改成 600
+	fx.fake.MaxCacheTTL = "599"
+	if _, err := fx.tk.ApplyWith(context.Background(), TakeoverInput{Mode: "dnsmasq", Forward: &TakeoverPlan{Mode: PlanDomains, Domains: []string{"example.com"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if fx.fake.MaxCacheTTL != "599" || fx.fake.Cachesize != "8000" {
+		t.Fatalf("preserve uci cachesize=%q max_ttl=%q", fx.fake.Cachesize, fx.fake.MaxCacheTTL)
+	}
+	// 超过 600 拉回 600
+	fx.fake.MaxCacheTTL = "3600"
+	if _, err := fx.tk.ApplyWith(context.Background(), TakeoverInput{Mode: "dnsmasq", Forward: &TakeoverPlan{Mode: PlanDomains, Domains: []string{"example.com"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if fx.fake.MaxCacheTTL != "600" {
+		t.Fatalf("cap 3600 -> %q", fx.fake.MaxCacheTTL)
+	}
+}
+
+func TestTakeoverAllDisablesDnsmasqCacheAndRestoreBringsBack(t *testing.T) {
+	fx := newFixture(t, "1.1.1.1")
+	fx.fake.Cachesize = "8000"
+	fx.fake.MaxCacheTTL = "599"
+	if _, err := fx.tk.ApplyWith(context.Background(), TakeoverInput{Mode: "dnsmasq"}); err != nil {
+		t.Fatal(err)
+	}
+	if fx.fake.Cachesize != "0" || fx.fake.MaxCacheTTL != "" {
+		t.Fatalf("all uci cachesize=%q max_ttl=%q", fx.fake.Cachesize, fx.fake.MaxCacheTTL)
+	}
+	state := fx.read(filepath.Join(fx.dataDir, dnsTakeoverStateName))
+	if !strings.Contains(state, "cachesize=0\n") || !strings.Contains(state, "max_cache_ttl=\n") {
+		t.Fatalf("state:\n%s", state)
+	}
+	restored, err := fx.tk.Restore(context.Background())
+	if err != nil || !restored {
+		t.Fatalf("restore %v %v", restored, err)
+	}
+	if fx.fake.Cachesize != "8000" || fx.fake.MaxCacheTTL != "599" {
+		t.Fatalf("restored cachesize=%q max_ttl=%q", fx.fake.Cachesize, fx.fake.MaxCacheTTL)
+	}
+}
+
+func TestTakeoverDomainsDoesNotFreezeDefaultTTLIntoBackup(t *testing.T) {
+	fx := newFixture(t, "1.1.1.1")
+	fx.fake.Cachesize = "8000"
+	for i := 0; i < 2; i++ {
+		if _, err := fx.tk.ApplyWith(context.Background(), TakeoverInput{Mode: "dnsmasq", Forward: &TakeoverPlan{Mode: PlanDomains, Domains: []string{"example.com"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backup := fx.read(filepath.Join(fx.dataDir, dnsTakeoverBackupName))
+	if strings.Contains(backup, "max_cache_ttl=") || !strings.Contains(backup, ".cachesize='8000'") {
+		t.Fatalf("backup 不该固化接管默认 TTL,且要保留用户 cachesize:\n%s", backup)
+	}
+	if fx.fake.MaxCacheTTL != "600" || fx.fake.Cachesize != "8000" {
+		t.Fatalf("takeover uci cachesize=%q max_ttl=%q", fx.fake.Cachesize, fx.fake.MaxCacheTTL)
+	}
+	if _, err := fx.tk.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fx.fake.Cachesize != "8000" || fx.fake.MaxCacheTTL != "" {
+		t.Fatalf("restore 应删掉接管 TTL、保留用户 cachesize: cachesize=%q max_ttl=%q", fx.fake.Cachesize, fx.fake.MaxCacheTTL)
 	}
 }

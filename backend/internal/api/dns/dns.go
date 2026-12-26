@@ -90,18 +90,27 @@ func (d Deps) wan(w http.ResponseWriter, _ *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string][]string{"servers": servers})
 }
 
-// flush 对应前端 flushDnsCache:内核、dnsmasq、systemd-resolved 各清一层,有一层清掉就算成功;
-// 全都清不掉回 503(前端会把 error 文字显示出来)。
+// flush 对应前端 flushDnsCache:上游 v0.1.521 的返回是字符串键 map(字段按字典序):
+// kernel、rewrite、dnsmasq、resolved、nodeDirectUpdated;有一层实际清缓存成功就 200,
+// 全都清不掉回 503 并在同一对象里带 error(前端会把 error 文字显示出来)。
 func (d Deps) flush(w http.ResponseWriter, r *http.Request) {
 	var res dnscache.Result
 	if d.Flush != nil {
 		res = d.Flush(r.Context())
 	}
+	body := map[string]any{
+		"kernel":            res.Kernel,
+		"rewrite":           res.Rewrite,
+		"dnsmasq":           res.Dnsmasq,
+		"resolved":          res.Resolved,
+		"nodeDirectUpdated": res.NodeDirectUpdated,
+	}
 	if !res.Any() {
-		httpx.Error(w, http.StatusServiceUnavailable, "没有清掉任何一层 DNS 缓存:内核没在运行(或没开控制接口),也没有找到在运行的 dnsmasq 或 systemd-resolved")
+		body["error"] = "没有清掉任何一层 DNS 缓存:内核没在运行(或没开控制接口),也没有找到在运行的 dnsmasq 或 systemd-resolved"
+		httpx.JSONSorted(w, http.StatusServiceUnavailable, body)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, res)
+	httpx.JSONSorted(w, http.StatusOK, body)
 }
 
 // upstreamTest 对应前端 testDnsUpstream。请求不合法回 400;现在测不了(没有 sing-box、核心不可用)回 503;

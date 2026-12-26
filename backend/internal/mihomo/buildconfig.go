@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -334,8 +335,9 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 			if err != nil {
 				return nil, err
 			}
-			directCIDRs = mergeCIDRs(directCIDRs, filterDirectCIDRs(cidrs))
-			nodeDirect = map[string]any{"key": key, "cidrs": filterDirectCIDRs(cidrs)}
+			cidrs = FilterProfileFakeDirectCIDRs(profile, filterDirectCIDRs(cidrs))
+			directCIDRs = mergeCIDRs(directCIDRs, cidrs)
+			nodeDirect = map[string]any{"key": key, "cidrs": cidrs}
 		}
 	}
 
@@ -403,6 +405,12 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 			entryPlan = &variant
 		}
 	}
+	// DNS 上游要在入口 nft 之前取:v0.1.521 的纯 TUN 入口也要给路由器自己发往直连 DNS
+	// 上游的 53 查询打放行位(否则 dnsmasq 上游查询被入口拦回自身形成自环)。
+	upstreams, err := FetchDNSUpstreams(ctx, d.Compiler.call, profile, in.SystemDNS)
+	if err != nil {
+		return nil, err
+	}
 	entry := ""
 	// 511 的 mihomo 入口改成「用入口 nft 排除集合按来源放行直连地址」后,即使没有终端分流
 	// 也要算这份兜底(真机 .5 在 clientRoutes 为空时仍写 fallback_keep4 + entry_bypass_in);
@@ -445,14 +453,11 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 			// 511 的 dnsmasq 兜底:auto_redirect 下把局域网终端发往非私网的 53 改回本机 53。
 			// 实测 511:纯 TUN(auto_redirect 关闭)或 hijack 模式都不写这条 terminal_dns 链。
 			LANRedirectDNS: autoRedirect && dnsMode == "dnsmasq",
+			DNSUpstreamIPs: mihomoDNSUpstreamBypassIPs(upstreams),
 		})
 	}
 
 	// DNS 段。
-	upstreams, err := FetchDNSUpstreams(ctx, d.Compiler.call, profile, in.SystemDNS)
-	if err != nil {
-		return nil, err
-	}
 	terminalDNS := buildTerminalDNS(terminalRoutes, classOf, builtin, dnsMode, opts, upstreams, profile, ipv6Mode)
 	filterPath := ""
 	if filter := dnsfilter.FromProfile(profile); filter.Enabled && in.DataDir != "" {
@@ -1176,6 +1181,37 @@ func UpstreamServersForLookup(ctx context.Context, c *Compiler, profile map[stri
 
 // FilterDirectCIDRs 导出直连 CIDR 过滤(去掉空串与 Cloudflare 段),给 sing-box 路径复用。
 func FilterDirectCIDRs(in []string) []string { return filterDirectCIDRs(in) }
+
+// FilterProfileFakeDirectCIDRs 扣掉内核/档案的 FakeIP 占位段，口径同上游
+// profileFakeExcludeCIDRs + isUsableNodeDirectAddr：198.18.0.0/15、2001:2::/48、
+// fc00::/18，以及档案 dns.fakeIpRange 自定义的 IPv4 段。
+func FilterProfileFakeDirectCIDRs(profile map[string]any, in []string) []string {
+	excludes := []string{"198.18.0.0/15", "2001:2::/48", "fc00::/18"}
+	if dns, _ := profile["dns"].(map[string]any); dns != nil {
+		if s, ok := dns["fakeIpRange"].(string); ok {
+			if p, err := netip.ParsePrefix(strings.TrimSpace(s)); err == nil && p.Addr().Is4() {
+				excludes = append(excludes, p.Masked().String())
+			}
+		}
+	}
+	out := make([]string, 0, len(in))
+	for _, c := range in {
+		if c == "" {
+			continue
+		}
+		skip := false
+		for _, ex := range excludes {
+			if sameCIDRRange(ex, c) {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			out = append(out, c)
+		}
+	}
+	return out
+}
 
 func joinLookupHost(host string, port int) string {
 	if port == 53 {

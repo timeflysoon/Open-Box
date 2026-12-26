@@ -144,7 +144,7 @@ func TestFlushCache(t *testing.T) {
 	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "" || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got != (dnscache.Result{Dnsmasq: true}) {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
-	for _, k := range []string{`"kernel":false`, `"dnsmasq":true`, `"resolved":false`} {
+	for _, k := range []string{`"kernel":false`, `"rewrite":false`, `"dnsmasq":true`, `"resolved":false`, `"nodeDirectUpdated":false`} {
 		if !strings.Contains(rec.Body.String(), k) {
 			t.Errorf("缺 %s: %s", k, rec.Body.String())
 		}
@@ -155,7 +155,8 @@ func TestFlushCache(t *testing.T) {
 		"没接实现": {},
 	} {
 		rec := callPath(d, http.MethodPost, "/api/openbox/dns/flush-cache")
-		if rec.Code != 503 || !strings.Contains(rec.Body.String(), `"error"`) {
+		if rec.Code != 503 || !strings.Contains(rec.Body.String(), `"error"`) ||
+			!strings.Contains(rec.Body.String(), `"rewrite":`) || !strings.Contains(rec.Body.String(), `"nodeDirectUpdated":`) {
 			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
 		}
 	}

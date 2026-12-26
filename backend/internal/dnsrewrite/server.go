@@ -133,6 +133,16 @@ func (s *Server) Run(ctx context.Context) error {
 	return nil
 }
 
+// Invalidate 立即让规则缓存失效(上游 v0.1.521 的 DNSRewriteServer.Invalidate):
+// 清 DNS 缓存时 7854 重写服务也必须丢掉陈旧规则,下一次查询重新从档案读取。
+func (s *Server) Invalidate() {
+	s.mu.Lock()
+	s.cached = nil
+	s.cachedAt = time.Time{}
+	s.cachedOK = false
+	s.mu.Unlock()
+}
+
 func (s *Server) rules(ctx context.Context) ([]Rule, error) {
 	if s.Rules == nil {
 		return nil, errors.New("没有接入规则")
