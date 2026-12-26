@@ -284,8 +284,10 @@ import ScoreRefreshIcon from '@/components/proxies/ScoreRefreshIcon.vue'
 import { getBgColorForBandwidth, getBgColorForNodeScore, getColorForBandwidth, getColorForNodeScore } from '@/helper'
 import { showNotification } from '@/helper/notification'
 import { testNodeBandwidth, useBandwidth } from '@/store/bandwidth'
+import { latencyHistoryVersion } from '@/store/latencyHistory'
 import { loadNodeScores, nodeScore as sharedNodeScore, refreshNodeScore, scoreRefreshing, useNodeScores } from '@/store/nodeScore'
-import { getTestUrl, proxyLatencyTest } from '@/store/proxies'
+import { failoverGroupByTag } from '@/store/openboxFailover'
+import { getEffectiveTestUrl, getLatencyByName, proxyLatencyTest } from '@/store/proxies'
 import { ArrowPathIcon, BoltIcon, ChartBarIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import dayjs from 'dayjs'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -436,6 +438,22 @@ const refreshing = computed(() => {
   if (tab.value === 'unlock') return !!unlockPanel.value?.loading
   return !!infoPanel.value?.loading
 })
+// 521:历史版本/当前延迟/故障转移组最近一轮变化时,浮层里的时间线跟着重建,
+// 不用关掉重开或再点一次刷新。
+const rebuildHistory = () => {
+  if (!props.makeHistory || !historyHost.value) return
+  historyHost.value.replaceChildren(props.makeHistory())
+  hasHistory.value = true
+}
+watch(
+  () => [
+    latencyHistoryVersion.value,
+    getLatencyByName(props.name, props.groupName),
+    props.groupName ? failoverGroupByTag.value.get(props.groupName)?.lastRoundAt : undefined,
+  ],
+  rebuildHistory,
+)
+
 const refresh = async () => {
   if (refreshing.value) return
   if (tab.value === 'bandwidth') {
@@ -445,7 +463,7 @@ const refresh = async () => {
   }
   if (tab.value === 'score') {
     await refreshNodeScore(props.name, props.groupName)
-    if (props.makeHistory && historyHost.value) historyHost.value.replaceChildren(props.makeHistory())
+    rebuildHistory()
     await loadScoreHistory()
     return
   }
@@ -453,9 +471,8 @@ const refresh = async () => {
   if (tab.value === 'info' || tab.value === 'risk') return infoPanel.value?.refresh()
   latencyBusy.value = true
   try {
-    await proxyLatencyTest(props.name, getTestUrl(props.groupName), props.groupName)
-    if (props.makeHistory && historyHost.value) historyHost.value.replaceChildren(props.makeHistory())
-    hasHistory.value = true
+    await proxyLatencyTest(props.name, getEffectiveTestUrl(props.name, props.groupName), props.groupName)
+    rebuildHistory()
     await loadNodeScores(true)
     if (scoreLoaded.value) void loadScoreHistory()
   } catch (err) {
@@ -477,7 +494,10 @@ const select = (key: TabKey) => {
 }
 
 onMounted(() => {
-  if (props.history) historyHost.value?.append(props.history)
+  if (props.history) {
+    if (props.makeHistory) rebuildHistory()
+    else historyHost.value?.append(props.history)
+  }
   if (tab.value === 'score') void loadScoreHistory()
 })
 onBeforeUnmount(() => {

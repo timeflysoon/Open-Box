@@ -59,7 +59,7 @@ import { checkTruncation } from '@/helper/tooltip'
 import { scrollIntoCenter } from '@/helper/utils'
 import {
   getIPv6ByName,
-  getTestUrl,
+  getEffectiveTestUrl,
   isLoadBalanceNodeInUse,
   isManualSelectable,
   outboundDisplayName,
@@ -186,7 +186,7 @@ const handlerLatencyTest = async () => {
     if (target?.kind === 'group') {
       await proxyGroupLatencyTest(target.name, { displayName: props.name, keyName: props.name })
     } else if (target) {
-      await proxyLatencyTest(props.name, getTestUrl(props.groupName), props.groupName)
+      await proxyLatencyTest(props.name, getEffectiveTestUrl(props.name, props.groupName), props.groupName)
     }
     isLatencyTesting.value = false
   } catch {

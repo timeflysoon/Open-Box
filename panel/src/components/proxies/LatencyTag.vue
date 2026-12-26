@@ -102,7 +102,7 @@ import { NOT_CONNECTED } from '@/constant'
 import { getColorForBandwidth, getColorForLatency, getColorForNodeScore } from '@/helper'
 import { latencyReasonText } from '@/helper/latencyReason'
 import { infoNodeOf, showNodeTip } from '@/helper/nodeTip'
-import { getLatencyByName, getTestUrl, proxyLatencyTest } from '@/store/proxies'
+import { getEffectiveTestUrl, getLatencyByName, proxyLatencyTest } from '@/store/proxies'
 import { testNodeBandwidth, useBandwidth } from '@/store/bandwidth'
 import { loadNodeScores, nodeScore, refreshNodeScore, scoreRefreshing, useNodeScores } from '@/store/nodeScore'
 import { BoltIcon, ChartBarIcon } from '@heroicons/vue/24/outline'
@@ -237,7 +237,7 @@ const onLatencyClick = async (e: MouseEvent) => {
   }
   latencyBusy.value = true
   try {
-    await proxyLatencyTest(props.name ?? '', getTestUrl(props.groupName), props.groupName)
+    await proxyLatencyTest(props.name ?? '', getEffectiveTestUrl(props.name ?? '', props.groupName), props.groupName)
     await loadNodeScores(true)
   } catch {
   } finally {

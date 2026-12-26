@@ -4,12 +4,12 @@ import { getColorForLatency } from '@/helper'
 import { latencyReasonText } from '@/helper/latencyReason'
 import { useTooltip } from '@/helper/tooltip'
 import NodeLatencyTip from '@/components/proxies/NodeLatencyTip.vue'
-import { MAX_LATENCY_HISTORY, getRecentLatencyHistory, type LatencySample } from '@/store/latencyHistory'
+import { MAX_LATENCY_HISTORY, getRecentLatencyHistory, latencyHistoryVersion, type LatencySample } from '@/store/latencyHistory'
 import { getHistoryByName, getManagedHistoryByName, getNowProxyNodeName, hasManagedTestGroup, proxyMap } from '@/store/proxies'
 import { independentLatencyTest, speedtestTimeout } from '@/store/settings'
 import dayjs from 'dayjs'
 import type { Props } from 'tippy.js'
-import { createVNode, render, type AppContext } from 'vue'
+import { createVNode, render, watch, type AppContext, type WatchStopHandle } from 'vue'
 
 // 节点浮层(时间线 / 页签)的构建逻辑。延迟胶囊(LatencyTag)悬停弹它,折叠圆点(ProxyPreview)点击弹它。
 export type NodeTipTarget = {
@@ -51,15 +51,18 @@ const historySamples = (list: { time: string; delay: number; node?: string; reas
 const recentHistory = (t: NodeTipTarget): LatencySample[] => {
   const name = t.name
   const target = timelineTarget(name, t.timelineName)
-  const fromKernel = (): LatencySample[] => historySamples(getHistoryByName(name, t.groupName) ?? [])
+  const fromHistory = (): LatencySample[] => historySamples(getHistoryByName(name, t.groupName) ?? [])
+  // 521:叶子节点直接走 getHistoryByName(按有效测速地址/期望状态过滤),不再读原始服务端历史;
+  // 只有组(含策略卡片 timelineName 指向的组)才看组自己的时间线。
+  if (!proxyMap.value[target]?.all?.length) return fromHistory()
   if (hasManagedTestGroup(name, t.groupName)) {
     const managed = getManagedHistoryByName(target, t.groupName)
-    return managed.length ? historySamples(managed) : fromKernel()
+    return managed.length ? historySamples(managed) : fromHistory()
   }
-  if (independentLatencyTest.value && !isSingBox.value) return fromKernel()
+  if (independentLatencyTest.value && !isSingBox.value) return fromHistory()
   const own = getRecentLatencyHistory(target)
   if (own.length) return own
-  return fromKernel()
+  return fromHistory()
 }
 // 类名要写全,Tailwind 只编它在源码里见过的类;从 text-* 动态拼 bg-* 会被裁掉
 const dotColor = (delay: number) => {
@@ -86,6 +89,7 @@ const buildHistoryList = (history: LatencySample[]) => {
   const historyList = document.createElement('div')
   // 顶部留出箭头的位置:箭头探出第一行 0.45rem + 自身 7px,pt-3 的 12px 刚好包住它
   historyList.className = 'mx-auto grid h-full w-fit max-w-full grid-cols-[auto_1rem_auto] grid-rows-[repeat(10,minmax(0,1fr))] items-stretch gap-x-2 pt-3 pb-1'
+  historyList.dataset.nodeDetectionHistory = 'latency'
   slots.forEach((item, i) => {
     const time = document.createElement('div')
     time.className = `flex flex-col items-end justify-center ${withNode ? 'py-0.5' : ''}`
@@ -131,6 +135,8 @@ const buildHistoryList = (history: LatencySample[]) => {
     }`
     const barWrap = document.createElement('span')
     barWrap.className = 'flex h-[6px] w-12 shrink-0 items-center'
+    barWrap.dataset.detectionValueBar = 'latency'
+    barWrap.dataset.detectionSlot = item ? 'filled' : 'empty'
     barWrap.setAttribute('aria-hidden', 'true')
     const bar = document.createElement('span')
     bar.className = `detection-bar h-full ${item ? dotColor(item.delay) : 'bg-base-content/10'}`
@@ -176,7 +182,13 @@ export const showNodeTip = (
 
   // 不是真节点 / 非富模式:浮层就是时间线本身
   if (!rich) {
-    showTip(e, historyList, {
+    const host = document.createElement('div')
+    host.append(historyList)
+    let stopVersionWatch: WatchStopHandle | null = null
+    const refreshTimeline = () => {
+      host.replaceChildren(buildHistoryList(recentHistory(target)))
+    }
+    showTip(e, host, {
       delay: [1000, 150],
       trigger: 'mouseenter',
       touch: e.type === 'click',
@@ -184,6 +196,15 @@ export const showNodeTip = (
       interactiveBorder: 8,
       theme: 'base node-latency',
       ...tippyConfig,
+      onShow: () => {
+        refreshTimeline()
+        stopVersionWatch?.()
+        stopVersionWatch = watch(latencyHistoryVersion, refreshTimeline)
+      },
+      onDestroy: () => {
+        stopVersionWatch?.()
+        stopVersionWatch = null
+      },
     })
     return true
   }

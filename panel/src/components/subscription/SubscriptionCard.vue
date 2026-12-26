@@ -10,7 +10,10 @@
     <template v-slot:title>
       <div class="flex flex-col gap-1">
         <div class="flex items-center justify-between gap-2 max-md:flex-wrap">
-          <div :class="['flex min-w-0 items-center gap-2', editable || deletable || toggleable ? 'max-md:w-full' : 'max-md:flex-1']">
+          <div
+            class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden"
+            :class="(editable || deletable || toggleable) && 'max-md:w-full max-md:basis-full'"
+          >
             <!-- 订阅管理页可拖拽排序:把手放在标题最左;点它不要把卡片展开 -->
             <Bars3Icon
               v-if="sortable"
@@ -18,11 +21,24 @@
               @click.stop
             />
             <!-- 字号和「节点」页签里节点组卡片的标题一致:名字 text-base,附注 text-xs -->
-            <div class="flex min-w-0 items-center gap-1">
-              <span class="item-title min-w-0 truncate text-base">{{ subscription.name }}</span>
+            <div
+              ref="titleRowRef"
+              class="relative flex min-w-0 flex-1 items-center gap-1 overflow-hidden"
+            >
+              <span
+                ref="nameSizerRef"
+                aria-hidden="true"
+                class="subscription-title-measure text-base"
+              >{{ subscription.name }}</span>
+              <span
+                ref="nameElRef"
+                class="item-title min-w-0 truncate text-base"
+                :style="nameElStyle"
+                :title="subscription.name"
+              >{{ subscription.name }}</span>
               <!-- 来源徽标:登录账号 / 订阅链接 / 手动节点,与 v0.1.378 一致 -->
               <span class="badge badge-ghost badge-sm shrink-0 whitespace-nowrap">{{ $t(sourceKindKey) }}</span>
-              <span class="text-base-content/60 shrink-0 text-xs">({{ countText }})</span>
+              <span class="text-base-content/60 shrink-0 text-xs whitespace-nowrap tabular-nums">({{ countText }})</span>
               <!-- 订阅整体评分(与上游 v0.1.510 一致):覆盖率不足 80% 且不是沿用的旧分就不显示;悬停给等级/上次评分说明 -->
               <span
                 v-if="scoreInfo"
@@ -200,7 +216,7 @@ import { proxiesFilter, proxyMap, proxyNodesLatencyTest } from '@/store/proxies'
 import { hideUnavailableProxies } from '@/store/settings'
 import { ArrowPathIcon, Bars3Icon, BoltIcon, PencilSquareIcon, PowerIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import dayjs from 'dayjs'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
@@ -340,6 +356,72 @@ const usageInfo = computed(() => {
   return { text, percent, tone, expireText, expired, barWidth }
 })
 
+// 521:标题行优先保障订阅名称的显示宽度。用隐藏的 sizer 量名称自然宽,
+// 给名称 span 设 minWidth=min(自然宽,64px);窄屏时操作按钮那行才单独换行占满。
+// 上游 521 同时会在空间不足时隐藏多 WAN 出口胶囊,那属于例外 H(多 WAN 出口管理),
+// 这里不引入任何多 WAN 字段/UI,只保留通用的名称宽度保护。
+const NAME_FLOOR_PX = 64
+const titleRowRef = ref<HTMLElement>()
+const nameSizerRef = ref<HTMLElement>()
+const nameElRef = ref<HTMLElement>()
+const nameFloorPx = ref(0)
+const nameElStyle = computed(() =>
+  nameFloorPx.value > 0 ? { minWidth: `${nameFloorPx.value}px` } : undefined,
+)
+let titleResizeObserver: ResizeObserver | null = null
+const measureNameWidth = () => {
+  const row = titleRowRef.value
+  if (!row) return
+  const rowWidth = row.getBoundingClientRect().width || row.clientWidth
+  if (!(rowWidth > 0)) return
+  const sizer = nameSizerRef.value
+  const natural = sizer
+    ? Math.ceil(sizer.getBoundingClientRect().width || sizer.offsetWidth)
+    : 0
+  const floor = natural > 0 ? Math.min(natural, NAME_FLOOR_PX) : 0
+  if (nameFloorPx.value !== floor) nameFloorPx.value = floor
+}
+const attachTitleObserver = () => {
+  if (!titleResizeObserver && typeof ResizeObserver !== 'undefined') {
+    titleResizeObserver = new ResizeObserver(() => measureNameWidth())
+  }
+  if (titleResizeObserver) {
+    titleResizeObserver.disconnect()
+    if (titleRowRef.value) {
+      titleResizeObserver.observe(titleRowRef.value)
+      for (const child of Array.from(titleRowRef.value.children)) {
+        if (child !== nameElRef.value) titleResizeObserver.observe(child)
+      }
+    }
+  }
+  measureNameWidth()
+}
+const detachTitleObserver = () => {
+  titleResizeObserver?.disconnect()
+  titleResizeObserver = null
+}
+onMounted(() => {
+  if (titleRowRef.value) attachTitleObserver()
+})
+onBeforeUnmount(detachTitleObserver)
+watch(
+  [
+    titleRowRef,
+    () => props.subscription.name,
+    countText,
+    () => scoreInfo.value?.score,
+    () => usageInfo.value?.text,
+    noProxyOutbound,
+    unloadedCount,
+    () => props.subscription.enabled,
+  ],
+  () => {
+    if (titleRowRef.value) attachTitleObserver()
+    else detachTitleObserver()
+  },
+  { flush: 'post' },
+)
+
 const isLatencyTesting = ref(false)
 // 卡片在页面上期间订阅评分轮询:后台节点质量每 10 秒更新,这里每 30 秒刷一次,
 // 测速完也能立刻看到新的订阅评分(与上游 v0.1.510 一致)
@@ -368,3 +450,15 @@ const handleLatencyTest = async () => {
   }
 }
 </script>
+
+<style scoped>
+.subscription-title-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+}
+</style>

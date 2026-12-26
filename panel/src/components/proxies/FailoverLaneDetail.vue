@@ -148,7 +148,7 @@ import { chainDownloadSpeed } from '@/store/connections'
 import { loadNodeScores } from '@/store/nodeScore'
 import { failoverLanesOf, watchFailoverStatus } from '@/store/openboxFailover'
 import {
-  getTestUrl,
+  getEffectiveTestUrl,
   handlerProxySelect,
   proxyGroupLatencyTest,
   proxyLatencyTest,
@@ -225,7 +225,7 @@ const handlerLatencyTest = async () => {
   try {
     if (l.subTag) await proxyGroupLatencyTest(l.subTag)
     else if (l.kernelNow)
-      await proxyLatencyTest(l.kernelNow, getTestUrl(props.groupName), props.groupName)
+      await proxyLatencyTest(l.kernelNow, getEffectiveTestUrl(l.kernelNow, props.groupName), props.groupName)
     void loadNodeScores(true)
   } finally {
     isLatencyTesting.value = false
