@@ -427,3 +427,9 @@
 - 带宽 526 字段：`Status` 增 `maxDailyBytesWithRetries`、`todayDownloadedBytes`、`todayAttemptCount`；`dailyBytes = ceil(24/intervalHours) × 节点 × maxDownloadMB × 1_000_000`，按天周期 `maxDailyBytesWithRetries = 3 × 节点 × maxDownloadMB × 1_000_000`（按小时等于 dailyBytes）；今日用量持久化 `openbox/bandwidth-daily-usage`（`day` 本地日 `2006-01-02`/`bytes`/`attempts`），`recordTodayUsage` 每次尝试累加；失败后 30 分钟自动补测、当日最多补测 2 次、单节点单日最多 3 次（`EnqueueDue` 按 `RetryAt` 重入队，`record` 维护 `Retries/Attempts`，手动失败不安排补测），跨日清零。
 - 前端/三语：新增 `UnlockPolicyPopover.vue`、`openboxPolicyState.ts`，接入代理组标题/移动端、策略穿透与嵌入式组状态、UDP 胶囊（`data-node-udp-pill`/`data-node-udp-transport`）；`RoutingPoliciesCard.vue` 对齐 526 解锁筛选下拉/弹窗/状态与三语（活跃/未启用/检测中/已拒绝/需人机验证等）；`verify-i18n.py` 通过（2793 键）。
 - 验证与边界：见 `backend/docs/RECONCILE-524-STATIC.md` 与 `backend/STATUS.md` 2026-12-26 v0.1.524 段；`.5` v0.1.526 原版 vs `.6` 临时构建 `e799d374…` + dist `335945ac…` 的节点解锁 12 项、sing-box/mihomo 解锁筛选 hash 与穿透链、active/inactive/blocked_untested UI、三语、UDP 胶囊、带宽字段逐项真机对照，测后两机恢复基线哈希；A~H 例外未触碰。
+
+## 46. v0.1.520 Docker 转发伪装排除 openbox-tun 与 Debian 旁路由 send_redirects（对齐 526）
+
+- Docker：`docker/bin/entrypoint` 的 `openbox_docker` `postrouting` 规则改为 `meta iif != 0 iifname != "openbox-tun" oifname "eth0" masquerade`，排除内核 TUN 入向流量进入伪装，避免局域网终端 Full Cone/STUN/WebRTC 的异源新入向 UDP 源地址被改写成容器地址；`OPENBOX_MASQUERADE=0` 仍完全不安装该表。
+- Debian/Ubuntu：`debian/bin/openbox-ctl` 的 `openbox_enable_forward`/`openbox_restore_forward` 支持 fake proc root 环境变量；启动时保留原有 ip_forward/ipv6 forwarding 开关记录（追加去重，不覆盖已记值），并遍历 `conf/*/send_redirects`，跳过 `lo`、`openbox-tun`、非法字符与超过 15 字符的接口名，只把原值 1 的改为 0 并记 `send_redirects:<scope>=1`；停止时从不含符号链接的状态文件恢复 1 并删除，可写 proc 文件直接写，否则回退 sysctl（带点接口名用 slash 形式）。不引入例外 H 的多 WAN 清理。
+- 验证与边界：见 `backend/docs/RECONCILE-520-STATIC.md` 与 `backend/STATUS.md` 2026-12-26 v0.1.520 段；shell 单测进入 CI，真机用 `.5` 526 原版脚本 vs `.6` main 脚本执行同一 fake-proc 脚本（43/43）与真实内核 `nft -c`；`.5`/`.6` 无 Docker/Debian systemd，容器 Full Cone 与 systemd 启停未实测。

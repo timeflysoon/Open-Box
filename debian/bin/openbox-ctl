@@ -24,7 +24,7 @@ OPENBOX_LEGACY_MARK_RULE_PREF=8999
 OPENBOX_PASS_RULE_PREF=8998
 OPENBOX_PASS_SKIP_TO=9010
 OPENBOX_PASS_LAST_PREF=32767
-# 起内核前 ip_forward 的原值:是我们打开的才在停止时关回去,用户本来就开着的不动
+# 起内核前 ip_forward 与 send_redirects 的原值:是我们改过的才在停止时还原,用户原本的配置不动
 FORWARD_STATE="$DATA/ip-forward.prev"
 
 # 进内核之前就放行的端口 / 终端(GitHub #183 #187):面板部署时生成的 nft 链正文(不含 table 外壳,
@@ -226,31 +226,102 @@ openbox_clear_mark_rule() {
 }
 
 # 旁路由用法要靠这台机器转发局域网终端的包(OpenWrt 作为路由器本来就开着);Debian 桌面 / 服务器默认是关的。
-# 记下原值,停止时是我们开的才关回去
+# 同时关闭非回环/非 TUN 接口的 IPv4 send_redirects,避免单臂旁路由同口转发时向终端发 ICMP Redirect 导致流量绕过旁路由。
+# 记下原值,停止时是我们改过的才还原(Docker 容器启动前已设好 0,此处读到 0 不会改动)
 openbox_enable_forward() {
-	_ob_v4="$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)"
+	_ob_v4_path="${OPENBOX_PROC_SYS_NET_IPV4:-/proc/sys/net/ipv4}/ip_forward"
+	_ob_v6_path="${OPENBOX_PROC_SYS_NET_IPV6:-/proc/sys/net/ipv6}/conf/all/forwarding"
+	_ob_conf_root="${OPENBOX_PROC_SYS_NET_IPV4_CONF:-/proc/sys/net/ipv4/conf}"
+	_ob_v4="$(cat "$_ob_v4_path" 2>/dev/null)"
 	if [ "$_ob_v4" = "0" ]; then
 		mkdir -p "$DATA"
-		printf 'ipv4=0\n' > "$FORWARD_STATE"
-		sysctl -q -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+		grep -Fqx 'ipv4=0' "$FORWARD_STATE" 2>/dev/null || printf 'ipv4=0\n' >> "$FORWARD_STATE"
+		if [ -w "$_ob_v4_path" ]; then
+			printf '1\n' > "$_ob_v4_path" 2>/dev/null || true
+		else
+			sysctl -q -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+		fi
 	fi
 	# 配置里 tun 带 IPv6 地址才需要 v6 转发
 	if grep -q '"inet6_address"' "$CONF" 2>/dev/null ||
 		{ [ "$OPENBOX_KERNEL" = mihomo ] && grep -q '"ipv6": *true' "$CONF" 2>/dev/null; }; then
-		_ob_v6="$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null)"
+		_ob_v6="$(cat "$_ob_v6_path" 2>/dev/null)"
 		if [ "$_ob_v6" = "0" ]; then
 			mkdir -p "$DATA"
-			printf 'ipv6=0\n' >> "$FORWARD_STATE"
-			sysctl -q -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1
+			grep -Fqx 'ipv6=0' "$FORWARD_STATE" 2>/dev/null || printf 'ipv6=0\n' >> "$FORWARD_STATE"
+			if [ -w "$_ob_v6_path" ]; then
+				printf '1\n' > "$_ob_v6_path" 2>/dev/null || true
+			else
+				sysctl -q -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1 || true
+			fi
 		fi
+	fi
+	if [ -d "$_ob_conf_root" ]; then
+		for _ob_sr_file in "$_ob_conf_root"/*/send_redirects; do
+			[ -f "$_ob_sr_file" ] || continue
+			_ob_dir="${_ob_sr_file%/send_redirects}"
+			_ob_scope="${_ob_dir##*/}"
+			case "$_ob_scope" in
+				''|.|..|lo|openbox-tun|*[!A-Za-z0-9_.@-]*) continue ;;
+			esac
+			[ "${#_ob_scope}" -le 15 ] || continue
+			_ob_sr="$(cat "$_ob_sr_file" 2>/dev/null)"
+			if [ "$_ob_sr" = "1" ]; then
+				mkdir -p "$DATA"
+				grep -Fqx "send_redirects:${_ob_scope}=1" "$FORWARD_STATE" 2>/dev/null || printf 'send_redirects:%s=1\n' "$_ob_scope" >> "$FORWARD_STATE"
+				if [ -w "$_ob_sr_file" ]; then
+					printf '0\n' > "$_ob_sr_file" 2>/dev/null || true
+				elif command -v sysctl >/dev/null 2>&1; then
+					case "$_ob_scope" in
+						*.*) sysctl -q -w "net/ipv4/conf/${_ob_scope}/send_redirects=0" >/dev/null 2>&1 || true ;;
+						*) sysctl -q -w "net.ipv4.conf.${_ob_scope}.send_redirects=0" >/dev/null 2>&1 || true ;;
+					esac
+				fi
+			fi
+		done
 	fi
 	return 0
 }
 
 openbox_restore_forward() {
-	[ -f "$FORWARD_STATE" ] || return 0
-	grep -q '^ipv4=0' "$FORWARD_STATE" && sysctl -q -w net.ipv4.ip_forward=0 >/dev/null 2>&1
-	grep -q '^ipv6=0' "$FORWARD_STATE" && sysctl -q -w net.ipv6.conf.all.forwarding=0 >/dev/null 2>&1
+	[ -f "$FORWARD_STATE" ] && [ ! -L "$FORWARD_STATE" ] || return 0
+	_ob_v4_path="${OPENBOX_PROC_SYS_NET_IPV4:-/proc/sys/net/ipv4}/ip_forward"
+	_ob_v6_path="${OPENBOX_PROC_SYS_NET_IPV6:-/proc/sys/net/ipv6}/conf/all/forwarding"
+	_ob_conf_root="${OPENBOX_PROC_SYS_NET_IPV4_CONF:-/proc/sys/net/ipv4/conf}"
+	if grep -Fqx 'ipv4=0' "$FORWARD_STATE" 2>/dev/null; then
+		if [ -w "$_ob_v4_path" ]; then
+			printf '0\n' > "$_ob_v4_path" 2>/dev/null || true
+		else
+			sysctl -q -w net.ipv4.ip_forward=0 >/dev/null 2>&1 || true
+		fi
+	fi
+	if grep -Fqx 'ipv6=0' "$FORWARD_STATE" 2>/dev/null; then
+		if [ -w "$_ob_v6_path" ]; then
+			printf '0\n' > "$_ob_v6_path" 2>/dev/null || true
+		else
+			sysctl -q -w net.ipv6.conf.all.forwarding=0 >/dev/null 2>&1 || true
+		fi
+	fi
+	while IFS= read -r _ob_line || [ -n "$_ob_line" ]; do
+		case "$_ob_line" in
+			send_redirects:*=1) ;;
+			*) continue ;;
+		esac
+		_ob_scope="${_ob_line#send_redirects:}"
+		_ob_scope="${_ob_scope%=1}"
+		case "$_ob_scope" in
+			''|.|..|lo|openbox-tun|*[!A-Za-z0-9_.@-]*) continue ;;
+		esac
+		[ "${#_ob_scope}" -le 15 ] || continue
+		if [ -w "${_ob_conf_root}/${_ob_scope}/send_redirects" ]; then
+			printf '1\n' > "${_ob_conf_root}/${_ob_scope}/send_redirects" 2>/dev/null || true
+		elif command -v sysctl >/dev/null 2>&1; then
+			case "$_ob_scope" in
+				*.*) sysctl -q -w "net/ipv4/conf/${_ob_scope}/send_redirects=1" >/dev/null 2>&1 || true ;;
+				*) sysctl -q -w "net.ipv4.conf.${_ob_scope}.send_redirects=1" >/dev/null 2>&1 || true ;;
+			esac
+		fi
+	done < "$FORWARD_STATE"
 	rm -f "$FORWARD_STATE"
 	return 0
 }
