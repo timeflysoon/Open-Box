@@ -82,6 +82,25 @@ type Log struct {
 	hours   map[int64]*hourAgg
 	pending map[string][]pend
 	dirty   bool
+
+	// summaryReady / summaryBase 是最近一次汇总的「内存基线」:只缓存当前小时之前
+	// 23 个关闭小时的汇总与拦截域名计数,当前小时由 Summary 现场叠加。这样轮询
+	// /dns-filter/summary 时不必每次重新遍历 24 个桶、重新排序全部域名;当前小时
+	// 的变更直接叠加,迟到应答改到过去小时或窗口跨小时时缓存失效重建。
+	summaryReady bool
+	summaryBase  summaryBaseline
+}
+
+// summaryBaseline 是关闭小时(不含当前小时)的汇总快照。
+type summaryBaseline struct {
+	end     int64
+	hourly  []Hour // 23 项,旧的在前
+	queries int
+	blocked int
+	elapsed float64
+	timed   int
+	domains map[string]int
+	top     []Domain
 }
 
 // New 创建空的 Log。
@@ -96,6 +115,8 @@ func (l *Log) SetConnected(v bool) { l.connected.Store(v) }
 func (l *Log) Connected() bool { return l.connected.Load() }
 
 func hourOf(t time.Time) int64 { return t.Truncate(time.Hour).UnixMilli() }
+
+const hourMillis = int64(time.Hour / time.Millisecond)
 
 func (l *Log) bucket(h int64) *hourAgg {
 	b := l.hours[h]
@@ -143,12 +164,6 @@ func (l *Log) onQuery(p Line, now time.Time) {
 	h := hourOf(now)
 	b := l.bucket(h)
 	b.Queries++
-	if b.Domains == nil {
-		b.Domains = map[string]int{}
-	}
-	if _, ok := b.Domains[p.Domain]; ok || len(b.Domains) < maxHourDomains {
-		b.Domains[p.Domain]++
-	}
 	if len(l.pending) < maxPendingNames || len(l.pending[p.Domain]) > 0 {
 		q := l.pending[p.Domain]
 		if len(q) >= maxPendingPerName {
@@ -156,7 +171,7 @@ func (l *Log) onQuery(p Line, now time.Time) {
 		}
 		l.pending[p.Domain] = append(q, pend{rec: r, at: now, hour: h})
 	}
-	l.dirty = true
+	l.noteMutationLocked(h)
 }
 
 // onAnswer 把应答配给同一个域名最早还在等的那条查询(日志没有序号时只能这样配;
@@ -177,16 +192,34 @@ func (l *Log) onAnswer(p Line, now time.Time) {
 	b := l.hours[w.hour]
 	if res == ResultBlocked && b != nil {
 		b.Blocked++
+		// 被拦截域名排行只统计 blocked(与上游 526 的 dns_filter_domains 口径一致);
+		// 每桶仍限制域名数,避免内存快照无限膨胀。
+		if b.Domains == nil {
+			b.Domains = map[string]int{}
+		}
+		if _, ok := b.Domains[p.Domain]; ok || len(b.Domains) < maxHourDomains {
+			b.Domains[p.Domain]++
+		}
 	}
 	if p.Kind == KindReply { // 缓存和本地记录几乎不耗时,算进平均值只会把数字拉低到没有意义
 		ms := float64(now.Sub(w.at).Microseconds()) / 1000
 		w.rec.Elapsed = &ms
-		if b != nil {
+		// 被拦截应答不计入平均耗时/timed(上游 526 finishLocked 的 L251 分支)。
+		if res != ResultBlocked && b != nil {
 			b.Elapsed += ms
 			b.Timed++
 		}
 	}
+	l.noteMutationLocked(w.hour)
+}
+
+// noteMutationLocked 标记有改动,并在改到当前基线覆盖的关闭小时时让汇总基线失效。
+// 当前小时的变更不用失效:Summary 每次都会叠加当前小时桶。
+func (l *Log) noteMutationLocked(hour int64) {
 	l.dirty = true
+	if l.summaryReady && hour != l.summaryBase.end {
+		l.summaryReady = false
+	}
 }
 
 func (l *Log) classify(p Line, qtype string) (result, list string) {
@@ -325,51 +358,103 @@ type Summary struct {
 	TopDomains []Domain `json:"topDomains"`
 }
 
-// TopN 是热门域名的条数。
-const TopN = 10
+// TopN 是被拦截域名排行的条数。
+const TopN = 5
 
-// Summarize 汇总最近 24 个小时(含 now 所在的这一个),hourly 恒为 24 项、旧的在前。
-func (l *Log) Summarize(now time.Time) Summary {
-	end := hourOf(now)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	out := Summary{Hourly: make([]Hour, 0, 24), TopDomains: []Domain{}}
-	var elapsed float64
-	var timed int
-	counts := map[string]int{}
-	for i := 23; i >= 0; i-- {
-		h := end - int64(i)*int64(time.Hour/time.Millisecond)
+// addTopDomain 把 d 插入按 count 降序、域名升序排列的 TopN 列表;超出 TopN 直接丢弃。
+func addTopDomain(top []Domain, d Domain) []Domain {
+	if len(top) == TopN {
+		last := top[TopN-1]
+		if d.Count < last.Count || (d.Count == last.Count && d.Domain > last.Domain) {
+			return top
+		}
+	}
+	i := 0
+	for i < len(top) && (top[i].Count > d.Count || (top[i].Count == d.Count && top[i].Domain < d.Domain)) {
+		i++
+	}
+	if i >= TopN {
+		return top
+	}
+	if len(top) < TopN {
+		top = append(top, Domain{})
+	}
+	copy(top[i+1:], top[i:])
+	top[i] = d
+	return top
+}
+
+// buildSummaryBaselineLocked 重算当前小时之前 23 个关闭小时的汇总基线(调用方持 l.mu)。
+func (l *Log) buildSummaryBaselineLocked(end int64) summaryBaseline {
+	base := summaryBaseline{end: end, hourly: make([]Hour, 0, 23), domains: map[string]int{}}
+	for h := end - 23*hourMillis; h < end; h += hourMillis {
 		row := Hour{Hour: h}
 		if b := l.hours[h]; b != nil {
 			row.Queries, row.Blocked, row.Elapsed, row.Timed = b.Queries, b.Blocked, b.Elapsed, b.Timed
 			for d, n := range b.Domains {
-				counts[d] += n
+				base.domains[d] += n
 			}
 		}
-		out.Queries += row.Queries
-		out.Blocked += row.Blocked
-		elapsed += row.Elapsed
-		timed += row.Timed
-		out.Hourly = append(out.Hourly, row)
+		base.queries += row.Queries
+		base.blocked += row.Blocked
+		base.elapsed += row.Elapsed
+		base.timed += row.Timed
+		base.hourly = append(base.hourly, row)
 	}
-	out.Elapsed, out.Timed = elapsed, timed
-	if timed > 0 {
-		avg := elapsed / float64(timed)
+	top := make([]Domain, 0, TopN)
+	for d, n := range base.domains {
+		top = addTopDomain(top, Domain{Domain: d, Count: n})
+	}
+	base.top = top
+	return base
+}
+
+// Summarize 汇总最近 24 个小时(含 now 所在的这一个),hourly 恒为 24 项、旧的在前。
+// 关闭小时走内存基线缓存,只有当前小时现场叠加;旧的基线在跨小时、过去小时被迟到
+// 应答修改、Restore/Reset 时失效重建。读取本身不落盘、不改 dirty 状态。
+func (l *Log) Summarize(now time.Time) Summary {
+	end := hourOf(now)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.summaryReady || l.summaryBase.end != end {
+		l.summaryBase = l.buildSummaryBaselineLocked(end)
+		l.summaryReady = true
+	}
+	base := &l.summaryBase
+	hourly := make([]Hour, 0, 24)
+	hourly = append(hourly, base.hourly...)
+	cur := Hour{Hour: end}
+	var curDomains map[string]int
+	if b := l.hours[end]; b != nil {
+		cur.Queries, cur.Blocked, cur.Elapsed, cur.Timed = b.Queries, b.Blocked, b.Elapsed, b.Timed
+		curDomains = b.Domains
+	}
+	hourly = append(hourly, cur)
+	out := Summary{
+		Queries:    base.queries + cur.Queries,
+		Blocked:    base.blocked + cur.Blocked,
+		Elapsed:    base.elapsed + cur.Elapsed,
+		Timed:      base.timed + cur.Timed,
+		Hourly:     hourly,
+		TopDomains: make([]Domain, 0, TopN),
+	}
+	if out.Timed > 0 {
+		avg := out.Elapsed / float64(out.Timed)
 		out.AverageMs = &avg
 	}
-	for d, n := range counts {
-		out.TopDomains = append(out.TopDomains, Domain{d, n})
+	// 最终 TopN 只可能来自「基线 TopN ∪ 当前小时域名」:基线里排名之外的域名没有
+	// 当前小时增量,不可能超过基线第 N 名;有当前小时增量的域名逐个查基线计数后叠加。
+	top := make([]Domain, 0, TopN)
+	for d, n := range curDomains {
+		top = addTopDomain(top, Domain{Domain: d, Count: base.domains[d] + n})
 	}
-	sort.Slice(out.TopDomains, func(i, j int) bool {
-		a, b := out.TopDomains[i], out.TopDomains[j]
-		if a.Count != b.Count {
-			return a.Count > b.Count
+	for _, d := range base.top {
+		if _, ok := curDomains[d.Domain]; ok {
+			continue
 		}
-		return a.Domain < b.Domain
-	})
-	if len(out.TopDomains) > TopN {
-		out.TopDomains = out.TopDomains[:TopN]
+		top = addTopDomain(top, d)
 	}
+	out.TopDomains = top
 	return out
 }
 
@@ -415,6 +500,8 @@ func (l *Log) Reset() {
 	l.hours = map[int64]*hourAgg{}
 	l.pending = map[string][]pend{}
 	l.dirty = false
+	l.summaryReady = false
+	l.summaryBase = summaryBaseline{}
 }
 
 // Restore 载入落盘的内容(只在启动时、开始 Feed 之前调用)。版本不认识就当没有。
@@ -440,4 +527,6 @@ func (l *Log) Restore(s Snapshot) {
 			l.hours[k] = b
 		}
 	}
+	l.summaryReady = false
+	l.summaryBase = summaryBaseline{}
 }

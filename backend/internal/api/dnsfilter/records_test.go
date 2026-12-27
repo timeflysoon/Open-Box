@@ -114,10 +114,10 @@ func TestSummaryEndpoint(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &s); err != nil {
 		t.Fatal(err)
 	}
-	if !s.Enabled || !s.Connected || s.Queries != 2 || s.Blocked != 1 || s.AverageMs == nil || *s.AverageMs != 20 || len(s.Hourly) != 24 || len(s.TopDomains) != 2 {
+	if !s.Enabled || !s.Connected || s.Queries != 2 || s.Blocked != 1 || s.AverageMs == nil || *s.AverageMs != 30 || len(s.Hourly) != 24 || len(s.TopDomains) != 1 || s.TopDomains[0].Domain != "ads.example.com" || s.TopDomains[0].Count != 1 {
 		t.Errorf("%+v", s)
 	}
-	if s.Hourly[23].Queries != 2 || s.Hourly[23].Blocked != 1 || s.Hourly[23].Timed != 2 {
+	if s.Hourly[23].Queries != 2 || s.Hourly[23].Blocked != 1 || s.Hourly[23].Timed != 1 || s.Hourly[23].Elapsed != 30 {
 		t.Errorf("%+v", s.Hourly[23])
 	}
 	// 没有日志来源:数字为 0、connected 为假,averageMs 是 null,曲线仍是 24 项

@@ -2,6 +2,8 @@ package dnsqlog
 
 import (
 	"fmt"
+	"reflect"
+	"sort"
 	"testing"
 	"time"
 )
@@ -174,17 +176,17 @@ func TestSummarize(t *testing.T) {
 		t.Errorf("queries=%d blocked=%d", s.Queries, s.Blocked)
 	}
 	last := s.Hourly[23]
-	if last.Hour != time.Date(2026, 10, 28, 10, 0, 0, 0, time.UTC).UnixMilli() || last.Queries != 4 || last.Blocked != 1 || last.Timed != 4 {
+	if last.Hour != time.Date(2026, 10, 28, 10, 0, 0, 0, time.UTC).UnixMilli() || last.Queries != 4 || last.Blocked != 1 || last.Timed != 3 || last.Elapsed != 120 {
 		t.Errorf("最后一个桶: %+v", last)
 	}
 	if s.Hourly[20].Queries != 1 || s.Hourly[0].Queries != 0 {
 		t.Errorf("早先的桶: %+v / %+v", s.Hourly[20], s.Hourly[0])
 	}
-	if s.AverageMs == nil || *s.AverageMs != (3*40+10+20)/5.0 {
-		t.Errorf("平均耗时: %v", s.AverageMs)
+	if s.AverageMs == nil || *s.AverageMs != (3*40+20)/4.0 {
+		t.Errorf("平均耗时(被拦截应答不计入 timed/elapsed): %v", s.AverageMs)
 	}
-	if len(s.TopDomains) == 0 || s.TopDomains[0] != (Domain{"ok.org", 3}) {
-		t.Errorf("热门域名: %+v", s.TopDomains)
+	if len(s.TopDomains) != 1 || s.TopDomains[0] != (Domain{"ads.org", 1}) {
+		t.Errorf("热门域名只统计被拦截的: %+v", s.TopDomains)
 	}
 	for _, d := range s.TopDomains {
 		if d.Domain == "ancient.org" {
@@ -220,5 +222,209 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	n.Restore(Snapshot{Version: 99, Records: []*Record{{Domain: "x"}}}) // 版本不认识就当没有
 	if n.Records(Query{}).Total != 2 {
 		t.Error("不认识的版本不应载入")
+	}
+}
+
+func refSummarize(l *Log, now time.Time) Summary {
+	end := hourOf(now)
+	out := Summary{Hourly: make([]Hour, 0, 24), TopDomains: []Domain{}}
+	counts := map[string]int{}
+	for i := 23; i >= 0; i-- {
+		h := end - int64(i)*hourMillis
+		row := Hour{Hour: h}
+		if b := l.hours[h]; b != nil {
+			row.Queries, row.Blocked, row.Elapsed, row.Timed = b.Queries, b.Blocked, b.Elapsed, b.Timed
+			for d, n := range b.Domains {
+				counts[d] += n
+			}
+		}
+		out.Queries += row.Queries
+		out.Blocked += row.Blocked
+		out.Elapsed += row.Elapsed
+		out.Timed += row.Timed
+		out.Hourly = append(out.Hourly, row)
+	}
+	if out.Timed > 0 {
+		avg := out.Elapsed / float64(out.Timed)
+		out.AverageMs = &avg
+	}
+	for d, n := range counts {
+		out.TopDomains = append(out.TopDomains, Domain{d, n})
+	}
+	sort.Slice(out.TopDomains, func(i, j int) bool {
+		a, b := out.TopDomains[i], out.TopDomains[j]
+		if a.Count != b.Count {
+			return a.Count > b.Count
+		}
+		return a.Domain < b.Domain
+	})
+	if len(out.TopDomains) > TopN {
+		out.TopDomains = out.TopDomains[:TopN]
+	}
+	return out
+}
+
+func assertSummaryEqual(t *testing.T, got, want Summary) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("汇总与逐次全量重算不一致:\n got=%+v\nwant=%+v", got, want)
+	}
+}
+
+func TestSummarizeTopFiveTieAndBlockedOnly(t *testing.T) {
+	l := New()
+	blocked := map[string]bool{"a.org": true, "b.org": true, "c.org": true, "d.org": true, "e.org": true, "f.org": true}
+	l.Classify = func(d, _ string) (bool, string) { return blocked[d], "L" }
+	at := t0
+	for i := 0; i < 10; i++ {
+		d := fmt.Sprintf("allowed%d.org", i)
+		feed(l, at, "query[A] "+d+" from 1.1.1.1")
+		feed(l, at.Add(time.Millisecond), "reply "+d+" is 1.1.1.1")
+	}
+	counts := []struct {
+		d string
+		n int
+	}{{"c.org", 5}, {"e.org", 5}, {"a.org", 3}, {"b.org", 3}, {"d.org", 1}, {"f.org", 1}}
+	for _, c := range counts {
+		for i := 0; i < c.n; i++ {
+			at = at.Add(time.Second)
+			feed(l, at, "query[A] "+c.d+" from 1.1.1.1")
+			feed(l, at.Add(time.Millisecond), "reply "+c.d+" is NXDOMAIN")
+		}
+	}
+	s := l.Summarize(at.Add(time.Minute))
+	want := []Domain{{"c.org", 5}, {"e.org", 5}, {"a.org", 3}, {"b.org", 3}, {"d.org", 1}}
+	if !reflect.DeepEqual(s.TopDomains, want) {
+		t.Fatalf("TopDomains=%+v, want=%+v", s.TopDomains, want)
+	}
+	for _, d := range s.TopDomains {
+		if len(d.Domain) >= 7 && d.Domain[:7] == "allowed" {
+			t.Errorf("allowed 域名不应进排行: %+v", d)
+		}
+	}
+}
+
+func TestSummarizeTopFiveBaselineCandidateOverlay(t *testing.T) {
+	l := New()
+	blocked := map[string]bool{"a.org": true, "b.org": true, "c.org": true, "d.org": true, "e.org": true, "z.org": true}
+	l.Classify = func(d, _ string) (bool, string) { return blocked[d], "L" }
+	cur := t0.Truncate(time.Hour)
+	closed := cur.Add(-time.Hour)
+	at := closed.Add(time.Minute)
+	for _, c := range []struct {
+		d string
+		n int
+	}{{"a.org", 6}, {"b.org", 5}, {"c.org", 4}, {"d.org", 3}, {"e.org", 2}, {"z.org", 1}} {
+		for i := 0; i < c.n; i++ {
+			at = at.Add(time.Second)
+			feed(l, at, "query[A] "+c.d+" from 1.1.1.1")
+			feed(l, at.Add(time.Millisecond), "reply "+c.d+" is NXDOMAIN")
+		}
+	}
+	_ = l.Summarize(closed.Add(30 * time.Minute)) // 建好关闭小时基线:Top 内没有 z.org
+	at = cur.Add(time.Minute)
+	for i := 0; i < 10; i++ {
+		at = at.Add(time.Second)
+		feed(l, at, "query[A] z.org from 1.1.1.1")
+		feed(l, at.Add(time.Millisecond), "reply z.org is NXDOMAIN")
+	}
+	s := l.Summarize(cur.Add(20 * time.Minute))
+	want := []Domain{{"z.org", 11}, {"a.org", 6}, {"b.org", 5}, {"c.org", 4}, {"d.org", 3}}
+	if !reflect.DeepEqual(s.TopDomains, want) {
+		t.Fatalf("当前小时叠加后 TopDomains=%+v, want=%+v", s.TopDomains, want)
+	}
+	assertSummaryEqual(t, s, refSummarize(l, cur.Add(20*time.Minute)))
+}
+
+func TestSummarizeBaselineOverlayInvalidationAndCacheIsolation(t *testing.T) {
+	l := New()
+	blocked := map[string]bool{"ads-old.org": true, "ads-new.org": true, "late.org": true}
+	l.Classify = func(d, _ string) (bool, string) { return blocked[d], "L" }
+	cur := t0.Truncate(time.Hour)
+	h1, h2 := cur.Add(-time.Hour), cur.Add(-2*time.Hour)
+	at := h2.Add(5 * time.Minute)
+	feed(l, at, "query[A] ads-old.org from 1.1.1.1")
+	feed(l, at.Add(10*time.Millisecond), "reply ads-old.org is NXDOMAIN")
+	at = h1.Add(5 * time.Minute)
+	feed(l, at, "query[A] ok-old.org from 1.1.1.1")
+	feed(l, at.Add(40*time.Millisecond), "reply ok-old.org is 1.1.1.1")
+	at = h1.Add(6 * time.Minute)
+	feed(l, at, "query[A] ads-old.org from 1.1.1.1")
+	feed(l, at.Add(20*time.Millisecond), "reply ads-old.org is NXDOMAIN")
+	feed(l, h1.Add(59*time.Minute+50*time.Second), "query[A] late.org from 1.1.1.1") // 应答在汇总之后、15s TTL 内迟到
+	at = cur.Add(500 * time.Millisecond)
+	feed(l, at, "query[A] ads-new.org from 1.1.1.1")
+	feed(l, at.Add(30*time.Millisecond), "reply ads-new.org is NXDOMAIN")
+	at = cur.Add(600 * time.Millisecond)
+	feed(l, at, "query[A] ok-new.org from 1.1.1.1")
+	feed(l, at.Add(20*time.Millisecond), "reply ok-new.org is 1.1.1.1")
+	now := cur.Add(time.Second)
+	got := l.Summarize(now)
+	assertSummaryEqual(t, got, refSummarize(l, now))
+	if !l.summaryReady || l.summaryBase.end != hourOf(now) {
+		t.Fatalf("基线未建立: ready=%v", l.summaryReady)
+	}
+	at = now.Add(time.Second)
+	feed(l, at, "query[A] ads-new.org from 1.1.1.1")
+	feed(l, at.Add(time.Millisecond), "reply ads-new.org is NXDOMAIN")
+	got = l.Summarize(at.Add(time.Second))
+	assertSummaryEqual(t, got, refSummarize(l, at.Add(time.Second)))
+	if !l.summaryReady {
+		t.Fatal("当前小时变更不应让关闭小时基线失效")
+	}
+	feed(l, at.Add(2*time.Second), "reply late.org is NXDOMAIN")
+	if l.summaryReady {
+		t.Fatal("过去小时迟到应答应让基线失效")
+	}
+	got = l.Summarize(at.Add(3 * time.Second))
+	assertSummaryEqual(t, got, refSummarize(l, at.Add(3*time.Second)))
+	if got.Hourly[22].Blocked != 2 || got.Hourly[22].Timed != 1 || got.Hourly[22].Elapsed != 40 {
+		t.Fatalf("上一小时桶应叠加 ads-old+late 两个 blocked 且只计 ok-old 耗时: %+v", got.Hourly[22])
+	}
+	got2 := l.Summarize(at.Add(4 * time.Second))
+	got2.Hourly[0].Queries = 9999
+	if len(got2.TopDomains) > 0 {
+		got2.TopDomains[0].Count = 9999
+	}
+	got3 := l.Summarize(at.Add(5 * time.Second))
+	assertSummaryEqual(t, got3, refSummarize(l, at.Add(5*time.Second)))
+	next := cur.Add(time.Hour + 5*time.Minute)
+	got = l.Summarize(next)
+	assertSummaryEqual(t, got, refSummarize(l, next))
+	if got.Hourly[23].Hour != hourOf(next) || got.Hourly[0].Hour != hourOf(next)-23*hourMillis {
+		t.Fatalf("跨小时候应重排: first=%+v last=%+v", got.Hourly[0], got.Hourly[23])
+	}
+}
+
+func TestSummarizeReadDoesNotDirtyAndResetRestoreInvalidate(t *testing.T) {
+	l := New()
+	feed(l, t0, "query[A] a.org from 1.1.1.1")
+	feed(l, t0.Add(time.Millisecond), "reply a.org is 1.1.1.1")
+	if _, ok := l.Snapshot(); !ok {
+		t.Fatal("喂入后应有脏快照")
+	}
+	_ = l.Summarize(t0)
+	if _, ok := l.Snapshot(); ok {
+		t.Fatal("Summarize 读取不应置 dirty/触发落盘")
+	}
+	l.Reset()
+	if s := l.Summarize(t0); s.Queries != 0 || s.Blocked != 0 || s.Timed != 0 || len(s.TopDomains) != 0 || len(s.Hourly) != 24 {
+		t.Fatalf("Reset 后汇总应为空: %+v", s)
+	}
+	src := New()
+	src.Classify = func(d, _ string) (bool, string) { return d == "ads.org", "L" }
+	feed(src, t0, "query[A] ads.org from 1.1.1.1")
+	feed(src, t0.Add(time.Second), "reply ads.org is NXDOMAIN")
+	snap, _ := src.Snapshot()
+	dst := New()
+	dst.Classify = src.Classify
+	feed(dst, t0, "query[A] other.org from 1.1.1.1")
+	feed(dst, t0.Add(time.Second), "reply other.org is 1.1.1.1")
+	_ = dst.Summarize(t0)
+	dst.Restore(snap)
+	got := dst.Summarize(t0)
+	assertSummaryEqual(t, got, refSummarize(dst, t0))
+	if got.Blocked != 1 || len(got.TopDomains) != 1 || got.TopDomains[0].Domain != "ads.org" {
+		t.Fatalf("Restore 后应使缓存失效并反映快照: %+v", got)
 	}
 }
