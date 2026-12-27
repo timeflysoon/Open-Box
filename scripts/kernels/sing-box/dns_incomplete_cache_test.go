@@ -151,6 +151,47 @@ func TestOpenBoxDNSZeroTTLIsNotRaisedByCNAME(t *testing.T) {
 	}
 }
 
+func TestOpenBoxDNSCapsExcessiveTTLWithoutRaisingShortTTL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   uint32
+		want uint32
+	}{
+		{name: "zero", in: 0, want: 0},
+		{name: "short_30s", in: 30, want: 30},
+		{name: "normal_300s", in: 300, want: 300},
+		{name: "cap_boundary_600s", in: openboxMaxDNSCacheTTL, want: openboxMaxDNSCacheTTL},
+		{name: "inflated_5603s", in: 5603, want: openboxMaxDNSCacheTTL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &mDNS.A{
+				Hdr: mDNS.RR_Header{Name: "hk-node.angeworld.xyz.", Rrtype: mDNS.TypeA, Class: mDNS.ClassINET, Ttl: tc.in},
+				A:   net.ParseIP("38.47.106.8"),
+			}
+			msg := &mDNS.Msg{Answer: []mDNS.RR{rec}}
+			if got := computeTimeToLive(msg); got != tc.want {
+				t.Fatalf("computeTimeToLive(%d) = %d, want %d", tc.in, got, tc.want)
+			}
+			gotOpt := applyResponseOptions(mDNS.Question{Name: "hk-node.angeworld.xyz.", Qtype: mDNS.TypeA, Qclass: mDNS.ClassINET}, msg, adapter.DNSQueryOptions{})
+			if gotOpt != tc.want || msg.Answer[0].Header().Ttl != tc.want {
+				t.Fatalf("applyResponseOptions(%d): ttl=%d rr.Ttl=%d, want %d", tc.in, gotOpt, msg.Answer[0].Header().Ttl, tc.want)
+			}
+		})
+	}
+
+	// Mixed CNAME (300s) + A (5603s): overall TTL stays 300s; normalizeTTL applies the
+	// response minimum to every record, so both records end at 300s.
+	cname := &mDNS.CNAME{Hdr: mDNS.RR_Header{Name: "a.test.", Rrtype: mDNS.TypeCNAME, Class: mDNS.ClassINET, Ttl: 300}, Target: "b.test."}
+	addr := &mDNS.A{Hdr: mDNS.RR_Header{Name: "b.test.", Rrtype: mDNS.TypeA, Class: mDNS.ClassINET, Ttl: 5603}, A: net.ParseIP("38.47.106.8")}
+	mixed := &mDNS.Msg{Answer: []mDNS.RR{cname, addr}}
+	if got := applyResponseOptions(mDNS.Question{Name: "a.test.", Qtype: mDNS.TypeA, Qclass: mDNS.ClassINET}, mixed, adapter.DNSQueryOptions{}); got != 300 {
+		t.Fatalf("mixed TTL got %d, want 300", got)
+	}
+	if cname.Hdr.Ttl != 300 || addr.Hdr.Ttl != 300 {
+		t.Fatalf("unexpected clamped RR TTLs: cname=%d addr=%d", cname.Hdr.Ttl, addr.Hdr.Ttl)
+	}
+}
+
 type openboxLegacyDNSCache struct {
 	adapter.DNSCacheStore
 	access sync.Mutex

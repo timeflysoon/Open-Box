@@ -1,0 +1,35 @@
+diff --git a/userdata/userdata.go b/userdata/userdata.go
+index 984d84c..7b1f74e 100644
+--- a/userdata/userdata.go
++++ b/userdata/userdata.go
+@@ -67,17 +67,16 @@ func Get(udata []byte, styp Type) []byte {
+ 
+ 		typ := Type(udata[0])
+ 		length := int(udata[1])
++		if len(udata) < 2+length {
++			break
++		}
+ 		data := udata[2 : 2+length]
+ 
+ 		if styp == typ {
+ 			return data
+ 		}
+ 
+-		if len(udata) < 2+length {
+-			break
+-		} else {
+-			udata = udata[2+length:]
+-		}
++		udata = udata[2+length:]
+ 	}
+ 
+ 	return nil
+@@ -91,7 +90,7 @@ func AppendUint32(udata []byte, typ Type, num uint32) []byte {
+ 
+ func GetUint32(udata []byte, typ Type) (uint32, bool) {
+ 	data := Get(udata, typ)
+-	if data == nil {
++	if len(data) < 4 {
+ 		return 0, false
+ 	}
+ 

@@ -31,6 +31,13 @@
       "module_sum": "h1:OJa/EzqUNScl8X4UCUfG5DDqRdEds89k2XwzBZrnqcE=",
       "go_mod_sum": "h1:MsM/5czONyXMJ3PRr5DbQ4O/BxzAnJWOIcJdLzW6qHY=",
       "dir": "deps/amneziawg-go"
+    },
+    "nftables": {
+      "module": "github.com/metacubex/nftables",
+      "version": "v0.0.0-20260426003805-208c2c1ba2cb",
+      "module_sum": "h1:wk6mHYPURSUvWcUv72gNP79oiylFsscBSDPJ6ieV6Iw=",
+      "go_mod_sum": "h1:73ZrCfhdkW4F2E2GAlta3km/S2RHhFNogCMtWZV2anQ=",
+      "dir": "deps/nftables"
     }
   }
 }

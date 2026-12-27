@@ -440,3 +440,9 @@
 - 缓存与 dnsmasq：`EffectiveDomainsMaxCacheTTL` 1..600 默认 600；`system/dnstakeover` 与 initd 支持 `cachesize/max_cache_ttl` 接管、状态、比较、备份头升级与还原，不固化 domains 默认 TTL；不带入 WAN 清理。
 - 内核/入口：core 移除 dnsmasq 出站与 53 回送改 `hijack-dns`；mihomo 纯 TUN 写 DNS 上游 bypass；节点直连解析（`kernelgen.lookupDirectHosts` 与 `mihomo.FilterProfileFakeDirectCIDRs`）过滤 FakeIP 占位段（198.18/15、2001:2::/48、fc00::/18、自定义 `fakeIpRange`），避免 `.6` 旧 main 写出 `198.18.x` 直连 IP。
 - 验证与边界：见 `backend/STATUS.md` 2026-12-26 v0.1.521 DNS 段与 `docs/RECONCILE-521-DNS-STATIC.md`；`.5` `.6` 真机逐项对照并恢复基线，mihomo 节点直连 IP 刷新仅保持不写文件/返回 false。
+
+## 48. v0.1.526 随包内核升级（sing-box 1.14.4-openbox-72 / mihomo v1.19.34-openbox.33）
+
+- 预检与边界：`backend/docs/RECONCILE-526-KERNELS-STATIC.md` 对 462/main/526 逐项列出；严格按 A~H 例外处理——C（业务优选）与 H（多 WAN 出口管理）内核文件/字段/路由/接口不进入 main，其余上游 526 非例外修复合入。sing-box 保留 main 既有补丁集并新增 `upstream-526.patch`、nftables userdata 边界补丁/测试、fw4 测试与相关 overlay；mihomo 主模块 71 文件补丁、五个 deps 分叉、新增 `deps/nftables` 基线/overlay/补丁。
+- 源码与锁：`scripts/kernels/kernels.lock.json` 升 sing-box `1.14.4-openbox-72`（patchset `87a3bd07…75d7`，整树 `b1a1bb0e…4ed5e0`）与 mihomo `v1.19.34-openbox.33`（patchset `f69a636f…441c`，整树 `6a05fc93…4d5483`）；`versions.sh`、`prepare-source.sh`、`deps/baselines.json`、`versions.env`、`upstream-state.json` 同步；新整树由 `publish-kernel-sources` 推送后上传固定 Release，`verify-replay.sh` 按锁校验。
+- 验证与真机：本地重放树与目标一致（2384/2384、1583/1583），对照上游 526 只剩 C/H 例外；nftables userdata 与 sing-tun legacy iptables 用例在 `.6` Linux 实机通过；两内核 amd64/arm64 静态构建通过；`.5` 原版 vs `.6` 临时部署对照 sing-box/mihomo 版本、health、service/status、pendingRestart、conflicts、API Key、真实目标探测与异常 userdata 注入回归，测后两机按基线恢复并校验哈希。边界：C/H 保持不实现；详细记录见 `backend/STATUS.md` 2026-12-28 段与 `RECONCILE-526-KERNELS-STATIC.md`。

@@ -55,22 +55,21 @@ index 503caf5e9f9c8b07cfe29b29d9a2cff36e92837f..2b5c0faea0b51d43dc496b90e0eb7174
  }
  
 diff --git a/listener/sing_tun/server.go b/listener/sing_tun/server.go
-index 5415b25e38530f0eeecacc08ff857350a991ec5f..7191df5744e12f72cb16072a9514f2434c031f64 100644
+index 5415b25..e378e8e 100644
 --- a/listener/sing_tun/server.go
 +++ b/listener/sing_tun/server.go
-@@ -428,6 +428,11 @@ func New(options LC.Tun, tunnel C.Tunnel, additions ...inbound.Addition) (l *Lis
+@@ -428,6 +428,10 @@ func New(options LC.Tun, tunnel C.Tunnel, additions ...inbound.Addition) (l *Lis
  		EXP_ProcessorsPerChannel:              options.ProcessorsPerChannel,
  	}
  
-+	// Recognize the router's bypass mark in both TUN modes.
-+	if os.Getenv("OPENBOX_MIHOMO_ENTRY_BYPASS") == "1" {
-+		tunOptions.AutoRedirectPassMark = 0x02000000
-+	}
++	// Recognize Open-Box's pass mark (0x02000000) automatically in both TUN modes
++	// (cleared gracefully on legacy iptables auto-redirect hosts).
++	tunOptions.AutoRedirectPassMark = 0x02000000
 +
  	if options.AutoRedirect {
  		l.routeAddressMap = make(map[string]*netipx.IPSet)
  		l.routeExcludeAddressMap = make(map[string]*netipx.IPSet)
-@@ -453,7 +458,7 @@ func New(options LC.Tun, tunnel C.Tunnel, additions ...inbound.Addition) (l *Lis
+@@ -453,7 +457,7 @@ func New(options LC.Tun, tunnel C.Tunnel, additions ...inbound.Addition) (l *Lis
  			return
  		}
  
@@ -79,6 +78,27 @@ index 5415b25e38530f0eeecacc08ff857350a991ec5f..7191df5744e12f72cb16072a9514f243
  		for _, routeAddressSet := range options.RouteAddressSet {
  			rp, loaded := rpTunnel.RuleProviders()[routeAddressSet]
  			if !loaded {
+@@ -533,13 +537,18 @@ func New(options LC.Tun, tunnel C.Tunnel, additions ...inbound.Addition) (l *Lis
+ 			return
+ 		}
+ 		if tunOptions.AutoRedirectMarkMode {
+-			l.autoRedirectOutputMark = int32(outputMark)
+-			if !dialer.DefaultRoutingMark.CompareAndSwap(0, l.autoRedirectOutputMark) {
++			if dialer.DefaultRoutingMark.CompareAndSwap(0, int32(outputMark)) {
++				l.autoRedirectOutputMark = int32(outputMark)
++			} else if dialer.DefaultRoutingMark.Load() != int32(outputMark) {
+ 				err = E.New("not allowed setting global routing-mark when working with autoRedirectMarkMode")
+ 				return
+ 			}
+ 			l.autoRedirect.UpdateRouteAddressSet()
+ 			l.ruleUpdateCallbackCloser = rpTunnel.RuleUpdateCallback().Register(l.ruleUpdateCallback)
++		} else if outputMark != 0 {
++			if dialer.DefaultRoutingMark.CompareAndSwap(0, int32(outputMark)) {
++				l.autoRedirectOutputMark = int32(outputMark)
++			}
+ 		}
+ 	}
+ 
 diff --git a/transport/anytls/client.go b/transport/anytls/client.go
 index fce4d4a6891e6a6cf9e1a22aa269f879f5eb6e20..49df971075b989a90b4f97bbe9a2686661b6d242 100644
 --- a/transport/anytls/client.go

@@ -867,7 +867,8 @@ func (s *LoadBalance) checkMember(ctx context.Context, index int) {
 		m := &s.members[index]
 		s.clearExpiredUDPFailureLocked(m, now)
 		member := m.outbound
-		failedAt := m.failed[0]
+		tcpFailedAt := m.failed[0]
+		failedAt := tcpFailedAt
 		if m.failed[1].After(failedAt) {
 			failedAt = m.failed[1]
 		}
@@ -881,6 +882,9 @@ func (s *LoadBalance) checkMember(ctx context.Context, index int) {
 		probeTimeout := s.probeTimeout()
 		s.access.Unlock()
 		probeCtx := urltest.WithProbeActiveGroup(urltest.WithProbeOwner(ctx, s.Tag()), s.recentlyActive(now))
+		if !tcpFailedAt.IsZero() {
+			probeCtx = urltest.WithProbeStartedAfter(probeCtx, tcpFailedAt)
+		}
 		if force {
 			prio := urltest.PriorityBackground
 			if urgent {
@@ -914,10 +918,17 @@ func (s *LoadBalance) finishCheck(index int, result urltest.ProbeResult, now tim
 	}
 	// Re-reading one cached result must not count as two recovery successes or
 	// two failures. A pass older than the last TCP dial failure cannot readmit it.
-	fresh := !result.Time.IsZero() && result.Time.UnixMilli() > m.checked.UnixMilli()
 	ok := result.Err == nil && result.Delay > 0
-	if ok && result.Time.UnixMilli() <= m.failed[0].UnixMilli() {
-		fresh = false
+	fresh := !result.Time.IsZero() && result.Time.After(m.checked)
+	if result.StartedAt.IsZero() {
+		// Legacy results only identify a millisecond, including cached copies.
+		fresh = fresh && result.Time.UnixMilli() > m.checked.UnixMilli() &&
+			(!ok || result.Time.UnixMilli() > m.failed[0].UnixMilli())
+	} else {
+		// In-process probes retain the exact start across cache reads. A pass
+		// must have started after the failure, even for sub-millisecond checks.
+		fresh = fresh && !result.Time.Before(result.StartedAt) &&
+			(!ok || result.StartedAt.After(m.failed[0]))
 	}
 	if fresh && !errors.Is(result.Err, context.Canceled) {
 		m.checked = result.Time

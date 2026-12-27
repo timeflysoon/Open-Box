@@ -62,7 +62,7 @@ pack_one() { # pack_one <asset> <top_dir> <tree> <sha_out_dir>
   info "$_asset sha256=$_sha"
 }
 
-# Resolve top dir names from lock (currently source-bundle / mihomo-v1.19.34-openbox.30)
+# Resolve top dir names from lock (currently source-bundle / mihomo-v1.19.34-openbox.33)
 LOCK_TOP=$("$PYTHON_BIN" - "$LOCK" "$WHICH" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))

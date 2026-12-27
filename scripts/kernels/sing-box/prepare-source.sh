@@ -174,6 +174,7 @@ patch -p1 -d "$hotfix_singtun_dir" < "$hotfix_dir/sing-tun-pass-mark.patch"
 patch -p1 -d "$hotfix_singtun_dir" < "$hotfix_dir/sing-tun-batch-memory.patch"
 # tcp16(GitHub #426):auto_redirect 不再整个 fw4 reload(放行 tun 的规则直接插进 fw4 的链,片段照写),tun 句柄加 O_CLOEXEC
 patch -p1 -d "$hotfix_singtun_dir" < "$hotfix_dir/sing-tun-openwrt-fw4.patch"
+cp "$hotfix_dir/sing_tun_openwrt_fw4_test.go" "$hotfix_singtun_dir/openbox_openwrt_fw4_test.go"
 # tcp29:gVisor 栈关闭时把网卡也移除。Stack.Close 不 RemoveNIC,Darwin 网卡的 fifo 排队派发协程停不下来,同一进程里每重载一次内核
 # 就留下整个旧协议栈(iPhone 切 Wi-Fi / 蜂窝三次漏 1、2、3 个,用户 2026-10-22 定随这次发版进所有平台);各平台链路端点的 Close 都是空的,
 # 移除网卡不会关掉 tun 描述符
@@ -208,6 +209,8 @@ cp "$hotfix_dir/openbox_direct_answer_lookup_linux.go" "$hotfix_nft_dir/openbox_
 cp "$hotfix_dir/openbox_direct_answer_lookup_linux_test.go" "$hotfix_nft_dir/openbox_direct_answer_lookup_linux_test.go"
 patch -p1 -d "$hotfix_nft_dir" < "$hotfix_dir/nftables-monitor-recovery.patch"
 cp "$hotfix_dir/nftables_monitor_test.go" "$hotfix_nft_dir/openbox_monitor_test.go"
+patch -p1 -d "$hotfix_nft_dir" < "$hotfix_dir/sagernet-nftables-userdata-bounds.patch"
+cp "$hotfix_dir/nftables_userdata_test.go" "$hotfix_nft_dir/userdata/openbox_userdata_test.go"
 "$hotfix_go" mod edit -replace "github.com/sagernet/nftables=./third_party/nftables-patched"
 cp "$hotfix_dir/tcp_short_connection_test.go" dns/transport/openbox_tcp_test.go
 cp "$hotfix_dir/http_latency_test.go" common/urltest/openbox_http_test.go
@@ -325,15 +328,19 @@ patch -p1 < "$hotfix_dir/probe-scoring-alignment.patch"
 # Anti-starvation probe scheduling (execution-start reuse anchor, per-group fair queue with active urgency, and dynamic starvation-resistant freshWindow).
 cp "$hotfix_dir/probe_schedule.go" common/urltest/openbox_probe_schedule.go
 patch -p1 < "$hotfix_dir/probe-anti-starvation.patch"
+# Upstream 526 kernel fixes that are independent of exceptions C/H (probe start barrier,
+# urltest keepAlive unregistration, DNS cache TTL cap, etc.).
+patch -p1 < "$hotfix_dir/upstream-526.patch"
 
 hotfix_run_patch_tests() {
   CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 45s ./protocol/group ./route -run '^TestOpenBoxLoadBalance' -v
   CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s ./experimental/cachefile ./dns/transport/fakeip -run '^TestOpenBoxFakeIP' -v
-  CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s ./dns -run '^TestOpenBox(CNAME|OptimisticRefresh|DNSZeroTTL)' -v
+  CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s ./dns -run '^TestOpenBox(CNAME|OptimisticRefresh|DNSZeroTTL|DNSCapsExcessiveTTL)' -v
   CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s ./dns/transport/local -run '^TestOpenBoxExplicitLocalDNS' -v
   CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s ./adapter -run '^TestOpenBoxScope' -v
   CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s ./adapter/endpoint -run '^TestOpenBoxEndpoint' -v
   CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s github.com/sagernet/sing/common/bufio -run '^TestOpenBoxCachedStream' -v
+  CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s github.com/sagernet/nftables/userdata -run '^TestOpenBoxUserData' -v
   CGO_ENABLED=0 GOMAXPROCS=2 "$hotfix_go" test -p 2 -count=1 -timeout 30s -tags "$SINGBOX_BUILD_TAGS" \
     . ./dns ./dns/transport ./common/urltest ./common/openbox ./common/tls ./transport/sip003 ./protocol/group ./route ./common/trafficcontrol ./route/rule ./experimental/clashapi \
     -run '^TestOpenBox(TCPDNS|HTTP|Probe|Bandwidth|UDPRoute|CachedPacket|DirectAnswer|RouteSet|HotOutbound|HotRuntime|Confirm|Reality|CertificatePin|ECHFallback|SIP003|Expected|Dial|URLTestWorkers|URLTestProbeTimeout|URLTestClosed|URLTestConfirmLeaf|URLTestProxyDial|RuleSetWatch|ResidentMemory|LogRouteChain|ConnectionFakeIP|NormalStreamCloseLogClassification)' -v
@@ -360,11 +367,12 @@ hotfix_run_patch_tests() {
   CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "$hotfix_go" test -c -o /dev/null github.com/sagernet/sing-tun
   # 放行位、接收缓冲区的测试只在 Linux 下编译(nft 表达式、netlink):构建机是 Linux 就直接跑,否则至少把 Linux 的测试程序编一遍
   if [ "$(uname -s)" = Linux ]; then
-    CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s github.com/sagernet/sing-tun -run '^TestOpenBox(Pass|NFTQueue|DockerMonitor)' -v
+    CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s github.com/sagernet/sing-tun -run '^TestOpenBox(Pass|NFTQueue|DockerMonitor|OpenWRTFW4)' -v
     CGO_ENABLED=0 "$hotfix_go" test -count=1 -timeout 30s github.com/sagernet/nftables -run '^TestOpenBox(ReplyBuffer|Monitor|DirectAnswerLookup)' -v
   else
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "$hotfix_go" test -c -o /dev/null github.com/sagernet/sing-tun
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "$hotfix_go" test -c -o /dev/null github.com/sagernet/nftables
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "$hotfix_go" test -c -o /dev/null github.com/sagernet/nftables/userdata
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "$hotfix_go" test -c -o /dev/null github.com/sagernet/wireguard-go/conn
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "$hotfix_go" test -c -o /dev/null github.com/sagernet/sing/common/bufio
   fi

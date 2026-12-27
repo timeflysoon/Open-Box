@@ -3,12 +3,12 @@ package rule
 import (
 	"bytes"
 	"context"
-	"github.com/sagernet/sing-box/adapter"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/srs"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
@@ -63,46 +63,119 @@ func TestOpenBoxRuleSetWatch(t *testing.T) {
 }
 
 func TestOpenBoxRuleSetWatchSharedSources(t *testing.T) {
-	if !common.LowMemory {
-		t.Skip("iOS source watcher sharing")
+	baseDir := t.TempDir()
+	realDir := filepath.Join(baseDir, "flip-real")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	linkDir := filepath.Join(baseDir, "flip-link")
+	useDir := realDir
+	if err := os.Symlink(realDir, linkDir); err == nil {
+		useDir = linkDir
+	}
+
 	ctx := WithSourceRuleSetWatcher(context.Background())
 	logger := log.NewNOPFactory().NewLogger("source-watch")
-	write := func(path, domain string) {
+	writeSource := func(path, domain string) {
 		t.Helper()
-		data, err := json.Marshal(option.PlainRuleSetCompat{Version: C.RuleSetVersion3, Options: option.PlainRuleSet{Rules: []option.HeadlessRule{{Type: C.RuleTypeDefault, DefaultOptions: option.DefaultHeadlessRule{Domain: []string{domain}}}}}})
+		data, err := json.Marshal(option.PlainRuleSetCompat{
+			Version: C.RuleSetVersion3,
+			Options: option.PlainRuleSet{Rules: []option.HeadlessRule{{
+				Type:           C.RuleTypeDefault,
+				DefaultOptions: option.DefaultHeadlessRule{Domain: []string{domain}},
+			}}},
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Exercise the app's atomic replacement, not just writes to one inode.
-		if err = os.WriteFile(path+".tmp", data, 0600); err != nil {
+		if err = os.WriteFile(path+".tmp", data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err = os.Rename(path+".tmp", path); err != nil {
 			t.Fatal(err)
 		}
 	}
-	load := func(tag string) *LocalRuleSet {
+	writeBinary := func(path, domain string) {
+		t.Helper()
+		var buf bytes.Buffer
+		err := srs.Write(&buf, option.PlainRuleSet{Rules: []option.HeadlessRule{{
+			Type:           C.RuleTypeDefault,
+			DefaultOptions: option.DefaultHeadlessRule{Domain: []string{domain}},
+		}}}, C.RuleSetVersion3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path+".tmp", buf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Rename(path+".tmp", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loadSource := func(dir, tag string) *LocalRuleSet {
 		path := filepath.Join(dir, tag+".json")
-		write(path, "old."+tag)
-		s, err := NewLocalRuleSet(ctx, logger, tag, option.RuleSet{Type: C.RuleSetTypeLocal, Format: C.RuleSetFormatSource, LocalOptions: option.LocalRuleSet{Path: path}})
+		writeSource(path, "old."+tag)
+		s, err := NewLocalRuleSet(ctx, logger, tag, option.RuleSet{
+			Type:         C.RuleSetTypeLocal,
+			Format:       C.RuleSetFormatSource,
+			LocalOptions: option.LocalRuleSet{Path: path},
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = s.Close() })
 		return s
 	}
-	a, b := load("flag-a"), load("node-direct")
+
+	a := loadSource(useDir, "flag-a")
+	b := loadSource(realDir, "node-direct")
 	if a.watcher != nil || b.watcher != nil || a.sharedWatcher == nil || a.sharedWatcher != b.sharedWatcher {
 		t.Fatal("source files did not share a watcher")
 	}
+
+	var binSet *LocalRuleSet
+	binPath := filepath.Join(useDir, "obflip-need.srs")
+	writeBinary(binPath, "old.binary.example")
+	var err error
+	binSet, err = NewLocalRuleSet(ctx, logger, "obflip-need", option.RuleSet{
+		Type:         C.RuleSetTypeLocal,
+		Format:       C.RuleSetFormatBinary,
+		LocalOptions: option.LocalRuleSet{Path: binPath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = binSet.Close() })
+	if common.LowMemory {
+		if binSet.watcher != nil || binSet.sharedWatcher != nil {
+			t.Fatal("low-memory binary rule-set must remain unwatched")
+		}
+	} else {
+		if binSet.watcher != nil || binSet.sharedWatcher != a.sharedWatcher {
+			t.Fatal("router/desktop binary .srs rule-set did not share the same parent-dir watcher")
+		}
+	}
+
 	if err := a.StartContext(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.StartContext(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
+	if err := binSet.StartContext(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dynamic registration after watcher already started (e.g. runtime hot rule-set addition).
+	lateDir := filepath.Join(baseDir, "late-sub")
+	if err := os.MkdirAll(lateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	late := loadSource(lateDir, "late-flag")
+	if err := late.StartContext(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
 	await := func(set *LocalRuleSet, domain string) {
 		t.Helper()
 		end := time.Now().Add(2 * time.Second)
@@ -110,21 +183,72 @@ func TestOpenBoxRuleSetWatchSharedSources(t *testing.T) {
 			if set.Match(&adapter.InboundContext{Domain: domain}) {
 				return
 			}
-			time.Sleep(time.Millisecond * 10)
+			time.Sleep(10 * time.Millisecond)
 		}
-		t.Fatal("atomic source update did not apply")
+		t.Fatalf("atomic rule-set update for %s did not apply", domain)
 	}
-	write(filepath.Join(dir, "flag-a.json"), "new.flag-a")
+
+	writeSource(filepath.Join(useDir, "flag-a.json"), "new.flag-a")
 	await(a, "new.flag-a")
+
+	if !common.LowMemory {
+		writeBinary(binPath, "new.binary.example")
+		await(binSet, "new.binary.example")
+	}
+
+	writeSource(filepath.Join(lateDir, "late-flag.json"), "new.late-flag")
+	await(late, "new.late-flag")
+
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
-	write(filepath.Join(dir, "node-direct.json"), "new.node-direct")
+	// Double Close must be race-free and idempotent.
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writeSource(filepath.Join(realDir, "node-direct.json"), "new.node-direct")
 	await(b, "new.node-direct")
+
 	if err := b.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.sharedWatcher.sets) != 0 {
-		t.Fatal("closed sets remained registered")
+	if err := binSet.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := late.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.sharedWatcher.sets) != 0 || a.sharedWatcher.watcher != nil {
+		t.Fatal("closed sets remained registered or watcher remained open")
+	}
+}
+
+func TestOpenBoxWatchDistinctParentsAndFailedReplacement(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := WithSourceRuleSetWatcher(context.Background()).Value(sourceWatcherKey{}).(*sourceRuleSetWatcher)
+	for _, name := range []string{"rules", "rules/flip", "rulesets"} {
+		dir := filepath.Join(base, name)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		set := &LocalRuleSet{}
+		w.add(set, filepath.Join(dir, "list.json"))
+		defer w.remove(set)
+	}
+	if err := w.start(); err != nil {
+		t.Fatal(err)
+	}
+	before := w.watcher
+	if got := len(before.WatchList()); got != 3 {
+		t.Fatalf("only %d of three parents registered", got)
+	}
+	bad := &LocalRuleSet{}
+	w.add(bad, filepath.Join(base, "absent", "list.json"))
+	defer w.remove(bad)
+	if w.err == nil || w.watcher != before || len(before.WatchList()) != 3 {
+		t.Fatal("failed replacement lost the working watcher")
 	}
 }

@@ -65,7 +65,7 @@ apply_series() { # apply_series <tree> <series> <patch-dir> <label>
 }
 
 # 1) deps: verify official go.mod vs baselines, fetch modules, replay each fork
-info "准备 deps 四个分叉"
+info "准备 deps 五个分叉"
 MODFETCH="$WORK/modfetch"
 mkdir -p "$MODFETCH"
 printf 'module fetch\n\ngo 1.25.0\n' > "$MODFETCH/go.mod"

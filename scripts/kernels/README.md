@@ -4,14 +4,14 @@
 
 ## 目录
 
-- `kernels.lock.json`：唯一基线锁。记录基线来源 v0.1.511、当前补丁版本（批次 7：`1.14.4-openbox-70` / 批次 6：`v1.19.34-openbox.32`）、官方上游源码资产（`upstream`）及镜像位置（`mirror`）。
+- `kernels.lock.json`：唯一基线锁。记录基线来源 v0.1.511、当前补丁版本（批次 8：`1.14.4-openbox-72` / `v1.19.34-openbox.33`，对齐上游 v0.1.526；保留 main 的 A~H 例外）、官方上游源码资产（`upstream`）及镜像位置（`mirror`）。
 - `sing-box/`：sing-box 的 Open-Box 补丁集、`prepare-source.sh`、`versions.sh` 与 `verify-replay.sh`（批次 1 已迁入）。
-- `mihomo/`：mihomo 的主模块 overlay/8 个主题补丁与 `deps/` 四个分叉补丁（批次 2–3 迁入，批次 6 已按主题拆分完成）。
+- `mihomo/`：mihomo 的主模块 overlay/8 个主题补丁与 `deps/` 五个分叉补丁（批次 2–3 迁入，批次 6 按主题拆分，批次 8 新增 `deps/nftables`）。
 - `lib/`：共享重放比对脚本 `compare-trees.py`、排除规则 `compare-rules.txt` 与补丁集哈希脚本 `patchset-hash.py`（sing-box/mihomo 复用）。
 
 ## 构建与补丁集哈希（批次 4）
 
-- `backend/packaging/build-kernels.sh` 不再解压 511 已打补丁整包：先按 `kernels.lock.json` 从固定 Release 下载官方源（`upstream.url`/`sha256`），再重放 `scripts/kernels/<kernel>/`（sing-box 走 `prepare-source.sh`；mihomo 走 `mihomo/prepare-source.sh`，含 `deps/` 四个分叉）。
+- `backend/packaging/build-kernels.sh` 不再解压 511 已打补丁整包：先按 `kernels.lock.json` 从固定 Release 下载官方源（`upstream.url`/`sha256`），再重放 `scripts/kernels/<kernel>/`（sing-box 走 `prepare-source.sh`；mihomo 走 `mihomo/prepare-source.sh`，含 `deps/` 五个分叉）。
 - `patchset-hash.py` 计算确定性 `patchset_sha256`：固定路径集合、路径排序、文本统一 LF、不计时间/权限；`kernels.lock.json` 记录 `upstream_ref` 与 `patchset_sha256`，resolver/CI 会校验锁值与实际文件一致。
 - `kernel-fingerprint.sh` 的指纹包含修订号、官方 upstream ref、官方源 SHA256、补丁集 SHA256、tags、Go 版本、ISA、架构；官方源不变但补丁变会换指纹。缓存目录同样含官方源 SHA 与补丁集 SHA。
 - 每内核 BUILD-INFO 记录 `source`（`official-source+patchset-replay`）、`upstream_repo`、`upstream_ref`、`patchset_sha256`；根 BUILD-INFO 的 `kernel_source` 汇总 `upstream_refs` 与 `patchset_sha256`。
@@ -25,7 +25,7 @@
 - 锁文件里 SHA256 以**自有镜像件**为准；上游 `archive/refs/tags` 或 `codeload` 的自动生成包哈希不保证永久稳定，`upstream_url` 只作来源记录，构建不直接读上游。
 - 资产名必须带版本/补丁号，同名文件不覆盖；
 - `.github/workflows/kernel-sources.yml` 只按 `kernels.lock.json` 下载、校验 SHA256 并上传缺的资产（`--clobber=false`），同名已存在时校验后跳过。
-- 重放后的整树源码：批次 4 的 `sing-box-1.14.4-openbox-68-source.tar.gz`（`0fd481d1…9d1b`）与 `mihomo-v1.19.34-openbox.29-source.tar.gz`（`bd30b944…a176`）已上传固定 Release；批次 5 锁定 `sing-box-1.14.4-openbox-69-source.tar.gz`（`1635d5cc…fb74`）与 `mihomo-v1.19.34-openbox.30-source.tar.gz`（`741480c5…f52d`）；批次 6 主题拆分后 mihomo 升为 `mihomo-v1.19.34-openbox.32-source.tar.gz`（SHA256 `ba731b0b…093b`，与批次 5 整树 1479/1479 完全一致）；批次 7 合入 v0.1.522 直连应答修复后 sing-box 升为 `sing-box-1.14.4-openbox-70-source.tar.gz`（SHA256 `3301dac7…75d86f0`），由本次 `publish-kernel-sources` 上传固定 Release，`kernels[].url`/SHA 与重放校验按锁定资产验收。旧的 `v0.1.511` 备份包仍保留作历史对照。
+- 重放后的整树源码：批次 4 的 `sing-box-1.14.4-openbox-68-source.tar.gz`（`0fd481d1…9d1b`）与 `mihomo-v1.19.34-openbox.29-source.tar.gz`（`bd30b944…a176`）已上传固定 Release；批次 5 锁定 `sing-box-1.14.4-openbox-69-source.tar.gz`（`1635d5cc…fb74`）与 `mihomo-v1.19.34-openbox.30-source.tar.gz`（`741480c5…f52d`）；批次 6 主题拆分后 mihomo 升为 `mihomo-v1.19.34-openbox.32-source.tar.gz`（SHA256 `ba731b0b…093b`，与批次 5 整树 1479/1479 完全一致）；批次 7 合入 v0.1.522 直连应答修复后 sing-box 升为 `sing-box-1.14.4-openbox-70-source.tar.gz`（SHA256 `3301dac7…75d86f0`）；批次 8 合入上游 v0.1.526 后 sing-box 升为 `sing-box-1.14.4-openbox-72-source.tar.gz`（SHA256 `b1a1bb0e5234a91ec5a4d21346c0f6eeba44ce0d4a128f7b575db844464ed5e0`）、mihomo 升为 `mihomo-v1.19.34-openbox.33-source.tar.gz`（SHA256 `6a05fc93b0ff1953f927e5f4dee1135cb7a25f4b0a1a3a253de48178724d5483`）；新整树由本次 `publish-kernel-sources` 上传固定 Release，`kernels[].url`/SHA 与重放校验按锁定资产验收。旧的 `v0.1.511` 备份包仍保留作历史对照。
 
 ## 重放校验
 
@@ -49,3 +49,4 @@ PYTHON=python3 sh scripts/kernels/sing-box/verify-replay.sh
 - 批次 5（2026-12-18，内核层、本地重放验证与 .5/.6 真机抽样回归完成）：删除内核业务优选（只按 C 具体文件/引用删除，保留 `ipTypeBusiness`）；C 全范围残留扫描见 `backend/docs/KERNEL-LOCK.md`；生成器代码无相关字段。sing-box 受影响包测试与 mihomo 交叉编译通过；版本升至 `1.14.4-openbox-69` / `v1.19.34-openbox.30`，补丁集哈希和锁定整树 SHA 已更新。
 - 批次 6（已完成拆分并本地重放一致，随提交由 publish/CI 验收）：mihomo 主补丁拆为 8 个主题补丁；补丁集 SHA `2b3b3537…0060`、版本 `v1.19.34-openbox.32`；拆分后重放树与批次 5 树 `1479/1479` 完全一致，Linux 交叉编译通过。
 - 批次 7（v0.1.522 直连应答修复，本地重放/测试/打包完成，随提交由 publish/CI 验收）：sing-box 合入 522 直连应答 lease/heap/evict/retry 修复与 nftables `OpenBoxLookupSetElement`，`prepare-source.sh` 拷贝新文件并运行 `DirectAnswerLookup` 测试；补丁集 SHA `b369700a…2867`、版本 `1.14.4-openbox-70`、整树 `sing-box-1.14.4-openbox-70-source.tar.gz`（SHA256 `3301dac7…75d86f0`）；522 新增 `common/openbox` 用例通过、Linux 测试二进制交叉编译通过。
+- 批次 8（v0.1.526 随包内核升级，本地重放/构建/真机对比完成，随提交由 publish/CI 验收）：sing-box 升 `1.14.4-openbox-72`（补丁集 SHA `87a3bd07…75d7`、整树 `b1a1bb0e…ed5e0`，合入 nftables userdata 边界修复、probe/urltest start barrier、DNS TTL 上限、带宽 518 放宽、memory RSS、rule_set 共享 watcher 等非 C/H 变更）；mihomo 升 `v1.19.34-openbox.33`（补丁集 SHA `f69a636f…441c`、整树 `6a05fc93…5483`，新增 `deps/nftables` userdata 修复、masque NodeResolver、sing-tun legacy iptables/auto-redirect pass mark、bandwidth 518 放宽与结构化 409，保留 main 既有 deps 补丁）；重放与目标树逐文件一致、Linux amd64/arm64 构建通过；`.5` 原版与 `.6` 临时部署逐项对比后恢复两机基线。业务优选 C 与多 WAN H 未引入。详见 `backend/docs/RECONCILE-526-KERNELS-STATIC.md` 与 `backend/STATUS.md`。

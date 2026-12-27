@@ -141,7 +141,7 @@ apply_series "$ACTUAL" "$HERE/patches/series" "$HERE/patches" "主模块"
 
 # 4. deps forks: verify official go.mod matches baselines, fetch module source,
 #    apply each dep's overlay + series, and place it under actual/deps/<name>.
-info "准备并重放 deps 四个分叉"
+info "准备并重放 deps 五个分叉"
 MODFETCH="$WORK/modfetch"
 mkdir -p "$MODFETCH"
 printf 'module fetch\n\ngo 1.25.0\n' > "$MODFETCH/go.mod"

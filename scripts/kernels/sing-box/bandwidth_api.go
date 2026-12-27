@@ -31,6 +31,25 @@ type bandwidthGroup interface {
 	BandwidthHealthy(string) bool
 }
 
+const (
+	bandwidthRejectHeader     = "X-OpenBox-Reject-Reason"
+	bandwidthRejectNotHealthy = "not_healthy"
+	bandwidthRejectProbeBusy  = "probe_busy"
+)
+
+func writeBandwidthConflict(w http.ResponseWriter, code, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(bandwidthRejectHeader, code)
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}{
+		Code:  code,
+		Error: msg,
+	})
+}
+
 func bandwidthAllowed(server *Server, tag string, health bool) bool {
 	for _, o := range server.outbound.Outbounds() {
 		if g, ok := o.(bandwidthGroup); ok && slices.Contains(g.BandwidthMembers(), tag) && (!health || g.BandwidthHealthy(tag)) {
@@ -172,40 +191,7 @@ var bandwidthProbeSlot = make(chan struct{}, 1)
 
 var bandwidthProbeTLSConfig *tls.Config
 
-var bandwidthProbeLookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-}
 
-var errBlockedPrivateBandwidthTarget = errors.New("blocked private bandwidth target")
-
-var blockedStaticBandwidthPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("100::/64"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("fec0::/10"),
-}
-
-var blockedDNSBandwidthPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("127.0.0.0/8"),
-	netip.MustParsePrefix("169.254.0.0/16"),
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("10.0.0.0/8"),
-	netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("::1/128"),
-	netip.MustParsePrefix("::/128"),
-	netip.MustParsePrefix("fe80::/10"),
-}
 
 func resolveBandwidthEndpoint(endpoint, customURL string, maxBytes int64) (string, string, error) {
 	switch endpoint {
@@ -255,7 +241,7 @@ func validateBandwidthProbeURL(raw string) (*url.URL, error) {
 		}
 	}
 	if strings.Contains(u.Host, "%") {
-		return nil, errBlockedPrivateBandwidthTarget
+		return nil, errors.New("invalid bandwidth endpoint")
 	}
 	if err := validateBandwidthProbeHost(u.Hostname()); err != nil {
 		return nil, err
@@ -264,93 +250,17 @@ func validateBandwidthProbeURL(raw string) (*url.URL, error) {
 }
 
 func validateBandwidthProbeHost(rawHost string) error {
-	if rawHost == "" || strings.Contains(rawHost, "%") {
-		return errBlockedPrivateBandwidthTarget
-	}
-	host := strings.TrimSuffix(strings.ToLower(rawHost), ".")
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rawHost)), ".")
 	if host == "" {
-		return errors.New("invalid bandwidth endpoint")
-	}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		if addr.Zone() != "" {
-			return errBlockedPrivateBandwidthTarget
-		}
-		addr = addr.Unmap()
-		if isBlockedStaticBandwidthAddr(addr) {
-			return errBlockedPrivateBandwidthTarget
-		}
-		return nil
-	}
-	if host == "localhost" ||
-		strings.HasSuffix(host, ".localhost") ||
-		host == "local" ||
-		strings.HasSuffix(host, ".local") ||
-		host == "internal" ||
-		strings.HasSuffix(host, ".internal") ||
-		host == "lan" ||
-		strings.HasSuffix(host, ".lan") ||
-		host == "home.arpa" ||
-		strings.HasSuffix(host, ".home.arpa") {
-		return errBlockedPrivateBandwidthTarget
-	}
-	if !strings.Contains(host, ".") {
-		return errors.New("invalid bandwidth endpoint")
-	}
-	labels := strings.Split(host, ".")
-	for _, label := range labels {
-		if label == "" {
-			return errors.New("invalid bandwidth endpoint")
-		}
-	}
-	if !isValidPublicBandwidthTLD(labels[len(labels)-1]) {
 		return errors.New("invalid bandwidth endpoint")
 	}
 	return nil
 }
 
-func isBlockedStaticBandwidthAddr(addr netip.Addr) bool {
-	if !addr.IsValid() ||
-		addr.IsLoopback() ||
-		addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsInterfaceLocalMulticast() ||
-		addr.IsUnspecified() {
-		return true
-	}
-	for _, prefix := range blockedStaticBandwidthPrefixes {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
+func isBlockedStaticBandwidthAddr(_ netip.Addr) bool {
 	return false
 }
 
-func isValidPublicBandwidthTLD(tld string) bool {
-	if strings.HasPrefix(tld, "xn--") {
-		if len(tld) <= 4 {
-			return false
-		}
-		for i := 4; i < len(tld); i++ {
-			c := tld[i]
-			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
-				return false
-			}
-		}
-		return true
-	}
-	if len(tld) < 2 {
-		return false
-	}
-	for i := 0; i < len(tld); i++ {
-		c := tld[i]
-		if c < 'a' || c > 'z' {
-			return false
-		}
-	}
-	return true
-}
 
 func validateBandwidthDialAddress(address string) error {
 	host, port, err := net.SplitHostPort(address)
@@ -364,30 +274,10 @@ func validateBandwidthDialAddress(address string) error {
 	return validateBandwidthProbeHost(host)
 }
 
-func checkBandwidthProbeTargetDNS(ctx context.Context, rawHost string) error {
-	host := strings.TrimSuffix(strings.ToLower(rawHost), ".")
+func checkBandwidthProbeTargetDNS(_ context.Context, rawHost string) error {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rawHost)), ".")
 	if host == "" {
 		return errors.New("invalid bandwidth endpoint")
-	}
-	if _, err := netip.ParseAddr(host); err == nil {
-		return nil
-	}
-	lookupCtx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	addrs, err := bandwidthProbeLookup(lookupCtx, host)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return nil
-	}
-	for _, addr := range addrs {
-		addr = addr.Unmap()
-		for _, prefix := range blockedDNSBandwidthPrefixes {
-			if prefix.Contains(addr) {
-				return errBlockedPrivateBandwidthTarget
-			}
-		}
 	}
 	return nil
 }
@@ -474,7 +364,7 @@ func openboxBandwidthProbe(server *Server) http.HandlerFunc {
 			}
 		}
 		if !bandwidthAllowed(server, q.Tag, true) {
-			http.Error(w, "node is not healthy in an enabled bandwidth group", 409)
+			writeBandwidthConflict(w, bandwidthRejectNotHealthy, "node is not healthy in an enabled bandwidth group")
 			return
 		}
 		outbound, ok := server.outbound.Outbound(q.Tag)
@@ -486,7 +376,7 @@ func openboxBandwidthProbe(server *Server) http.HandlerFunc {
 		case bandwidthProbeSlot <- struct{}{}:
 			defer func() { <-bandwidthProbeSlot }()
 		default:
-			http.Error(w, "bandwidth probe busy", 409)
+			writeBandwidthConflict(w, bandwidthRejectProbeBusy, "bandwidth probe busy")
 			return
 		}
 		ctx, cancel := context.WithTimeout(log.ContextWithNodeProbe(r.Context()), 10*time.Second)
@@ -498,10 +388,6 @@ func openboxBandwidthProbe(server *Server) http.HandlerFunc {
 				return
 			}
 			if err := checkBandwidthProbeTargetDNS(ctx, parsedTarget.Hostname()); err != nil {
-				if errors.Is(err, errBlockedPrivateBandwidthTarget) {
-					http.Error(w, errBlockedPrivateBandwidthTarget.Error(), 502)
-					return
-				}
 				http.Error(w, err.Error(), 502)
 				return
 			}
@@ -539,10 +425,6 @@ func openboxBandwidthProbe(server *Server) http.HandlerFunc {
 		}
 		response, err := client.Do(request)
 		if err != nil {
-			if errors.Is(err, errBlockedPrivateBandwidthTarget) {
-				http.Error(w, errBlockedPrivateBandwidthTarget.Error(), 502)
-				return
-			}
 			http.Error(w, err.Error(), 502)
 			return
 		}

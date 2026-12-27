@@ -10,12 +10,12 @@
   },
   "kernels": {
     "sing-box": {
-      "version": "1.14.4-openbox-70",
+      "version": "1.14.4-openbox-72",
       "upstream_ref": "v1.14.4",
-      "patchset_sha256": "b369700a354ff158874208a10547592283ccb47e0a1cabf56fe16c3a7d1c2867",
-      "asset": "sing-box-1.14.4-openbox-70-source.tar.gz",
-      "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/sing-box-1.14.4-openbox-70-source.tar.gz",
-      "sha256": "3301dac7239e38eac1ac6707f2cdd35b5d676dacf28fa76642a026fbd75d86f0",
+      "patchset_sha256": "87a3bd073a6dcdc36d1e7423dd3a07629b44716a27fde24e63430ef70b3375d7",
+      "asset": "sing-box-1.14.4-openbox-72-source.tar.gz",
+      "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/sing-box-1.14.4-openbox-72-source.tar.gz",
+      "sha256": "b1a1bb0e5234a91ec5a4d21346c0f6eeba44ce0d4a128f7b575db844464ed5e0",
       "top_dir": "source-bundle",
       "upstream": {
         "version": "v1.14.4",
@@ -27,13 +27,13 @@
       }
     },
     "mihomo": {
-      "version": "v1.19.34-openbox.32",
+      "version": "v1.19.34-openbox.33",
       "upstream_ref": "v1.19.34",
-      "patchset_sha256": "2b3b3537a9b9cecf86e8666836cbc7da08e2eb35dcfc9647bb168833b7de0060",
-      "asset": "mihomo-v1.19.34-openbox.32-source.tar.gz",
-      "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/mihomo-v1.19.34-openbox.32-source.tar.gz",
-      "sha256": "ba731b0b08e89dccbbc9835bc6ff53aea19aa650c6d1a9ccf697a13bed0f093b",
-      "top_dir": "mihomo-v1.19.34-openbox.32",
+      "patchset_sha256": "f69a636f657eb16db8ddbe8bd939721758c2364f7c7fe1c7e367007642bd441c",
+      "asset": "mihomo-v1.19.34-openbox.33-source.tar.gz",
+      "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/mihomo-v1.19.34-openbox.33-source.tar.gz",
+      "sha256": "6a05fc93b0ff1953f927e5f4dee1135cb7a25f4b0a1a3a253de48178724d5483",
+      "top_dir": "mihomo-v1.19.34-openbox.33",
       "upstream": {
         "version": "v1.19.34",
         "asset": "mihomo-v1.19.34-upstream.tar.gz",

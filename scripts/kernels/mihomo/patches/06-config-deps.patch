@@ -536,7 +536,7 @@ index 05ea8ebd32f444ca49f94f7e794aedc93e114bfd..b47c5cf7119c4f5a69e5abf35ce15b70
  		return "IPSuffix"
  	case SrcIPSuffix:
 diff --git a/go.mod b/go.mod
-index 748fd5eb4c4855432d6beb084ff36f6a3057c95a..1413c3112088d7bfe8d20cdadd707ee479b801a5 100644
+index 748fd5e..b3f7b39 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -1,6 +1,6 @@
@@ -601,7 +601,7 @@ index 748fd5eb4c4855432d6beb084ff36f6a3057c95a..1413c3112088d7bfe8d20cdadd707ee4
  	github.com/sina-ghaderi/poly1305 v0.0.0-20220724002748-c5926b03988b // indirect
  	github.com/sina-ghaderi/rabaead v0.0.0-20220730151906-ab6e06b96e8c // indirect
  	github.com/sina-ghaderi/rabbitio v0.0.0-20220730151941-9ce26f4f872e // indirect
-@@ -140,12 +153,20 @@ require (
+@@ -140,12 +153,22 @@ require (
  	github.com/x448/float16 v0.8.4 // indirect
  	gitlab.com/yawning/bsaes.git v0.0.0-20190805113838-0a714cd429ec // indirect
  	go4.org/mem v0.0.0-20240501181205-ae6ca9944745 // indirect
@@ -620,6 +620,8 @@ index 748fd5eb4c4855432d6beb084ff36f6a3057c95a..1413c3112088d7bfe8d20cdadd707ee4
  replace google.golang.org/protobuf => github.com/metacubex/protobuf-go v0.0.0-20260306035419-7ceee0674686
 +
 +replace github.com/metacubex/sing-tun => ./deps/sing-tun
++
++replace github.com/metacubex/nftables => ./deps/nftables
 +
 +replace github.com/metacubex/mipstack => ./deps/mipstack
 +

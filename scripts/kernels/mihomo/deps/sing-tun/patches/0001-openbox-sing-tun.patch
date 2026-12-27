@@ -1,13 +1,16 @@
 diff --git a/redirect_linux.go b/redirect_linux.go
-index fc160ec28539769f481e6ce27bdfba4628756866..7f3e5e3909efe8d0f36133e790e6408f9e914b9f 100644
+index fc160ec..92d2804 100644
 --- a/redirect_linux.go
 +++ b/redirect_linux.go
-@@ -109,6 +109,9 @@ func NewAutoRedirect(options AutoRedirectOptions) (AutoRedirect, error) {
+@@ -109,6 +109,12 @@ func NewAutoRedirect(options AutoRedirectOptions) (AutoRedirect, error) {
  			}
  		}
  	}
 +	if r.tunOptions.AutoRedirectPassMark != 0 && !r.useNFTables {
-+		return nil, E.New("Open-Box entry bypass requires nftables")
++		if os.Getenv("OPENBOX_MIHOMO_ENTRY_BYPASS") == "1" {
++			return nil, E.New("Open-Box entry bypass requires nftables")
++		}
++		r.tunOptions.AutoRedirectPassMark = 0
 +	}
  	return r, nil
  }

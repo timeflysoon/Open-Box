@@ -1968,3 +1968,15 @@ index 54a671e8a1dca7c458ded0070de0d538ab21e2c4..9e8b39670486e16a4906cef33ae9b831
  	if err != nil {
  		return netip.AddrPort{}, err
  	}
+diff --git a/adapter/outbound/masque.go b/adapter/outbound/masque.go
+index 64b3a5e..e9ae997 100644
+--- a/adapter/outbound/masque.go
++++ b/adapter/outbound/masque.go
+@@ -120,6 +120,7 @@ func NewMasque(option MasqueOption) (*Masque, error) {
+ 			Addr:         net.JoinHostPort(option.Server, strconv.Itoa(option.Port)),
+ 			Type:         C.Masque,
+ 			ProviderName: option.ProviderName,
++			NodeResolver: option.NodeResolver,
+ 			UDP:          option.UDP,
+ 			Interface:    option.Interface,
+ 			RoutingMark:  option.RoutingMark,

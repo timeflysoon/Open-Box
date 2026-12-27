@@ -226,7 +226,7 @@ save_kernel() {
 }
 
 # prepare_mihomo_tree:官方源码包 + scripts/kernels/mihomo/prepare-source.sh
-# (主模块 overlay/patch + deps 四个分叉 overlay/patch),产出完整可编译树到 CACHE/src/<top>。
+# (主模块 overlay/patch + deps 五个分叉 overlay/patch),产出完整可编译树到 CACHE/src/<top>。
 prepare_mihomo_tree() {
   [ -n "${MIHOMO_UPSTREAM_URL:-}" ] || die "resolve 未给出 MIHOMO_UPSTREAM_URL"
   [ -n "${MIHOMO_UPSTREAM_ASSET:-}" ] || die "resolve 未给出 MIHOMO_UPSTREAM_ASSET"

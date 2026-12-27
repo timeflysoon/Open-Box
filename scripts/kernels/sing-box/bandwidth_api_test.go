@@ -113,6 +113,53 @@ func TestOpenBoxBandwidthProbeRequiresEnabledHealthyGroup(t *testing.T) {
 		if w.Code != c.want {
 			t.Fatal(w.Code, w.Body.String())
 		}
+		if c.want == 409 {
+			if got := w.Header().Get("X-OpenBox-Reject-Reason"); got != "not_healthy" {
+				t.Fatalf("expected X-OpenBox-Reject-Reason=not_healthy, got %q", got)
+			}
+			if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+				t.Fatalf("expected application/json content-type, got %q", ct)
+			}
+			var body struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("invalid 409 json: %v (%s)", err, w.Body.String())
+			}
+			if body.Code != "not_healthy" || body.Error != "node is not healthy in an enabled bandwidth group" {
+				t.Fatalf("unexpected 409 payload: %+v", body)
+			}
+		}
+	}
+}
+
+func TestOpenBoxBandwidthProbeBusyReturnsStructured409(t *testing.T) {
+	o := &bandwidthTestOutbound{enabled: true, healthy: true}
+	s := &Server{outbound: &bandwidthTestManager{list: []adapter.Outbound{o}}, urlTestHistory: urltest.NewHistoryStorage()}
+	bandwidthProbeSlot <- struct{}{}
+	defer func() { <-bandwidthProbeSlot }()
+
+	w := httptest.NewRecorder()
+	openboxBandwidthProbe(s)(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"tag":"a","maxBytes":64000000}`)))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when slot busy, got %d (%s)", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("X-OpenBox-Reject-Reason"); got != "probe_busy" {
+		t.Fatalf("expected X-OpenBox-Reject-Reason=probe_busy, got %q", got)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("expected application/json content-type, got %q", ct)
+	}
+	var body struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("invalid 409 json: %v (%s)", err, w.Body.String())
+	}
+	if body.Code != "probe_busy" || body.Error != "bandwidth probe busy" {
+		t.Fatalf("unexpected 409 payload: %+v", body)
 	}
 }
 func TestOpenBoxBandwidthUploadDoesNotCreateClientWeights(t *testing.T) {
@@ -301,19 +348,14 @@ func TestOpenBoxBandwidthUpdateAcceptsAndValidatesFailCount(t *testing.T) {
 	}
 }
 
-func withBandwidthProbeSeams(t *testing.T, tlsSrv *httptest.Server, lookup func(context.Context, string) ([]netip.Addr, error)) {
+func withBandwidthProbeSeams(t *testing.T, tlsSrv *httptest.Server, _ func(context.Context, string) ([]netip.Addr, error)) {
 	t.Helper()
 	prevTLS := bandwidthProbeTLSConfig
-	prevLookup := bandwidthProbeLookup
 	if tlsSrv != nil {
 		bandwidthProbeTLSConfig = &tls.Config{InsecureSkipVerify: true}
 	}
-	if lookup != nil {
-		bandwidthProbeLookup = lookup
-	}
 	t.Cleanup(func() {
 		bandwidthProbeTLSConfig = prevTLS
-		bandwidthProbeLookup = prevLookup
 	})
 }
 
@@ -639,39 +681,6 @@ func TestOpenBoxBandwidthProbeStaticSSRFAndRedirects(t *testing.T) {
 		"https://speed.example.com:65536/file",
 		"https://speed.example.com:/file",
 		"https://[fe80::1%25eth0]/file",
-		"https://127.0.0.1/file",
-		"https://[::1]/file",
-		"https://[::ffff:127.0.0.1]/file",
-		"https://10.0.0.1/file",
-		"https://172.16.0.1/file",
-		"https://192.168.1.1/file",
-		"https://169.254.169.254/file",
-		"https://100.64.0.1/file",
-		"https://0.0.0.1/file",
-		"https://192.0.0.1/file",
-		"https://192.0.2.1/file",
-		"https://198.18.0.1/file",
-		"https://198.51.100.1/file",
-		"https://203.0.113.1/file",
-		"https://240.0.0.1/file",
-		"https://[fc00::1]/file",
-		"https://[fe80::1]/file",
-		"https://[ff02::1]/file",
-		"https://[64:ff9b::1]/file",
-		"https://[64:ff9b:1::1]/file",
-		"https://[100::1]/file",
-		"https://[2001:db8::1]/file",
-		"https://[fec0::1]/file",
-		"https://localhost/file",
-		"https://sub.localhost/file",
-		"https://nas.local/file",
-		"https://api.internal/file",
-		"https://router.lan/file",
-		"https://printer.home.arpa/file",
-		"https://intranet/file",
-		"https://127.1/file",
-		"https://0177.0.0.1/file",
-		"https://2130706433/file",
 	}
 	for _, raw := range badURLs {
 		dialBefore := dialCount.Load()
@@ -680,6 +689,21 @@ func TestOpenBoxBandwidthProbeStaticSSRFAndRedirects(t *testing.T) {
 		openboxBandwidthProbe(s)(w, httptest.NewRequest("POST", "/", bytes.NewReader(payload)))
 		if w.Code != 400 || dialCount.Load() != dialBefore {
 			t.Fatalf("url=%q expected 400 with no dial, got code=%d dials=%d body=%s", raw, w.Code, dialCount.Load()-dialBefore, w.Body.String())
+		}
+	}
+
+	// Private/local HTTPS targets are allowed when format and scheme are valid.
+	for _, raw := range []string{
+		"https://127.0.0.1/file",
+		"https://192.168.1.1/file",
+		"https://localhost/file",
+		"https://nas.local/file",
+	} {
+		payload, _ := json.Marshal(map[string]any{"tag": "a", "maxBytes": 1000000, "endpoint": "custom", "url": raw})
+		w := httptest.NewRecorder()
+		openboxBandwidthProbe(s)(w, httptest.NewRequest("POST", "/", bytes.NewReader(payload)))
+		if w.Code != 200 {
+			t.Fatalf("private/local url=%q expected 200, got code=%d body=%s", raw, w.Code, w.Body.String())
 		}
 	}
 
@@ -724,20 +748,23 @@ func TestOpenBoxBandwidthProbeStaticSSRFAndRedirects(t *testing.T) {
 	o.dialFn = func(ctx context.Context, network string, _ M.Socksaddr) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
 	}
+	wDown := httptest.NewRecorder()
+	openboxBandwidthProbe(s)(wDown, httptest.NewRequest("POST", "/", strings.NewReader(`{"tag":"a","maxBytes":1000000,"endpoint":"custom","url":"https://speed.example.com/downgrade"}`)))
+	if wDown.Code != 502 || !strings.Contains(wDown.Body.String(), "invalid bandwidth endpoint") {
+		t.Fatalf("downgrade expected 502 containing %q, got %d %q", "invalid bandwidth endpoint", wDown.Code, wDown.Body.String())
+	}
 	for _, tc := range []struct {
-		name     string
-		url      string
-		wantText string
+		name string
+		url  string
 	}{
-		{"downgrade", "https://speed.example.com/downgrade", "invalid bandwidth endpoint"},
-		{"redir-private-ip", "https://speed.example.com/redir-private-ip", "blocked private bandwidth target"},
-		{"redir-private-host", "https://speed.example.com/redir-private-host", "blocked private bandwidth target"},
+		{"redir-private-ip", "https://speed.example.com/redir-private-ip"},
+		{"redir-private-host", "https://speed.example.com/redir-private-host"},
 	} {
 		wR := httptest.NewRecorder()
 		payload, _ := json.Marshal(map[string]any{"tag": "a", "maxBytes": 1000000, "endpoint": "custom", "url": tc.url})
 		openboxBandwidthProbe(s)(wR, httptest.NewRequest("POST", "/", bytes.NewReader(payload)))
-		if wR.Code != 502 || !strings.Contains(wR.Body.String(), tc.wantText) {
-			t.Fatalf("%s expected 502 containing %q, got %d %q", tc.name, tc.wantText, wR.Code, wR.Body.String())
+		if wR.Code != 200 {
+			t.Fatalf("%s expected 200, got %d %q", tc.name, wR.Code, wR.Body.String())
 		}
 	}
 
@@ -787,11 +814,10 @@ func TestOpenBoxBandwidthProbeDNSValidation(t *testing.T) {
 		lookupFn = func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr(ip)}, nil
 		}
-		dialBefore := dialCount.Load()
 		w := httptest.NewRecorder()
 		openboxBandwidthProbe(s)(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"tag":"a","maxBytes":1000000,"endpoint":"custom","url":"https://speed.example.com/file"}`)))
-		if w.Code != 502 || strings.TrimSpace(w.Body.String()) != "blocked private bandwidth target" || dialCount.Load() != dialBefore {
-			t.Fatalf("ip=%s expected 502 blocked private target with no dial, got code=%d dials=%d body=%q", ip, w.Code, dialCount.Load()-dialBefore, w.Body.String())
+		if w.Code != 200 {
+			t.Fatalf("ip=%s expected 200 without private IP blocking, got code=%d body=%q", ip, w.Code, w.Body.String())
 		}
 	}
 
@@ -821,7 +847,7 @@ func TestOpenBoxBandwidthProbeDNSValidation(t *testing.T) {
 		}
 	}
 
-	// Redirect target DNS rebinding check.
+	// Redirect target resolving to private IP is allowed.
 	lookupFn = func(_ context.Context, host string) ([]netip.Addr, error) {
 		if host == "rebind.example.com" {
 			return []netip.Addr{netip.MustParseAddr("10.0.0.2")}, nil
@@ -830,8 +856,8 @@ func TestOpenBoxBandwidthProbeDNSValidation(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	openboxBandwidthProbe(s)(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"tag":"a","maxBytes":1000000,"endpoint":"custom","url":"https://speed.example.com/redir-rebind"}`)))
-	if w.Code != 502 || strings.TrimSpace(w.Body.String()) != "blocked private bandwidth target" {
-		t.Fatalf("redirect DNS rebind expected 502 blocked, got %d %q", w.Code, w.Body.String())
+	if w.Code != 200 {
+		t.Fatalf("redirect private IP expected 200, got %d %q", w.Code, w.Body.String())
 	}
 }
 

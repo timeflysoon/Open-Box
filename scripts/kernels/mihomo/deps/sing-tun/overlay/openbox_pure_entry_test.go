@@ -38,3 +38,34 @@ func TestOpenboxPureTunPassMark(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenboxAutoRedirectLegacyIptablesSkipsPassMark(t *testing.T) {
+	t.Setenv("OPENBOX_MIHOMO_ENTRY_BYPASS", "")
+	opts := Options{
+		AutoRedirectPassMark: 0x02000000,
+	}
+	ar, err := NewAutoRedirect(AutoRedirectOptions{
+		TunOptions:      &opts,
+		DisableNFTables: true,
+	})
+	if err != nil {
+		t.Fatalf("expected legacy iptables auto-redirect without explicit entry bypass to succeed, got %v", err)
+	}
+	if ar == nil {
+		t.Fatalf("expected non-nil AutoRedirect")
+	}
+	if opts.AutoRedirectPassMark != 0 {
+		t.Fatalf("expected AutoRedirectPassMark to be cleared on legacy iptables, got 0x%x", opts.AutoRedirectPassMark)
+	}
+
+	t.Setenv("OPENBOX_MIHOMO_ENTRY_BYPASS", "1")
+	optsExplicit := Options{
+		AutoRedirectPassMark: 0x02000000,
+	}
+	if _, err := NewAutoRedirect(AutoRedirectOptions{
+		TunOptions:      &optsExplicit,
+		DisableNFTables: true,
+	}); err == nil {
+		t.Fatalf("expected explicit OPENBOX_MIHOMO_ENTRY_BYPASS=1 without nftables to return error")
+	}
+}
