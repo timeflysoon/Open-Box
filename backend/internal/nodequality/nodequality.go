@@ -19,6 +19,7 @@
 package nodequality
 
 import (
+	"container/list"
 	"context"
 	"log/slog"
 	"sort"
@@ -150,6 +151,17 @@ type Service struct {
 	qmu      sync.Mutex
 	qcache   map[string]cachedQuery
 	QueryTTL time.Duration // 0 = 默认 15 秒;负数 = 关闭缓存(测试用)
+
+	// v0.1.522 订阅评分结果/曲线复用缓存（对齐上游 526 的 curve cache）。
+	// 与 Query 级缓存不同：它不依赖 Query 参数，而是按订阅+条件+成员集合+每节点探测修订+
+	// 每节点带宽历史指纹分键；流量统计变化不使其失效（响应里的流量字段走 summaryForQueryLocked 刷新）。
+	probeRev    map[string]uint64
+	sumCache    map[string]summaryCacheEntry
+	curveCache  map[curveCacheKey]*list.Element
+	curveLRU    *list.List
+	cfgGen      uint64
+	curveHits   uint64
+	curveMisses uint64
 }
 
 type cachedQuery struct {
@@ -340,6 +352,10 @@ func (s *Service) ObserveLatency(name string, at time.Time, delay int) {
 	if n.recordProbe(at.UnixMilli(), delay, s.now().UnixMilli()) {
 		s.dirty = true
 		s.version++ // 有新探测结果,查询缓存作废
+		if s.probeRev == nil {
+			s.probeRev = map[string]uint64{}
+		}
+		s.probeRev[name]++
 	} else if len(n) == 0 {
 		delete(s.data.Nodes, name)
 	}
@@ -499,6 +515,10 @@ func (s *Service) Run(ctx context.Context) {
 			_ = s.Tick(cctx) // 内核没起来读不到时不报错、不记
 			cancel()
 		case <-flush.C:
+			// 每分钟记录一次后台评分快照（526 的定期快照；评分曲线/节点分按修订复用缓存）。
+			sctx, scancel := context.WithTimeout(ctx, 8*time.Second)
+			_ = s.Snapshot(sctx)
+			scancel()
 			fctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			if err := s.Flush(fctx); err != nil {
 				slog.Warn("节点质量:写盘失败", "error", err)

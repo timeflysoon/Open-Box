@@ -361,6 +361,13 @@ func (s *Service) Query(ctx context.Context, q Query) (Result, error) {
 	return res, nil
 }
 
+// Snapshot 让后台定时任务也记录评分与评分历史（对齐上游 526 的定期快照）。
+// 它绕过 Query 的 15 秒结果缓存，但走订阅评分复用缓存：输入未变时只命中缓存、不重复写历史。
+func (s *Service) Snapshot(ctx context.Context) error {
+	_, err := s.queryUncached(ctx, Query{AllSubscriptions: true})
+	return err
+}
+
 // queryUncached 是真正现算的那一份(原 Query 的实现)。
 func (s *Service) queryUncached(ctx context.Context, q Query) (Result, error) {
 	var subs []Subscription
@@ -411,194 +418,7 @@ func (s *Service) queryUncached(ctx context.Context, q Query) (Result, error) {
 	type built struct{ sq SubscriptionQuality }
 	all := make([]built, 0, len(picked))
 	for _, sub := range picked {
-		union := map[int64][]byte{}
-		rows := make([]nodeRow, 0, len(sub.Nodes))
-		nodes := make([]Node, 0, len(sub.Nodes))
-		seenTag := map[string]bool{}
-		// tags 是这个订阅的成员(排序后参与订阅条件的哈希);downTags 是「最近一次探测是失败」的节点,
-		// 订阅沿用旧分时要按 down 重算一次(与上游 J 集合一致)。
-		tags := make([]string, 0, len(sub.Nodes))
-		downTags := map[string]bool{}
-		for _, ni := range sub.Nodes {
-			if seenTag[ni.Tag] {
-				continue
-			}
-			seenTag[ni.Tag] = true
-			var sm summary
-			hours := s.data.Nodes[ni.Tag]
-			if hours != nil {
-				sm = hours.summarize(nowMs, union)
-			}
-			ev := evaluate(sm, downloadOf(bw[ni.Tag], nowMs, periodMs), nowMs, periodMs, fresh, weights)
-			tags = append(tags, ni.Tag)
-			if sm.LastAt > 0 && sm.LastAt <= nowMs && !sm.LastOK {
-				downTags[ni.Tag] = true
-			}
-			// 这一轮测不出分(state 是 stale / unknown)时,按上游口径沿用上一次的分:
-			//   - 最近一次探测就是失败(节点此刻是 down 的「前身」)不沿用,宁可没有分,也不能报旧的好分;
-			//   - 否则先查 last;没有就按「上次探测时刻」重算一次(带宽也取那个时刻之前的),算出来就记住。
-			var scoreAt int64
-			var scoreStale bool
-			switch {
-			case ev.Score != nil:
-				scoreAt = sm.LastAt
-				if ev.DownloadAt != nil && *ev.DownloadAt > scoreAt {
-					scoreAt = *ev.DownloadAt
-				}
-				s.rememberScoreLocked("node", ni.Tag, nodeCond, lastScore{At: scoreAt, Score: *ev.Score, Provisional: ev.Provisional})
-			case ev.State == "stale" || ev.State == "unknown":
-				var ls lastScore
-				ok := false
-				if !downTags[ni.Tag] {
-					ls, ok = s.lastScoreLocked("node", ni.Tag, nodeCond)
-				}
-				if !ok && !downTags[ni.Tag] && ev.State == "stale" && sm.LastOK && sm.LastAt > 0 && sm.LastAt <= nowMs {
-					past := evaluate(sm, downloadOf(bw[ni.Tag], sm.LastAt, periodMs), sm.LastAt, periodMs, fresh, weights)
-					if past.Score != nil {
-						ls = lastScore{At: sm.LastAt, Score: *past.Score, Provisional: past.Provisional}
-						ok = true
-						s.rememberScoreLocked("node", ni.Tag, nodeCond, ls)
-					}
-				}
-				if ok {
-					sc := ls.Score
-					ev.Score = &sc
-					ev.Provisional = ls.Provisional
-					scoreAt, scoreStale = ls.At, true
-				}
-			}
-			// 节点级评分历史(511 的 node_quality_score_history):每次算出一个新分记一条;
-			// 这一轮没有分(失败 / 还测不出来)也记一条 failed,score 为 null。沿用旧分(scoreStale)不重复记。
-			if ev.Score != nil && !scoreStale {
-				sc := *ev.Score
-				at := scoreAt
-				if at <= 0 {
-					at = nowMs
-				}
-				s.pushNodeScoreHistoryLocked(ni.Tag, nodeCond, NodeScorePoint{At: at, Score: &sc, Provisional: ev.Provisional})
-			} else if ev.Score == nil {
-				s.pushNodeScoreHistoryLocked(ni.Tag, nodeCond, NodeScorePoint{At: nowMs, Failed: true})
-			}
-			rows = append(rows, nodeRow{ev: ev, up: sm.Up, down: sm.Down})
-			n := Node{
-				Availability: ev.Availability, Latency: ev.Latency, Jitter: ev.Jitter, Download: ev.Download,
-				State: ev.State, Score: ev.Score, ScoreAt: scoreAt, ScoreStale: scoreStale,
-				Provisional: ev.Provisional, Checks: ev.Checks,
-				FirstAt: sm.FirstAt, LastAt: sm.LastAt, DownloadAt: ev.DownloadAt,
-				LowerBound: ev.LowerBound, DownloadStale: ev.DownloadStale, DownloadFailed: ev.DownloadFailed,
-				ActiveMs: sm.ActiveMs, Up: sm.Up, Down: sm.Down,
-				Tag: ni.Tag, Protocol: ni.Protocol, Region: ni.Region, Inactive: !sub.Enabled,
-			}
-			if q.Details == sub.ID && q.Node == ni.Tag {
-				c := &Charts{Latency: []Sample{}}
-				if sub.Enabled {
-					c.Latency = latencyChart(hours.probeSeries(nowMs), hist, nowMs)
-					var series []Sample
-					for _, p := range bw[ni.Tag] {
-						smp := Sample{At: p.At, Value: p.Mbps, Failed: p.Failed, LowerBound: p.LowerBound}
-						if p.Failed {
-							smp.Value = 0
-						}
-						series = append(series, smp)
-					}
-					sort.SliceStable(series, func(i, j int) bool { return series[i].At < series[j].At })
-					c.BandwidthEnabled = sub.BandwidthCheck || len(series) > 0
-					if c.BandwidthEnabled {
-						c.Bandwidth = series
-						if c.Bandwidth == nil {
-							c.Bandwidth = []Sample{}
-						}
-					}
-				}
-				n.Charts = c
-			}
-			nodes = append(nodes, n)
-		}
-		ag := aggregateNodes(rows)
-		// 订阅整体分数的沿用(对齐上游 v0.1.462):
-		//   1) 覆盖率够且算出了分 → 记住这一份,scoreAt 取「这一轮最早可以用到的时刻」;
-		//   2) 覆盖率不够 / 没有分 → 用上一次的(grade 一起),标 stale;
-		//   3) 没有 last,但本轮有节点沿用了旧分或有节点最近一次探测失败 → 按「失败的当 down、沿用的当 healthy」重算一次,
-		//      算得出来就用,仍标 stale。这样内核停掉 / 全部超时时,卡片上不会整段消失。
-		sort.Strings(tags)
-		subCond := subscriptionCondition(nodeCond, tags)
-		var scoreAt int64
-		var scoreStale bool
-		if ag.Coverage >= minCoverage && ag.Score != nil {
-			for _, n := range nodes {
-				if n.State != "healthy" && n.State != "down" {
-					continue
-				}
-				if n.ScoreAt > scoreAt {
-					scoreAt = n.ScoreAt
-				}
-				if n.LastAt > scoreAt {
-					scoreAt = n.LastAt
-				}
-			}
-			s.rememberScoreLocked("subscription", sub.ID, subCond, lastScore{At: scoreAt, Score: *ag.Score, Grade: ag.Grade, Provisional: ag.Provisional})
-			s.pushScoreHistoryLocked(sub.ID, subCond, scorePoint{At: scoreAt, Score: *ag.Score, Provisional: ag.Provisional})
-		} else if ls, ok := s.lastScoreLocked("subscription", sub.ID, subCond); ok {
-			sc := ls.Score
-			ag.Score, ag.Grade, ag.Provisional = &sc, ls.Grade, ls.Provisional
-			scoreAt, scoreStale = ls.At, true
-		} else {
-			anyStale := false
-			for _, n := range nodes {
-				if n.ScoreStale || (n.State == "stale" && downTags[n.Tag]) {
-					anyStale = true
-					break
-				}
-			}
-			if anyStale {
-				rows2 := append([]nodeRow(nil), rows...)
-				for i, n := range nodes {
-					if i >= len(rows2) {
-						break
-					}
-					if downTags[n.Tag] {
-						rows2[i].ev.State, rows2[i].ev.Score = "down", nil
-					} else if n.ScoreStale {
-						rows2[i].ev.State = "healthy"
-					}
-				}
-				if ag2 := aggregateNodes(rows2); ag2.Score != nil {
-					ag.Score = ag2.Score
-					for _, n := range nodes {
-						if n.ScoreAt > scoreAt {
-							scoreAt = n.ScoreAt
-						}
-						if downTags[n.Tag] && n.LastAt > scoreAt {
-							scoreAt = n.LastAt
-						}
-					}
-					scoreStale = true
-				}
-			}
-		}
-		var active int64
-		for _, b := range union {
-			active += popcountMs(b)
-		}
-		sq := SubscriptionQuality{
-			ID: sub.ID, Name: sub.Name, Mode: sub.Mode, Enabled: sub.Enabled, BandwidthCheck: sub.BandwidthCheck,
-			Total: ag.Total, Usable: ag.Usable, Failed: ag.Failed, Unknown: ag.Unknown, Assessed: ag.Assessed,
-			Coverage: ag.Coverage, Score: ag.Score, ScoreAt: scoreAt, ScoreStale: scoreStale,
-			ScoreHistory: append([]scorePoint{}, s.scoreHistoryLocked(sub.ID, subCond)...),
-			Grade:        ag.Grade, Checks: ag.Checks, Provisional: ag.Provisional,
-			Availability: ag.Availability, Latency: ag.Latency, Jitter: ag.Jitter, Download: ag.Download, Upload: ag.Upload,
-			BandwidthCount: ag.BandwidthCount, Up: ag.Up, Down: ag.Down, ActiveMs: active,
-		}
-		if q.Details == sub.ID || (q.AllNodes && q.Details == "") {
-			sort.SliceStable(nodes, func(i, j int) bool { return scoreOrderKey(nodes[i].Score) > scoreOrderKey(nodes[j].Score) })
-			np, nsz, from, to := pageOf(len(nodes), q.NodePage, q.NodePageSize, q.AllNodes)
-			if q.Details == "" {
-				// 只要分数表(GET /node-quality/scores):不分页,一条订阅的全部节点都要
-				from, to, np, nsz = 0, len(nodes), 1, len(nodes)
-			}
-			sq.Nodes = append([]Node{}, nodes[from:to]...)
-			sq.NodePage, sq.NodePageSize = np, nsz
-		}
+		sq := s.buildSubscriptionLocked(q, sub, nowMs, periodMs, weights, fresh, bw, hist, nodeCond)
 		all = append(all, built{sq: sq})
 	}
 	sort.SliceStable(all, func(i, j int) bool { return scoreOrderKey(all[i].sq.Score) > scoreOrderKey(all[j].sq.Score) })

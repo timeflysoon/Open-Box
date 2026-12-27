@@ -140,9 +140,23 @@ type summary struct {
 
 // summarize 汇总 24 小时窗口。union 不为 nil 时把各整点的活跃槽位并进去(订阅的使用时长用)。
 func (n nodeHours) summarize(nowMs int64, union map[int64][]byte) summary {
-	var sm summary
+	sm := n.summarizeProbes(nowMs)
+	sm.Up, sm.Down, sm.ActiveMs = n.trafficTotals(nowMs, union)
+	return sm
+}
+
+// summarizeProbes 只汇总探测侧字段（成功/失败、首末时间、最近 10 次延时与抖动）。
+// 与流量统计无关，可被曲线复用缓存按节点修订+小时复用。
+func (n nodeHours) summarizeProbes(nowMs int64) summary {
+	sm, _, _ := n.summarizeProbesBounds(nowMs)
+	return sm
+}
+
+// summarizeProbesBounds 同 summarizeProbes，并返回窗口内最早探测时间与最早的未来探测时间，
+// 供缓存判断时间推进时是否有探测滑出/滑入 24 小时窗口（无需重新扫全部探针）。
+func (n nodeHours) summarizeProbesBounds(nowMs int64) (sm summary, oldestInWindow, nextFuture int64) {
 	if len(n) == 0 {
-		return sm
+		return sm, 0, 0
 	}
 	first := hourOf(nowMs) - (windowHours - 1)
 	hrs := make([]int64, 0, len(n))
@@ -155,23 +169,11 @@ func (n nodeHours) summarize(nowMs int64, union map[int64][]byte) summary {
 	var lats, jits []float64
 	var prev [2]int64
 	havePrev := false
+	windowMs := int64(windowHours) * hourMs
 	for _, h := range hrs {
 		d := n[h]
-		if union != nil && len(d.Slots) > 0 {
-			u := union[h]
-			if u == nil {
-				u = make([]byte, slotBytes)
-				union[h] = u
-			}
-			for i := 0; i < len(d.Slots) && i < len(u); i++ {
-				u[i] |= d.Slots[i]
-			}
-		}
 		sm.Success += d.Success
 		sm.Failure += d.Failure
-		sm.Up += d.Up
-		sm.Down += d.Down
-		sm.ActiveMs += popcountMs(d.Slots)
 		if d.FirstAt != 0 && (sm.FirstAt == 0 || d.FirstAt < sm.FirstAt) {
 			sm.FirstAt = d.FirstAt
 		}
@@ -179,8 +181,17 @@ func (n nodeHours) summarize(nowMs int64, union map[int64][]byte) summary {
 			sm.LastAt, sm.LastOK = d.LastAt, d.LastOK
 		}
 		for _, p := range d.Probes {
-			if p[0] > nowMs || nowMs-p[0] >= windowHours*hourMs {
+			if p[0] > nowMs {
+				if nextFuture == 0 || p[0] < nextFuture {
+					nextFuture = p[0]
+				}
 				continue
+			}
+			if nowMs-p[0] >= windowMs {
+				continue
+			}
+			if oldestInWindow == 0 || p[0] < oldestInWindow {
+				oldestInWindow = p[0]
 			}
 			if p[1] > 0 {
 				lats = append(lats, float64(p[1]))
@@ -203,7 +214,39 @@ func (n nodeHours) summarize(nowMs int64, union map[int64][]byte) summary {
 	}
 	sm.Latency, sm.LatencyCount = median(lats), len(lats)
 	sm.Jitter, sm.JitterCount = meanOf(jits), len(jits)
-	return sm
+	return sm, oldestInWindow, nextFuture
+}
+
+// trafficTotals 只汇总 24 小时窗口里的流量/活跃时长，并可选并进订阅的 union 槽位。
+func (n nodeHours) trafficTotals(nowMs int64, union map[int64][]byte) (up, down, active int64) {
+	if len(n) == 0 {
+		return 0, 0, 0
+	}
+	first := hourOf(nowMs) - (windowHours - 1)
+	hrs := make([]int64, 0, len(n))
+	for h := range n {
+		if h >= first {
+			hrs = append(hrs, h)
+		}
+	}
+	sort.Slice(hrs, func(i, j int) bool { return hrs[i] < hrs[j] })
+	for _, h := range hrs {
+		d := n[h]
+		if union != nil && len(d.Slots) > 0 {
+			u := union[h]
+			if u == nil {
+				u = make([]byte, slotBytes)
+				union[h] = u
+			}
+			for i := 0; i < len(d.Slots) && i < len(u); i++ {
+				u[i] |= d.Slots[i]
+			}
+		}
+		up += d.Up
+		down += d.Down
+		active += popcountMs(d.Slots)
+	}
+	return up, down, active
 }
 
 // probeSeries 取窗口内最近 60 条探测(图表用),从旧到新。

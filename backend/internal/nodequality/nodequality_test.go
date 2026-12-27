@@ -18,7 +18,7 @@ type clock struct{ t time.Time }
 
 func (c *clock) now() time.Time { return c.t }
 
-func newSvc(t *testing.T, subs []Subscription) (*Service, *clock) {
+func newSvc(t testing.TB, subs []Subscription) (*Service, *clock) {
 	t.Helper()
 	st, err := store.Open(t.TempDir())
 	if err != nil {

@@ -109,6 +109,20 @@ type evaluated struct {
 	DownloadFailed bool
 }
 
+// stateFromSummary 按新鲜时限给出节点当前状态（与 evaluate 的判定一致）。
+func stateFromSummary(sm summary, nowMs, freshMs int64) string {
+	switch {
+	case sm.LastAt == 0:
+		return "unknown"
+	case nowMs-sm.LastAt < 0 || nowMs-sm.LastAt > freshMs:
+		return "stale"
+	case sm.LastOK:
+		return "healthy"
+	default:
+		return "down"
+	}
+}
+
 // evaluate 把一个节点 24 小时的统计和下载汇总折成状态与分数。nowMs 是现在,periodMs 是测速周期,freshMs 是新鲜时限。
 func evaluate(sm summary, dl *download, nowMs, periodMs, freshMs int64, w scoreweights.Weights) evaluated {
 	var ev evaluated
@@ -119,16 +133,7 @@ func evaluate(sm summary, dl *download, nowMs, periodMs, freshMs int64, w scorew
 	}
 	ev.Latency, ev.Jitter = sm.Latency, sm.Jitter
 
-	switch {
-	case sm.LastAt == 0:
-		ev.State = "unknown"
-	case nowMs-sm.LastAt < 0 || nowMs-sm.LastAt > freshMs:
-		ev.State = "stale"
-	case sm.LastOK:
-		ev.State = "healthy"
-	default:
-		ev.State = "down"
-	}
+	ev.State = stateFromSummary(sm, nowMs, freshMs)
 
 	var age int64
 	if dl != nil {

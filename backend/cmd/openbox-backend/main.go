@@ -1776,6 +1776,14 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 	nodeHistory.Observe = nqSvc.ObserveLatency
 	nodequalityapi.Register(srv.Mux(), nodequalityapi.Deps{Service: nqSvc})
+	// v0.1.522:节点/订阅/档案(评分权重、测速周期等)变化后清空订阅评分复用缓存，
+	// 对齐上游 526 Store.OnChange 对 nodes/subscriptions/profile 的 clearCurveCache。
+	st.AddOnChange(func(name string) {
+		switch name {
+		case "nodes", "subscriptions", "profile":
+			nqSvc.ClearCurveCache()
+		}
+	})
 
 	// 自动组后台延迟探测:对齐 462/511 的 latency-scheduler + probeCoordinator。
 	// 定时按 urltest / url-test 组的 interval 探测到期节点,结果写延迟历史并联动节点质量;
