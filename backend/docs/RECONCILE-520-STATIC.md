@@ -8,13 +8,13 @@
 | Docker 转发伪装排除 openbox-tun（Full Cone） | `docker/bin/entrypoint:17-25`：`table ip openbox_docker` 的 `postrouting` 仅 `meta iif != 0 oifname "eth0" masquerade`，未排除 `openbox-tun` | `docker/bin/entrypoint:17-25` 与 462 相同（无 `iifname` 排除） | `docker/bin/entrypoint:17-26`（v0.1.526）：注释说明排除 `openbox-tun` 防止局域网终端 Full Cone/STUN/WebRTC 异源新入向 UDP 源 IP 被改写；规则为 `meta iif != 0 iifname != "openbox-tun" oifname "eth0" masquerade` | 源码与 526 逐字 diff（仅本项）；`sh -n`；在 `.6` 真实内核 `nft -c` 校验带/不带排除的规则语法；fake `nft` harness 确认 `OPENBOX_MASQUERADE=1` 时提交的规则含 `iifname != "openbox-tun"`、`=0` 时不提交 |
 | Debian/Ubuntu 旁路由 send_redirects 开关与还原 | `debian/bin/openbox-ctl:214-242`（`openbox_enable_forward`/`openbox_restore_forward`）：仅读写 `/proc/sys/net/ipv4/ip_forward`、`/proc/sys/net/ipv6/conf/all/forwarding`，用 `sysctl -q -w`，不处理 send_redirects | `debian/bin/openbox-ctl:228-256`：与 462 相同，直接写死 `/proc` 路径、不处理 send_redirects、无 env 测试入口 | `debian/bin/openbox-ctl:369-468`（v0.1.526）：支持 `OPENBOX_PROC_SYS_NET_IPV4`/`OPENBOX_PROC_SYS_NET_IPV6`/`OPENBOX_PROC_SYS_NET_IPV4_CONF` 覆盖；可写文件直接写否则回退 sysctl；启动遍历 `conf/*/send_redirects`，跳过 `lo`、`openbox-tun`、非法名和 >15 字符名，仅原值 `1` 记 `send_redirects:<scope>=1` 并改 `0`；停止按记录还原 `1` 并删状态文件，支持已写过的 `ipv4=0`/`ipv6=0`/`send_redirects:*=1` 状态 | 源码与 526 目标函数逐字 diff（保留例外 H，不引入 WAN 清理）；`sh -n`；fake proc 树覆盖 v4/v6 开关与不改原值/追加状态/还原；send_redirects 的 `lo`/`openbox-tun`/非法名/超长名/已为 0/带点接口名/可写与只读回退；`.5` 526 原函数与 `.6` 新函数在真实设备 busybox sh 下同组用例逐项输出一致 |
 
-## 真机验证结果（阶段 A WSL2 + 阶段 B VMware Debian 12）
+## 真机验证结果（阶段 A WSL2 + 阶段 B VMware Debian 12；Docker 项部分通过）
 
-已完成：`.5` / `.6` 真实 busybox sh fake-proc 用例各 43/43、真实内核 `nft -c` 与 fake nft 捕获规则一致、仓库本地 shell 测试 47 项通过；2026-12-27 阶段 A（WSL2 + Debian 13 + Docker/systemd）开关验证与 systemd 启停验证通过，阶段 B（VMware Workstation Pro 26H2、Debian 12 桥接、独立第二台 Debian 12 虚拟机终端）完成 Docker Full Cone / STUN / WebRTC 三组对照与异源 UDP 回程实测。**阶段 B 终端为虚拟机，未做手机实测**；详见下方「阶段 A 执行结果」「阶段 B 执行结果」。
+已完成：`.5` / `.6` 真实 busybox sh fake-proc 用例各 43/43、真实内核 `nft -c` 与 fake nft 捕获规则一致、仓库本地 shell 测试 47 项通过；2026-12-27 阶段 A（WSL2 + Debian 13 + Docker/systemd）开关验证与 systemd 启停验证通过，阶段 B（VMware Workstation Pro 26H2、Debian 12 桥接、独立第二台 Debian 12 虚拟机终端）完成 Docker Full Cone / STUN / WebRTC 三组对照与异源 UDP 回程实测。**Docker 项结论：部分通过**——nft 规则和开关运行时通过；终端为虚拟机，转发经临时 veth 中继；纯 ipvlan 网关路径未通过验证；不做手机实测。详见下方「阶段 A 执行结果」「阶段 B 执行结果」。
 
 | 待验项 | 需要的环境 | 验收标准 | 当前状态 |
 |---|---|---|---|
-| Docker 容器 Full Cone / STUN / WebRTC | 带 Docker 引擎的 Linux 主机，容器使用独立网卡与 `openbox-tun`，另一 LAN 终端 | `OPENBOX_MASQUERADE=1` 时 `table ip openbox_docker` 生效且 `openbox-tun` 入向不伪装，LAN 终端异源 UDP 回程源 IP 不被改写；`=0` 时不生成该表；STUN/WebRTC 结果与 v0.1.526 一致 | 通过（阶段 A WSL2 开关验证；阶段 B 2026-12-27，**终端为虚拟机，未做手机实测**）：`=1` 有表且含 `iifname != "openbox-tun"`，`=0` 无表；三组无界面 Chromium 156 均 `RESULT: PASS`、`SRFLX_COUNT=1`，`CANDIDATES` 含 host + srflx；基线/main 异源新入向 UDP 回程源为 `39.190.55.74`，仅去掉 `iifname` 排除的对照组被改写为 `192.168.2.250`。阶段 B 受 ipvlan L2 宿主机转发限制，终端入站转发经 VM0 临时 veth 中继，回程仍为 `openbox-tun`→`eth0`→LAN；详见「阶段 B 执行结果」 |
+| Docker 容器 Full Cone / STUN / WebRTC | 带 Docker 引擎的 Linux 主机，容器使用独立网卡与 `openbox-tun`，另一 LAN 终端 | `OPENBOX_MASQUERADE=1` 时 `table ip openbox_docker` 生效且 `openbox-tun` 入向不伪装，LAN 终端异源 UDP 回程源 IP 不被改写；`=0` 时不生成该表；STUN/WebRTC 结果与 v0.1.526 一致 | 部分通过：nft 规则和开关运行时通过（阶段 A WSL2 验证 `=1` 有表且含 `iifname != "openbox-tun"`、`=0` 无表；阶段 B 2026-12-27 独立第二台 Debian 12 虚拟机终端、无界面 Chromium 156 三组均 `RESULT: PASS`、`SRFLX_COUNT=1`，`CANDIDATES` 含 host + srflx；基线/main 异源新入向 UDP 回程源为 `<WAN_IP>`，对照改写为 `192.168.2.250`）；终端为虚拟机，转发经临时 veth 中继，纯 ipvlan 网关路径未通过验证；不做手机实测。详见「阶段 B 执行结果」 |
 | Debian/Ubuntu 旁路由 systemd 启停 | 带 systemd 的 Debian/Ubuntu 主机，至少一个非 `lo`/`openbox-tun` 合法接口原 `send_redirects=1` | `openbox-ctl start` 后各接口为 `0` 且状态文件记录 `send_redirects:<scope>=1`；`stop` 后还原 `1` 并删状态文件；只读文件走 `sysctl` 回退；重复启停幂等 | 通过（WSL2 环境，2026-12-27）：Debian 13 systemd 两轮 start/stop，合法接口 send_redirects 1→0→1，`ip-forward.prev` 记录 `send_redirects:all/default/docker0/eth0=1` 后 stop 删除；只读 sysctl 回退仅引用 fake-proc 用例（非真机结果） |
 
 ## 自行搭建测试环境预检表（2026-12-26，阶段 A / WSL2）
@@ -54,13 +54,13 @@
 
 阶段 A 日志位置：`E:\Claude\ob520-results\test1-toggle.txt`、`E:\Claude\ob520-results\test2-cycles.txt`、`E:\Claude\ob520-results\results\`、`E:\Claude\wsl-enable.log`、`E:\Claude\debian-install.log`；`wsl-debian-clean.tar` 为测试前干净快照。测试结束时 `openbox.service` 为 inactive，`ip-forward.prev` 已删除；阶段 A 结束时阶段 B 当时保持待补（后续已完成，见下）。
 
-## 阶段 B 执行结果（VMware Debian 12 桥接，终端为虚拟机，未做手机实测，2026-12-27）
+## 阶段 B 执行结果（部分通过：终端为虚拟机+临时 veth 中继，纯 ipvlan 网关路径未通过验证，未做手机实测，2026-12-27）
 
 环境：Win11 主机不改网络；VMware Workstation Pro 26.5.0（26H2）创建第一台桥接 WLAN 的 Debian 12.15 虚拟机 `OpenBox-520-Debian12`（192.168.2.118，Docker 20.10.24，容器网络 `ipvlan` 父接口 `ens160`，子网 `192.168.2.0/24`，网关 `192.168.2.1`，容器静态 IP `192.168.2.250`），以及由同一洁净镜像复制的第二台桥接 Debian 12 虚拟机 `OpenBox-520-Client`（192.168.2.207，未运行 Docker 容器，作为 LAN 终端）。**终端为虚拟机，未做手机实测**；终端临时把默认网关和 DNS 设为 `192.168.2.250`，测试后已恢复 `192.168.2.1`。VM 目录合计约 6.9 GB（≤20 GB）。`.5/.6/.7` 与主路由 DHCP/网关均未触碰。
 
 ### 拓扑限制与处理
 
-直接使用第二台 VM 以 `192.168.2.250` 为网关访问外部时，VM0 宿主机 `filter FORWARD` DROP 计数增加而容器 netns prerouting raw 计数为 0：Linux ipvlan L2 共享父接口 MAC，`ipvlan_handle_mode_l2()` 对非组播帧按目的 IP 查找 ipvlan 地址，目的为外部 IP 的过路帧交回父 netns，无法进入 ipvlan 子接口；另测 macvlan 在 VMware 桥接下容器连 `192.168.2.1` 不通，故未采用。为执行 520 规则真实运行时验证，仅在实验 VM0 上临时加入 veth 中继（不改 Win11 主机）：host `ob-veth 10.250.0.2/30` ↔ 容器 netns `ob-veth-c 10.250.0.1/30`，host 策略路由 `from 192.168.2.207 lookup 250` 与 `DOCKER-USER` accept 规则；终端网关/DNS 仍为 `.250`，面板、测试页、DNS 直连容器仍走 ipvlan；容器出站回程仍走真实 `openbox-tun`→`eth0`(ipvlan)→LAN 终端。该限制说明本阶段验证的是容器 TUN/nft 回程行为，不等同于纯 ipvlan L2 单接口网关路径；测试结束已删除 veth、策略路由与 iptables 规则，恢复 `open-box:0.1.526` 容器（health=healthy）并关闭两台 VM。
+直接使用第二台 VM 以 `192.168.2.250` 为网关访问外部时，VM0 宿主机 `filter FORWARD` DROP 计数增加而容器 netns prerouting raw 计数为 0：Linux ipvlan L2 共享父接口 MAC，`ipvlan_handle_mode_l2()` 对非组播帧按目的 IP 查找 ipvlan 地址，目的为外部 IP 的过路帧交回父 netns，无法进入 ipvlan 子接口；另测 macvlan 在 VMware 桥接下容器连 `192.168.2.1` 不通，故未采用。为执行 520 规则真实运行时验证，仅在实验 VM0 上临时加入 veth 中继（不改 Win11 主机）：host `ob-veth 10.250.0.2/30` ↔ 容器 netns `ob-veth-c 10.250.0.1/30`，host 策略路由 `from 192.168.2.207 lookup 250` 与 `DOCKER-USER` accept 规则；终端网关/DNS 仍为 `.250`，面板、测试页、DNS 直连容器仍走 ipvlan；容器出站回程仍走真实 `openbox-tun`→`eth0`(ipvlan)→LAN 终端。该限制说明本阶段验证的是容器 TUN/nft 回程行为，纯 ipvlan L2 单接口网关路径未通过验证；测试结束已删除 veth、策略路由与 iptables 规则，恢复 `open-box:0.1.526` 容器（health=healthy）并关闭两台 VM。
 
 ### 三组对照
 
@@ -74,11 +74,11 @@
 
 | 组 | 无界面 Chromium WebRTC 结果（`RESULT` / `SRFLX_COUNT`） | `CANDIDATES`（srflx 候选；完整 host/srflx 行见证据文件） | 原生 STUN（Google/Cloudflare） | 异源新入向 UDP 回程终端所见源 |
 |---|---|---|---|---|
-| 基线 v0.1.526 | `RESULT: PASS (complete)` / `SRFLX_COUNT=1` | `candidate:3832229947 1 udp 1677729535 39.190.55.74 9592 typ srflx raddr 0.0.0.0 rport 0 generation 0 ufrag Nm3o network-cost 999` | 两服务器 unconnected 与 connected 均收到 `tid_match=true`，`reply_from` 为 `74.125.250.129:19302` / `162.159.207.0:3478`，`xor_mapped=39.190.55.74:9588..9591` | `INBOUND from=39.190.55.74:9487`（payload `ALT_FROM_WINDOWS`，外部源未被改写） |
-| main | `RESULT: PASS (complete)` / `SRFLX_COUNT=1` | `candidate:525586810 1 udp 1677729535 39.190.55.74 9711 typ srflx raddr 0.0.0.0 rport 0 generation 0 ufrag f4wo network-cost 999` | 两服务器 unconnected 与 connected 均收到 `tid_match=true`，`reply_from` 为上述外部地址，`xor_mapped=39.190.55.74:9706..9709` | `INBOUND from=39.190.55.74:9540`（外部源未被改写） |
-| 对照 noexclude | `RESULT: PASS (complete)` / `SRFLX_COUNT=1` | `candidate:4168478369 1 udp 1677729535 39.190.55.74 9606 typ srflx raddr 0.0.0.0 rport 0 generation 0 ufrag k9XQ network-cost 999` | 两服务器 unconnected 与 connected 均收到 `tid_match=true`，`reply_from` 为上述外部地址，`xor_mapped=39.190.55.74:9597..9603` | `INBOUND from=192.168.2.250:9677`（被 `iif != 0 oifname "eth0" masquerade` 改写为容器/网关 IP） |
+| 基线 v0.1.526 | `RESULT: PASS (complete)` / `SRFLX_COUNT=1` | `candidate:3832229947 1 udp 1677729535 <WAN_IP> 9592 typ srflx raddr 0.0.0.0 rport 0 generation 0 ufrag Nm3o network-cost 999` | 两服务器 unconnected 与 connected 均收到 `tid_match=true`，`reply_from` 为 `74.125.250.129:19302` / `162.159.207.0:3478`，`xor_mapped=<WAN_IP>:9588..9591` | `INBOUND from=<WAN_IP>:9487`（payload `ALT_FROM_WINDOWS`，外部源未被改写） |
+| main | `RESULT: PASS (complete)` / `SRFLX_COUNT=1` | `candidate:525586810 1 udp 1677729535 <WAN_IP> 9711 typ srflx raddr 0.0.0.0 rport 0 generation 0 ufrag f4wo network-cost 999` | 两服务器 unconnected 与 connected 均收到 `tid_match=true`，`reply_from` 为上述外部地址，`xor_mapped=<WAN_IP>:9706..9709` | `INBOUND from=<WAN_IP>:9540`（外部源未被改写） |
+| 对照 noexclude | `RESULT: PASS (complete)` / `SRFLX_COUNT=1` | `candidate:4168478369 1 udp 1677729535 <WAN_IP> 9606 typ srflx raddr 0.0.0.0 rport 0 generation 0 ufrag k9XQ network-cost 999` | 两服务器 unconnected 与 connected 均收到 `tid_match=true`，`reply_from` 为上述外部地址，`xor_mapped=<WAN_IP>:9597..9603` | `INBOUND from=192.168.2.250:9677`（被 `iif != 0 oifname "eth0" masquerade` 改写为容器/网关 IP） |
 
-异源 UDP 回程方法：终端绑定本地 UDP `55001` 向 Google STUN 发 Binding 请求并取得 WAN 映射端口（`39.190.55.74:9670/9484/9524`），由 Win11 主机另一源端口向该 WAN 端口发送 16 字节 `ALT_FROM_WINDOWS`（主路由 NAT 回环），终端记录 `INBOUND` 源地址与完整 payload。基线/main 保持外部源 `39.190.55.74`，对照组被改写为 `192.168.2.250`，证明 520 的 `iifname != "openbox-tun"` 排除在真实运行时生效。STUN/WebRTC 三组均通过且一致（同源请求/应答属于既有 conntrack 流，未受对照规则改写，异源新入向 UDP 才体现差异）。
+异源 UDP 回程方法：终端绑定本地 UDP `55001` 向 Google STUN 发 Binding 请求并取得 WAN 映射端口（`<WAN_IP>:9670/9484/9524`），由 Win11 主机另一源端口向该 WAN 端口发送 16 字节 `ALT_FROM_WINDOWS`（主路由 NAT 回环），终端记录 `INBOUND` 源地址与完整 payload。基线/main 保持外部源 `<WAN_IP>`，对照组被改写为 `192.168.2.250`，证明 520 的 `iifname != "openbox-tun"` 排除在真实运行时生效。STUN/WebRTC 三组均通过且一致（同源请求/应答属于既有 conntrack 流，未受对照规则改写，异源新入向 UDP 才体现差异）。
 
 证据文件：`E:\Claude\ob520-results\stage-b\group1-base-*.txt`、`group2-main-*.txt`、`group3-noexclude-*.txt`（含 setup/node/terminal/webrtc-result/alt-udp）、`masquerade-toggle.txt`、`restore-vm0.txt`、`restore-client.txt`；测试页与脚本在 `E:\Claude\ob520-stageb\web\`、`stun_probe.py`、`udp_alt_inbound.py`。
 

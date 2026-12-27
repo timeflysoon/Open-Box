@@ -464,9 +464,9 @@ iconify 走 `https://api.iconify.design/search?query=&limit=&start=` 与
 
 ```
 .6 直连 curl https://api.ip.sb/geoip  → 209.141.37.44 / US / FranTech Solutions（节点出口）
-.6 直连 curl https://ip.3322.net      → 39.190.55.110（真实 WAN，CN）
-.6 直连 curl https://ddns.oray.com/checkip → Current IP Address: 39.190.55.110
-.5 与 .7 的 egressCountry            → {"ip":"39.190.55.110","country":"CN"}（462 与 509 一致）
+.6 直连 curl https://ip.3322.net      → <WAN_IP>（真实 WAN，CN）
+.6 直连 curl https://ddns.oray.com/checkip → Current IP Address: <WAN_IP>
+.5 与 .7 的 egressCountry            → {"ip":"<WAN_IP>","country":"CN"}（462 与 509 一致）
 ```
 
 对齐口径照上游 `system/router-region.mjs`（v0.1.462 明文，509 行为一致）：
@@ -486,8 +486,8 @@ iconify 走 `https://api.iconify.design/search?query=&limit=&start=` 与
 复验（真机 `.6`，换新 `openbox-panel`）：
 
 ```
-POST /api/openbox/client-app/egress-country → {"ip":"39.190.55.110","country":"CN","at":…}   0.76s
-POST /api/openbox/dns/region-detect         → {"region":"cn","ip":"39.190.55.110"}            0.56s
+POST /api/openbox/client-app/egress-country → {"ip":"<WAN_IP>","country":"CN","at":…}   0.76s
+POST /api/openbox/dns/region-detect         → {"region":"cn","ip":"<WAN_IP>"}            0.56s
 GET  /api/openbox/client-app/info           → egressCountry = 同上（此后一天内不再重判）
 无头 Edge 打开 /#/settings?tab=apps          → 地区显示「自动:中国」（与 .5 逐字一致）
 ```
