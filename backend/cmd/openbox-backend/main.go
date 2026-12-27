@@ -139,6 +139,7 @@ import (
 	subpkg "github.com/timeflysoon/Open-Box/backend/internal/sub"
 	"github.com/timeflysoon/Open-Box/backend/internal/subs"
 	"github.com/timeflysoon/Open-Box/backend/internal/subshare"
+	"github.com/timeflysoon/Open-Box/backend/internal/sysctx"
 	"github.com/timeflysoon/Open-Box/backend/internal/sysres"
 	"github.com/timeflysoon/Open-Box/backend/internal/system"
 	"github.com/timeflysoon/Open-Box/backend/internal/targetrouting"
@@ -2327,7 +2328,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// DNS 域名过滤:设置读写、名单预览、下载名单并应用(应用 = 编规则集 + 走一次完整部署:校验 → 原子替换 → 重启 → 健康检查 → 失败回滚)。
 	// 内核没在运行时只更新名单、不部署,不会为了应用名单把代理启动起来。
 	rulesDir := filepath.Join(cfg.DataDir, "rulesets")
-	fetchList := func(ctx context.Context, u string) ([]byte, error) { return rulelist.Fetch(ctx, nil, u) }
+	fetchList := func(ctx context.Context, u string) ([]byte, error) {
+		return rulelist.FetchForSys(ctx, nil, u, sysctx.Env{})
+	}
 	failoverPlanPath := filepath.Join(cfg.ConfigDir, failover.PlanFileName)
 	// 故障转移检测管理器:按已部署的计划定时测各页签、确认后切换主备。对内核的动作经控制接口(内核没在运行就读不到,
 	// 管理器据此不测不切、稍后重试);启动时先载入已存的计划,每次部署成功后换上新计划
@@ -2914,6 +2917,12 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			}
 			return nil
 		},
+		Core: func() string {
+			if k, err := kernelOf(); err == nil && k == system.KernelMihomo {
+				return "mihomo"
+			}
+			return "sing-box"
+		},
 	}
 	gen.WithFilter(filterSvc)
 	// 查询记录与统计:读 dnsmasq 的查询日志(路径由 -dns-query-log / OPENBOX_DNS_QUERY_LOG 给,默认在内存盘,写 off 就不读);
@@ -2946,7 +2955,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Preview: dnsfilter.NewPreviewer(func(ctx context.Context, u string) ([]byte, error) {
 			return dnsfilter.PreviewFetchURL(ctx, nil, u)
 		}).Preview,
-		Log: qlog,
+		Preflight: filterSvc.PreflightSave,
+		Log:       qlog,
 	})
 
 	// 延迟历史:每个节点 / 组最近 10 次测速,后端记、各浏览器共享;sync 读一次内核的 /proxies 把成功的结果记下来

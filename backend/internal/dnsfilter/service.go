@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
+	"github.com/timeflysoon/Open-Box/backend/internal/sysctx"
 )
 
 // 「应用」的流程(自己的设计,依据 DESIGN 第四节「变更安全」和前端 applyDnsFilter / DnsFilterStatus 的类型,没有参照上游):
@@ -91,6 +92,10 @@ type Service struct {
 	QueryLogReason func() string
 	// QueryLogActive 报告查询日志此刻是否在记(上游 dnsmasqQueryLog.active);nil = 不在记。
 	QueryLogActive func() bool
+	// Mem 是内存保护的 cgroup / meminfo 读取环境;零值读本机 /sys/fs/cgroup 与 /proc/meminfo。
+	Mem sysctx.Env
+	// Core 返回当前内核名(sing-box / mihomo)，用于内存估算;nil = sing-box。
+	Core func() string
 
 	busy atomic.Bool
 	mc   matcherCache // Classify 用的名单匹配器(match.go)
@@ -291,6 +296,10 @@ func (sv *Service) apply(ctx context.Context, update bool, listID string) error 
 	art := &Artifact{Key: SettingsKey(s), Groups: []Group{}}
 	stats := map[string]listState{}
 	if s.Enabled {
+		// 先按已有缓存做一次预算检查：设备内存低于 48MB 或估算超限时，不开始下载/编译。
+		if err := sv.checkMemory(s, nil, "更新过滤名单", "更新"); err != nil {
+			return err
+		}
 		parsed := map[string]*Parsed{}
 		for _, l := range s.Lists {
 			if !l.Enabled {
@@ -314,6 +323,10 @@ func (sv *Service) apply(ctx context.Context, update bool, listID string) error 
 				}
 				return &InputError{Msg: l.Name + ": " + err.Error()}
 			}
+		}
+		// 下载 / 解析后的名单规模再查一次（上游 PrepareDNSFilter 在编译前做同样的估算）。
+		if err := sv.checkMemory(s, stats, "更新过滤名单", "更新"); err != nil {
+			return err
 		}
 		art = Compile(s, parsed)
 		if len(art.Blocks) == 0 {

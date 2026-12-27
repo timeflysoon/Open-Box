@@ -49,6 +49,8 @@ type Deps struct {
 	Filter Applier
 	// Preview 下载并解析一份名单、分页返回(*dnsfilter.Previewer.Preview);为空时 preview 返回 503。
 	Preview func(ctx context.Context, q dnsfilter.PreviewQuery) (*dnsfilter.Preview, error)
+	// Preflight 在 PUT 保存前检查设备内存是否够（*dnsfilter.Service.PreflightSave 实现）；为空跳过。
+	Preflight func(ctx context.Context, old, nw dnsfilter.Settings) error
 	// Log 提供查询记录与统计;为空时两个接口照常回 200,只是没有数据、connected 为假。
 	Log QueryLog
 	// Now 给统计用,默认 time.Now。
@@ -57,7 +59,7 @@ type Deps struct {
 
 // Register 把接口挂到 mux 上。
 func Register(mux *http.ServeMux, d Deps) {
-	h := &handlers{p: d.Profiles, preview: d.Preview, filter: d.Filter, log: d.Log, now: d.Now}
+	h := &handlers{p: d.Profiles, preview: d.Preview, filter: d.Filter, preflight: d.Preflight, log: d.Log, now: d.Now}
 	mux.HandleFunc("/api/openbox/dns-filter", httpx.Methods(map[string]http.HandlerFunc{
 		http.MethodGet: h.get,
 		http.MethodPut: h.put,
@@ -77,11 +79,12 @@ func Register(mux *http.ServeMux, d Deps) {
 }
 
 type handlers struct {
-	p       Profiles
-	preview func(ctx context.Context, q dnsfilter.PreviewQuery) (*dnsfilter.Preview, error)
-	filter  Applier
-	log     QueryLog
-	now     func() time.Time
+	p         Profiles
+	preview   func(ctx context.Context, q dnsfilter.PreviewQuery) (*dnsfilter.Preview, error)
+	filter    Applier
+	preflight func(ctx context.Context, old, nw dnsfilter.Settings) error
+	log       QueryLog
+	now       func() time.Time
 }
 
 // apply 对应前端 applyDnsFilter:POST {update?: bool, listId?: string}。
@@ -230,6 +233,21 @@ func (h *handlers) put(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if h.preflight != nil {
+		old := dnsfilter.Settings{}
+		if cur, gerr := h.p.Get(r.Context()); gerr == nil {
+			old = dnsfilter.FromProfile(cur)
+		}
+		if perr := h.preflight(r.Context(), old, s); perr != nil {
+			var in *dnsfilter.InputError
+			if errors.As(perr, &in) {
+				httpx.Error(w, http.StatusBadRequest, in.Msg)
+			} else {
+				httpx.Error(w, http.StatusBadRequest, perr.Error())
+			}
+			return
+		}
 	}
 	p, err := h.p.Patch(r.Context(), map[string]any{"dns": map[string]any{"filter": s.ToMap()}})
 	if err != nil {

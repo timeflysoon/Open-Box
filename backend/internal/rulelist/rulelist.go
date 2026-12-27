@@ -75,37 +75,53 @@ func (e *InputError) Error() string { return e.Msg }
 
 // Fetch 拉取名单文本。只收 http / https;超过 MaxBodyBytes 报错而不是截断。
 func Fetch(ctx context.Context, client *http.Client, raw string) ([]byte, error) {
+	body, tooLarge, readLen, err := fetchRead(ctx, client, raw, MaxBodyBytes)
+	if err != nil {
+		return nil, err
+	}
+	if tooLarge {
+		_ = readLen
+		return nil, fetchErr("规则集超过 %d MiB", MaxBodyBytes>>20)
+	}
+	return body, nil
+}
+
+// fetchRead 是 Fetch / FetchLimited 共用实现；readLen 是读到的字节数（超限时最多 maxBytes+1）。
+func fetchRead(ctx context.Context, client *http.Client, raw string, maxBytes int64) (body []byte, tooLarge bool, readLen int64, err error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return nil, &InputError{Msg: "规则集链接必须是 http:// 或 https:// 开头的有效地址"}
+		return nil, false, 0, &InputError{Msg: "规则集链接必须是 http:// 或 https:// 开头的有效地址"}
 	}
 	if client == nil {
 		client = &http.Client{Timeout: fetchTimeout}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, &InputError{Msg: "规则集链接无效"}
+		return nil, false, 0, &InputError{Msg: "规则集链接无效"}
 	}
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, fetchErr("拉取规则集已取消或超时(%s)", u.Hostname())
+			return nil, false, 0, fetchErr("拉取规则集已取消或超时(%s)", u.Hostname())
 		}
-		return nil, fetchErr("无法连接 %s", u.Hostname())
+		return nil, false, 0, fetchErr("无法连接 %s", u.Hostname())
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fetchErr("%s 返回 HTTP %d", u.Hostname(), resp.StatusCode)
+		return nil, false, 0, fetchErr("%s 返回 HTTP %d", u.Hostname(), resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBodyBytes+1))
+	if maxBytes < 0 {
+		maxBytes = 0
+	}
+	body, err = io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, fetchErr("读取规则集失败(%s)", u.Hostname())
+		return nil, false, 0, fetchErr("读取规则集失败(%s)", u.Hostname())
 	}
-	if len(body) > MaxBodyBytes {
-		return nil, fetchErr("规则集超过 %d MiB", MaxBodyBytes>>20)
+	if int64(len(body)) > maxBytes {
+		return nil, true, int64(len(body)), nil
 	}
-	return body, nil
+	return body, false, int64(len(body)), nil
 }
 
 func looksBinary(b []byte) bool {

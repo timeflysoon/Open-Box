@@ -34,6 +34,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/sysctx"
 	"github.com/timeflysoon/Open-Box/backend/internal/system"
 )
 
@@ -109,6 +110,14 @@ type Service struct {
 	// Kernel 返回当前内核的 comm(sing-box / mihomo),每次采样都问一遍,内核切换后立刻跟上;
 	// 非 nil 时优先于 KernelComm,返回空串退回 KernelComm / 默认。
 	Kernel func() string
+	// Container 覆盖容器检测(测试用);nil 时用 system.InContainer()。
+	// 容器里内存总量 / 可用内存按 cgroup 限额裁剪，已用重算；cgroup 用量读不到时保持
+	// /proc/meminfo 的读数，不能把内存清零（v0.1.522 的显示修复）。
+	Container *bool
+	// CgroupDir 覆盖 /sys/fs/cgroup(测试用)。
+	CgroupDir string
+	// ReadFile 允许测试注入 meminfo / cgroup 文件；nil = os.ReadFile。
+	ReadFile func(string) ([]byte, error)
 	// ConfigFile 返回正在跑的内核配置路径(按当前内核算:sing-box 是 config.json,mihomo 是 mihomo.yaml)。
 	// 设了它才算「正在跑本配置的那个进程」:cmdline 里必须有这个路径,
 	// 排除部署时顺手跑的 sing-box check / format 这类短命进程(它们也是同名进程,会把 Open-Box 常驻内存瞬间顶高)。
@@ -401,8 +410,22 @@ func (s *Service) sampleCPU(ctx context.Context) (CPU, error) {
 
 // ---- 内存 ----
 
+func (s *Service) inContainer() bool {
+	if s.Container != nil {
+		return *s.Container
+	}
+	return system.InContainer()
+}
+
+func (s *Service) readFile(path string) ([]byte, error) {
+	if s.ReadFile != nil {
+		return s.ReadFile(path)
+	}
+	return os.ReadFile(path)
+}
+
 func (s *Service) memory() *Memory {
-	b, err := os.ReadFile(s.procDir() + "/meminfo")
+	b, err := s.readFile(s.procDir() + "/meminfo")
 	if err != nil {
 		return nil
 	}
@@ -433,6 +456,14 @@ func (s *Service) memory() *Memory {
 		avail = kv["MemFree"] + kv["Buffers"] + kv["Cached"] + kv["SReclaimable"] - kv["Shmem"]
 	}
 	avail = min(max(avail, 0), total)
+	if s.inContainer() {
+		// 对齐 v0.1.526 sampleOnce：容器里以 cgroup 限额 / 可用内存裁剪，并重算已用；
+		// 用量读不到（ok=false）时不改，保留上面的 meminfo 读数。
+		if limit, cgAvail, ok := sysctx.CgroupMemory(sysctx.Env{CgroupDir: s.CgroupDir, ReadFile: s.ReadFile}); ok {
+			total = min(total, limit)
+			avail = min(avail, cgAvail)
+		}
+	}
 	m := &Memory{Total: total, Available: avail, Used: total - avail}
 	if bd, ok := s.openboxRSSCached(); ok {
 		totalRSS, panel, kernel, bridge := bd.panel+bd.kernel+bd.bridge, bd.panel, bd.kernel, bd.bridge
