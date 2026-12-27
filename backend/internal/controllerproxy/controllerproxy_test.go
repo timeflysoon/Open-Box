@@ -273,7 +273,7 @@ func TestWebSocketRelaysBothWays(t *testing.T) {
 	k := newKernel(t, "s3")
 	p := newProxy(t, fixed(strings.TrimPrefix(k.URL, "http://"), "s3"))
 	host := strings.TrimPrefix(p.URL, "http://")
-	conn, br, resp := dialWS(t, p.URL, "/api/controller-ws/traffic?token=evil&level=info", map[string]string{
+	conn, br, resp := dialWS(t, p.URL, "/api/controller-ws/logs?token=evil&level=info", map[string]string{
 		"Origin": "http://" + host, "Cookie": "openbox_session=PANELSECRET",
 	})
 	if resp.StatusCode != 101 || resp.Header.Get("Sec-WebSocket-Accept") != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" {
@@ -296,7 +296,7 @@ func TestWebSocketRelaysBothWays(t *testing.T) {
 	if s.Auth != "Bearer s3" || s.Cookie != "" || !strings.Contains(s.RawQuery, "token=s3") || strings.Contains(s.RawQuery, "evil") || !strings.Contains(s.RawQuery, "level=info") {
 		t.Errorf("握手应带内核的 secret(头和 token 参数),不带面板的 Cookie 和自带的 token: %+v", s)
 	}
-	if s.EscapedPath != "/traffic" {
+	if s.EscapedPath != "/logs" {
 		t.Errorf("路径: %q", s.EscapedPath)
 	}
 }

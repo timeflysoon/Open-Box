@@ -114,6 +114,9 @@ type Handler struct {
 	onSelect  SelectionHook
 	onBefore  BeforeSelectionHook
 	forbidden ForbiddenSelectionFunc
+
+	broadcastMu    sync.Mutex
+	broadcastRooms map[string]*wsBroadcastRoom
 }
 
 // New 创建处理器。
@@ -122,7 +125,7 @@ func New(resolve Resolver) *Handler {
 	tr.DialContext = (&net.Dialer{Timeout: 3 * time.Second}).DialContext
 	tr.ResponseHeaderTimeout = 120 * time.Second // 延迟测试等会等很久,和面板侧的超时对齐
 	tr.DisableCompression = true                 // 不替浏览器改 Accept-Encoding,响应原样回传
-	return &Handler{resolve: resolve, transport: tr}
+	return &Handler{resolve: resolve, transport: tr, broadcastRooms: make(map[string]*wsBroadcastRoom)}
 }
 
 // OnSelectorSwitch 设置 selector 切换成功后的回调,返回 h 方便链式调用。
@@ -209,6 +212,12 @@ func (h *Handler) handler(prefix string, ws bool) http.Handler {
 		if err != nil {
 			badGateway(w, "内核控制接口不可用:"+err.Error())
 			return
+		}
+		if ws && canUseSharedBroadcastWS(r) {
+			if key, ok := normalizeSharedBroadcastWSURL(path, r.URL.Query()); ok {
+				h.serveSharedBroadcastWS(w, r, t, key)
+				return
+			}
 		}
 		p := &httputil.ReverseProxy{
 			Transport:     h.transport,

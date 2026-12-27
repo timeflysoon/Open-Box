@@ -462,10 +462,13 @@ func routePolicy(method, rawPath string) (scopes []string, hard bool) {
 			return writeScopes("backup"), false
 		}
 		return nil, true
+	case clean == "/api/controller-ws/connections":
+		return readScopes("connections"), false
+	case clean == "/api/controller-ws/memory", clean == "/api/controller-ws/traffic":
+		return readScopes("overview"), false
+	case clean == "/api/controller-ws/logs":
+		return readScopes("logs"), false
 	case strings.HasPrefix(clean, "/api/controller-ws/"):
-		if strings.Contains(clean, "traffic") {
-			return readScopes("overview"), false
-		}
 		return readScopes("connections"), false
 	case clean == "/api/controller/proxies" || strings.HasPrefix(clean, "/api/controller/proxies/"):
 		return w(readScopes("proxies"), writeScopes("proxies")), false
