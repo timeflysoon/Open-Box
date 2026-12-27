@@ -81,7 +81,7 @@ func TestStatusOpenWrt(t *testing.T) {
 	// 没在跑、没开自启
 	s.Run = fakeRunner(map[string]RunResult{}, &calls)
 	info, _ = s.Status(context.Background(), "sing-box")
-	if info.Running || info.Raw != "inactive" || info.Autostart == nil || *info.Autostart {
+	if info.Running || info.Raw != "inactive\n" || info.Autostart == nil || *info.Autostart {
 		t.Fatalf("%+v", info)
 	}
 }

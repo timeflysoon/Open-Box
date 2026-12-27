@@ -52,7 +52,7 @@ func setupDNS(f *recFake, dns DNSSync) *http.ServeMux {
 
 func TestActionDNSOrder(t *testing.T) {
 	cases := []struct{ action, want string }{
-		{"stop", "revert,stop"},
+		{"stop", "revert,stop,disable"},
 		{"restart", "revert,restart,sync"},
 		{"start", "start,sync"},
 		{"enable", "enable"},

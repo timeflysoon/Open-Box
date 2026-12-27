@@ -55,6 +55,8 @@ func (s *Services) InvalidateStatus(name string) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	delete(s.cache, name)
+	// 进程可能已被重启/替换:同时丢掉追踪的 PID+startTicks,下次重新解析。
+	s.clearTrackedProcs()
 }
 
 // InvalidateAll 清掉全部缓存。
@@ -62,4 +64,5 @@ func (s *Services) InvalidateAll() {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	s.cache = nil
+	s.clearTrackedProcs()
 }

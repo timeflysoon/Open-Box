@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -23,6 +24,14 @@ import (
 // stopWaitForDeploy 是「停止」等正在跑的那次部署收手的最长时间:部署在检查点上退出,通常几百
 // 毫秒;等这么久还没退,说明它卡在某个不做检查点的长操作里(拉规则集),照常往下停。
 const stopWaitForDeploy = 10 * time.Second
+
+// stopWaitForKernel 对齐 462/526 的停止等待:procd stop 异步收尾,不等内核真正退出就回成功,
+// 紧接着的状态查询仍会看到 running(而 5s 整体缓存会把它再放大)。超时按上游文案回 ok:false。
+const stopWaitForKernel = 20 * time.Second
+
+type stopWaiter interface {
+	WaitStopped(ctx context.Context, name string, timeout time.Duration) bool
+}
 
 // Controller 是服务控制的最小接口(*system.Services 实现它),测试里换假的。
 type Controller interface {
@@ -93,6 +102,9 @@ type Deps struct {
 	// Container 返回容器自检结果;为空 = 不探测(服务状态里不出现 container)。
 	// 只在 Docker 里跑时由 main.go 接上 system.ProbeContainer。
 	Container func(ctx context.Context) *system.ContainerCheck
+	// StatusCache 可选:非空时 GET service/status 走 5s 整体响应缓存(对齐 526)。
+	// 为空(单测/未注入)= 每次现算,行为与旧版一致。
+	StatusCache *StatusCache
 }
 
 // Register 把接口挂到 mux 上。
@@ -179,7 +191,35 @@ type pending struct {
 	Details []string `json:"details"`
 }
 
+type snapshotReader interface {
+	ReadProcSnapshot() *system.ProcSnapshot
+}
+
+type snapshotController interface {
+	StatusWithSnapshot(ctx context.Context, name string, snap *system.ProcSnapshot) (system.ServiceInfo, error)
+}
+
+type snapshotConflictFinder interface {
+	FindWithSnapshot(ctx context.Context, snap *system.ProcSnapshot) ([]system.Conflict, error)
+}
+
+func (d Deps) invalidateStatusCache() {
+	if d.StatusCache != nil {
+		d.StatusCache.Invalidate()
+	}
+}
+
 func (d Deps) status(w http.ResponseWriter, r *http.Request) {
+	cacheable := d.StatusCache != nil && d.Kind != system.InitNone && d.Services != nil
+	var cacheGen uint64
+	if cacheable {
+		if cached, gen, ok := d.StatusCache.lookup(); ok {
+			httpx.JSONSorted(w, http.StatusOK, cached)
+			return
+		} else {
+			cacheGen = gen
+		}
+	}
 	resp := statusResponse{
 		Conflicts:      []system.Conflict{},
 		Platform:       string(d.Kind),
@@ -195,7 +235,25 @@ func (d Deps) status(w http.ResponseWriter, r *http.Request) {
 		httpx.JSONSorted(w, http.StatusOK, resp)
 		return
 	}
-	core, err := d.Services.Status(r.Context(), d.CoreService)
+	// 526 的一次 service/status 只读一次进程快照:内核运行时长与插件/独立代理冲突共用它。
+	// 只在 OpenWrt 下读(与 ConflictDetector 的生效平台一致);fake Services 不实现 snapshotReader 时为 nil。
+	var snap *system.ProcSnapshot
+	if d.Kind == system.InitOpenWrt {
+		if sr, ok := d.Services.(snapshotReader); ok {
+			snap = sr.ReadProcSnapshot()
+		}
+	}
+	var core system.ServiceInfo
+	var err error
+	if snap != nil {
+		if sc, ok := d.Services.(snapshotController); ok {
+			core, err = sc.StatusWithSnapshot(r.Context(), d.CoreService, snap)
+		} else {
+			core, err = d.Services.Status(r.Context(), d.CoreService)
+		}
+	} else {
+		core, err = d.Services.Status(r.Context(), d.CoreService)
+	}
 	if err != nil {
 		// 脚本缺失是最常见的一种(卸载脚本 rm -f 删掉了 /etc/init.d/openbox),单独说清楚。
 		// 另外原来的文案写死「sing-box」,可这里查的是配置里的服务名,内核换成 mihomo 时是误导。
@@ -213,7 +271,13 @@ func (d Deps) status(w http.ResponseWriter, r *http.Request) {
 	resp.Core = coreInfo{ServiceInfo: core, Kernel: d.selectedKernel()}
 	// 与其它代理服务冲突的检测:尽力而为,查不到就当没有,不让它拖垮状态接口
 	if d.Conflicts != nil {
-		if found, _ := d.Conflicts.Find(r.Context()); len(found) > 0 {
+		var found []system.Conflict
+		if cf, ok := d.Conflicts.(snapshotConflictFinder); ok {
+			found, _ = cf.FindWithSnapshot(r.Context(), snap)
+		} else {
+			found, _ = d.Conflicts.Find(r.Context())
+		}
+		if len(found) > 0 {
 			resp.Conflicts = found
 		}
 	}
@@ -228,6 +292,9 @@ func (d Deps) status(w http.ResponseWriter, r *http.Request) {
 	// 容器自检:只在容器里跑时才有(不在容器里 ProbeContainer 返回 nil,这个键就不出现)
 	if d.Container != nil {
 		resp.Container = d.Container(r.Context())
+	}
+	if cacheable {
+		d.StatusCache.store(resp, cacheGen)
 	}
 	httpx.JSONSorted(w, http.StatusOK, resp)
 }
@@ -294,6 +361,46 @@ func (d Deps) action(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	res, err := d.Services.Do(r.Context(), d.CoreService, action)
+	if err == nil && res.OK && action == "stop" {
+		if w, ok := d.Services.(stopWaiter); ok && !w.WaitStopped(dctx, d.CoreService, stopWaitForKernel) {
+			raw := "running"
+			if info, ierr := d.Services.Status(dctx, d.CoreService); ierr == nil {
+				if t := strings.TrimSpace(info.Raw); t != "" {
+					raw = t
+				}
+			}
+			res.OK = false
+			res.Code = 1
+			res.Stderr = fmt.Sprintf("内核在 %d 秒内没有退出（%s）", int(stopWaitForKernel/time.Second), raw)
+		}
+		// 对齐 462/526 的 stopKernel:停成功后关闭开机自启(失败不改变 ok,只把原因拼进 stderr)。
+		if res.OK {
+			dis, derr := d.Services.Do(dctx, d.CoreService, "disable")
+			detail := ""
+			if derr != nil {
+				detail = derr.Error()
+			} else if !dis.OK {
+				detail = strings.TrimSpace(dis.Stderr)
+				if detail == "" {
+					detail = fmt.Sprintf("%d", dis.Code)
+				}
+			}
+			if detail != "" {
+				msg := "disable autostart failed: " + detail
+				if res.Stderr == "" {
+					res.Stderr = msg
+				} else {
+					res.Stderr += "\n" + msg
+				}
+			}
+		}
+	}
+	// 526/462 的纯服务操作(stop/enable/disable)响应不含 durationMs(仅启动/重启带耗时);
+	// Services.Do 内部计时照旧保留给其它调用方,这里只在输出前清掉。
+	if action == "stop" || action == "enable" || action == "disable" {
+		res.DurationMs = 0
+	}
+	d.invalidateStatusCache()
 	if err != nil {
 		switch {
 		case errors.Is(err, system.ErrBadAction):
@@ -341,6 +448,7 @@ func (d Deps) deployForAction(w http.ResponseWriter, r *http.Request, action str
 	defer cancel()
 
 	res := d.Deploy.Run(ctx)
+	d.invalidateStatusCache()
 	out := actionResponse{ActionResult: system.ActionResult{
 		OK:         res.OK,
 		Code:       0,

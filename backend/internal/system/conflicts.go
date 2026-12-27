@@ -46,9 +46,7 @@ type Conflict struct {
 	Running bool   `json:"running"`
 }
 
-// ProcessArgsScript 读全部进程的命令行,每个参数一行。直接读 /proc:`ps w` 在 BusyBox 上列全部
-// 进程,可有的固件装的是 procps 版的 ps,BSD 写法的 `ps w` 只列挂在终端上的进程,插件的后台
-// 进程一个都看不到。
+// ProcessArgsScript 保留给排查包/兼容引用,进程检测本身已改为直接读快照,不再起 shell 扫 /proc。
 const ProcessArgsScript = `cat /proc/[0-9]*/cmdline 2>/dev/null | tr "\000" "\n"`
 
 // ConflictDetector 找出正在运行的冲突插件。
@@ -71,10 +69,16 @@ func procStatusRunning(code int, stdout, stderr string) bool {
 }
 
 // Find 返回正在运行的冲突插件(只含在跑的,Running 恒为 true,与前端的约定一致)。
-// 一台都没装时只看几个文件在不在,一条命令都不跑。查询出错返回已查到的部分和 error。
+// 内部自己读一次 /proc 快照;service/status 这种已经读过快照的调用方用 FindWithSnapshot 复用。
 func (d *ConflictDetector) Find(ctx context.Context) ([]Conflict, error) {
+	return d.FindWithSnapshot(ctx, nil)
+}
+
+// FindWithSnapshot 与 Find 相同,但可复用调用方已读好的进程快照。顺序对齐 526:
+// 先按六个插件的 init 脚本/运行目录报,再按进程表追加独立运行的 mihomo/clash/sing-box 代理。
+func (d *ConflictDetector) FindWithSnapshot(ctx context.Context, snap *ProcSnapshot) ([]Conflict, error) {
 	out := []Conflict{}
-	if d == nil || d.Svc == nil || d.Svc.Run == nil || d.Svc.Kind != InitOpenWrt {
+	if d == nil || d.Svc == nil || d.Svc.Kind != InitOpenWrt {
 		return out, nil
 	}
 	cands := d.Candidates
@@ -95,12 +99,11 @@ func (d *ConflictDetector) Find(ctx context.Context) ([]Conflict, error) {
 		}
 		installed = append(installed, c)
 	}
-	if len(installed) == 0 {
-		return out, nil
+	// 526 的独立代理检测每次都要看进程表,所以即使六个插件都没装也要读一次快照;
+	// 同一请求里运行时长已经读好的快照直接复用。
+	if snap == nil {
+		snap = d.Svc.ReadProcSnapshot()
 	}
-	// 进程表只在有插件装着、status 又说没在跑时才读一次
-	processes := ""
-	loaded := false
 	var firstErr error
 	for _, c := range installed {
 		res, err := d.Svc.run(ctx, 10*time.Second, c.Initd, "status")
@@ -117,38 +120,127 @@ func (d *ConflictDetector) Find(ctx context.Context) ([]Conflict, error) {
 			running = procStatusRunning(res.Code, res.Stdout, res.Stderr)
 		}
 		if !running && c.Process != nil {
-			if !loaded {
-				processes = d.readProcessArgs(ctx)
-				loaded = true
-			}
-			running = processMatches(processes, c.Process)
+			running = processMatchesSnapshot(snap, c.Process)
 		}
 		if running {
 			out = append(out, Conflict{ID: c.ID, Label: c.Label, Running: true})
 		}
 	}
+	out = append(out, detectStandaloneProxyConflicts(snap)...)
 	return out, firstErr
 }
 
-// readProcessArgs 读一次全部进程的命令行。读不到就当空(不因为读不到进程表就误报冲突)。
-func (d *ConflictDetector) readProcessArgs(ctx context.Context) string {
-	res, err := d.Svc.run(ctx, 5*time.Second, "sh", "-c", ProcessArgsScript)
-	if err != nil || res.Code != 0 {
-		return ""
-	}
-	return res.Stdout
-}
-
-func processMatches(args string, re *regexp.Regexp) bool {
-	if args == "" {
+func processMatchesSnapshot(snap *ProcSnapshot, re *regexp.Regexp) bool {
+	if snap == nil {
 		return false
 	}
-	for _, line := range strings.Split(args, "\n") {
-		if re.MatchString(line) {
+	for _, e := range snap.Entries {
+		if e.Cmdline != "" && re.MatchString(e.Cmdline) {
 			return true
 		}
 	}
 	return false
+}
+
+// 526 DetectStandaloneProxyConflictsWithSnapshot 的进程名与过滤条件。
+var (
+	// clash/mihomo 系列的命令行命中这些版本/帮助/检查参数时不报独立代理
+	// (sing-box 不套这条,只要求参数里有 run;以 .5 实测与反汇编分支为准)。
+	clashProbeFlagRe   = regexp.MustCompile(`(?:^|\s)-(?:v|-?version|t|h|-?help)(?:\s|$)`)
+	pBoxArgRe          = regexp.MustCompile(`(?i)p-box`)
+	ownOpenBoxPatterns = []string{
+		"/opt/open-box/",
+		"openbox-panel",
+		"openbox-kernel",
+		"config.candidate.json",
+		"config.hot.json",
+		"config.probe.json",
+		"mihomo.candidate.yaml",
+		"mihomo.hot.yaml",
+	}
+)
+
+func isOwnOpenBoxCmdline(cmdline string) bool {
+	if cmdline == "" {
+		return false
+	}
+	for _, p := range ownOpenBoxPatterns {
+		if strings.Contains(cmdline, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func singBoxHasRunArg(cmdline string) bool {
+	fields := strings.Fields(cmdline)
+	for i := 1; i < len(fields); i++ {
+		if fields[i] == "run" {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesConflictPluginProcess(cmdline string) bool {
+	for _, c := range ConflictKnownServices {
+		if c.Process != nil && c.Process.MatchString(cmdline) {
+			return true
+		}
+	}
+	return false
+}
+
+// detectStandaloneProxyConflicts 对应 526 DetectStandaloneProxyConflictsWithSnapshot:
+// 先跳过六插件运行目录命中的进程(它们已按插件报),再按 cmdline basename:
+// mihomo/clash/clash-meta/clash.meta 在未带版本/帮助/检查参数时算第三方;
+// sing-box 要求参数中有独立参数 run;整条 cmdline 命中 (?i)p-box 时改报唯一的 standalone-p-box
+// (首次出现生效)。自有 Open-Box 进程(内核、面板、候选/热配置校验)不报。
+func detectStandaloneProxyConflicts(snap *ProcSnapshot) []Conflict {
+	out := []Conflict{}
+	if snap == nil {
+		return out
+	}
+	pboxSeen := false
+	for _, e := range snap.Entries {
+		if e.Cmdline == "" || e.Base == "" || isOwnOpenBoxCmdline(e.Cmdline) {
+			continue
+		}
+		if matchesConflictPluginProcess(e.Cmdline) {
+			continue
+		}
+		name := e.Base
+		switch name {
+		case "clash", "mihomo", "clash-meta", "clash.meta":
+			if clashProbeFlagRe.MatchString(e.Cmdline) {
+				continue
+			}
+		case "sing-box":
+			if !singBoxHasRunArg(e.Cmdline) {
+				continue
+			}
+		default:
+			continue
+		}
+		if pBoxArgRe.MatchString(e.Cmdline) {
+			if pboxSeen {
+				continue
+			}
+			pboxSeen = true
+			out = append(out, Conflict{
+				ID:      "standalone-p-box",
+				Label:   fmt.Sprintf("P-Box (%s, PID %d)", name, e.PID),
+				Running: true,
+			})
+			continue
+		}
+		out = append(out, Conflict{
+			ID:      fmt.Sprintf("standalone-%s-%d", name, e.PID),
+			Label:   fmt.Sprintf("第三方 %s (PID %d)", name, e.PID),
+			Running: true,
+		})
+	}
+	return out
 }
 
 // ---- 谁占着 53 端口(只记录,不拦截) ----

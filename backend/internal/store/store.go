@@ -36,6 +36,8 @@ type Store struct {
 	gate *writeGate
 	// onChange 是「写成功之后」的通知(在线热更新靠它知道档案 / 节点 / 订阅变了),见 OnChange。
 	onChange func(name string)
+	// listeners 是额外的只增监听(不参与 OnChange 的替换语义),例如 service/status 缓存失效。
+	listeners []func(name string)
 }
 
 // Backend 是服务层需要的存储能力,*Store 和事务 *Tx 都实现它。
@@ -71,16 +73,36 @@ func (s *Store) OnChange(fn func(name string)) {
 	s.onChange = fn
 }
 
-// notify 在写成功之后叫一声;回调 panic 不能把写入结果弄成失败(数据已经落库了)。
-func (s *Store) notify(name string) {
+// AddOnChange 追加一个写入监听:与 OnChange 的「再调用一次就替换」不同,它不会被替换,
+// 多个监听按注册顺序依次调用;某一个 panic 不影响其它监听与写入结果。供 service/status 缓存失效等
+// 附加观察者使用,主通知仍归 hotapply 的 OnChange。
+func (s *Store) AddOnChange(fn func(name string)) {
+	if fn == nil {
+		return
+	}
 	s.mu.Lock()
-	fn := s.onChange
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	s.listeners = append(s.listeners, fn)
+}
+
+func safeNotify(fn func(string), name string) {
 	if fn == nil {
 		return
 	}
 	defer func() { _ = recover() }()
 	fn(name)
+}
+
+// notify 在写成功之后叫一声;回调 panic 不能把写入结果弄成失败(数据已经落库了)。
+func (s *Store) notify(name string) {
+	s.mu.Lock()
+	fn := s.onChange
+	extra := append([]func(string){}, s.listeners...)
+	s.mu.Unlock()
+	safeNotify(fn, name)
+	for _, l := range extra {
+		safeNotify(l, name)
+	}
 }
 
 // Open 打开(必要时创建)数据目录并接上 SQLite。目录权限 0700。

@@ -23,7 +23,7 @@ func TestFindConflictsOpenWrt(t *testing.T) {
 		return RunResult{Code: 1}, nil
 	}
 	d := &ConflictDetector{
-		Svc:    &Services{Kind: InitOpenWrt, Run: run},
+		Svc:    &Services{Kind: InitOpenWrt, Run: run, ProcDir: t.TempDir()},
 		Exists: func(p string) bool { return installed[p] },
 	}
 	got, err := d.Find(context.Background())
@@ -34,12 +34,12 @@ func TestFindConflictsOpenWrt(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	// 只问装了的三个,而且只问 status(不动任何东西);没装的 homeproxy 一条命令都不跑。
-	// 有一个 status 说没跑,于是按上游的做法读一次进程表(多一条 sh -c 的调用)。
+	// 未在跑的插件按快照兜底,不再额外起 sh -c 读进程表。
 	statusCalls := 0
 	for _, r := range ran {
 		if strings.HasSuffix(r, " status") {
 			statusCalls++
-		} else if !strings.HasPrefix(r, "sh -c ") {
+		} else {
 			t.Errorf("不该跑的命令: %s", r)
 		}
 	}
@@ -57,7 +57,7 @@ func TestFindConflictsIgnoresNoInstances(t *testing.T) {
 		return RunResult{Stdout: "running"}, nil
 	}
 	d := &ConflictDetector{
-		Svc:    &Services{Kind: InitOpenWrt, Run: run},
+		Svc:    &Services{Kind: InitOpenWrt, Run: run, ProcDir: t.TempDir()},
 		Exists: func(p string) bool { return p == "/etc/init.d/openclash" || p == "/etc/init.d/nikki" },
 	}
 	got, _ := d.Find(context.Background())
@@ -66,19 +66,24 @@ func TestFindConflictsIgnoresNoInstances(t *testing.T) {
 	}
 }
 
-// status 说没跑,但进程表里有插件的运行目录 → 照样算冲突(PassWall 自己起进程,init.d 认不出)。
+// status 说没跑,但进程快照里有插件的运行目录 → 照样算冲突(PassWall 自己起进程,init.d 认不出)。
 func TestFindConflictsFallsBackToProcesses(t *testing.T) {
 	run := func(_ context.Context, name string, _ ...string) (RunResult, error) {
-		if name == "sh" {
-			return RunResult{Stdout: "/tmp/etc/passwall/bin/sing-box\n-n\n"}, nil
+		if strings.HasPrefix(name, "/etc/init.d/") {
+			return RunResult{Code: 1}, nil
 		}
+		t.Fatalf("不该起外部命令读进程表: %s", name)
 		return RunResult{Code: 1}, nil
 	}
 	d := &ConflictDetector{
-		Svc:    &Services{Kind: InitOpenWrt, Run: run},
+		Svc:    &Services{Kind: InitOpenWrt, Run: run, ProcDir: t.TempDir()},
 		Exists: func(p string) bool { return p == "/etc/init.d/passwall" || p == "/etc/init.d/openclash" },
 	}
-	got, _ := d.Find(context.Background())
+	snap := &ProcSnapshot{Entries: []ProcEntry{
+		{PID: 100, Base: "procd", Cmdline: "/sbin/procd"},
+		{PID: 101, Base: "sing-box", Cmdline: "/tmp/etc/passwall/bin/sing-box -c /tmp/etc/passwall/config.json"},
+	}}
+	got, _ := d.FindWithSnapshot(context.Background(), snap)
 	if len(got) != 1 || got[0].ID != "passwall" {
 		t.Fatalf("%+v", got)
 	}
@@ -87,28 +92,32 @@ func TestFindConflictsFallsBackToProcesses(t *testing.T) {
 // 只匹配运行目录,不认脚本目录:插件关着时它的界面脚本也会从 /usr/share/passwall 跑。
 func TestFindConflictsIgnoresScriptDir(t *testing.T) {
 	run := func(_ context.Context, name string, _ ...string) (RunResult, error) {
-		if name == "sh" {
-			return RunResult{Stdout: "/bin/sh\n/usr/share/passwall/app.sh\n"}, nil
+		if strings.HasPrefix(name, "/etc/init.d/") {
+			return RunResult{Code: 1}, nil
 		}
+		t.Fatalf("不该起外部命令: %s", name)
 		return RunResult{Code: 1}, nil
 	}
 	d := &ConflictDetector{
-		Svc:    &Services{Kind: InitOpenWrt, Run: run},
+		Svc:    &Services{Kind: InitOpenWrt, Run: run, ProcDir: t.TempDir()},
 		Exists: func(p string) bool { return p == "/etc/init.d/passwall" },
 	}
-	if got, _ := d.Find(context.Background()); len(got) != 0 {
+	snap := &ProcSnapshot{Entries: []ProcEntry{
+		{PID: 100, Base: "sh", Cmdline: "/bin/sh /usr/share/passwall/app.sh"},
+	}}
+	if got, _ := d.FindWithSnapshot(context.Background(), snap); len(got) != 0 {
 		t.Fatalf("%+v", got)
 	}
 }
 
-// 一台插件都没装:一条命令都不跑。
+// 一台插件都没装:一条命令都不跑;快照里没有独立代理时结果为空。
 func TestFindConflictsNothingInstalled(t *testing.T) {
 	ran := 0
 	run := func(_ context.Context, _ string, _ ...string) (RunResult, error) {
 		ran++
 		return RunResult{}, nil
 	}
-	d := &ConflictDetector{Svc: &Services{Kind: InitOpenWrt, Run: run}, Exists: func(string) bool { return false }}
+	d := &ConflictDetector{Svc: &Services{Kind: InitOpenWrt, Run: run, ProcDir: t.TempDir()}, Exists: func(string) bool { return false }}
 	if got, err := d.Find(context.Background()); err != nil || len(got) != 0 || ran != 0 {
 		t.Fatalf("%+v %v %d", got, err, ran)
 	}
@@ -205,31 +214,148 @@ func TestConflictProcessPatternsMatchUpstream(t *testing.T) {
 	}
 }
 
-// 装了但 status 说 Syntax(退出码非 0)→ 不算在跑;进程表只读一次(#426)。
+// 装了但 status 说 Syntax(退出码非 0)→ 不算在跑;进程表用调用方同一份快照,不再起 sh 读第二遍(#426)。
 func TestFindConflictsProcessTableReadOnce(t *testing.T) {
 	shCalls := 0
 	run := func(_ context.Context, name string, args ...string) (RunResult, error) {
 		if name == "sh" {
 			shCalls++
-			return RunResult{Stdout: "/sbin/procd\n/tmp/etc/passwall/bin/sing-box\n/opt/open-box/bin/sing-box\n"}, nil
 		}
 		return RunResult{Code: 1, Stdout: "Syntax: /etc/init.d/passwall [command]"}, nil
 	}
 	d := &ConflictDetector{
-		Svc: &Services{Kind: InitOpenWrt, Run: run},
+		Svc: &Services{Kind: InitOpenWrt, Run: run, ProcDir: t.TempDir()},
 		Exists: func(p string) bool {
 			return p == "/etc/init.d/passwall" || p == "/etc/init.d/passwall2" || p == "/etc/init.d/openclash"
 		},
 	}
-	got, err := d.Find(context.Background())
+	snap := &ProcSnapshot{Entries: []ProcEntry{
+		{PID: 10, Base: "procd", Cmdline: "/sbin/procd"},
+		{PID: 11, Base: "sing-box", Cmdline: "/tmp/etc/passwall/bin/sing-box -c /tmp/etc/passwall/config.json"},
+		// Open-Box 自有内核/候选配置校验不算独立代理。
+		{PID: 12, Base: "sing-box", Cmdline: "/opt/open-box/bin/sing-box run -c /opt/open-box/etc/config.candidate.json"},
+	}}
+	got, err := d.FindWithSnapshot(context.Background(), snap)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0].ID != "passwall" {
 		t.Fatalf("%+v", got)
 	}
-	if shCalls != 1 {
-		t.Fatalf("进程表该只读一次,读了 %d 次", shCalls)
+	if shCalls != 0 {
+		t.Fatalf("不该再起 sh 读进程表,实际 %d 次", shCalls)
+	}
+}
+
+// 独立代理冲突与 526 DetectStandaloneProxyConflictsWithSnapshot 的名单/过滤/p-box 改写一致。
+func TestDetectStandaloneProxyConflictsMatches526(t *testing.T) {
+	snap := &ProcSnapshot{Entries: []ProcEntry{
+		{PID: 100, Base: "mihomo", Cmdline: "/tmp/mihomo -d /tmp"},
+		{PID: 101, Base: "clash", Cmdline: "/tmp/clash"},
+		{PID: 102, Base: "clash-meta", Cmdline: "/tmp/clash-meta -d /tmp"},
+		{PID: 103, Base: "clash.meta", Cmdline: "/tmp/clash.meta"},
+		{PID: 104, Base: "sing-box", Cmdline: "/tmp/sing-box run -c /tmp/a.json"},
+		{PID: 105, Base: "sing-box", Cmdline: "/tmp/sing-box version 1.14.4"},
+		// sing-box 只要求参数含 run;--help / -t / --version 都不会被过滤掉(.5 实测)。
+		{PID: 106, Base: "sing-box", Cmdline: "/tmp/sing-box run --help"},
+		{PID: 107, Base: "sing-box", Cmdline: "/tmp/sing-box -t run"},
+		{PID: 108, Base: "sing-box", Cmdline: "/opt/open-box/bin/sing-box run -c /opt/open-box/etc/config.json"},
+		{PID: 109, Base: "mihomo", Cmdline: "/usr/bin/mihomo -d /etc/mihomo config.hot.json"},
+		{PID: 110, Base: "p-box", Cmdline: "/tmp/p-box 600"},
+		{PID: 111, Base: "mihomo", Cmdline: "/tmp/mihomo manyargs p-box"},
+		{PID: 112, Base: "clash", Cmdline: "/tmp/clash P-BOX second"},
+		{PID: 113, Base: "sing-box", Cmdline: "/tmp/sing-box run -c a.json --version"},
+		{PID: 114, Base: "sing-box", Cmdline: "/tmp/sing-box run -v 1"},
+		// 六插件运行目录命中的进程已按插件报,不再重复报独立代理。
+		{PID: 115, Base: "clash-meta", Cmdline: "/tmp/clash-meta /tmp/etc/openclash/foo"},
+		{PID: 116, Base: "sing-box", Cmdline: "/tmp/sing-box run -c /tmp/foo --help"},
+		{PID: 117, Base: "mihomo", Cmdline: "/tmp/mihomo /tmp/etc/ssrplus/foo"},
+		// mihomo/clash 系列的版本/帮助/检查参数会被过滤。
+		{PID: 118, Base: "mihomo", Cmdline: "/tmp/mihomo -v"},
+		{PID: 119, Base: "clash", Cmdline: "/tmp/clash --version"},
+		{PID: 120, Base: "clash-meta", Cmdline: "/tmp/clash-meta -h"},
+		{PID: 121, Base: "clash.meta", Cmdline: "/tmp/clash.meta --help"},
+		{PID: 122, Base: "mihomo", Cmdline: "/tmp/mihomo -t"},
+		{PID: 123, Base: "mihomo", Cmdline: "/tmp/mihomo /tmp/etc/passwall/foo"},
+	}}
+	got := detectStandaloneProxyConflicts(snap)
+	want := []Conflict{
+		{ID: "standalone-mihomo-100", Label: "第三方 mihomo (PID 100)", Running: true},
+		{ID: "standalone-clash-101", Label: "第三方 clash (PID 101)", Running: true},
+		{ID: "standalone-clash-meta-102", Label: "第三方 clash-meta (PID 102)", Running: true},
+		{ID: "standalone-clash.meta-103", Label: "第三方 clash.meta (PID 103)", Running: true},
+		{ID: "standalone-sing-box-104", Label: "第三方 sing-box (PID 104)", Running: true},
+		{ID: "standalone-sing-box-106", Label: "第三方 sing-box (PID 106)", Running: true},
+		{ID: "standalone-sing-box-107", Label: "第三方 sing-box (PID 107)", Running: true},
+		{ID: "standalone-p-box", Label: "P-Box (mihomo, PID 111)", Running: true},
+		{ID: "standalone-sing-box-113", Label: "第三方 sing-box (PID 113)", Running: true},
+		{ID: "standalone-sing-box-114", Label: "第三方 sing-box (PID 114)", Running: true},
+		{ID: "standalone-sing-box-116", Label: "第三方 sing-box (PID 116)", Running: true},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got=%+v\nwant=%+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("第 %d 条: got=%+v want=%+v", i, got[i], want[i])
+		}
+	}
+	for _, flag := range []string{"-h", "--help", "-version", "--version", "-v", "-t"} {
+		e := ProcEntry{PID: 200, Base: "mihomo", Cmdline: "/tmp/mihomo " + flag}
+		if any := detectStandaloneProxyConflicts(&ProcSnapshot{Entries: []ProcEntry{e}}); len(any) != 0 {
+			t.Fatalf("%q 应被版本/帮助/检查参数过滤跳过: %+v", e.Cmdline, any)
+		}
+		e = ProcEntry{PID: 201, Base: "sing-box", Cmdline: "/tmp/sing-box run " + flag}
+		if any := detectStandaloneProxyConflicts(&ProcSnapshot{Entries: []ProcEntry{e}}); len(any) != 1 {
+			t.Fatalf("sing-box %q 只按 run 判断,应上报: %+v", e.Cmdline, any)
+		}
+	}
+}
+
+func TestFindConflictsPluginBeforeStandalone(t *testing.T) {
+	run := func(_ context.Context, name string, _ ...string) (RunResult, error) {
+		if name == "/etc/init.d/openclash" {
+			return RunResult{Stdout: "running"}, nil
+		}
+		return RunResult{Code: 1}, nil
+	}
+	d := &ConflictDetector{
+		Svc:    &Services{Kind: InitOpenWrt, Run: run, ProcDir: t.TempDir()},
+		Exists: func(p string) bool { return p == "/etc/init.d/openclash" },
+	}
+	snap := &ProcSnapshot{Entries: []ProcEntry{
+		{PID: 200, Base: "mihomo", Cmdline: "/tmp/mihomo -d /tmp"},
+	}}
+	got, err := d.FindWithSnapshot(context.Background(), snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Conflict{
+		{ID: "openclash", Label: "OpenClash", Running: true},
+		{ID: "standalone-mihomo-200", Label: "第三方 mihomo (PID 200)", Running: true},
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("got=%+v want=%+v", got, want)
+	}
+}
+
+// Find 自己读一次 ProcDir 快照也能发现独立代理(不依赖 sh)。
+func TestFindConflictsStandaloneFromProcDir(t *testing.T) {
+	procDir := t.TempDir()
+	writeFakeProcEntry(t, procDir, 301, "hold", "/tmp/svcprobe/sing-box", "run", "-c", "/tmp/a.json")
+	d := &ConflictDetector{
+		Svc: &Services{Kind: InitOpenWrt, Run: func(context.Context, string, ...string) (RunResult, error) {
+			t.Fatal("不该起外部命令")
+			return RunResult{}, nil
+		}, ProcDir: procDir},
+		Exists: func(string) bool { return false },
+	}
+	got, err := d.Find(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "standalone-sing-box-301" || got[0].Label != "第三方 sing-box (PID 301)" {
+		t.Fatalf("%+v", got)
 	}
 }
 

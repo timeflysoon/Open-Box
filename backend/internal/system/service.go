@@ -67,7 +67,7 @@ type ServiceInfo struct {
 	Running       bool   `json:"running"`
 	Raw           string `json:"raw"`
 	Autostart     *bool  `json:"autostart,omitempty"`
-	UptimeSeconds *int64 `json:"uptimeSeconds,omitempty"`
+	UptimeSeconds *int64 `json:"uptimeSeconds"`
 }
 
 // ActionResult 对应前端的 OpenboxServiceActionResult。
@@ -177,6 +177,11 @@ type Services struct {
 	cacheMu  sync.Mutex
 	cache    map[string]cachedStatus
 	CacheTTL time.Duration // 0 = 默认 2 秒;负数 = 关闭缓存(测试用)
+	// procTrack 缓存内核进程的 PID+startTicks(按 procDir+comm 区分):
+	// 命中时只读 /proc/<pid>/stat 校验 startTicks,不再扫整个 /proc 找 comm。
+	// 对齐 526 ProcessTracker 的 O(1) 核心存活探测;启停/失效时清空。
+	procTrackMu sync.Mutex
+	procTrack   map[string]trackedProc
 	// Exists 判断文件存不存在,只用于「init 脚本丢了」这条诊断。nil 走 os.Stat;
 	// 测试里换成恒真,免得假 Runner 的用例被真实文件系统拦住。
 	Exists func(path string) bool
@@ -194,6 +199,11 @@ func (s *Services) scriptExists(path string) bool {
 type cachedStatus struct {
 	info ServiceInfo
 	at   time.Time
+}
+
+type trackedProc struct {
+	pid        int
+	startTicks int64
 }
 
 func (s *Services) statusTimeout() time.Duration {
@@ -223,13 +233,20 @@ func (s *Services) run(ctx context.Context, timeout time.Duration, name string, 
 // Status 查询服务状态。服务不存在、没在跑都不是错误,返回 Running=false。
 // 结果按 CacheTTL(默认 2 秒)缓存:面板多处会同时问同一个服务,没必要每条都跑一遍系统命令。
 func (s *Services) Status(ctx context.Context, name string) (ServiceInfo, error) {
+	return s.StatusWithSnapshot(ctx, name, nil)
+}
+
+// StatusWithSnapshot 与 Status 相同,但 OpenWrt 下计算运行时长时优先用调用方已经读好的
+// 进程快照(snap=nil 时退回自己扫 /proc)。service/status 一次请求把同一份快照同时交给
+// 运行时长与冲突检测,避免重复全扫。
+func (s *Services) StatusWithSnapshot(ctx context.Context, name string, snap *ProcSnapshot) (ServiceInfo, error) {
 	if err := ValidServiceName(name); err != nil {
 		return ServiceInfo{}, err
 	}
 	if info, ok := s.cached(name); ok {
 		return info, nil
 	}
-	info, err := s.statusUncached(ctx, name)
+	info, err := s.statusUncachedWithSnapshot(ctx, name, snap)
 	if err != nil {
 		return info, err
 	}
@@ -239,6 +256,10 @@ func (s *Services) Status(ctx context.Context, name string) (ServiceInfo, error)
 
 // statusUncached 是真正去问系统的那一份(原 Status 的实现)。
 func (s *Services) statusUncached(ctx context.Context, name string) (ServiceInfo, error) {
+	return s.statusUncachedWithSnapshot(ctx, name, nil)
+}
+
+func (s *Services) statusUncachedWithSnapshot(ctx context.Context, name string, snap *ProcSnapshot) (ServiceInfo, error) {
 	switch s.Kind {
 	case InitOpenWrt:
 		script := "/etc/init.d/" + name
@@ -252,7 +273,9 @@ func (s *Services) statusUncached(ctx context.Context, name string) (ServiceInfo
 		if err != nil {
 			return ServiceInfo{}, fmt.Errorf("查询服务状态失败: %w", err)
 		}
-		info := ServiceInfo{Running: run.Code == 0, Raw: "inactive"}
+		// 526 的 sysctx.ServiceStatus 走 init 脚本 status，停着时 raw 带末尾换行("inactive\n")；
+		// main 调 running 无输出，这里补上换行以保持响应字节形状一致。
+		info := ServiceInfo{Running: run.Code == 0, Raw: "inactive\n"}
 		if info.Running {
 			// 511 透传 init 脚本 running 的原始输出（含末尾换行），不 TrimSpace。
 			info.Raw = run.Stdout
@@ -262,7 +285,7 @@ func (s *Services) statusUncached(ctx context.Context, name string) (ServiceInfo
 			// OpenWrt(procd)没有 systemd 的 ActiveEnterTimestampMonotonic:按当前内核进程在 /proc 里的
 			// starttime 算运行时长,前端侧边栏的「运行时长」才有值。取不到就留空(不猜)。
 			if s.CoreComm != nil {
-				if secs := s.processUptimeSeconds(s.CoreComm()); secs != nil {
+				if secs := s.processUptimeSecondsWithSnapshot(s.CoreComm(), snap); secs != nil {
 					info.UptimeSeconds = secs
 				}
 			}
@@ -332,6 +355,32 @@ func (s *Services) Do(ctx context.Context, name, action string) (ActionResult, e
 	return ActionResult{OK: res.Code == 0, Code: res.Code, Stderr: strings.TrimSpace(res.Stderr), DurationMs: time.Since(t0).Milliseconds()}, nil
 }
 
+// WaitStopped 轮询到服务真正停下(procd stop 是异步收尾),或超时/ctx 结束返回 false。
+// 每次轮询绕开 Services 的状态缓存,避免刚停下时读到动作前的结果;对齐上游停止动作的等待语义。
+func (s *Services) WaitStopped(ctx context.Context, name string, timeout time.Duration) bool {
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		s.InvalidateStatus(name)
+		info, err := s.StatusWithSnapshot(ctx, name, nil)
+		if err == nil && !info.Running {
+			return true
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			s.InvalidateStatus(name)
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			s.InvalidateStatus(name)
+			return false
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // ReadProcUptime 读 /proc/uptime 的第一个数(系统已运行的秒数)。
 func ReadProcUptime() (float64, error) {
 	b, err := os.ReadFile("/proc/uptime")
@@ -371,27 +420,101 @@ func readProcStarttime(procDir string, pid int) (int64, error) {
 // 同名可能有多个进程(内核重载时短暂并存),取 starttime 最小的那个(最先启动、当前在跑的实例)。
 // 任一环节读不到返回 nil——界面显示「—」,不拿别的内核或别的时间猜。
 func (s *Services) processUptimeSeconds(comm string) *int64 {
-	procDir := s.ProcDir
-	if procDir == "" {
-		procDir = "/proc"
+	return s.processUptimeSecondsWithSnapshot(comm, nil)
+}
+
+func (s *Services) procDirPath() string {
+	if s.ProcDir != "" {
+		return s.ProcDir
 	}
-	pids := FindProcs(procDir, comm)
+	return "/proc"
+}
+
+// ReadProcSnapshot 用 Services 自己的 ProcDir 读一次快照,供 service/status 合并扫描用。
+func (s *Services) ReadProcSnapshot() *ProcSnapshot {
+	return ReadProcSnapshotDir(s.procDirPath())
+}
+
+func (s *Services) startTicksReader(procDir string) func(pid int) (int64, error) {
+	if s.ProcStarttime != nil {
+		return s.ProcStarttime
+	}
+	return func(pid int) (int64, error) { return readProcStarttime(procDir, pid) }
+}
+
+func (s *Services) procUptimeReader() func() (float64, error) {
+	if s.ProcUptime != nil {
+		return s.ProcUptime
+	}
+	return ReadProcUptime
+}
+
+func (s *Services) trackedProc(procDir, comm string) (trackedProc, bool) {
+	s.procTrackMu.Lock()
+	defer s.procTrackMu.Unlock()
+	p, ok := s.procTrack[procDir+"\x00"+comm]
+	return p, ok
+}
+
+func (s *Services) trackProc(procDir, comm string, p trackedProc) {
+	s.procTrackMu.Lock()
+	defer s.procTrackMu.Unlock()
+	if s.procTrack == nil {
+		s.procTrack = map[string]trackedProc{}
+	}
+	s.procTrack[procDir+"\x00"+comm] = p
+}
+
+func (s *Services) forgetTrackedProc(procDir, comm string) {
+	s.procTrackMu.Lock()
+	defer s.procTrackMu.Unlock()
+	delete(s.procTrack, procDir+"\x00"+comm)
+}
+
+func (s *Services) clearTrackedProcs() {
+	s.procTrackMu.Lock()
+	defer s.procTrackMu.Unlock()
+	s.procTrack = nil
+}
+
+// processUptimeSecondsWithSnapshot 按进程名 comm 取运行时长。
+// 快路径(对齐 526 ProcessTracker):先验证上次缓存的 PID 的 starttime 未变,
+// 只读 /proc/<pid>/stat 与 /proc/uptime 两个文件,不扫 /proc 目录;
+// 缓存缺失或 PID 被复用/退出时才用传入的 snapshot(无 snapshot 则 FindProcs)重建。
+func (s *Services) processUptimeSecondsWithSnapshot(comm string, snap *ProcSnapshot) *int64 {
+	if comm == "" {
+		return nil
+	}
+	procDir := s.procDirPath()
+	readStart := s.startTicksReader(procDir)
+	upFn := s.procUptimeReader()
+	if mark, ok := s.trackedProc(procDir, comm); ok {
+		ticks, err := readStart(mark.pid)
+		if err == nil && ticks == mark.startTicks {
+			up, err := upFn()
+			if err != nil {
+				return nil
+			}
+			return uptimeFromTicks(up, ticks)
+		}
+		s.forgetTrackedProc(procDir, comm)
+	}
+	var pids []int
+	if snap != nil {
+		for _, e := range snap.Entries {
+			if e.PID <= 1 || e.PID == os.Getpid() || e.Comm != comm {
+				continue
+			}
+			pids = append(pids, e.PID)
+		}
+	} else {
+		pids = FindProcs(procDir, comm)
+	}
 	if len(pids) == 0 {
 		return nil
 	}
-	readStart := s.ProcStarttime
-	if readStart == nil {
-		readStart = func(pid int) (int64, error) { return readProcStarttime(procDir, pid) }
-	}
-	upFn := s.ProcUptime
-	if upFn == nil {
-		upFn = ReadProcUptime
-	}
-	up, err := upFn()
-	if err != nil {
-		return nil
-	}
 	var oldest int64
+	bestPID := -1
 	found := false
 	for _, pid := range pids {
 		ticks, err := readStart(pid)
@@ -399,14 +522,23 @@ func (s *Services) processUptimeSeconds(comm string) *int64 {
 			continue
 		}
 		if !found || ticks < oldest {
-			oldest, found = ticks, true
+			oldest, bestPID, found = ticks, pid, true
 		}
 	}
 	if !found {
 		return nil
 	}
+	s.trackProc(procDir, comm, trackedProc{pid: bestPID, startTicks: oldest})
+	up, err := upFn()
+	if err != nil {
+		return nil
+	}
+	return uptimeFromTicks(up, oldest)
+}
+
+func uptimeFromTicks(up float64, startTicks int64) *int64 {
 	// starttime 的单位是 clock tick(Linux 上固定 100),换成秒;内核刚启动时可能算出负数,按 0 处理。
-	secs := int64(up) - oldest/100
+	secs := int64(up) - startTicks/100
 	if secs < 0 {
 		secs = 0
 	}

@@ -1031,6 +1031,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 算运行时长,侧边栏「运行时长」才有值。CoreComm 读当前内核名(sing-box / mihomo)当进程名。
 	svcCtl := &system.Services{Kind: initKind, Run: system.ExecRunner, RunLog: system.ExecRunnerCap(1 << 20), ProcUptime: system.ReadProcUptime,
 		CoreComm: func() string { k, _ := kernelOf(); return k }}
+	// service/status 整体响应缓存(对齐 526 的 5s 缓存):store 写入(档案/节点/订阅/部署记录等)后失效;
+	// 服务动作与内核切换另在各自入口显式失效。
+	serviceStatusCache := serviceapi.NewStatusCache()
+	st.AddOnChange(func(string) { serviceStatusCache.Invalidate() })
 	// 冲突名单与判定和上游 system/conflicts.mjs 同一份:六个代理插件的 init 脚本 + 运行目录。
 	// 自己的内核服务不在名单里,不用排除。
 	conflictDetector := &system.ConflictDetector{
@@ -1208,6 +1212,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Pending:     pendingWatch,
 		DNS:         dnsSync,
 		Deploy:      coreDeploy,
+		StatusCache: serviceStatusCache,
 		Kind:        initKind,
 		CoreService: cfg.CoreService, PanelName: cfg.PanelService, SingBox: cfg.SingBox,
 		Mihomo: cfg.Mihomo, KernelFile: cfg.RouterKernelFile(),
@@ -2256,6 +2261,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	kernelapi.Register(srv.Mux(), kernelapi.Deps{
 		Engine: kernelSwitch,
 		Switch: func(ctx context.Context, kernel string) kernelswitch.Result {
+			defer serviceStatusCache.Invalidate()
 			var res kernelswitch.Result
 			gerr := dnsTransitionGuard.Run(ctx, func(gctx context.Context) error {
 				res = switcher.Switch(gctx, kernel)

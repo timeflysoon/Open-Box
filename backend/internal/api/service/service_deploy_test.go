@@ -121,8 +121,8 @@ func TestActionStopDoesNotDeploy(t *testing.T) {
 	if d.calls != 0 {
 		t.Fatalf("stop 不该触发部署,实际 %d 次", d.calls)
 	}
-	if len(f.did) != 1 || !strings.Contains(f.did[0], "stop") {
-		t.Fatalf("stop 应该走服务控制:%v", f.did)
+	if len(f.did) != 2 || !strings.Contains(f.did[0], "stop") || !strings.Contains(f.did[1], "disable") {
+		t.Fatalf("stop 应该走服务控制并关闭开机自启:%v", f.did)
 	}
 }
 
@@ -202,7 +202,7 @@ func TestStopCancelsRunningDeployBeforeStopping(t *testing.T) {
 	if d.invalidated != 1 || !d.waited {
 		t.Fatalf("该作废一次并等一次: invalidated=%d waited=%v", d.invalidated, d.waited)
 	}
-	if got := strings.Join(seq, ","); got != "invalidate,wait,openbox stop" {
-		t.Fatalf("顺序该是 invalidate,wait,stop,实际 %s", got)
+	if got := strings.Join(seq, ","); got != "invalidate,wait,openbox stop,openbox disable" {
+		t.Fatalf("顺序该是 invalidate,wait,stop,disable,实际 %s", got)
 	}
 }

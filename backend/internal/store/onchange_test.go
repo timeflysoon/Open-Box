@@ -85,3 +85,39 @@ func TestOnChangeReplaces(t *testing.T) {
 		t.Fatalf("旧回调 %d / 新回调 %d,应只有新的被调用", first, second)
 	}
 }
+
+// AddOnChange 只追加不替换;OnChange 替换主回调不影响附加监听;
+// 任一附加监听 panic 不阻断后续监听与写入。
+func TestAddOnChangeAppendsAndIsolatesPanic(t *testing.T) {
+	s := newStore(t)
+	var got []string
+	s.AddOnChange(func(name string) { got = append(got, "a:"+name) })
+	s.OnChange(func(name string) { got = append(got, "main:"+name) })
+	s.AddOnChange(func(string) { panic("extra panic") })
+	s.AddOnChange(func(name string) { got = append(got, "c:"+name) })
+
+	if err := s.Save("profile", doc{N: 1}); err != nil {
+		t.Fatal(err)
+	}
+	s.OnChange(func(name string) { got = append(got, "newmain:"+name) })
+	if err := s.Save("groups", doc{N: 2}); err != nil {
+		t.Fatal(err)
+	}
+	s.OnChange(nil)
+	if err := s.Save("nodes", doc{N: 3}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"main:profile", "a:profile", "c:profile",
+		"newmain:groups", "a:groups", "c:groups",
+		"a:nodes", "c:nodes",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("通知序列=%v want=%v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("通知序列=%v want=%v", got, want)
+		}
+	}
+}
