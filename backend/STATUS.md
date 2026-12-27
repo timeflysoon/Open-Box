@@ -836,3 +836,18 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 抓包证据：终端 `ens160` 与 VM0 `ens160` 均见 2 帧外部 echo request（dst MAC 为共享父 MAC）；容器 netns `eth0` 只抓到目的为 `.250` 的 2 帧控制流量，外部帧 0；VM0 `nft` `ip filter FORWARD` 的 DOCKER-USER 计数 3→5（+2，policy drop）。VM0 `/tmp/ipvlan_core.c` 内核 v6.1 源码 681–730 行显示 ipvlan L2 非组播帧走 `ipvlan_handle_mode_l3()`，按目的 IP 查不到 ipvlan 地址即 `RX_HANDLER_PASS` 交回父 netns；容器 `ip_forward=1`、all/default/eth0 `send_redirects=0` 均已设置无效。
 - README 核对：`docker/README.md:4` 把 macvlan/ipvlan L2 并列为“终端网关和 DNS 指向容器后由容器执行分流”；`:33-35`/`:83` 推荐 `--driver ipvlan`；`:150-151` 称虚拟机测试采用 ipvlan L2；`:154-155` 称 Compose 转发/关重定向可避免绕过；`:182`/`:184` 称 ipvlan L2 环境验收。本次复现表明 ipvlan L2 过路流量网关路径不可达，README 支持声明需收窄或注明前置条件（本次不改 README/代码）。
 - 记录：`backend/docs/ISSUE-ipvlan-l2-gateway.md`；证据目录 `E:\Claude\ob520-results\issue-ipvlan-l2\`（pcap、sha256、抓包解码、内核源码节选）；两台测试 VM 保留。
+
+
+## 2026-12-27 v0.1.521 延迟历史异步防抖合并落盘（性能项，对齐 526）
+
+- 预检：按 462/main/526 交付 `backend/docs/RECONCILE-521-PERF-STATIC.md` 逐项预检表（写入磁盘时机、API 版本号、关闭/重置、独立站点历史、三语/前端/内核），范围仅 521 延迟历史落盘性能项；526 二进制反汇编确认 `NewLatencyHistory` 默认主历史 12s/30s、指纹历史 45s/90s，`scheduleMainFlushLocked` 用 `min(12s, 30s-(now-firstDirty))`、`markDirtyAndScheduleLocked` 立即推进 `updatedAt=max(now,prev+1)`、写失败保留 dirty 重排、`Close` 停 timer 后 flush。
+- 后端对齐：`backend/internal/latencyhistory/latencyhistory.go` 改为内存缓存 + 脏标记 + `timerGen` 代际定时 + `flushMu` 串行异步合并写；`Add/Record/Sync/RecordWithInfo` 立即改内存并严格单调推进 `updatedAt`，`Get` 读缓存克隆；`scheduleLocked` 实现 12s 尾部防抖与 30s 自首次变脏上限，`flushPending` 锁外写 `openbox/latency-history`、期间有新变更加时不清 dirty、写失败保留 dirty 自动重试，`Close` 补写、`Reset` 清缓存；`backend/cmd/openbox-backend/main.go` 提升站点历史 `siteHistory` 变量，恢复出厂清库后 `Reset` 节点/站点缓存，退出等待后台任务后 `Close` 两者。JSON 形状、HTTP 接口、前端/三语/内核未改。
+- 单测：`latencyhistory_test.go` 新增 6 个用例（防抖合并、30s 上限、优雅 Close + 重启读回、写失败自动重试、Reset 丢弃缓存、并发记录）；`TestRecordAndSeparateFile` 增加节点/站点两份 SQLite key 独立落盘断言；随后调整写失败用例为自动定时重试；`gofmt -l` 无输出，`go test -count=1 ./internal/latencyhistory ./internal/api/latencyhistory ./internal/api/latency ./internal/sitelatency ./cmd/openbox-backend` 全通过，`go vet ./...` 通过；Linux amd64/arm64 构建通过（amd64 sha256 `4db05e79…` 21,536,928B；arm64 `5e84dd5b…` 19,923,104B）；`verify-i18n.py` 通过（三语各 2793 键）；Windows 无 cgo 未跑 `-race`。
+- 真机对照（2026-12-27，`.6` 临时部署 `openbox-panel` sha256 `4db05e79…` vs `.5` 原版 v0.1.526 sha256 `b570b1f4…`，测后两机恢复基线）：
+  - 单条防抖：两机 POST `AI` 后 GET 立即含、`updatedAt` 立即增长（`.6` 1798335842128、`.5` 1798335902381）；设备本地检查 DB 第6s 不含、第14s 含，仅尾部 12s 后落盘，前后 version 不变。
+  - 30s 上限：两机每 2s 连发 15 条（t=0..28s），15 次均 200、`updatedAt` 严格递增；设备本地第29s 中后段样本不在 DB、第32s 已在 DB，两机一致，证明连续写入未拖延到 30s 之后。
+  - 优雅退出：两机 POST 后 DB 暂不含（`.6` 0.36s / `.5` 1.01s），`/etc/init.d/openbox-panel restart` 均 rc0，服务 0.82s/0.87s 恢复，重启后 DB 与重启后 GET 立即含该样本（1.48s/2.30s，均 <12s），`updatedAt` 保持。
+  - 站点独立：节点写入后两机 `openbox/site-latency-history` 行 updated_at/长度完全不变（`.6` `2026-12-25 12:14:28`/4320；`.5` `2026-12-26 03:21:52`/16938），节点行更新且样本落盘；`.5` 站点隔离检查 13.5s 快照因后台变更重置尾部定时器稍后才写，`after_late` 已确认样本落盘，干净 6s/14s 检查已一致。
+  - 单测覆盖项：写失败自动重试、Reset 清缓存、并发与代际重排；真机未做破坏性故障注入/恢复出厂。
+- 证据：`E:/Claude/ob521perf-results/{main-6,upstream-5}-{debounce,maxwait,close,site-isolation}.json`；临时构建 `E:/Claude/ob521perf-build/openbox-panel-{amd64,arm64}`；恢复备份 `/e/tmp/baseline-521perf-{5,6}.tar.gz`。恢复后 `.6` binary `ee0d25ff…`、`.5` binary `b570b1f4…`，两机 health 200、带 cookie 的 latency-history 200 且无测试时间戳，`/tmp` 备份已清。
+- 边界：未改前端源码/dist、三语、内核、HTTP 路由；A~H 未触碰；未改主路由/未动 `.7`。

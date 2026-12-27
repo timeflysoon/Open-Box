@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,7 +23,13 @@ func newSvc(t *testing.T) (*Service, string) {
 	// 测试结束关掉共享连接:Windows 上不关会让 t.TempDir 清理撞上文件占用
 	t.Cleanup(func() { _ = st.Close() })
 	clock := time.UnixMilli(1_700_000_000_000)
-	return &Service{Store: st, Now: func() time.Time { clock = clock.Add(time.Second); return clock }}, dir
+	s := &Service{
+		Store: st, Now: func() time.Time { clock = clock.Add(time.Second); return clock },
+		// 单测默认关掉后台定时器,需要落盘时显式 flushNow 或使用短窗口用例,避免 12 秒等待。
+		FlushDelay: time.Hour, FlushMaxWait: 2 * time.Hour,
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s, dir
 }
 
 func ts(sec int) string { return time.Unix(1_700_000_000+int64(sec), 0).UTC().Format(time.RFC3339) }
@@ -175,8 +182,11 @@ func TestSync511SampleMetaArchiveAndStaleCleanup(t *testing.T) {
 	if len(manual) != 2 || manual[0].URL != "" || manual[0].Expected != nil || manual[1].URL != "" || manual[1].Expected != nil {
 		t.Fatalf("普通 selector 样本不该带 url/expected: %+v", manual)
 	}
-	f, err := s.load()
-	if err != nil {
+	if err := s.flushNow(); err != nil {
+		t.Fatal(err)
+	}
+	f := &file{}
+	if _, err := s.Store.Load("latency-history", f); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.Archive["旧节点"]) != 1 || f.Archive["旧节点"][0].Delay != 14 {
@@ -204,6 +214,9 @@ func TestSyncWithoutKernelReturnsExisting(t *testing.T) {
 	s, dir := newSvc(t)
 	ctx := context.Background()
 	if _, err := s.Add(ctx, []Input{{Name: "HK", Time: ts(1), Delay: 0}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.flushNow(); err != nil { // 526 起 Add 只改内存,显式落盘后再验证
 		t.Fatal(err)
 	}
 	s.Kernel = func(context.Context) ([]singbox.KernelProxy, error) { return nil, errors.New("连不上") }
@@ -264,8 +277,9 @@ func TestRecordAndSeparateFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodes := &Service{Store: st}
-	sites := &Service{Store: st, File: "site-latency-history"}
+	nodes := &Service{Store: st, FlushDelay: time.Hour, FlushMaxWait: 2 * time.Hour}
+	sites := &Service{Store: st, File: "site-latency-history", FlushDelay: time.Hour, FlushMaxWait: 2 * time.Hour}
+	t.Cleanup(func() { _ = nodes.Close(); _ = sites.Close() })
 	ctx := context.Background()
 	at := "2026-10-28T08:00:00Z"
 	h, err := sites.Record(ctx, []Item{{Name: "baidu", Sample: Sample{Time: at, Delay: 30, Node: "直连"}}})
@@ -283,6 +297,31 @@ func TestRecordAndSeparateFile(t *testing.T) {
 	}
 	if sh, _, _ := sites.Get(ctx); len(sh["baidu"]) != 1 {
 		t.Fatal(sh)
+	}
+	// 落盘后两份历史分别在各自文件里;节点写入不会连带改写站点文件。
+	if err := sites.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sf := &file{}
+	if ok, err := st.Load("site-latency-history", sf); err != nil || !ok || len(sf.History["baidu"]) != 1 {
+		t.Fatalf("站点历史应落在 site-latency-history: ok=%v f=%+v err=%v", ok, sf, err)
+	}
+	if nf := (&file{}); func() bool { ok, _ := st.Load("latency-history", nf); return ok }() {
+		t.Fatalf("节点历史文件不该被站点写入: %+v", nf)
+	}
+	if _, err := nodes.Add(ctx, []Input{{Name: "HK", Time: at, Delay: 50}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nodes.flushNow(); err != nil {
+		t.Fatal(err)
+	}
+	nf := &file{}
+	if ok, err := st.Load("latency-history", nf); err != nil || !ok || len(nf.History["HK"]) != 1 || len(nf.History["baidu"]) != 0 {
+		t.Fatalf("节点历史应只含节点记录: ok=%v f=%+v err=%v", ok, nf, err)
+	}
+	sf2 := &file{}
+	if ok, err := st.Load("site-latency-history", sf2); err != nil || !ok || len(sf2.History["baidu"]) != 1 || len(sf2.History["HK"]) != 0 {
+		t.Fatalf("站点历史文件不该被节点写入: ok=%v f=%+v err=%v", ok, sf2, err)
 	}
 }
 
@@ -394,5 +433,211 @@ func TestRecordWithInfoChangedAndPrev(t *testing.T) {
 	}
 	if len(res3.Changed) != 0 || res3.UpdatedAt != res2.UpdatedAt || res3.PreviousUpdatedAt != res2.UpdatedAt {
 		t.Fatalf("没变化时 Changed 应为空、前后水位相等且不动: %+v", res3)
+	}
+}
+
+// v0.1.521:延迟历史改为异步防抖合并落盘。记录立刻改内存并推进 updatedAt,但 DB 在静默窗口后
+// 才写一次;窗口内多条变更一起落盘。
+func TestDebouncedFlushCoalescesAndWaitsForQuietWindow(t *testing.T) {
+	s, dir := newSvc(t)
+	s.FlushDelay = 500 * time.Millisecond
+	s.FlushMaxWait = 5 * time.Second
+	ctx := context.Background()
+	if _, err := s.Add(ctx, []Input{{Name: "HK", Time: ts(1), Delay: 10}}); err != nil {
+		t.Fatal(err)
+	}
+	h, up1, err := s.Get(ctx)
+	if err != nil || len(h["HK"]) != 1 || up1 == 0 {
+		t.Fatalf("内存应立即可见: %v %d %v", h, up1, err)
+	}
+	if raw := store.RawValue(dir, "latency-history"); raw != "" {
+		t.Fatalf("写完不应立刻落盘: %s", raw)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, err := s.Add(ctx, []Input{{Name: "HK", Time: ts(2), Delay: 20}}); err != nil {
+		t.Fatal(err)
+	}
+	if raw := store.RawValue(dir, "latency-history"); raw != "" {
+		t.Fatalf("防抖窗口内第二次写也不应立刻落盘: %s", raw)
+	}
+	_, up2, _ := s.Get(ctx)
+	if up2 <= up1 {
+		t.Fatalf("updatedAt 应随内存变更立即增长: %d -> %d", up1, up2)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		raw := store.RawValue(dir, "latency-history")
+		if strings.Contains(raw, ts(1)) && strings.Contains(raw, ts(2)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等不到合并落盘: %q", raw)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// 落盘后 API 水位不回退。
+	if _, up3, _ := s.Get(ctx); up3 != up2 {
+		t.Fatalf("落盘不应改 updatedAt: %d -> %d", up2, up3)
+	}
+}
+
+// 连续变更不断重置 12s 尾部防抖时,最长等待 30s 到点必须先落一次盘(这里用短窗口验证同一逻辑)。
+func TestDebouncedFlushForcesWriteAtMaxWait(t *testing.T) {
+	s, dir := newSvc(t)
+	s.FlushDelay = 5 * time.Second
+	s.FlushMaxWait = 250 * time.Millisecond
+	ctx := context.Background()
+	start := time.Now()
+	var firstPersist time.Duration
+	for i := 1; i <= 10; i++ {
+		if _, err := s.Add(ctx, []Input{{Name: "HK", Time: ts(i), Delay: i}}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(60 * time.Millisecond)
+		if firstPersist == 0 {
+			if raw := store.RawValue(dir, "latency-history"); raw != "" {
+				firstPersist = time.Since(start)
+				if !strings.Contains(raw, ts(1)) {
+					t.Fatalf("第一次落盘应含首批样本: %s", raw)
+				}
+			}
+		}
+	}
+	if firstPersist == 0 {
+		t.Fatal("连续变更时最长等待到点应已落盘一次")
+	}
+	if firstPersist >= 2*time.Second {
+		t.Fatalf("首次落盘耗时 %v,不像最长等待 250ms 触发(尾部防抖是 5s)", firstPersist)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := store.RawValue(dir, "latency-history")
+	for i := 1; i <= 10; i++ {
+		if !strings.Contains(raw, ts(i)) {
+			t.Fatalf("Close 后最终快照缺第 %d 条: %s", i, raw)
+		}
+	}
+}
+
+func TestCloseFlushesPendingAndRestartReadsIt(t *testing.T) {
+	s, dir := newSvc(t)
+	s.FlushDelay = time.Hour
+	s.FlushMaxWait = 2 * time.Hour
+	ctx := context.Background()
+	if _, err := s.Add(ctx, []Input{{Name: "HK", Time: ts(1), Delay: 7}}); err != nil {
+		t.Fatal(err)
+	}
+	if raw := store.RawValue(dir, "latency-history"); raw != "" {
+		t.Fatalf("未到窗口不应已落盘: %s", raw)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if raw := store.RawValue(dir, "latency-history"); !strings.Contains(raw, ts(1)) {
+		t.Fatalf("Close 应补写脏数据: %q", raw)
+	}
+	st2, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st2.Close() })
+	s2 := &Service{Store: st2, FlushDelay: time.Hour, FlushMaxWait: 2 * time.Hour}
+	t.Cleanup(func() { _ = s2.Close() })
+	h, up, err := s2.Get(ctx)
+	if err != nil || len(h["HK"]) != 1 || h["HK"][0].Delay != 7 || up == 0 {
+		t.Fatalf("重启后应读到落盘样本: %v %d %v", h, up, err)
+	}
+}
+
+func TestFlushFailureKeepsDirtyAndRetries(t *testing.T) {
+	s, dir := newSvc(t)
+	s.FlushDelay = 30 * time.Millisecond
+	s.FlushMaxWait = 200 * time.Millisecond
+	ctx := context.Background()
+	writes := 0
+	s.writeFile = func(name string, v any) error {
+		writes++
+		if writes == 1 {
+			return errors.New("模拟写失败")
+		}
+		return s.Store.Save(name, v)
+	}
+	if _, err := s.Add(ctx, []Input{{Name: "HK", Time: ts(1), Delay: 8}}); err != nil {
+		t.Fatal(err)
+	}
+	// 第一次定时落盘失败后必须保留 dirty 并按重排的定时器自动重试,不需要外部再次触发。
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		raw := store.RawValue(dir, "latency-history")
+		if writes >= 2 && strings.Contains(raw, ts(1)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("写失败后未自动重试落盘: writes=%d raw=%q", writes, raw)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if writes != 2 {
+		t.Fatalf("应失败一次后重试一次,实际写次数 %d", writes)
+	}
+	if h, up, _ := s.Get(ctx); len(h["HK"]) != 1 || up == 0 {
+		t.Fatalf("写失败不能回滚内存状态: %v %d", h, up)
+	}
+}
+
+func TestResetDropsPendingAndCache(t *testing.T) {
+	s, dir := newSvc(t)
+	s.FlushDelay = 80 * time.Millisecond
+	s.FlushMaxWait = 500 * time.Millisecond
+	ctx := context.Background()
+	if _, err := s.Add(ctx, []Input{{Name: "HK", Time: ts(1), Delay: 9}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.flushNow(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	// 清库后又来一条还没到防抖窗口的样本,随后恢复出厂调用 Reset:不能把旧缓存写回去。
+	if _, err := s.Add(ctx, []Input{{Name: "HK", Time: ts(2), Delay: 10}}); err != nil {
+		t.Fatal(err)
+	}
+	s.Reset()
+	time.Sleep(150 * time.Millisecond)
+	if raw := store.RawValue(dir, "latency-history"); raw != "" {
+		t.Fatalf("Reset 后旧缓存不应写回: %q", raw)
+	}
+	h, up, err := s.Get(ctx)
+	if err != nil || len(h) != 0 || up != 0 {
+		t.Fatalf("Reset 后应回空状态: %v %d %v", h, up, err)
+	}
+}
+
+func TestDebouncedFlushConcurrentRecords(t *testing.T) {
+	s, dir := newSvc(t)
+	s.FlushDelay = 10 * time.Millisecond
+	s.FlushMaxWait = 60 * time.Millisecond
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, _ = s.Add(ctx, []Input{{Name: fmt.Sprintf("n%d", i%4), Time: ts(i), Delay: i}})
+			_, _, _ = s.Get(ctx)
+		}(i)
+	}
+	wg.Wait()
+	time.Sleep(120 * time.Millisecond)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := store.RawValue(dir, "latency-history")
+	for i := 0; i < 20; i++ {
+		if !strings.Contains(raw, ts(i)) {
+			t.Fatalf("并发异步落盘丢了第 %d 条: %s", i, raw)
+		}
 	}
 }

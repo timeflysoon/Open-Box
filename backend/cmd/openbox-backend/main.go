@@ -3058,9 +3058,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 站点延迟(概览页):请求经内核的面板入站走一遍路由,从内核连接列表认出线路;历史单独存 site-latency-history,不和节点历史混
 	// GET 用面板设置里的「测试站点」;clientAppSvc 在下面才建,所以这里通过闭包取(建好之前为空,用上游默认四个)
 	var clientTestSites func(ctx context.Context) []clientapp.TestSite
+	siteHistory := &latencyhistory.Service{Store: st, File: "site-latency-history"}
 	sitelatencyapi.Register(srv.Mux(), sitelatencyapi.Deps{
 		Service: &sitelatency.Service{
-			Hist: &latencyhistory.Service{Store: st, File: "site-latency-history"},
+			Hist: siteHistory,
 			Snapshot: func(ctx context.Context) (singbox.KernelSnapshot, error) {
 				return kctl.Connections(ctx)
 			},
@@ -3781,7 +3782,15 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		factoryreset.ClearDirs("过滤名单和内容过滤文本", filepath.Join(cfg.DataDir, "dns-filter"), filepath.Join(cfg.DataDir, "content-filter")),
 		factoryreset.RemoveFiles("内核缓存", filepath.Join(cfg.DataDir, "cache.db")),
 		// 订阅、节点、节点组、档案、面板设置、背景图、各种状态……全部 .json;访问密码留到最后,DNS 接管和虚拟终端的记录是撤销用的、不删
-		factoryreset.Step{Name: "已保存的数据", Run: func(context.Context) error { _, err := st.Clear("auth", "dns-takeover", "terminal-net"); return err }},
+		// 延迟历史现在有内存缓存,清库后同步丢弃缓存与未落盘脏数据,避免旧历史复活或被定时器写回。
+		factoryreset.Step{Name: "已保存的数据", Run: func(context.Context) error {
+			if _, err := st.Clear("auth", "dns-takeover", "terminal-net"); err != nil {
+				return err
+			}
+			nodeHistory.Reset()
+			siteHistory.Reset()
+			return nil
+		}},
 		// 面板设置刚被清空,按随包默认重新播种(上游 wipeAll 之后也再播一次):恢复出厂后面板还是
 		// 上游那套默认外观,而不是前端代码里的出厂值(透明度 90 / 模糊 10 / 没有背景图)
 		factoryreset.Step{Name: "面板默认设置", Run: func(context.Context) error { _, err := panelseed.Seed(st); return err }},
@@ -4157,6 +4166,23 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		}
 		sysresSvc.Start(ctx)
 		return wait
+	}
+	// 最后:等后台采集(含 Collect / 延迟调度器)都停下来后,把延迟历史尚未到防抖时间的脏数据补写盘。
+	withResources := background
+	background = func(ctx context.Context) func() {
+		wait := func() {}
+		if withResources != nil {
+			wait = withResources(ctx)
+		}
+		return func() {
+			wait()
+			if err := nodeHistory.Close(); err != nil {
+				log.Warn("延迟历史落盘失败", "error", err)
+			}
+			if err := siteHistory.Close(); err != nil {
+				log.Warn("站点延迟历史落盘失败", "error", err)
+			}
+		}
 	}
 	return srv, background, nil
 }
