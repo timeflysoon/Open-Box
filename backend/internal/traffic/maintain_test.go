@@ -23,9 +23,9 @@ func TestMaintainBoundaries(t *testing.T) {
 	// 小时明细:正好 7 天前(2026-10-21)还在,8 天前(2026-10-20)删
 	rec("2026-10-21", 3)
 	rec("2026-10-20", 3)
-	// 合并:正好 30 天前(2026-09-28)不合并,31 天前(2026-09-27)合并
-	rec("2026-09-28", 400)
-	rec("2026-09-27", 400)
+	// 合并(526 提前到 7 天):正好 7 天前(2026-10-21)不合并,8 天前(2026-10-20)合并
+	rec("2026-10-21", 400)
+	rec("2026-10-20", 400)
 
 	ck.t = now
 	if err := s.Maintain(now, 12); err != nil {
@@ -39,20 +39,20 @@ func TestMaintainBoundaries(t *testing.T) {
 		t.Errorf("8 天前的小时明细该删,实际 %d 行", n)
 	}
 
-	// 正好 30 天前:访问目标数不变(没合并);31 天前:压到 keepHosts+1
-	r28, err := s.DayView("2026-09-28", 5000, nil, true)
+	// 正好 7 天前:整日访问目标数不变(没合并);8 天前:压到 keepHosts+1
+	r28, err := s.DayView("2026-10-21", 5000, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r28.HostsCount <= keepHosts+1 {
-		t.Errorf("正好 30 天前不该合并,访问目标应仍多于 %d,实际 %d", keepHosts+1, r28.HostsCount)
+		t.Errorf("正好 7 天前不该合并,访问目标应仍多于 %d,实际 %d", keepHosts+1, r28.HostsCount)
 	}
-	r27, err := s.DayView("2026-09-27", 5000, nil, true)
+	r27, err := s.DayView("2026-10-20", 5000, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r27.HostsCount != keepHosts+1 {
-		t.Errorf("31 天前该合并成 %d 个,实际 %d", keepHosts+1, r27.HostsCount)
+		t.Errorf("8 天前该合并成 %d 个,实际 %d", keepHosts+1, r27.HostsCount)
 	}
 }
 

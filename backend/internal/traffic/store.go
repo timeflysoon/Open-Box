@@ -16,14 +16,23 @@ import (
 const (
 	// HourKeepDays 是小时明细保留的天数。
 	HourKeepDays = 7
-	// CollapseAfterDays 是超过这么多天的日子合并冷门访问目标。
-	CollapseAfterDays = 30
-	// CollapseKeepHosts 是合并后每天保留的访问目标数(462 与 511 都是 300)。
+	// CollapseAfterDays 是超过这么多天的日子合并冷门访问目标。526 从 30 天提前到 7 天，
+	// 并在同一窗口折叠超限的小时桶，避免历史小时流量长尾长期占库。
+	CollapseAfterDays = 7
+	// CollapseKeepHosts 是整日桶合并后保留的访问目标数(526: 300)。
 	CollapseKeepHosts = 300
-	// OtherLabel 是被合并的访问目标的名字。
-	OtherLabel = "其他"
+	// HourlyCollapseKeepHosts 是小时桶合并后保留的访问目标数(526: 100，
+	// 真机 .5 折叠 2026-12-25@09 后为 101 行=100+~other)。
+	HourlyCollapseKeepHosts = 100
+	// OtherLabel 是合并行的内部键，526 与前端 trafficName.ts 都固定识别 ~other。
+	OtherLabel = "~other"
+	// legacyOtherLabel 是旧 main 写入的中文合并键，维护时迁到 ~other。
+	legacyOtherLabel = "其他"
+	// PruneBatchDays 是每日正常清理最多处理的小时过期日期数；首次启动用 60 天追赶。
+	PruneBatchDays        = 3
+	PruneCatchupBatchDays = 60
 
-	keepHosts = CollapseKeepHosts // 一天最多留这么多个访问目标,其余并到「其他」
+	keepHosts = CollapseKeepHosts // 一个桶最多留这么多个访问目标,其余并到「其他」
 
 	dayLayout       = "2006-01-02"
 	defaultKeepMths = 12
@@ -289,20 +298,29 @@ func (s *Store) Reset() error {
 	})
 }
 
-// Maintain 做每天一次的清理:删掉超过 keepMonths 个月的日子、超过 HourKeepDays 天的小时明细。
-func (s *Store) Maintain(now time.Time, keepMonths int) error {
+func normalizeKeepMonths(keepMonths int) int {
 	if keepMonths <= 0 {
-		keepMonths = defaultKeepMths
+		return defaultKeepMths
 	}
 	if keepMonths > 36 {
-		keepMonths = 36
+		return 36
 	}
+	return keepMonths
+}
+
+// Maintain 是显式全量维护：删掉超过 keepMonths 个月的日子、超过
+// HourKeepDays 天的小时明细，并立即折叠全部超限小时/整日桶（供单测与显式维护）。
+// 后台采集使用 PruneBatch + UncollapsedBuckets + CollapseBucket 的增量队列。
+func (s *Store) Maintain(now time.Time, keepMonths int) error {
+	keepMonths = normalizeKeepMonths(keepMonths)
 	cutDel := now.AddDate(0, -keepMonths, 0).Format(dayLayout)
 	cutHours := now.AddDate(0, 0, -HourKeepDays).Format(dayLayout)
-	return s.exec(func(db *sql.DB) error {
+	err := s.exec(func(db *sql.DB) error {
+		if err := migrateOtherLabel(db); err != nil {
+			return err
+		}
 		// 四条删除放进同一个事务:中途失败整体回滚,不留半清理的状态,也只拿一次写锁。
-		// 事务必须在合并「其他」之前提交 —— 下面 collapseDay 会自己开事务,
-		// 而 daysOf 另开一个读连接,两者同时持锁会互相等。
+		// 事务必须在合并「其他」之前提交 —— 下面 collapseDay 会自己开事务。
 		tx, err := db.BeginTx(context.Background(), nil)
 		if err != nil {
 			return err
@@ -325,40 +343,203 @@ func (s *Store) Maintain(now time.Time, keepMonths int) error {
 		if e := tx.Commit(); e != nil {
 			return e
 		}
-		// 超过 CollapseAfterDays 天的整日数据:访问目标太多就合并到「其他」
-		cutCollapse := now.AddDate(0, 0, -CollapseAfterDays).Format(dayLayout)
-		days, err := s.daysOf("")
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	// 7 天内的小时桶和 7 天前的整日桶都按 526 的 findUncollapsedBuckets 规则折叠。
+	buckets, err := s.UncollapsedBuckets(now)
+	if err != nil {
+		return err
+	}
+	for _, d := range buckets {
+		if _, err := s.CollapseBucket(d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PruneBatch 做一次有界的保留期清理：每次最多删除 maxExpiredHourDays 个过期小时
+// 日期，首次/改保留月数后可用 60 天追赶，避免一次性重写长尾。只负责剪枝，不折叠。
+func (s *Store) PruneBatch(now time.Time, keepMonths, maxExpiredHourDays int) error {
+	keepMonths = normalizeKeepMonths(keepMonths)
+	if maxExpiredHourDays <= 0 {
+		maxExpiredHourDays = PruneBatchDays
+	}
+	cutDel := now.AddDate(0, -keepMonths, 0).Format(dayLayout)
+	cutHours := now.AddDate(0, 0, -HourKeepDays).Format(dayLayout)
+	return s.exec(func(db *sql.DB) error {
+		if err := migrateOtherLabel(db); err != nil {
+			return err
+		}
+		tx, err := db.BeginTx(context.Background(), nil)
 		if err != nil {
 			return err
 		}
-		today := now.Format(dayLayout)
-		for _, d := range days {
-			if d >= cutCollapse || d == today {
-				continue
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.Exec(`DELETE FROM main_traffic_cross WHERE day < ?`, cutDel); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM traffic_daily WHERE day < ?`, cutDel); err != nil {
+			return err
+		}
+		rows, err := tx.Query(`SELECT d FROM (
+			SELECT substr(day,1,10) AS d FROM traffic_daily
+			WHERE instr(day,'@') > 0 AND substr(day,1,10) < ?
+			UNION
+			SELECT day AS d FROM main_traffic_cross WHERE day < ?
+		) ORDER BY d LIMIT ?`, cutHours, cutHours, maxExpiredHourDays)
+		if err != nil {
+			return err
+		}
+		var expired []string
+		for rows.Next() {
+			var d string
+			if err := rows.Scan(&d); err != nil {
+				_ = rows.Close()
+				return err
 			}
-			if err := collapseDay(db, d); err != nil {
+			expired = append(expired, d)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, d := range expired {
+			if _, err := tx.Exec(`DELETE FROM traffic_daily WHERE instr(day,'@') > 0 AND substr(day,1,10) = ?`, d); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM main_traffic_cross WHERE day = ?`, d); err != nil {
 				return err
 			}
 		}
-		return nil
+		return tx.Commit()
 	})
 }
 
-// collapseDay 把一天的访问目标里排在 keepHosts 之后的合并成「其他」。
-// 已经有「其他」这一行的日子不再动(说明合并过了)。
-func collapseDay(db *sql.DB, day string) error {
-	var has int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM traffic_daily WHERE day = ? AND kind = 'host' AND key = ?`,
-		day, OtherLabel).Scan(&has); err != nil {
+// UncollapsedBuckets 对齐 526 findUncollapsedBuckets：
+//   - 近 7 天 [now-7d, today) 的小时 host 桶，排除 ~other 后 host 数 > 300；
+//   - 早于 now-7d 的整日 host 桶，排除 ~other 后 host 数 > 300。
+//
+// 先小时桶后整日桶，每类按 day 升序。
+func (s *Store) UncollapsedBuckets(now time.Time) ([]string, error) {
+	cut := now.AddDate(0, 0, -CollapseAfterDays).Format(dayLayout)
+	today := now.Format(dayLayout)
+	var out []string
+	err := s.exec(func(db *sql.DB) error {
+		query := func(q string, args ...any) error {
+			rows, err := db.QueryContext(context.Background(), q, args...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var d string
+				if err := rows.Scan(&d); err != nil {
+					return err
+				}
+				out = append(out, d)
+			}
+			return rows.Err()
+		}
+		if err := query(`
+		SELECT day FROM traffic_daily
+		WHERE day >= ? AND day < ? AND instr(day, '@') > 0 AND kind = 'host' AND key != ?
+		GROUP BY day
+		HAVING COUNT(*) > ?
+		ORDER BY day`, cut, today, OtherLabel, HourlyCollapseKeepHosts); err != nil {
+			return err
+		}
+		return query(`
+		SELECT day FROM traffic_daily
+		WHERE day < ? AND instr(day, '@') = 0 AND kind = 'host' AND key != ?
+		GROUP BY day
+		HAVING COUNT(*) > ?
+		ORDER BY day`, cut, OtherLabel, keepHosts)
+	})
+	return out, err
+}
+
+// CollapseBucket 对单个整日或小时桶做访问目标折叠，返回是否实际发生合并。
+func (s *Store) CollapseBucket(day string) (bool, error) {
+	var changed bool
+	err := s.exec(func(db *sql.DB) error {
+		if err := migrateOtherLabel(db); err != nil {
+			return err
+		}
+		var err error
+		changed, err = collapseDay(db, day)
+		return err
+	})
+	return changed, err
+}
+
+// migrateOtherLabel 把旧 main 写入的「其他」合并行迁到 526 的 ~other；
+// 两者同时存在时按流量累加，避免升级后重复显示或丢量。
+func migrateOtherLabel(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM traffic_daily WHERE kind = 'host' AND key = ?`, legacyOtherLabel).Scan(&n); err != nil {
 		return err
 	}
-	if has > 0 {
+	if n == 0 {
 		return nil
 	}
-	rows, err := db.Query(`SELECT key, up, down, conns FROM traffic_daily
-WHERE day = ? AND kind = 'host' ORDER BY (up + down) DESC, key`, day)
+	tx, err := db.Begin()
 	if err != nil {
 		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(`SELECT day, up, down, conns FROM traffic_daily WHERE kind = 'host' AND key = ?`, legacyOtherLabel)
+	if err != nil {
+		return err
+	}
+	type otherRow struct {
+		day             string
+		up, down, conns int64
+	}
+	var all []otherRow
+	for rows.Next() {
+		var r otherRow
+		if err := rows.Scan(&r.day, &r.up, &r.down, &r.conns); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		all = append(all, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, r := range all {
+		if _, err := tx.Exec(`INSERT INTO traffic_daily (day, kind, key, up, down, conns)
+VALUES (?, 'host', ?, ?, ?, ?)
+ON CONFLICT(day, kind, key) DO UPDATE SET
+up = up + excluded.up, down = down + excluded.down, conns = conns + excluded.conns`,
+			r.day, OtherLabel, r.up, r.down, r.conns); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM traffic_daily WHERE kind = 'host' AND key = ?`, legacyOtherLabel); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// collapseDay 把一天(或小时)的访问目标里排在 keepHosts 之后的合并成 ~other。
+// 526 的 CollapseDay 每次都会重新取除 ~other 外的行；已有 ~other 不妨碍再合并。
+func collapseDay(db *sql.DB, day string) (bool, error) {
+	rows, err := db.Query(`SELECT key, up, down, conns FROM traffic_daily
+WHERE day = ? AND kind = 'host' AND key != ? ORDER BY (up + down) DESC, key`, day, OtherLabel)
+	if err != nil {
+		return false, err
 	}
 	type hr struct {
 		key             string
@@ -369,37 +550,44 @@ WHERE day = ? AND kind = 'host' ORDER BY (up + down) DESC, key`, day)
 		var h hr
 		if err := rows.Scan(&h.key, &h.up, &h.down, &h.conns); err != nil {
 			rows.Close()
-			return err
+			return false, err
 		}
 		all = append(all, h)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return false, err
 	}
-	if len(all) <= keepHosts {
-		return nil
+	limit := keepHosts
+	if strings.Contains(day, "@") {
+		limit = HourlyCollapseKeepHosts
+	}
+	if len(all) <= limit {
+		return false, nil
 	}
 	var ou, od, oc int64
 	tx, err := db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, h := range all[keepHosts:] {
+	for _, h := range all[limit:] {
 		ou += h.up
 		od += h.down
 		oc += h.conns
 		if _, err := tx.Exec(`DELETE FROM traffic_daily WHERE day = ? AND kind = 'host' AND key = ?`, day, h.key); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if _, err := tx.Exec(`INSERT INTO traffic_daily (day, kind, key, up, down, conns) VALUES (?, 'host', ?, ?, ?, ?)
 ON CONFLICT(day, kind, key) DO UPDATE SET up = up + excluded.up, down = down + excluded.down, conns = conns + excluded.conns`,
 		day, OtherLabel, ou, od, oc); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ---- 读 ----

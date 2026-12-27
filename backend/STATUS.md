@@ -851,3 +851,18 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
   - 单测覆盖项：写失败自动重试、Reset 清缓存、并发与代际重排；真机未做破坏性故障注入/恢复出厂。
 - 证据：`E:/Claude/ob521perf-results/{main-6,upstream-5}-{debounce,maxwait,close,site-isolation}.json`；临时构建 `E:/Claude/ob521perf-build/openbox-panel-{amd64,arm64}`；恢复备份 `/e/tmp/baseline-521perf-{5,6}.tar.gz`。恢复后 `.6` binary `ee0d25ff…`、`.5` binary `b570b1f4…`，两机 health 200、带 cookie 的 latency-history 200 且无测试时间戳，`/tmp` 备份已清。
 - 边界：未改前端源码/dist、三语、内核、HTTP 路由；A~H 未触碰；未改主路由/未动 `.7`。
+
+
+## 2026-12-27 v0.1.521 SQLite 页缓存、后台 WAL 截断/空洞回收与历史小时流量长尾折叠（性能项，对齐 526）
+
+- 预检：`backend/docs/RECONCILE-521-SQLITE-STATIC.md` 按 462/main/526 逐项预检；526 以本地 `v0.1.526` 二进制反汇编核对（`dsnForPath/initSchemaAndPragmas`、`MaintainWithOptions`、`runDBMaintenanceLoop`、`TrafficCollector.flushLoop/pruneIfDue/findUncollapsedBuckets/collapseOne`）。
+- 后端对齐：`backend/internal/store/sqlite.go` DSN 增加 `busy_timeout(60000)/synchronous(NORMAL)/wal_autocheckpoint(1000)/cache_size(-8000)/temp_store(MEMORY)`，`ensureSchema` 前新库设 `auto_vacuum=INCREMENTAL`、1~4 页库 VACUUM 迁移（失败回退 NONE），`sdb` 复用 `openDB`；新增 `maintenance.go`、`diskfree_*.go` 实现 120s 首轮全量、10min WAL 专用分支（30s 超时，WAL>4MiB 才 `wal_checkpoint(TRUNCATE)`）、24h 全量（180s 超时，≥8MiB INCREMENTAL 做 `incremental_vacuum(2000)`；旧库 freelist≥32MiB 且占比≥0.3 时按分区+临时目录可用空间检查后迁移，失败回退 NONE，成功/跳过/失败日志按 526 原文）；`backend/cmd/openbox-backend/main.go` 将 `RunMaintenanceLoop` 挂入后台收尾链并等其退出。
+- 流量对齐：`internal/traffic` `CollapseAfterDays=7`、`HourlyCollapseKeepHosts=100`、`OtherLabel="~other"` 并迁移旧「其他」；`UncollapsedBuckets/CollapseBucket/PruneBatch`；Collector 用独立 60s `flushTick`，每次 `Flush→pruneIfDue→collapseOne`；`collapseOne` 按 526 最多 6 候选，小时桶成功/失败后继续、整日桶成功/失败后结束本轮，失败 `attempts++`/≤3 放回队尾/>3 丢弃并打 `[traffic] 折叠历史域名桶失败(%s, attempt=%d):%v`。未改前端/三语/`panel/dist`/内核/HTTP 路由。
+- 本地验证：`gofmt`/`git diff --check` 通过；`go vet ./...` 通过；`go test -count=1 ./internal/store ./internal/traffic ./internal/api/traffic` 通过（store 21.187s / traffic 11.980s / api/traffic 0.822s）；全量 `go test ./...` 仅既有 Windows `internal/mihomo` 10 项与 `internal/nsprobe TestRunFailures/端口没人听:对方拒绝连接` 失败；Linux amd64/arm64 构建通过，sha256 `ec975a37…d520` / `6fabf5e0…012e`；`verify-i18n.py` 2793/2793/2793 通过。
+- 真机（`.6` 临时 `39caf4…`/最终 `ec975a37…` vs `.5` 原版 `b570b1f4…c43aab`；测后两机恢复基线）：
+  - PRAGMA/新库：`.6` 设备 `connpragmas` 返回 `cache_size:-8000,temp_store:2,synchronous:1,wal_autocheckpoint:1000,busy_timeout:60000,journal_mode:wal`；空数据目录由设备二进制建库两次均 `auto_vacuum:2`（旧基线库保持 0）；`.5` 连接级按 526 反汇编对照，持久项实测 `auto_vacuum=0/journal_mode=wal`；`.6` `.5` 均看到 120s 首轮全量存量回收日志（`回收前空闲 34 MB`），迁移后 `auto_vacuum=2,freelist 0/14`。
+  - 后台 WAL：`.6` 11:48:04 启动，11:57 WAL `6,703,272` 字节且辅助连接仍 `holding`，12:00:05（+约 10min）WAL=`0`，数据/health 正常；10min 专用分支真机命中。`.6`/`.5` 首轮 120s 日志均在启动后约 120s。
+  - 空洞回收：设备上用生产 `store.Maintain` 跑临时库（12MB blob 删除），`freelist_count 3076→1076`、`page_count 3095→1093`、`IncrementalVacuumed=true/WALTruncated=true`；真机动作通过。24h 周期未等待真机（反汇编常量+短周期单测），磁盘不足两分支/回滚仅单测。
+  - 流量折叠：`.5` 305/322 超限桶 → `101/301` 行、`~other` 非零、sum 不变；`.6` 最终构建 1 小时+1 整日桶 t+55s 未折、t+72s 同轮均折（101/301）；另 2 小时+2 整日桶 t+87s 两个小时+第一个整日已折、第二个整日 t+165s 再折；`usage.collapseAfterDays=7,collapseKeepHosts=300,hourKeepDays=7` 两机一致。失败重试/旧键迁移单测覆盖。
+- 边界：24h 全量周期、30s/180s 超时触发与磁盘不足/VACUUM 失败分支未做真机破坏性注入（单测/反汇编覆盖）；前端无改动未重拍浏览器截图（两机 dist 均含既有 `~other` 映射）；自研无 `diag.WaitInitialPhase`，60s ticker 在 `Run` 启动即起（首轮比 526 早 0–7s）。未改主路由/未动 `.7`/未触碰 A~H。
+- 证据：`E:/Claude/ob521sql-results/`（baseline、run2/4/5/6 输出、go-test 日志、restore 记录）；构建 `E:/Claude/ob521sql-build/`；临时工具源码 `E:/Claude/ob521sql-tools/`（不在提交内）。最终恢复：`.6` `ee0d25ff…7913`、DB 1,675,264 字节、health 200；`.5` `b570b1f4…c43aab`、health 200；两机 /tmp 测试文件已清。

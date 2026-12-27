@@ -2,6 +2,9 @@ package traffic
 
 import (
 	"context"
+	"fmt"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
@@ -33,7 +36,13 @@ type Collector struct {
 	have             bool
 	lastUp, lastDown int64
 	seen             map[string][2]int64
+
+	maintMu          sync.Mutex
 	maintainedDay    string
+	maintainedMonths int
+	pruned           bool
+	collapseQueue    []string
+	collapseAttempts map[string]int
 }
 
 func (c *Collector) now() time.Time {
@@ -114,34 +123,117 @@ func (c *Collector) Tick(ctx context.Context) error {
 	if err := c.Store.Record(now, d); err != nil {
 		return err
 	}
-	c.maintainOnce(now)
 	return nil
 }
 
-// maintainOnce 每天(含启动后第一次记数时)做一次清理。
-func (c *Collector) maintainOnce(now time.Time) {
-	day := now.Format(dayLayout)
-	if c.maintainedDay == day {
-		return
-	}
-	c.maintainedDay = day
+// pruneIfDue 对齐 526 pruneIfDue：每天(或保留月数改变后)做一次有界剪枝，
+// 并扫描 >300 个访问目标的小时/整日桶放入队列；首次最多追赶 60 天。
+func (c *Collector) pruneIfDue(now time.Time) {
 	months := 0
 	if c.KeepMonths != nil {
 		months = c.KeepMonths()
 	}
-	if err := c.Store.Maintain(now, months); err != nil && c.OnError != nil {
-		c.OnError(err)
+	normalized := normalizeKeepMonths(months)
+	day := now.Format(dayLayout)
+	c.maintMu.Lock()
+	if c.maintainedDay == day && c.maintainedMonths == normalized {
+		c.maintMu.Unlock()
+		return
+	}
+	catchup := !c.pruned
+	c.maintMu.Unlock()
+
+	batchDays := PruneBatchDays
+	if catchup {
+		batchDays = PruneCatchupBatchDays
+	}
+	if err := c.Store.PruneBatch(now, normalized, batchDays); err != nil {
+		if c.OnError != nil {
+			c.OnError(err)
+		}
+		return
+	}
+	buckets, scanErr := c.Store.UncollapsedBuckets(now)
+	c.maintMu.Lock()
+	c.pruned = true
+	c.maintainedDay = day
+	c.maintainedMonths = normalized
+	if scanErr == nil {
+		seen := make(map[string]bool, len(c.collapseQueue)+len(buckets))
+		for _, b := range c.collapseQueue {
+			seen[b] = true
+		}
+		for _, b := range buckets {
+			if !seen[b] {
+				c.collapseQueue = append(c.collapseQueue, b)
+				seen[b] = true
+			}
+		}
+	}
+	c.maintMu.Unlock()
+	if scanErr != nil && c.OnError != nil {
+		c.OnError(scanErr)
 	}
 }
 
-// Run 按 interval 采样,直到 ctx 结束;每 flushEvery 写一次盘,退出前再写一次。
+// collapseOne 对齐 526 collapseOne：一次 flush 最多处理 6 个候选桶。
+// 折叠成功的小时桶（键含 '@'）继续消费下一个，整日桶成功后结束本轮；
+// 失败时桶移到队尾，累计第 4 次失败丢弃并交给 OnError 记录日志，避免坏桶卡死队列。
+func (c *Collector) collapseOne() {
+	for i := 0; i < 6; i++ {
+		c.maintMu.Lock()
+		if len(c.collapseQueue) == 0 {
+			c.maintMu.Unlock()
+			return
+		}
+		day := c.collapseQueue[0]
+		c.collapseQueue = c.collapseQueue[1:]
+		c.maintMu.Unlock()
+
+		hourly := strings.IndexByte(day, '@') >= 0
+		if _, err := c.Store.CollapseBucket(day); err != nil {
+			c.maintMu.Lock()
+			if c.collapseAttempts == nil {
+				c.collapseAttempts = map[string]int{}
+			}
+			c.collapseAttempts[day]++
+			attempt := c.collapseAttempts[day]
+			if attempt > 3 {
+				delete(c.collapseAttempts, day)
+			} else {
+				c.collapseQueue = append(c.collapseQueue, day)
+			}
+			c.maintMu.Unlock()
+			if c.OnError != nil {
+				c.OnError(fmt.Errorf("[traffic] 折叠历史域名桶失败(%s, attempt=%d):%v", day, attempt, err))
+			}
+			if !hourly {
+				return
+			}
+			continue
+		}
+		c.maintMu.Lock()
+		if c.collapseAttempts != nil {
+			delete(c.collapseAttempts, day)
+		}
+		c.maintMu.Unlock()
+		if !hourly {
+			return
+		}
+	}
+}
+
+// Run 按 interval 采样,直到 ctx 结束;60s 的 flush 定时器与 526 flushLoop 同节拍：
+// 每次先 Flush，再 pruneIfDue，再消费历史桶队列；退出前再写一次盘。
 func (c *Collector) Run(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = DefaultInterval
 	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
-	lastFlush := time.Now()
+	flushTick := time.NewTicker(flushEvery)
+	defer flushTick.Stop()
+	c.pruneIfDue(c.now())
 	report := func(err error) {
 		if err != nil && c.OnError != nil {
 			c.OnError(err)
@@ -154,10 +246,11 @@ func (c *Collector) Run(ctx context.Context, interval time.Duration) {
 			return
 		case <-tick.C:
 			report(c.Tick(ctx))
-			if time.Since(lastFlush) >= flushEvery {
-				report(c.Store.Flush())
-				lastFlush = time.Now()
-			}
+		case <-flushTick.C:
+			report(c.Store.Flush())
+			now := c.now()
+			c.pruneIfDue(now)
+			c.collapseOne()
 		}
 	}
 }

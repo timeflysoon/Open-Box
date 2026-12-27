@@ -4168,14 +4168,21 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		return wait
 	}
 	// 最后:等后台采集(含 Collect / 延迟调度器)都停下来后,把延迟历史尚未到防抖时间的脏数据补写盘。
+	// 同时挂上 SQLite 后台维护循环：30s 检查 WAL 截断、180s 做空洞回收，ctx 取消即退出。
 	withResources := background
 	background = func(ctx context.Context) func() {
 		wait := func() {}
 		if withResources != nil {
 			wait = withResources(ctx)
 		}
+		maintenanceDone := make(chan struct{})
+		go func() {
+			defer close(maintenanceDone)
+			store.RunMaintenanceLoop(ctx, cfg.DataDir, log)
+		}()
 		return func() {
 			wait()
+			<-maintenanceDone
 			if err := nodeHistory.Close(); err != nil {
 				log.Warn("延迟历史落盘失败", "error", err)
 			}

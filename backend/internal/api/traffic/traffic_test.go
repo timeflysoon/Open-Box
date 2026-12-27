@@ -93,7 +93,8 @@ func TestEndpoints(t *testing.T) {
 	}
 
 	m = decode(get(d, "GET", "/api/openbox/traffic/usage"))
-	if m["days"] != float64(1) || m["hourKeepDays"] != float64(traffic.HourKeepDays) || m["newestDay"] != "2026-10-28" {
+	if m["days"] != float64(1) || m["hourKeepDays"] != float64(traffic.HourKeepDays) || m["newestDay"] != "2026-10-28" ||
+		m["collapseAfterDays"] != float64(7) || m["collapseKeepHosts"] != float64(300) {
 		t.Errorf("usage: %v", m)
 	}
 }
