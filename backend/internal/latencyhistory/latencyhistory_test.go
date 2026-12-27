@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -555,10 +556,9 @@ func TestFlushFailureKeepsDirtyAndRetries(t *testing.T) {
 	s.FlushDelay = 30 * time.Millisecond
 	s.FlushMaxWait = 200 * time.Millisecond
 	ctx := context.Background()
-	writes := 0
+	var writes atomic.Int32
 	s.writeFile = func(name string, v any) error {
-		writes++
-		if writes == 1 {
+		if writes.Add(1) == 1 {
 			return errors.New("模拟写失败")
 		}
 		return s.Store.Save(name, v)
@@ -570,16 +570,16 @@ func TestFlushFailureKeepsDirtyAndRetries(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		raw := store.RawValue(dir, "latency-history")
-		if writes >= 2 && strings.Contains(raw, ts(1)) {
+		if writes.Load() >= 2 && strings.Contains(raw, ts(1)) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("写失败后未自动重试落盘: writes=%d raw=%q", writes, raw)
+			t.Fatalf("写失败后未自动重试落盘: writes=%d raw=%q", writes.Load(), raw)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if writes != 2 {
-		t.Fatalf("应失败一次后重试一次,实际写次数 %d", writes)
+	if writes.Load() != 2 {
+		t.Fatalf("应失败一次后重试一次,实际写次数 %d", writes.Load())
 	}
 	if h, up, _ := s.Get(ctx); len(h["HK"]) != 1 || up == 0 {
 		t.Fatalf("写失败不能回滚内存状态: %v %d", h, up)

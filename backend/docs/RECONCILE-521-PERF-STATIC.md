@@ -45,7 +45,7 @@
 - `go vet ./...`：通过。
 - Linux 构建：`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o openbox-panel-amd64 ./cmd/openbox-backend` → 21,536,928 字节，sha256 `4db05e79bebb84973ae5a7e874c8374cb18fbd153224024cddb3f956d1c55e3f`；arm64 同参数 → 19,923,104 字节，sha256 `5e84dd5bd599af8df2e2187c51f2896499e35426262fcde2e81e0175115f3349`。
 - `python panel/scripts/verify-i18n.py`：`en/zh/zh-tw` 均 2793 键，通过。
-- 注：Windows 主机无 cgo 环境，未跑 `-race`；并发用例在普通 `go test` 下通过。
+- 注：Windows 主机无 cgo 环境未跑 `-race`；首轮 CI 在 `TestFlushFailureKeepsDirtyAndRetries` 报测试闭包 `writes++` 与测试轮询读的 data race，改为 `atomic.Int32` 后，WSL Linux Go 1.27.4 执行 `go test -race -count=1 -timeout 120s ./internal/latencyhistory ./internal/api/latencyhistory ./internal/api/latency ./internal/sitelatency ./cmd/openbox-backend` 全通过（3.467s / 1.086s / 3.281s / 1.865s / 8.214s）。
 
 ### 真机逐项对照（.6 main 临时 vs .5 v0.1.526）
 
