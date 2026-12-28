@@ -158,6 +158,9 @@ func Fetch(ctx context.Context, client *http.Client, rawURL, userAgent string) (
 	return &Fetched{Body: body, Usage: ParseUserinfo(resp.Header.Get("Subscription-Userinfo"))}, nil
 }
 
+// DescribeHTTPStatus 导出给 curl 回退共用,文案与 Go HTTP 路径一致。
+func DescribeHTTPStatus(code int) string { return describeHTTPStatus(code) }
+
 // describeHTTPStatus 按上游 engine/subscription-fetch.mjs 的口径说明状态码。
 func describeHTTPStatus(code int) string {
 	switch {

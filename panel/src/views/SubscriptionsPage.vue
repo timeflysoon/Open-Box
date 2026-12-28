@@ -143,32 +143,32 @@
       v-model="showDeleteDialog"
       :title="$t('subscriptionDeleteTitle')"
     >
-      <div class="flex flex-col gap-4 p-2">
+      <div class="p-2">
         <p class="text-sm">
           {{ $t('subscriptionDeleteConfirm', { name: pendingDelete?.name || '' }) }}
         </p>
-        <div class="flex justify-end gap-2">
-          <button
-            type="button"
-            class="btn btn-sm"
-            @click="showDeleteDialog = false"
-          >
-            {{ $t('cancel') }}
-          </button>
-          <button
-            type="button"
-            class="btn btn-error btn-sm"
-            :disabled="deleting"
-            @click="confirmDelete"
-          >
-            <span
-              v-if="deleting"
-              class="loading loading-spinner loading-xs"
-            />
-            {{ $t('confirm') }}
-          </button>
-        </div>
       </div>
+      <template #footer>
+        <button
+          type="button"
+          class="btn btn-sm"
+          @click="showDeleteDialog = false"
+        >
+          {{ $t('cancel') }}
+        </button>
+        <button
+          type="button"
+          class="btn btn-error btn-sm"
+          :disabled="deleting"
+          @click="confirmDelete"
+        >
+          <span
+            v-if="deleting"
+            class="loading loading-spinner loading-xs"
+          />
+          {{ $t('confirm') }}
+        </button>
+      </template>
     </DialogWrapper>
   </div>
 </template>

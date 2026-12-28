@@ -1554,3 +1554,8 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 
 ## update.sh 回归上游 526 明文（2026-12-28 修正）
 - `scripts/update.sh` 改为 upstream/main v0.1.526 整份脚本；仅保留 `REPO`/安装 URL、根 `geodata/` 组件适配、`components.json` 缺失时的 `TRUSTED_DIRECT_BROKEN=0` 复位。本轮自行添加的 `OPENBOX_FETCH_TRIES` 重试、镜像顺序、超时、`probing` 改写均已删除。
+
+## 订阅拉取自动回退与删除确认（2026-12-28，对齐 526）
+- 526 `configapi.fetchOneURL` 在 Go HTTP 直连传输失败且地址非内网/本机时用本机面板代理 `http://127.0.0.1:7891` 重试，仍失败再用系统 curl 回退（`curlFetch`/`curlChildEnv`/`curlFetchText` 等）。main 原默认 Fetcher 只有一次 Go HTTP 直连。
+- 对齐：`subs.New` 默认 Fetcher 增加 `localPanelProxyURL` 探测与 Go HTTP 经 7891 重试；仍失败用系统 curl（URL/UA 经 stdin `--config -`，避免进程参数泄露），返回与 Go 路径一致的 `FetchError`/用量；`sub.DescribeHTTPStatus` 导出共用。显式 `proxyOutbound` 的请求不改变出口。`SubscriptionsPage.vue` 删除确认弹窗按钮移入 `#footer` 与 526 一致（弹窗标题/文案原先已存在）。
+- 验证：见 STATUS 2026-12-28 段；`.6` 真机预览/刷新在首个连接 RST 后回退成功，删除弹窗实测存在；测后恢复 v1.1.563 基线。

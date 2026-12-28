@@ -290,7 +290,30 @@ func New(st *store.Store, fetch Fetcher) *Service {
 			if proxyURL != nil && isLoopbackHost(u) {
 				proxyURL = nil
 			}
-			return sub.Fetch(ctx, clientWithProxy(client, proxyURL), u, ua)
+			fetched, err := sub.Fetch(ctx, clientWithProxy(client, proxyURL), u, ua)
+			if err == nil || proxyURL != nil || isLoopbackHost(u) || !isTransportFetchError(err) {
+				return fetched, err
+			}
+			// 526:直连 Go HTTP 传输失败(连接被重置/超时等)且本机面板代理在监听时,
+			// 自动改走 127.0.0.1:7891 再试;仍失败再回退系统 curl。只在直连路径做,
+			// 已显式配置代理出口的请求不改变用户的出口选择。
+			fallback := localPanelProxyURL()
+			if fallback != nil {
+				fetched2, err2 := sub.Fetch(ctx, clientWithProxy(client, fallback), u, ua)
+				if err2 == nil {
+					return fetched2, nil
+				}
+				if !isTransportFetchError(err2) {
+					return nil, err2
+				}
+				if fetched3, err3 := fetchWithCurl(ctx, u, ua, fallback); err3 == nil {
+					return fetched3, nil
+				}
+			}
+			if fetched4, err4 := fetchWithCurl(ctx, u, ua, nil); err4 == nil {
+				return fetched4, nil
+			}
+			return nil, err
 		}
 	}
 	return &Service{st: st, fetch: fetch, now: time.Now, login: newLoginState(), log: slog.Default()}

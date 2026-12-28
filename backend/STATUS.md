@@ -1014,3 +1014,10 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 ## 2026-12-28 update.sh 改为直接采用上游 526 明文脚本
 - 按用户要求，`scripts/update.sh` 整体替换为 upstream/main（v0.1.526，sha256 `584840b2…`）版本，删除本轮在旧脚本上自行增加的代理重试次数、镜像顺序、探测超时、progress 阶段等改动，后续升级网络行为以上游 526 脚本为准。
 - 仅保留自研仓库必需的 3 类适配：`REPO`/安装提示 URL 改为 `timeflysoon/Open-Box`；完整包带根 `geodata/` 时纳入替换组件；可选 `components.json` 缺失/schema:1/plan 失败时复位 `TRUSTED_DIRECT_BROKEN=0`。其余内容与上游 526 一致；未改 `uninstall.sh` 与例外 F。
+
+## 2026-12-28 订阅预览/首次刷新网络回退与删除确认弹窗对齐 526
+- 根因：main 的默认订阅 Fetcher 只有一次 Go HTTP 直连，缺 526 的「直连传输失败 → 本机 127.0.0.1:7891 面板代理重试 → 系统 curl 回退」链路；首次添加/修改订阅的自动预览、首次刷新订阅在 `.6` 上遇到连接重置即弹出 `没预览成功/没刷新成功:curl: (56) Recv failure: Connection reset by peer`。526 前端同样会对预览/刷新失败弹通知，但其后端会在直连传输失败后回退，因此成功不弹错。
+- 修复：`backend/internal/subs/curlfallback.go` 新增本机 7891 探测（150ms TCP）与 526 风格回退；`subs.New` 默认 Fetcher 对非回环地址、未显式配置代理出口且 `FetchError.StatusCode==0` 的传输错误，自动经 `http://127.0.0.1:7891` 重试；仍失败再调用系统 `curl --config -`（URL/UA 只写 stdin，不出现在进程参数/日志）并解析 `Subscription-Userinfo`。`sub.DescribeHTTPStatus` 导出供回退共用状态码文案。新增 `curlfallback_test.go`（curl 取正文/用量/404、本机代理回退、传输错误判定）。
+- 删除订阅确认：`SubscriptionsPage.vue` 保留/核对 526 同款确认弹窗（标题 `删除订阅`、`subscriptionDeleteConfirm` 文案、取消/确定按钮），并按 526 把按钮移入 `DialogWrapper` 的 `#footer` 插槽；`uninstall.sh` 与例外 F 未改。
+- 真机验证（`.6` 临时新面板二进制 + 本地复位订阅服务器，测后恢复 v1.1.563 基线）：preview 请求首个直连 TCP 连接被 RST 后自动回退并发成功（HTTP 200，0.10s，返回 1 个节点与用量）；refresh 首次连接被 RST 后自动回退成功（HTTP 200，0.12s，`changed:false,nodeCount:1`）；headless Edge 打开 `.6` 订阅管理页点击删除，弹窗文本 `删除订阅 / 删除"ResetTest2"?它的节点也会一并移除,且无法撤销。 / 取消 / 确定`，订阅仍存在（点取消前未删除）。
+- 本地验证：`go test ./internal/subs ./internal/sub ./internal/api/subscriptions` 通过；`go vet ./internal/subs ./internal/sub` 通过；panel `vue-tsc --noEmit` 与 `vite build`（含 precompress）通过。`.5` 未改动；`.6` 已恢复 v1.1.563 基线（面板 sha `5f1dce01…`、update.sh `af48656d…`、mihomo 运行、日状态 idle）。
