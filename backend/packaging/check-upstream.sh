@@ -49,12 +49,17 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT INT TERM
 
 info "取上游最新号码(探测 $KERNEL_SOURCE_REPO,备份 $KERNEL_BACKUP_REPO)"
+GEO_PIN_ARGS=""
+if [ "$GEODATA_SOURCE" = "pinned" ]; then
+  GEO_PIN_ARGS="--geodata-pin $GEODATA_PIN_REF"
+fi
 "$PYTHON_BIN" "$HERE/check-upstream.py" resolve \
   --out "$TMP/observed.json" \
   --repo-kernel "https://github.com/$KERNEL_SOURCE_REPO" \
   --repo-backup "https://github.com/$KERNEL_BACKUP_REPO" \
   --repo-geodata "https://github.com/$GEODATA_UPSTREAM_REPO" \
   --geodata-branch "$GEODATA_UPSTREAM_BRANCH" \
+  $GEO_PIN_ARGS \
   --repo-upstream-singbox "https://github.com/$OFFICIAL_SINGBOX_REPO" \
   --repo-upstream-mihomo "https://github.com/$OFFICIAL_MIHOMO_REPO" \
   --lock "$LOCK" || die "取上游号码失败"

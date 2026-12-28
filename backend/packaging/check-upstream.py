@@ -10,7 +10,8 @@
                  只看一件事:备份里的 v0.1.* 跟到作者最新了没有。没跟上就是「先备份」,
                  不是构建错误。**不能用 /releases/latest** —— 那个被我们自己的
                  整包发布(v1.1.x)占着,tag 必须按 v0.1.* 前缀自己筛。
-  meta-rules-dat sing 分支最新提交(geo/ 下的规则库源码),我们始终跟最新、自己编译。
+  meta-rules-dat sing 分支最新提交(geo/ 下的规则库源码);发布端可传 --geodata-pin
+  固定到指定的 526 基线提交(此时不联网探测规则库分支头),自己编译。
 
 不再比对 SagerNet/sing-box 和 MetaCubeX/mihomo 的 tag:我们不在它们的标签上打补丁,
 盯它们只会每天报一次「上游又动了」却没有任何可执行的动作。
@@ -163,10 +164,18 @@ def resolve(args):
     # assets 为 None 表示「没查到」,与「查到了但真的没有源码包」要分开
     has_source = None if assets is None else bool(sb_asset and mh_asset)
 
-    geo = ls_remote(args.repo_geodata, f"refs/heads/{args.geodata_branch}")
-    geo_sha = geo.get(f"refs/heads/{args.geodata_branch}")
-    if not geo_sha:
-        raise RuntimeError(f"{args.repo_geodata} 没有 {args.geodata_branch} 分支")
+    geo_pin = getattr(args, "geodata_pin", "") or ""
+    if geo_pin:
+        if not re.fullmatch(r"[0-9a-f]{40}", geo_pin):
+            raise RuntimeError(f"geodata pin 必须是 40 位小写提交号:{geo_pin}")
+        geo_sha = geo_pin
+        geo_label = "pinned"
+    else:
+        geo = ls_remote(args.repo_geodata, f"refs/heads/{args.geodata_branch}")
+        geo_sha = geo.get(f"refs/heads/{args.geodata_branch}")
+        if not geo_sha:
+            raise RuntimeError(f"{args.repo_geodata} 没有 {args.geodata_branch} 分支")
+        geo_label = args.geodata_branch
 
     # 备份仓:取最大的 v0.1.*,就是「备份已经备到哪一版」。查不到(网络抖、仓库改名)
     # 只告警不失败 —— 它是「该备份了吗」的提醒,不是发布的前提。
@@ -244,7 +253,7 @@ def resolve(args):
             # 这时改 versions.env 会因为没有资产而下载失败。
             "ready": bool(backup_ref) and backup_ref == k_ref,
         },
-        "geodata": {"ref": f"{args.geodata_branch}@{geo_sha[:12]}", "commit": geo_sha},
+        "geodata": {"ref": f"{geo_label}@{geo_sha[:12]}", "commit": geo_sha},
     }
     if baseline:
         observed["kernel_baseline"] = baseline
@@ -428,6 +437,7 @@ def main():
     r.add_argument("--repo-backup", default="https://github.com/timeflysoon/Open-Box")
     r.add_argument("--repo-geodata", default="https://github.com/MetaCubeX/meta-rules-dat")
     r.add_argument("--geodata-branch", default="sing")
+    r.add_argument("--geodata-pin", default="", help="固定规则库提交号；空则探测 sing 分支头")
     r.add_argument("--repo-upstream-singbox", default="https://github.com/SagerNet/sing-box")
     r.add_argument("--repo-upstream-mihomo", default="https://github.com/MetaCubeX/mihomo")
     r.add_argument("--lock", default="")

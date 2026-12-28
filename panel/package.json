@@ -18,7 +18,8 @@
     "lint": "eslint . --fix",
     "prepare": "husky",
     "preview": "vite preview",
-    "type-check": "vue-tsc --build --force"
+    "type-check": "vue-tsc --build --force",
+    "check:geo": "node scripts/verify-geo-catalog.mjs"
   },
   "dependencies": {
     "@eslint/plugin-kit": "^0.6.0",
