@@ -2657,6 +2657,10 @@ prepare_go_component_update() {
   write_status probing "" "" "正在读取组件版本清单"
   if ! fetch_to_file_trusted "$_manifest_base/$_manifest_name" "$TMP_DL/components.json" json; then
     warn "未取到组件清单,改用完整安装包升级。"
+    # 组件清单是可选的:这一步 404/格式不符不代表直连不可用。若不把
+    # TRUSTED_DIRECT_BROKEN 复位,后面的 .sha256 与完整包在 auto 模式下会直接跳过直连,
+    # 只轮询内置镜像并最终报「下载校验文件失败」。
+    TRUSTED_DIRECT_BROKEN=0
     return 1
   fi
   if fetch_to_file_trusted "$_manifest_base/$_manifest_name.sha256" "$TMP_DL/components.json.sha256" sha; then
@@ -2669,15 +2673,17 @@ prepare_go_component_update() {
     [ -n "$_cm_want" ] && [ "$_cm_want" = "$_cm_have" ] || die "组件清单校验失败(SHA256 不匹配),现有安装未改动。"
   else
     warn "未取到组件清单的校验文件,只按清单内容校验。"
+    TRUSTED_DIRECT_BROKEN=0
   fi
   check_cancel_and_abort
   # 老版 schema:1 清单(仅在 --rollback 到旧版 Node Release 时出现)退回完整安装包流程
   if grep -q '"schema"[[:space:]]*:[[:space:]]*1\b' "$TMP_DL/components.json" 2>/dev/null; then
     info "目标版本为旧版组件结构,改用完整安装包处理。"
+    TRUSTED_DIRECT_BROKEN=0
     return 1
   fi
   "$_go_panel" component-update plan "$TMP_DL/components.json" "$INSTALL_ROOT" "$ARCH" "$EXPECT_VERSION" \
-    > "$TMP_DL/components.plan" || return 1
+    > "$TMP_DL/components.plan" || { TRUSTED_DIRECT_BROKEN=0; return 1; }
   _cm_ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$TMP_DL/components.json" | head -n 1)
   [ -n "$_cm_ver" ] || return 1
   _cm_base="https://github.com/$REPO/releases/download/$_cm_ver"
