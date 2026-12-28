@@ -1028,3 +1028,10 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 单测：`rulesets_test.go` 新增缓存生命周期用例（命中不重转不重写、源变化只重转该源、目标文件删除后重转）；Linux 测试二进制（WSL 执行，cwd 为包目录）`internal/mihomo` 全量、`internal/hotapply`、`internal/kernelgen` 全通过；`go vet` 与 panel `vue-tsc --noEmit`/`vite build`（含 precompress）通过。
 - 真机对照（`.6` 临时新二进制 + 新 dist，测后恢复 v1.1.569 原二进制 sha `6cec2eec…` 与原 dist，`.5` 临时切 mihomo 对照后恢复 sing-box）：临时订阅 API 删除从约 9.8s 降到 1.39s（添加 1.50s，二次添加 1.41s）；headless Edge 真实 UI 删除端到端 1.73s，确认按钮 spinner 仍在但很快消失；保存单链接时所有阶段 `hasProgress=false`，仅绿色 spinner +「正在热更新到内核…」与保存按钮 spinner。`.6` 恢复后 1 条启用订阅、mihomo 运行、`pending=false`；`.5` 1 条停用订阅、sing-box 运行、`pending=false`。
 - 详见 `backend/docs/RECONCILE-526-SUBSCRIPTION-DELETE-PROGRESS-STATIC.md`；未改 `uninstall.sh`/例外 F，未提交 `backend/internal/nodequality/tmp_verify5_test.go`。
+
+## 2026-12-29 订阅节点卡片悬停/选中底色对齐 526
+
+- 预检：新增 `backend/docs/RECONCILE-526-SUBSCRIPTION-CARD-HOVER-STATIC.md`。对照 462 与 526 dist CSS：`:root --app-interactive-hover:#f1ead6`，仅暗色主题（含 forest、不含 emerald）覆盖 `#264b3d`；订阅管理页节点卡片没有 active 类，截图高亮实为卡片 `:hover`。main 修复前把 emerald 一并归入暗色选择器，`.6` 实测悬停 `rgb(38,75,61)`、文字仍为深色；`.5`（526）悬停 `rgb(241,234,214)`、深色文字正常可读。另 main 残留 337 时代的 `.proxy-node-card-active { background-color: var(--color-primary)!important }`，462/526 已无此规则（改由 v-segmented `.seg-highlight` 绘制）。
+- 对齐实现：`panel/src/assets/main.css` 拆开 emerald/forest 的 `--app-card-border` 与 `--app-interactive-hover`，仅 `[data-theme='forest']` 保留 `#264b3d`；删除 `.proxy-node-card-active` 强制实心底色旧规则。未改组件、三语、后端。
+- 验证：`prettier --check src/assets/main.css`、`vue-tsc --noEmit`、`npm run build`（vite + precompress）通过；构建 CSS 静态断言旧强制规则为 0，仅 forest 覆盖 `#264b3d`。`.6` 临时替换 dist 后 headless Edge 实测悬停 `rgb(241,234,214)`、文字/边框/非悬停背景与 `.5` 一致，截图目视确认；`.6` 测前为 v1.1.570（二进制 `69b3d96a…`）原 dist 已从备份恢复，订阅 1 条启用、mihomo 运行、`pending=false`；`.5` 未改（526/sing-box、订阅 1 条、`pending=false`）。
+- 详见 `backend/docs/RECONCILE-526-SUBSCRIPTION-CARD-HOVER-STATIC.md`；未改 `uninstall.sh`/例外 F，未提交 `backend/internal/nodequality/tmp_verify5_test.go`。

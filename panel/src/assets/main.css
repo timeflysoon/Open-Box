@@ -1200,13 +1200,6 @@ dialog .overflow-y-scroll,
   overflow-y: auto !important;
 }
 
-/* 代理页选中的节点卡片:自定义背景下 .bg-primary 会被压成 60% 透明(上面 custom-background 那组),
-   v0.1.337 的选中卡片是实心主题色(滑动高亮块画的,卡片自身透明),这里直接把选中卡片钉成实心主题色,
-   悬停也不再变浅 */
-#app-content .proxy-node-card-active {
-  background-color: var(--color-primary) !important;
-}
-
 /* 延时 / 带宽三档配色(对齐上游 v0.1.399):绿 / 橙黄 / 红;text-orange-500、bg-orange-500 一并指向橙黄色 */
 :root {
   --app-latency-low: #00a96e;
@@ -1224,6 +1217,11 @@ dialog .overflow-y-scroll,
 [data-theme='emerald'],
 [data-theme='forest'] {
   --app-card-border: color-mix(in srgb, var(--color-base-content) 14%, transparent);
+}
+
+/* 交互悬停底色(对齐上游 v0.1.526):只有暗色主题用深绿;亮色 emerald 保持 :root 的 #f1ead6,
+   订阅/节点卡片悬停与选中卡片滑动高亮都取值于它 */
+[data-theme='forest'] {
   --app-interactive-hover: #264b3d;
 }
 

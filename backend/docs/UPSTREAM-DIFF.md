@@ -1564,3 +1564,8 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 删除订阅：526 前端/后端均同步等待热更新（`handleSubscriptionDelete` → `runApplyNow`），但 `PrepareMihomoRuleProviders` 用源 `.srs` 内容 sha256 + `boundedLRU` 缓存已转换的 Mihomo provider；main 修复前每次热更新都对全部规则集重新 decompile + convert-ruleset（`.6` 实测 `Converter.Convert` 约 8.36s，整次删除约 9.8s）。main 在 `mihomo.Converter` 增加同口径源指纹缓存并校验目标文件存在，删除耗时降到约 1.4s（UI 端到端约 1.7s）。
 - 添加订阅底栏：526 的进度 helper 仅在总条目数 > 1 时给确定百分比（`oeProbeForEagerK22 > 1`）；单条时 `percent=null`，只显示 `loading loading-spinner loading-xs text-primary shrink-0` +「正在热更新到内核…」。main `subscriptionProgressPercent` 修复前对单条也返回 88/92/96/98，导致多出绿色确定进度条；改为 `total <= 1` 返回 `null` 后与 526 截图一致（保存按钮 spinner 类名两边一致）。
 - 验证与恢复：见 `backend/docs/RECONCILE-526-SUBSCRIPTION-DELETE-PROGRESS-STATIC.md` 与 STATUS 2026-12-28 段；未改例外 F。
+
+## 订阅节点卡片悬停/选中底色（2026-12-29，对齐 526）
+- 526/462：`:root --app-interactive-hover:#f1ead6`，暗色主题列表（含 forest、不含 emerald）才覆盖 `#264b3d`；订阅管理页节点卡片高亮为 `:hover` 使用该变量，实测 526 hover `rgb(241,234,214)`、深色文字。main 修复前把 emerald 也套成 `#264b3d`（`.6` 实测 hover `rgb(38,75,61)` 深底深字），且残留 337 时代的 `.proxy-node-card-active` 强制实心底色旧规则。
+- 对齐：`panel/src/assets/main.css` 仅让 `[data-theme='forest']` 使用 `#264b3d`（emerald 保持 `#f1ead6`），并删除过时的 `.proxy-node-card-active` 强制底色规则；未改 `ProxyNodeCard.vue`。
+- 验证与恢复：见 `backend/docs/RECONCILE-526-SUBSCRIPTION-CARD-HOVER-STATIC.md` 与 STATUS 2026-12-29 段；测后 `.6` 恢复测前 v1.1.570 dist，`.5` 未改；未改例外 F。
