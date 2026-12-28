@@ -1010,3 +1010,7 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 实测 v1.1.566 自带 `open-box check` 坏网络窗口仍可能 84s 返回 `latest=`/`unknown`；已在 main `fc76bd24` 修复：有本机代理时 gh-proxy 镜像优先（`_ob_api_tag` 经镜像 GitHub API 取 `tag_name`，HEAD/atom 兜底）、拿到有效版本号立即返回、`fetch` 对 HTTP 404/403（curl rc=22）不再重试、`scripts/update.sh` 的 `fetch_to_file_probe` 对 rc=22 短路（缺 `components.json` 不再 7 次白探）。
 - `.6` 临时部署新 CLI 实测 `check` 三次 rc=0：2s / 7s / 9s，均 `current=v1.1.566 latest=v1.1.566 status=latest`；本地 `go test ./internal/update ./internal/api/update ./cmd/openbox-backend` 通过，`sh -n` 通过。
 - 说明：v1.1.567（包含 `fc76bd24`）尚未触发 Release 工作流发布；需在 GitHub Actions 页面 Run workflow（版本号留空自动 v1.1.567）后验证 Release 资产。
+
+## 2026-12-28 update.sh 改为直接采用上游 526 明文脚本
+- 按用户要求，`scripts/update.sh` 整体替换为 upstream/main（v0.1.526，sha256 `584840b2…`）版本，删除本轮在旧脚本上自行增加的代理重试次数、镜像顺序、探测超时、progress 阶段等改动，后续升级网络行为以上游 526 脚本为准。
+- 仅保留自研仓库必需的 3 类适配：`REPO`/安装提示 URL 改为 `timeflysoon/Open-Box`；完整包带根 `geodata/` 时纳入替换组件；可选 `components.json` 缺失/schema:1/plan 失败时复位 `TRUSTED_DIRECT_BROKEN=0`。其余内容与上游 526 一致；未改 `uninstall.sh` 与例外 F。

@@ -58,14 +58,11 @@ REPO="timeflysoon/Open-Box"
 INSTALL_ROOT="/opt/open-box"
 # 获取最新升级脚本早于主流程，也需要内置镜像列表，必须先初始化。
 BUILTIN_MIRRORS="
-https://gh-proxy.com
 https://ghfast.top
+https://gh-proxy.com
 https://gh.llkk.cc
 "
 OPENBOX_DL_CONNECT_SECS="${OPENBOX_DL_CONNECT_SECS:-15}"
-# 代理下每个来源的探测重试次数:7891 出站在本机网络会成片 TLS reset/超时,
-# 3 次仍可能整段落在坏窗口里(2026-12-28 .6 实测),放宽到 6 次。
-OPENBOX_FETCH_TRIES="${OPENBOX_FETCH_TRIES:-6}"
 OPENBOX_DL_LOW_SECS="${OPENBOX_DL_LOW_SECS:-20}"
 OPENBOX_DL_MIN_SPEED="${OPENBOX_DL_MIN_SPEED:-30720}"
 ADOPTED_SOURCE=""
@@ -306,6 +303,146 @@ openbox_pick_tmp_parent() {
   return 1
 }
 # ---- openbox-tmp-parent:end ----
+
+# ---- openbox-clear-wan-rules:start ----
+# 这一段在 openwrt/initd/openbox、debian/bin/openbox-ctl、scripts/uninstall.sh、scripts/update.sh
+# 四份里逐字一致，由 panel/server/system/script-parity.test.mjs 守着同步。
+# 仅做无状态多 WAN 清理（按实际归属精准删除 Open-Box 受管策略路由：pref 801..863 且
+# fwmark 0x02000081..0x020000bf/0x020000ff lookup 5101..5163，以及 pref 899 且
+# fwmark 0x02000080/0x02000080 unreachable；不按优先级误删外部规则；清实际存在的
+# table 5101..5163、删 table inet openbox_wan、还原 /var/run/openbox-wan-sysctl.state
+# 中的 src_valid_mark 并删除状态文件）。
+openbox_clear_wan_rules() {
+  if command -v ip >/dev/null 2>&1; then
+    for _ob_fam in -4 -6; do
+      _ob_rules=$(ip "$_ob_fam" rule show 2>/dev/null || true)
+      _ob_del_specs=$(printf '%s\n' "$_ob_rules" | awk '
+        BEGIN { sc = 0; uc = 0 }
+        {
+          line = $0
+          sub(/^[ \t]+/, "", line)
+          colon = index(line, ":")
+          if (colon <= 1) next
+          pref_s = substr(line, 1, colon - 1)
+          if (pref_s !~ /^[0-9]+$/) next
+          pref = pref_s + 0
+          if (!((pref >= 801 && pref <= 863) || pref == 899)) next
+          body = substr(line, colon + 1)
+          sub(/^[ \t]+/, "", body)
+          sub(/[ \t]+$/, "", body)
+          n = split(body, tok, /[ \t]+/)
+          bad = 0; has_mark = 0; mark = -1; mask = -1; tbl = -1; act = ""
+          i = 1
+          while (i <= n) {
+            t = tolower(tok[i])
+            if (t == "from" || t == "to") {
+              if (i + 1 > n || tolower(tok[i + 1]) != "all") { bad = 1; break }
+              i += 2
+            } else if (t == "fwmark") {
+              if (has_mark || i + 1 > n) { bad = 1; break }
+              fm = tok[i + 1]
+              slash = index(fm, "/")
+              if (slash <= 1) { bad = 1; break }
+              for (p = 1; p <= 2; p++) {
+                hs = tolower(p == 1 ? substr(fm, 1, slash - 1) : substr(fm, slash + 1))
+                if (substr(hs, 1, 2) == "0x") hs = substr(hs, 3)
+                if (hs == "" || hs ~ /[^0-9a-f]/) { bad = 1; break }
+                hn = 0
+                for (j = 1; j <= length(hs); j++) {
+                  hn = hn * 16 + (index("0123456789abcdef", substr(hs, j, 1)) - 1)
+                }
+                if (p == 1) mark = hn
+                else mask = hn
+              }
+              if (bad) break
+              has_mark = 1
+              i += 2
+            } else if (t == "lookup" || t == "table") {
+              if (tbl != -1 || i + 1 > n || tok[i + 1] !~ /^[0-9]+$/) { bad = 1; break }
+              tbl = tok[i + 1] + 0
+              if (act == "") act = "table"
+              else if (act != "table") { bad = 1; break }
+              i += 2
+            } else if (t == "unreachable") {
+              if (act != "") { bad = 1; break }
+              act = "unreachable"
+              i += 1
+            } else {
+              bad = 1; break
+            }
+          }
+          if (bad || !has_mark) next
+          if (pref >= 801 && pref <= 863 && act == "table" && mark >= 33554561 && mark <= 33554623 && mask == 33554687 && tbl >= 5101 && tbl <= 5163) {
+            slot_out[++sc] = sprintf("%d 0x%08x/0x%08x lookup %d", pref, mark, mask, tbl)
+          } else if (pref == 899 && act == "unreachable" && tbl == -1 && mark == 33554560 && mask == 33554560) {
+            unreach_out[++uc] = sprintf("%d 0x%08x/0x%08x unreachable", pref, mark, mask)
+          }
+        }
+        END {
+          for (i = 1; i <= uc; i++) print unreach_out[i]
+          for (i = sc; i >= 1; i--) print slot_out[i]
+        }
+      ' 2>/dev/null || true)
+      if [ -n "$_ob_del_specs" ]; then
+        printf '%s\n' "$_ob_del_specs" | while IFS=' ' read -r _ob_pref _ob_fwmark _ob_act _ob_tbl; do
+          [ -n "$_ob_pref" ] && [ -n "$_ob_fwmark" ] && [ -n "$_ob_act" ] || continue
+          if [ "$_ob_act" = "unreachable" ]; then
+            ip "$_ob_fam" rule del pref "$_ob_pref" fwmark "$_ob_fwmark" unreachable >/dev/null 2>&1 || true
+          elif [ "$_ob_act" = "lookup" ] && [ -n "$_ob_tbl" ]; then
+            ip "$_ob_fam" rule del pref "$_ob_pref" fwmark "$_ob_fwmark" lookup "$_ob_tbl" >/dev/null 2>&1 || true
+          fi
+        done
+      fi
+      _ob_routes=$(ip "$_ob_fam" route show table all 2>/dev/null || true)
+      _ob_tables=$(printf '%s\n%s\n' "$_ob_del_specs" "$_ob_routes" | awk '{
+        for (i = 1; i < NF; i++) {
+          if (($i == "table" || $i == "lookup") && $(i + 1) ~ /^[0-9]+$/) {
+            t = $(i + 1) + 0
+            if (t >= 5101 && t <= 5163 && !seen[t]++) print t
+          }
+        }
+      }' 2>/dev/null || true)
+      if [ -n "$_ob_tables" ]; then
+        printf '%s\n' "$_ob_tables" | while IFS= read -r _ob_tbl; do
+          [ -n "$_ob_tbl" ] || continue
+          ip "$_ob_fam" route flush table "$_ob_tbl" >/dev/null 2>&1 || true
+        done
+      fi
+    done
+  fi
+  if command -v nft >/dev/null 2>&1; then
+    nft delete table inet openbox_wan >/dev/null 2>&1 || true
+  fi
+  _ob_sysctl_state="${OPENBOX_WAN_SYSCTL_STATE:-/var/run/openbox-wan-sysctl.state}"
+  if [ -f "$_ob_sysctl_state" ] && [ ! -L "$_ob_sysctl_state" ]; then
+    _ob_proc_root="${OPENBOX_PROC_SYS_NET_IPV4_CONF:-/proc/sys/net/ipv4/conf}"
+    while IFS= read -r _ob_line || [ -n "$_ob_line" ]; do
+      case "$_ob_line" in
+        *=0|*=1) ;;
+        *) continue ;;
+      esac
+      _ob_iface="${_ob_line%=*}"
+      _ob_val="${_ob_line##*=}"
+      case "$_ob_iface" in
+        ''|.|..|*[!A-Za-z0-9_.@-]*) continue ;;
+      esac
+      [ "${#_ob_iface}" -le 15 ] || continue
+      if [ -w "${_ob_proc_root}/${_ob_iface}/src_valid_mark" ]; then
+        printf '%s\n' "$_ob_val" > "${_ob_proc_root}/${_ob_iface}/src_valid_mark" 2>/dev/null || true
+      elif command -v sysctl >/dev/null 2>&1; then
+        case "$_ob_iface" in
+          *.*) sysctl -q -w "net/ipv4/conf/${_ob_iface}/src_valid_mark=${_ob_val}" >/dev/null 2>&1 || true ;;
+          *) sysctl -q -w "net.ipv4.conf.${_ob_iface}.src_valid_mark=${_ob_val}" >/dev/null 2>&1 || true ;;
+        esac
+      fi
+    done < "$_ob_sysctl_state"
+  fi
+  if [ -e "$_ob_sysctl_state" ] || [ -L "$_ob_sysctl_state" ]; then
+    rm -f "$_ob_sysctl_state" 2>/dev/null || true
+  fi
+  return 0
+}
+# ---- openbox-clear-wan-rules:end ----
 
 # 真要用临时目录时才挑一次(挑不到就带着真实原因退出)。挑好后各处复用同一个 TMP_PARENT。
 ensure_tmp_parent() {
@@ -577,27 +714,22 @@ _fetch_stdout_with_proxy() {
   _fsp_px="${2:-}"
   _fsp_np="${3:-}"
   case "$DOWNLOADER" in
-    curl) env http_proxy="$_fsp_px" https_proxy="$_fsp_px" HTTP_PROXY="$_fsp_px" HTTPS_PROXY="$_fsp_px" all_proxy="" ALL_PROXY="" no_proxy="$_fsp_np" curl -fsSL --noproxy "$_fsp_np" --connect-timeout 3 --max-time 15 "$_fsp_url" ;;
+    curl) env http_proxy="$_fsp_px" https_proxy="$_fsp_px" HTTP_PROXY="$_fsp_px" HTTPS_PROXY="$_fsp_px" all_proxy="" ALL_PROXY="" no_proxy="$_fsp_np" curl -fsSL --noproxy "$_fsp_np" --connect-timeout 5 --max-time 15 "$_fsp_url" ;;
     wget) env http_proxy="$_fsp_px" https_proxy="$_fsp_px" HTTP_PROXY="$_fsp_px" HTTPS_PROXY="$_fsp_px" all_proxy="" ALL_PROXY="" no_proxy="$_fsp_np" wget -q -T 15 -O - "$_fsp_url" ;;
   esac
 }
 
 fetch_to_stdout() {
-  if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
-    _ftso_try=0
-    while [ "$_ftso_try" -lt "$OPENBOX_FETCH_TRIES" ]; do
-      _ftso_try=$((_ftso_try + 1))
+  if openbox_is_direct_url "$1"; then
+    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
       _ftso_rc=0
       _fetch_stdout_with_proxy "$1" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _ftso_rc=$?
       [ "$_ftso_rc" = "0" ] && return 0
       [ "$_ftso_rc" = "60" ] && return 60
-      [ "$_ftso_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
-    done
-    _ftso_rc=0
-    _fetch_stdout_with_proxy "$1" "" "*" || _ftso_rc=$?
-    return "$_ftso_rc"
-  fi
-  if openbox_is_direct_url "$1"; then
+      _ftso_rc=0
+      _fetch_stdout_with_proxy "$1" "" "*" || _ftso_rc=$?
+      return "$_ftso_rc"
+    fi
     _ftso_rc=0
     _fetch_stdout_with_proxy "$1" "${http_proxy:-}" "${no_proxy:-}" || _ftso_rc=$?
     return "$_ftso_rc"
@@ -617,21 +749,16 @@ _fetch_file_with_proxy() {
 }
 
 fetch_to_file() {
-  if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
-    _ftf_try=0
-    while [ "$_ftf_try" -lt "$OPENBOX_FETCH_TRIES" ]; do
-      _ftf_try=$((_ftf_try + 1))
+  if openbox_is_direct_url "$1"; then
+    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
       _ftf_rc=0
       _fetch_file_with_proxy "$1" "$2" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _ftf_rc=$?
       [ "$_ftf_rc" = "0" ] && return 0
       [ "$_ftf_rc" = "60" ] && return 60
-      [ "$_ftf_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
-    done
-    _ftf_rc=0
-    _fetch_file_with_proxy "$1" "$2" "" "*" || _ftf_rc=$?
-    return "$_ftf_rc"
-  fi
-  if openbox_is_direct_url "$1"; then
+      _ftf_rc=0
+      _fetch_file_with_proxy "$1" "$2" "" "*" || _ftf_rc=$?
+      return "$_ftf_rc"
+    fi
     _ftf_rc=0
     _fetch_file_with_proxy "$1" "$2" "${http_proxy:-}" "${no_proxy:-}" || _ftf_rc=$?
     return "$_ftf_rc"
@@ -867,28 +994,22 @@ _fetch_probe_with_proxy() {
   _fp_px="${3:-}"
   _fp_np="${4:-}"
   case "$DOWNLOADER" in
-    curl) env http_proxy="$_fp_px" https_proxy="$_fp_px" HTTP_PROXY="$_fp_px" HTTPS_PROXY="$_fp_px" all_proxy="" ALL_PROXY="" no_proxy="$_fp_np" curl -fsSL --noproxy "$_fp_np" --connect-timeout 3 --max-time 10 -o "$_fp_out" "$_fp_url" ;;
+    curl) env http_proxy="$_fp_px" https_proxy="$_fp_px" HTTP_PROXY="$_fp_px" HTTPS_PROXY="$_fp_px" all_proxy="" ALL_PROXY="" no_proxy="$_fp_np" curl -fsSL --noproxy "$_fp_np" --connect-timeout 5 --max-time 10 -o "$_fp_out" "$_fp_url" ;;
     wget) env http_proxy="$_fp_px" https_proxy="$_fp_px" HTTP_PROXY="$_fp_px" HTTPS_PROXY="$_fp_px" all_proxy="" ALL_PROXY="" no_proxy="$_fp_np" wget -q -T 10 -O "$_fp_out" "$_fp_url" ;;
   esac
 }
 
 fetch_to_file_probe() {
-  if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
-    _ffp_try=0
-    while [ "$_ffp_try" -lt "$OPENBOX_FETCH_TRIES" ]; do
-      _ffp_try=$((_ffp_try + 1))
+  if openbox_is_direct_url "$1"; then
+    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
       _ffp_rc=0
       _fetch_probe_with_proxy "$1" "$2" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _ffp_rc=$?
       [ "$_ffp_rc" = "0" ] && return 0
       [ "$_ffp_rc" = "60" ] && return 60
-      [ "$_ffp_rc" = "22" ] && return 22
-      [ "$_ffp_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
-    done
-    _ffp_rc=0
-    _fetch_probe_with_proxy "$1" "$2" "" "*" || _ffp_rc=$?
-    return "$_ffp_rc"
-  fi
-  if openbox_is_direct_url "$1"; then
+      _ffp_rc=0
+      _fetch_probe_with_proxy "$1" "$2" "" "*" || _ffp_rc=$?
+      return "$_ffp_rc"
+    fi
     _ffp_rc=0
     _fetch_probe_with_proxy "$1" "$2" "${http_proxy:-}" "${no_proxy:-}" || _ffp_rc=$?
     return "$_ffp_rc"
@@ -1015,7 +1136,7 @@ _probe_content_length_with_proxy() {
   _pcl_np="${3:-}"
   case "$DOWNLOADER" in
     curl)
-      env http_proxy="$_pcl_px" https_proxy="$_pcl_px" HTTP_PROXY="$_pcl_px" HTTPS_PROXY="$_pcl_px" all_proxy="" ALL_PROXY="" no_proxy="$_pcl_np" curl -sIL --noproxy "$_pcl_np" --connect-timeout 3 --max-time 10 "$_pcl_url" 2>/dev/null \
+      env http_proxy="$_pcl_px" https_proxy="$_pcl_px" HTTP_PROXY="$_pcl_px" HTTPS_PROXY="$_pcl_px" all_proxy="" ALL_PROXY="" no_proxy="$_pcl_np" curl -sIL --noproxy "$_pcl_np" --connect-timeout 5 --max-time 10 "$_pcl_url" 2>/dev/null \
         | tr -d '\r' | tr 'A-Z' 'a-z' \
         | awk '/^content-length:/{v=$2} END{if (v != "") print v}'
       ;;
@@ -1025,19 +1146,14 @@ _probe_content_length_with_proxy() {
 }
 
 probe_content_length() {
-  if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
-    _pcl_try=0
-    while [ "$_pcl_try" -lt "$OPENBOX_FETCH_TRIES" ]; do
-      _pcl_try=$((_pcl_try + 1))
+  if openbox_is_direct_url "$1"; then
+    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
       _pcl_res=$(_probe_content_length_with_proxy "$1" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}") || _pcl_res=""
       [ -n "$_pcl_res" ] && { printf '%s\n' "$_pcl_res"; return 0; }
-      [ "$_pcl_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
-    done
-    _pcl_rc=0
-    _probe_content_length_with_proxy "$1" "" "*" || _pcl_rc=$?
-    return "$_pcl_rc"
-  fi
-  if openbox_is_direct_url "$1"; then
+      _pcl_rc=0
+      _probe_content_length_with_proxy "$1" "" "*" || _pcl_rc=$?
+      return "$_pcl_rc"
+    fi
     _pcl_rc=0
     _probe_content_length_with_proxy "$1" "${http_proxy:-}" "${no_proxy:-}" || _pcl_rc=$?
     return "$_pcl_rc"
@@ -1068,22 +1184,13 @@ download_with_progress() {
     STATUS_SOURCE_LABEL="$(openbox_short_source_label "$_dwf_src")"
     STATUS_SPEED=""
     _dwf_ok=0
-    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
-      _dwf_try=0
+    if [ "$_dwf_src" = "direct" ] && [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
       _dwf_rc=0
-      while [ "$_dwf_try" -lt 3 ]; do
-        _dwf_try=$((_dwf_try + 1))
-        _dwf_rc=0
-        download_with_progress_once "$_dwf_full" "$_dwf_out" "$_dwf_total" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _dwf_rc=$?
-        [ "$_dwf_rc" = "60" ] && die "HTTPS 证书校验失败(curl 退出码 60，缺少 CA 证书或系统时间异常)。请先安装 ca-bundle / ca-certificates 或校准系统时间后重试。"
-        if [ "$_dwf_rc" = "0" ] && openbox_verify_download "$_dwf_out" "$_dwf_sha"; then
-          _dwf_ok=1
-          break
-        fi
-        rm -f "$_dwf_out"
-        [ "$_dwf_try" -lt 3 ] && sleep 1
-      done
-      if [ "$_dwf_ok" = "0" ]; then
+      download_with_progress_once "$_dwf_full" "$_dwf_out" "$_dwf_total" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _dwf_rc=$?
+      [ "$_dwf_rc" = "60" ] && die "HTTPS 证书校验失败(curl 退出码 60，缺少 CA 证书或系统时间异常)。请先安装 ca-bundle / ca-certificates 或校准系统时间后重试。"
+      if [ "$_dwf_rc" = "0" ] && openbox_verify_download "$_dwf_out" "$_dwf_sha"; then
+        _dwf_ok=1
+      else
         [ "$_dwf_rc" = "0" ] || append_attempt "${STATUS_SOURCE_LABEL}(7891)" "${DL_FAIL_REASON:-下载失败(rc=${_dwf_rc})}"
         [ "$_dwf_rc" != "0" ] || append_attempt "${STATUS_SOURCE_LABEL}(7891)" "${DL_FAIL_REASON:-校验失败}"
         rm -f "$_dwf_out"
@@ -1260,24 +1367,19 @@ _rr_head_tag() {
   _rht_px="${2:-}"
   _rht_np="${3:-}"
   case "$DOWNLOADER" in
-    curl) env http_proxy="$_rht_px" https_proxy="$_rht_px" HTTP_PROXY="$_rht_px" HTTPS_PROXY="$_rht_px" all_proxy="" ALL_PROXY="" no_proxy="$_rht_np" curl -sI --noproxy "$_rht_np" --connect-timeout 3 --max-time 10 "$_rht_url" 2>/dev/null ;;
+    curl) env http_proxy="$_rht_px" https_proxy="$_rht_px" HTTP_PROXY="$_rht_px" HTTPS_PROXY="$_rht_px" all_proxy="" ALL_PROXY="" no_proxy="$_rht_np" curl -sI --noproxy "$_rht_np" --connect-timeout 5 --max-time 10 "$_rht_url" 2>/dev/null ;;
     wget) env http_proxy="$_rht_px" https_proxy="$_rht_px" HTTP_PROXY="$_rht_px" HTTPS_PROXY="$_rht_px" all_proxy="" ALL_PROXY="" no_proxy="$_rht_np" wget -q -O - -T 10 "$_rht_url" 2>/dev/null | sed -n 's|.*/releases/tag/\(v[0-9][0-9A-Za-z._-]*\).*|\1|p' | head -n 1 ;;
   esac | sed -n 's/^[Ll]ocation: .*\/releases\/tag\/\(v[0-9][0-9A-Za-z._-]*\).*/\1/p; /^v[0-9][0-9A-Za-z._-]*$/p' | head -n 1
 }
 resolve_latest_tag_from() {
-  if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
-    _rlt_try=0
-    while [ "$_rlt_try" -lt "$OPENBOX_FETCH_TRIES" ]; do
-      _rlt_try=$((_rlt_try + 1))
+  if _rr_is_direct "$1"; then
+    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
       _rlt_tag=$(_rr_head_tag "$1" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}") || _rlt_tag=""
       [ -n "$_rlt_tag" ] && { printf '%s\n' "$_rlt_tag"; return 0; }
-      [ "$_rlt_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
-    done
-    _rlt_rc=0
-    _rr_head_tag "$1" "" "*" || _rlt_rc=$?
-    return "$_rlt_rc"
-  fi
-  if _rr_is_direct "$1"; then
+      _rlt_rc=0
+      _rr_head_tag "$1" "" "*" || _rlt_rc=$?
+      return "$_rlt_rc"
+    fi
     _rlt_rc=0
     _rr_head_tag "$1" "${http_proxy:-}" "${no_proxy:-}" || _rlt_rc=$?
     return "$_rlt_rc"
@@ -1290,7 +1392,7 @@ _rr_get_text() {
   _rgt_px="${3:-}"
   _rgt_np="${4:-}"
   case "$DOWNLOADER" in
-    curl) env http_proxy="$_rgt_px" https_proxy="$_rgt_px" HTTP_PROXY="$_rgt_px" HTTPS_PROXY="$_rgt_px" all_proxy="" ALL_PROXY="" no_proxy="$_rgt_np" curl -fsSL --noproxy "$_rgt_np" --connect-timeout 3 --max-time "$_rgt_to" "$_rgt_url" ;;
+    curl) env http_proxy="$_rgt_px" https_proxy="$_rgt_px" HTTP_PROXY="$_rgt_px" HTTPS_PROXY="$_rgt_px" all_proxy="" ALL_PROXY="" no_proxy="$_rgt_np" curl -fsSL --noproxy "$_rgt_np" --connect-timeout 5 --max-time "$_rgt_to" "$_rgt_url" ;;
     wget) env http_proxy="$_rgt_px" https_proxy="$_rgt_px" HTTP_PROXY="$_rgt_px" HTTPS_PROXY="$_rgt_px" all_proxy="" ALL_PROXY="" no_proxy="$_rgt_np" wget -q -O - -T "$_rgt_to" "$_rgt_url" ;;
   esac
 }
@@ -1298,10 +1400,8 @@ ROUTER_RELEASE_LAST_RC=0
 router_release_text() {
   _rrt_to="${2:-10}"
   ROUTER_RELEASE_LAST_RC=0
-  if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
-    _rrt_try=0
-    while [ "$_rrt_try" -lt "$OPENBOX_FETCH_TRIES" ]; do
-      _rrt_try=$((_rrt_try + 1))
+  if _rr_is_direct "$1"; then
+    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
       if _rr_out=$(_rr_get_text "$1" "$_rrt_to" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" 2>/dev/null); then
         printf '%s\n' "$_rr_out"
         return 0
@@ -1309,17 +1409,14 @@ router_release_text() {
         ROUTER_RELEASE_LAST_RC=$?
       fi
       [ "$ROUTER_RELEASE_LAST_RC" = "60" ] && return 60
-      [ "$_rrt_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
-    done
-    if _rr_out=$(_rr_get_text "$1" "$_rrt_to" "" "*" 2>/dev/null); then
-      printf '%s\n' "$_rr_out"
-      return 0
-    else
-      ROUTER_RELEASE_LAST_RC=$?
+      if _rr_out=$(_rr_get_text "$1" "$_rrt_to" "" "*" 2>/dev/null); then
+        printf '%s\n' "$_rr_out"
+        return 0
+      else
+        ROUTER_RELEASE_LAST_RC=$?
+      fi
+      return "$ROUTER_RELEASE_LAST_RC"
     fi
-    return "$ROUTER_RELEASE_LAST_RC"
-  fi
-  if _rr_is_direct "$1"; then
     if _rr_out=$(_rr_get_text "$1" "$_rrt_to" "${http_proxy:-}" "${no_proxy:-}" 2>/dev/null); then
       printf '%s\n' "$_rr_out"
       return 0
@@ -2172,9 +2269,7 @@ refresh_update_script() {
   STATUS_PID=$$
   STATUS_ITEM="script"
   STATUS_ATTEMPTS=""
-  # 取新脚本可能要在多个来源间重试超过 20 秒:这一阶段属于「选源探测」,
-  # 写 probing 而不是 starting,避免 LuCI 的 starting 看门狗把仍在推进的更新误判为没启动。
-  write_status probing "" "" "正在获取最新升级脚本"
+  write_status starting "" "" "正在获取最新升级脚本"
   _latest_url="https://github.com/$REPO/releases/latest"
   _ready=0
   # 保持现有内核及 DNS 接管；旧入口若已暂停内核，先恢复再获取脚本。
@@ -2189,7 +2284,7 @@ refresh_update_script() {
     rm -f -- "$_fresh"
     STATUS_SOURCE="$_source"
     STATUS_SOURCE_LABEL="$(openbox_short_source_label "$_source")"
-    write_status probing "" "" "正在获取最新升级脚本(${STATUS_SOURCE_LABEL})"
+    write_status starting "" "" "正在获取最新升级脚本(${STATUS_SOURCE_LABEL})"
     _refresh_tag="$EXPECT_VERSION"
     if [ -z "$_refresh_tag" ] || [ "$ROLLBACK_MODE" = "1" ]; then
       _rus_tag_rc=0
@@ -2231,7 +2326,7 @@ refresh_update_script() {
     # 继续用它升级,现有安装到校验通过前仍然不动。
     STATUS_SOURCE=""
     STATUS_SOURCE_LABEL=""
-    write_status probing "" "" "下载不到最新升级脚本,改用随包升级脚本继续"
+    write_status starting "" "" "下载不到最新升级脚本,改用随包升级脚本继续"
     info "下载不到最新升级脚本,改用随包升级脚本继续"
     STATUS_ATTEMPTS=""
     rm -f -- "$_fresh"
@@ -2701,11 +2796,10 @@ prepare_go_component_update() {
   STATUS_ITEM="manifest"
   write_status probing "" "" "正在读取组件版本清单"
   if ! fetch_to_file_trusted "$_manifest_base/$_manifest_name" "$TMP_DL/components.json" json; then
-    warn "未取到组件清单,改用完整安装包升级。"
-    # 组件清单是可选的:这一步 404/格式不符不代表直连不可用。若不把
-    # TRUSTED_DIRECT_BROKEN 复位,后面的 .sha256 与完整包在 auto 模式下会直接跳过直连,
-    # 只轮询内置镜像并最终报「下载校验文件失败」。
+    # 组件清单是可选的:这一步失败不代表直连不可用,不能把 TRUSTED_DIRECT_BROKEN 留在 1,
+    # 否则后续 .sha256/完整包在 auto 模式下会跳过直连、只轮询镜像,易报「下载校验文件失败」。
     TRUSTED_DIRECT_BROKEN=0
+    warn "未取到组件清单,改用完整安装包升级。"
     return 1
   fi
   if fetch_to_file_trusted "$_manifest_base/$_manifest_name.sha256" "$TMP_DL/components.json.sha256" sha; then
@@ -2718,13 +2812,12 @@ prepare_go_component_update() {
     [ -n "$_cm_want" ] && [ "$_cm_want" = "$_cm_have" ] || die "组件清单校验失败(SHA256 不匹配),现有安装未改动。"
   else
     warn "未取到组件清单的校验文件,只按清单内容校验。"
-    TRUSTED_DIRECT_BROKEN=0
   fi
   check_cancel_and_abort
   # 老版 schema:1 清单(仅在 --rollback 到旧版 Node Release 时出现)退回完整安装包流程
   if grep -q '"schema"[[:space:]]*:[[:space:]]*1\b' "$TMP_DL/components.json" 2>/dev/null; then
-    info "目标版本为旧版组件结构,改用完整安装包处理。"
     TRUSTED_DIRECT_BROKEN=0
+    info "目标版本为旧版组件结构,改用完整安装包处理。"
     return 1
   fi
   "$_go_panel" component-update plan "$TMP_DL/components.json" "$INSTALL_ROOT" "$ARCH" "$EXPECT_VERSION" \
@@ -2989,6 +3082,9 @@ info "停止服务..."
 stop_core_for_commit
 if [ -x "$PANEL_SVC" ]; then
   "$PANEL_SVC" stop >/dev/null 2>&1 || true
+fi
+if [ "$ROLLBACK_MODE" = "1" ]; then
+  openbox_clear_wan_rules
 fi
 
 info "替换 node/ panel/ bin/ openwrt/(保留 data/ 与 etc/)..."
@@ -3320,6 +3416,7 @@ if ! panel_healthy "${OPENBOX_UPDATE_HEALTH_WAIT:-90}" || [ ! -s "$INSTALL_ROOT/
   warn "新版本 $NEW_VERSION 的面板启动后一直没有应答或配置不可读,整体回退到 ${OLD_VERSION:-升级前的版本}..."
   write_status committing "" "" "新版本的面板没有起来,正在回退到 ${OLD_VERSION:-升级前的版本}"
   "$PANEL_SVC" stop >/dev/null 2>&1 || true
+  openbox_clear_wan_rules
   if rollback_components; then
     "$PANEL_SVC" start >/dev/null 2>&1 || true
     restart_core

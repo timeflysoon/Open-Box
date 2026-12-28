@@ -1551,3 +1551,6 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - `openwrt/bin/open-box check`：有本机代理时按 gh-proxy → ghfast → gh.llkk → 直连顺序，优先用镜像 GitHub API 返回 `tag_name`，缺失时回退 `releases/latest` 302 与 `releases.atom`；拿到不小于当前版本的明确最新号立即返回，不再串行校验各源 `update.sh.sha256`。`fetch` 对 curl rc=22（HTTP 4xx，如缺 `components.json` 404）不再重试。
 - `scripts/update.sh`：`fetch_to_file_probe` 遇 rc=22 立即返回（组件清单 404 不再按重试次数白探多轮）。
 - 上述 CLI/脚本改动已在 main `fc76bd24`，本地单测与 `.6` 临时部署验证通过；v1.1.567 Release 待触发。
+
+## update.sh 回归上游 526 明文（2026-12-28 修正）
+- `scripts/update.sh` 改为 upstream/main v0.1.526 整份脚本；仅保留 `REPO`/安装 URL、根 `geodata/` 组件适配、`components.json` 缺失时的 `TRUSTED_DIRECT_BROKEN=0` 复位。本轮自行添加的 `OPENBOX_FETCH_TRIES` 重试、镜像顺序、超时、`probing` 改写均已删除。
