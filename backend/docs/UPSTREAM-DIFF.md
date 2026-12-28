@@ -1546,3 +1546,8 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 上游 526 对照：`scripts/update.sh`（upstream/main 与 v0.1.526 应用包同 sha256 `584840b2…`）明文使用 `OPENBOX_FETCH_PROXY=127.0.0.1:7891` 与 `BUILTIN_MIRRORS`（ghfast/gh-proxy/gh.llkk），依次尝试直连/镜像；526 应用包内 LuCI `main.js` 与本仓库仅差 `REPO` 一处。
 - 修复：backend `internal/update/{check,fetch,job}.go` 按 526 面板策略改为本机 7891 代理感知、内置镜像（gh-proxy 优先）、releases/latest 302 + 镜像 API + atom 兜底、下载来源回退与 32KB/s 低速换源、open 重试 3 次；`scripts/update.sh` 所有来源在有代理时先走 7891 重试 6 次（镜像顺序 gh-proxy 优先）、探测连接超时 3s、获取脚本阶段 status 用 `probing`；Go 单来源 6 秒上限；`openwrt/bin/open-box` 的 `fetch`/`_ob_head_tag` 同样代理重试；发布工作流新增 `release-notes.md` 资产供说明兜底。
 - 验证与边界：见 `backend/docs/RECONCILE-526-UPDATE-NETWORK-STATIC.md`（本地单测、`.6` 检查/后端更新/LuCI 更新/LuCI CLI 检查、v1.1.563 基线恢复）；未改例外 F/H 与安装事务语义，未改 `.5`。
+
+## 更新检查/升级网络链路追加（v1.1.565/v1.1.566/v1.1.567 预备）
+- `openwrt/bin/open-box check`：有本机代理时按 gh-proxy → ghfast → gh.llkk → 直连顺序，优先用镜像 GitHub API 返回 `tag_name`，缺失时回退 `releases/latest` 302 与 `releases.atom`；拿到不小于当前版本的明确最新号立即返回，不再串行校验各源 `update.sh.sha256`。`fetch` 对 curl rc=22（HTTP 4xx，如缺 `components.json` 404）不再重试。
+- `scripts/update.sh`：`fetch_to_file_probe` 遇 rc=22 立即返回（组件清单 404 不再按重试次数白探多轮）。
+- 上述 CLI/脚本改动已在 main `fc76bd24`，本地单测与 `.6` 临时部署验证通过；v1.1.567 Release 待触发。

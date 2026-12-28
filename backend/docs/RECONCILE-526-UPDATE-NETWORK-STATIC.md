@@ -63,3 +63,10 @@
 
 - 旧 v1.1.563 自带的 `update.sh`/`open-box` 没有重试；发布 v1.1.565 后首次从旧版升级需要旧脚本先刷新到新版 `update.sh`（刷新是旧脚本的单次直连尝试，网络抖动时可能需重试；本机临时部署已验证新脚本本身可靠）。发布后需在 `.6` 再做一次真实 LuCI 升级确认，并观察 `release-notes.md` 附件进入 Release。
 - 本轮未修改 `.5`；未改例外 A~H 语义与安装事务流程；未提交 `backend/internal/nodequality/tmp_verify5_test.go`。
+
+## 2026-12-28 更新检查/升级发布 v1.1.565/v1.1.566 与 CLI 检查更新加速
+- 已发布并校验 Release v1.1.565（bca896a4）与 v1.1.566（5f6ccb0a）：`update.sh`、`release-notes.md`、`SHA256SUMS`、双架构 tar 资产 HTTP 200，仓库 `update.sh` sha256 与 Release 一致（v1.1.566 `e4a7ad94…`）。
+- `.6` 真机经正式 `update.sh --detach --expect v1.1.566 --mirror <本地临时镜像>` 从 v1.1.563 升级成功（t=1s probing → 6s downloading → 7s extracting → 10s committing → 14s restarting_core → 27s done），meta `v1.1.566`，面板 sha `fd793e2a…`，mihomo 运行；面板 `/api/openbox/update/check` 3/3 HTTP 200（via gh-proxy 或 direct，5.5–11.1s，`hasUpdate=false latest=v1.1.566`）。
+- 实测 v1.1.566 自带 `open-box check` 坏网络窗口仍可能 84s 返回 `latest=`/`unknown`；已在 main `fc76bd24` 修复：有本机代理时 gh-proxy 镜像优先（`_ob_api_tag` 经镜像 GitHub API 取 `tag_name`，HEAD/atom 兜底）、拿到有效版本号立即返回、`fetch` 对 HTTP 404/403（curl rc=22）不再重试、`scripts/update.sh` 的 `fetch_to_file_probe` 对 rc=22 短路（缺 `components.json` 不再 7 次白探）。
+- `.6` 临时部署新 CLI 实测 `check` 三次 rc=0：2s / 7s / 9s，均 `current=v1.1.566 latest=v1.1.566 status=latest`；本地 `go test ./internal/update ./internal/api/update ./cmd/openbox-backend` 通过，`sh -n` 通过。
+- 说明：v1.1.567（包含 `fc76bd24`）尚未触发 Release 工作流发布；需在 GitHub Actions 页面 Run workflow（版本号留空自动 v1.1.567）后验证 Release 资产。
