@@ -2,7 +2,7 @@
 
 在 Linux Docker Engine 上运行，与 OpenWrt / Debian 版使用同一套面板、客户端引擎和 tcp31 内核。
 容器通过 macvlan 或 ipvlan L2 获得独立局域网 IP。终端的 IPv4 网关和 DNS 指向容器后，由容器执行分流。
-v0.1.346 提供 x64 和 arm64 镜像下载包，包含与同版本路由器包一致的 Go 原生配置/分流核心。镜像通过 GitHub Release 分发，下载后使用 `docker load` 加载。
+每个自研版本同时发布 x64 和 arm64 离线镜像包（`open-box-<版本>-docker-linux-x64.tar.gz` / `-arm64.tar.gz` 与同名 `.sha256`），包含与同版本路由器包一致的 Go 原生配置/分流核心。镜像通过 GitHub Release 分发，下载后使用 `docker load` 加载。
 
 Open-Box 自有程序按闭源专有软件分发，未经许可禁止复制传播、再分发、反编译及绕过授权。用户正常安装、离线使用、升级、备份和恢复不受影响；第三方开源组件继续按原许可授权。详见 [LICENSE](../LICENSE) 和 [版权范围](../COPYRIGHT.md)。
 
@@ -37,8 +37,8 @@ curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/timeflysoon/Open
 完全离线安装可以使用已加载镜像，或同时带有同名 `.sha256` 文件的镜像包：
 
 ```sh
-sudo sh docker/install.sh --offline --image open-box:0.1.346 --ip 192.168.1.2
-sudo sh docker/install.sh --offline --archive ./open-box-v0.1.346-docker-linux-x64.tar.gz --ip 192.168.1.2
+sudo sh docker/install.sh --offline --image open-box:1.1.557 --ip 192.168.1.2
+sudo sh docker/install.sh --offline --archive ./open-box-v1.1.557-docker-linux-x64.tar.gz --ip 192.168.1.2
 ```
 
 `--offline` 不进行网络下载，容器也使用 `--pull never`。当前镜像通过 Release 下载包分发，没有官方镜像仓库的 `docker pull` 地址。
@@ -46,18 +46,18 @@ sudo sh docker/install.sh --offline --archive ./open-box-v0.1.346-docker-linux-x
 
 ## 手动下载镜像
 
-从 [v0.1.346 Release](https://github.com/timeflysoon/Open-Box/releases/tag/v0.1.346) 下载宿主对应架构的镜像和 SHA256 文件：
+从本仓库最新 [Release](https://github.com/timeflysoon/Open-Box/releases/latest) 下载宿主对应架构的镜像和 SHA256 文件（把 `<版本>` 换成实际版本号，如 `v1.1.557`）：
 
-- x86_64 / amd64：`open-box-v0.1.346-docker-linux-x64.tar.gz`
-- aarch64 / arm64：`open-box-v0.1.346-docker-linux-arm64.tar.gz`
+- x86_64 / amd64：`open-box-<版本>-docker-linux-x64.tar.gz`
+- aarch64 / arm64：`open-box-<版本>-docker-linux-arm64.tar.gz`
 
 ```sh
 # x64 示例；arm64 替换文件名中的 x64。
-sha256sum -c open-box-v0.1.346-docker-linux-x64.tar.gz.sha256
-docker load -i open-box-v0.1.346-docker-linux-x64.tar.gz
+sha256sum -c open-box-<版本>-docker-linux-x64.tar.gz.sha256
+docker load -i open-box-<版本>-docker-linux-x64.tar.gz
 ```
 
-两种镜像均加载为 `open-box:0.1.346`；请按 Docker 宿主架构选择下载文件。
+两种镜像包均加载为 `open-box:<版本去掉 v>`（如 `v1.1.557` 对应 `open-box:1.1.557`）；请按 Docker 宿主架构选择下载文件。
 加载后可使用安装脚本、下面的 `docker run`，或 Compose 部署。
 
 ## docker run
@@ -76,12 +76,12 @@ docker run -d --pull never --name open-box --restart unless-stopped --stop-timeo
   --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
   -e TZ=Asia/Shanghai -e OPENBOX_PANEL_PORT=3036 \
   -v /opt/open-box-docker/etc:/opt/open-box/etc \
-  -v /opt/open-box-docker/data:/opt/open-box/data open-box:0.1.346
+  -v /opt/open-box-docker/data:/opt/open-box/data open-box:1.1.557
 docker exec open-box open-box password
 ```
 
 需要 ipvlan L2 时将网络创建命令里的 `-d macvlan` 换成 `-d ipvlan`。独立 LAN IP 无需 `-p` 映射面板端口。
-本例显式设置 3036；v0.1.346 的新装默认值也是 3036。已发布的 v0.1.325 镜像也支持显式设置此端口。
+本例显式设置 3036；自研版本新装默认值也是 3036，新镜像同样支持现行端口规则。
 
 手动 `docker run` 或 Compose 创建的容器由各自方式管理。安装脚本只替换带有本安装目录标记的容器，避免覆盖同名的其他容器。
 
@@ -90,10 +90,16 @@ docker exec open-box open-box password
 构建机先生成同架构完整发布包，再用以下脚本封装。脚本校验安装包 SHA256、架构和 Go 核心完整性：
 
 ```sh
-sh scripts/build-docker.sh x64 .build-cache/releases/v0.1.346 open-box:0.1.346
-sh scripts/build-docker.sh arm64 .build-cache/releases/v0.1.346 open-box:0.1.346
+# 只构建并加载到本机 Docker（镜像 tag 由包内 meta.json 的版本推导，也可显式指定）
+sh scripts/build-docker.sh x64 .build-cache/releases/v1.1.557
+EXPECTED_COMMIT=<构建提交> sh scripts/build-docker.sh arm64 .build-cache/releases/v1.1.557 open-box:1.1.557
+
+# 同时导出可离线分发的镜像包及同名 .sha256
+sh scripts/build-docker-archive.sh x64 .build-cache/releases/v1.1.557 dist
+# 产出 dist/open-box-v1.1.557-docker-linux-x64.tar.gz 与 .sha256
 ```
 
+`build-docker.sh` 要求发布包 `meta.json` 有合法版本与 `sourceCommit`（`build-package.sh` 在 CI 写 `GITHUB_SHA`，本地回退当前 Git HEAD），可设置 `EXPECTED_COMMIT` 强制构建提交一致。`build-docker-archive.sh` 额外核对导出镜像架构并生成 Release 契约文件名，发版工作流会为 amd64/arm64 各跑一次。
 可设置 `DOCKER_HOST=ssh://openbox-docker21` 在远程 Docker 测试机上构建。设备运行时不需要 Go 编译器或云端授权验证。
 
 ## Compose 部署
@@ -129,7 +135,7 @@ docker compose exec open-box open-box password
 
 ```sh
 sudo sh docker/install.sh
-sudo sh docker/install.sh --offline --image open-box:0.1.346
+sudo sh docker/install.sh --offline --image open-box:1.1.557
 ```
 
 下载并校验新版镜像，使用 `docker load` 加载后，将 `.env` 的 `OPENBOX_IMAGE` 改为对应版本，保持两份卷并重建容器：

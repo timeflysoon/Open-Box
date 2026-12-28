@@ -88,6 +88,16 @@ STAGE="$OUT/.staging-$ARCH/$TOP"
 mkdir -p "$STAGE/bin"
 
 BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# Docker 离线镜像构建脚本（对齐上游 526）会校验包内 sourceCommit；CI 用 GITHUB_SHA，
+# 本地构建回退到当前 Git HEAD。写入前统一校验 40 位十六进制，避免发出无法追踪来源的包。
+SOURCE_COMMIT="${GITHUB_SHA:-}"
+if [ -z "$SOURCE_COMMIT" ]; then
+  SOURCE_COMMIT=$(git -C "$REPO" rev-parse --verify HEAD 2>/dev/null || true)
+fi
+case "$SOURCE_COMMIT" in
+  *[!0-9a-f]*|'') die "无法确定源码提交号（需要 40 位十六进制 GITHUB_SHA 或当前 Git HEAD）" ;;
+esac
+[ "${#SOURCE_COMMIT}" -eq 40 ] || die "源码提交号长度不是 40：$SOURCE_COMMIT"
 
 info "编后端($ARCH,$VERSION)"
 ( cd "$REPO/backend" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" \
@@ -176,6 +186,7 @@ cat > "$STAGE/meta.json" <<METAEOF
   "panelRuntime": "go-static",
   "arch": "$ARCH_META",
   "builtAt": "$BUILT_AT",
+  "sourceCommit": "$SOURCE_COMMIT",
   "geoVersion": "${GEO_REF}"
 }
 METAEOF

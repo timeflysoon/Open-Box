@@ -73,7 +73,7 @@
 | 订阅分享的对外链接 `/sub/<token>` | 按 User-Agent 或 `?format=` 选格式,默认 base64 分享链接,先做 base64 + `singbox`、后做 `clash`;路由在 `/api/` 鉴权之外;存 token 的 SHA-256、先哈希再查表;失败一律同样的 404,按 IP 对失败限速、超限 429;内容按「分享 id + 节点池版本 + 订阅更新时间」缓存,`ETag` / 304,最多并发生成 2 份;`no-store`,带 `subscription-userinfo`,日志不打 token |
 | 带宽择优(3414adff) | 整体回退(`git revert`,不改写历史),按前端 `BandwidthSettingsCard` 和 sing-box 公开文档重写;core 层 e5f8d5ab 保留。重写已完成,`GET /api/openbox/bandwidth` 已恢复 |
 | `route-test` 的 `dns.stale` / `debug`、`penetration` 的 `firstLayer` / `preMatch` | 不做:前端没规定含义,或依据的是上游部署产物。`route-test` 的 `context` 留到 `terminal-test` 做探测时一起做 |
-| Docker 平台 | 不在范围(目标平台只有 OpenWrt 和 Debian);`docker/` 是上游同步目录,会被覆盖 |
+| Docker 平台 | 运行时代码 `docker/` 随上游 526 同步(保留 main 仓库地址与 520 entrypoint 口径);发版另由 `release-backend.yml` 的 `docker-image` job 构建并发布 x64/arm64 离线镜像包(见第 49 节) |
 | M6 发布包 | 已完成:打包在 `backend/packaging/`,安装 / 卸载 / 升级脚本在仓库根 `scripts/`,发布走 `release-backend.yml`(手动触发、默认建草稿)。发布签名 v1 不做(只做 SHA256 加 HTTPS),需要签名时生成密钥并放进 Actions secrets |
 
 ## 9. 双内核(sing-box / Mihomo)与内核切换
@@ -446,3 +446,9 @@
 - 预检与边界：`backend/docs/RECONCILE-526-KERNELS-STATIC.md` 对 462/main/526 逐项列出；严格按 A~H 例外处理——C（业务优选）与 H（多 WAN 出口管理）内核文件/字段/路由/接口不进入 main，其余上游 526 非例外修复合入。sing-box 保留 main 既有补丁集并新增 `upstream-526.patch`、nftables userdata 边界补丁/测试、fw4 测试与相关 overlay；mihomo 主模块 71 文件补丁、五个 deps 分叉、新增 `deps/nftables` 基线/overlay/补丁。
 - 源码与锁：`scripts/kernels/kernels.lock.json` 升 sing-box `1.14.4-openbox-72`（patchset `87a3bd07…75d7`，整树 `b1a1bb0e…4ed5e0`）与 mihomo `v1.19.34-openbox.33`（patchset `f69a636f…441c`，整树 `6a05fc93…4d5483`）；`versions.sh`、`prepare-source.sh`、`deps/baselines.json`、`versions.env`、`upstream-state.json` 同步；新整树由 `publish-kernel-sources` 推送后上传固定 Release，`verify-replay.sh` 按锁校验。
 - 验证与真机：本地重放树与目标一致（2384/2384、1583/1583），对照上游 526 只剩 C/H 例外；nftables userdata 与 sing-tun legacy iptables 用例在 `.6` Linux 实机通过；两内核 amd64/arm64 静态构建通过；`.5` 原版 vs `.6` 临时部署对照 sing-box/mihomo 版本、health、service/status、pendingRestart、conflicts、API Key、真实目标探测与异常 userdata 注入回归，测后两机按基线恢复并校验哈希。边界：C/H 保持不实现；详细记录见 `backend/STATUS.md` 2026-12-28 段与 `RECONCILE-526-KERNELS-STATIC.md`。
+
+## 49. v0.1.526 Docker x64/arm64 离线镜像包（对齐 526）
+
+- 脚本与元数据：`scripts/build-docker.sh` 对齐上游 526（校验 `meta.json` 的 `vX.Y.Z` 版本、`sourceCommit` 40 位十六进制、`EXPECTED_COMMIT` 一致性，默认 tag 由版本推导并拒绝 tag/版本不匹配）；`backend/packaging/build-package.sh` 写入 `sourceCommit`（CI 取 `GITHUB_SHA`，本地回退 Git HEAD）；新增 `scripts/build-docker-archive.sh` 负责导出 `open-box-<版本>-docker-linux-<x64|arm64>.tar.gz` 与同名 `.sha256`（`docker save | gzip -n`，导出前后核对镜像架构，失败清理半成品）。
+- 发版工作流：`.github/workflows/release-backend.yml` 增加 `docker-image` 矩阵 job（needs prepare/package；amd64/arm64，arm64 走 QEMU+Buildx），将包 artifact 适配为 `build-docker.sh` 的输入契约；`release` job 汇总并校验归档（gzip、sha256、manifest RepoTags=`open-box:${version#v}`、config architecture），与发布说明一同上传 Release。
+- 运行时随上游 526：`docker/bin/panel-env` 对齐 526 内存档位；`docker/install.sh`/`Dockerfile`/entrypoint/compose 除主仓库地址与既有 520 修正外不改。离线镜像包已通过 WSL2 Docker 26 的 x64 构建/加载/health/nft/526 原版镜像对照与 arm64 QEMU 构建/加载/架构核对；上游 526 `install.sh` 未设置 `net.ipv4.conf.eth0.send_redirects=0` 导致其在 WSL Docker 26 下启动失败，已记录在 `RECONCILE-526-DOCKER-STATIC.md`，本项不扩改上游脚本。详见 `backend/STATUS.md` 2026-12-28 Docker 段。

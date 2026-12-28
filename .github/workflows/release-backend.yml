@@ -380,13 +380,76 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  docker-image:
+    name: Docker image (${{ matrix.arch }})
+    needs: [prepare, package]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            docker_arch: x64
+          - arch: arm64
+            docker_arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download package
+        uses: actions/download-artifact@v4
+        with:
+          name: openbox-linux-${{ matrix.arch }}
+          path: release-pkg
+
+      # build-docker.sh 的输入是上游口径的稳定文件名 open-box-linux-<x64|arm64>.tar.gz
+      # 与同名 .sha256；从本次打包 artifact 复制并生成侧车校验文件，不改 artifact 目录。
+      - name: Prepare release directory
+        run: |
+          set -eu
+          version='${{ needs.prepare.outputs.version }}'
+          (cd release-pkg && sha256sum -c SHA256SUMS)
+          mkdir -p release
+          src="release-pkg/openbox-${version}-linux-${{ matrix.arch }}.tar.gz"
+          dst="release/open-box-linux-${{ matrix.docker_arch }}.tar.gz"
+          test -s "$src"
+          cp "$src" "$dst"
+          (cd release && sha256sum "open-box-linux-${{ matrix.docker_arch }}.tar.gz" > "open-box-linux-${{ matrix.docker_arch }}.tar.gz.sha256")
+
+      - name: Set up QEMU (arm64)
+        if: ${{ matrix.arch == 'arm64' }}
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and export offline image
+        env:
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: |
+          set -eu
+          sh scripts/build-docker-archive.sh '${{ matrix.docker_arch }}' release docker-out
+          (cd docker-out && sha256sum -c "open-box-${{ needs.prepare.outputs.version }}-docker-linux-${{ matrix.docker_arch }}.tar.gz.sha256")
+          ls -lh docker-out
+
+      - name: Upload Docker offline image
+        uses: actions/upload-artifact@v4
+        with:
+          name: openbox-docker-${{ matrix.arch }}
+          path: |
+            docker-out/open-box-*.tar.gz
+            docker-out/open-box-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     # 这个名字原来叫 "Draft release",但实际是不是草稿由 draft 输入决定(默认 false)。
     # 名字会显示在运行图上,容易让人以为「没勾 draft 还是发了草稿」。
     name: Publish release
     # 定时试编(取消注释 schedule 后)只出 artifact,永远不发布
     if: ${{ github.event_name == 'workflow_dispatch' }}
-    needs: [prepare, package, check-upstream]
+    needs: [prepare, package, docker-image, check-upstream]
     runs-on: ubuntu-latest
     permissions:
       # 只有这个任务需要写权限
@@ -400,6 +463,12 @@ jobs:
           pattern: openbox-linux-*
           path: dist
 
+      - name: Download Docker images
+        uses: actions/download-artifact@v4
+        with:
+          pattern: openbox-docker-*
+          path: docker-dist
+
       - name: Merge checksums
         run: |
           set -eu
@@ -408,7 +477,9 @@ jobs:
           # 包挪到当前目录,合并后的 SHA256SUMS 才对得上(里面写的是不带目录的文件名)
           mv dist/*/*.tar.gz .
           mv dist/*/*.ipk dist/*/*.apk dist/*/*.ipk.sha256 dist/*/*.apk.sha256 .
-          rm -rf dist
+          # Docker 离线镜像包保持 release 契约名，侧车 .sha256 一并放到当前目录
+          mv docker-dist/*/*.tar.gz docker-dist/*/*.tar.gz.sha256 .
+          rm -rf dist docker-dist
           cat SHA256SUMS
           # 合并后必须两个架构都在,且每行都能对上文件
           test "$(wc -l < SHA256SUMS)" -eq 2
@@ -457,6 +528,34 @@ jobs:
             done
           done
           ls -l open-box-*.tar.gz open-box-*.sha256
+
+      - name: Verify Docker offline images
+        run: |
+          set -eu
+          version='${{ needs.prepare.outputs.version }}'
+          tag="open-box:${version#v}"
+          for arch in x64 arm64; do
+            f="open-box-${version}-docker-linux-${arch}.tar.gz"
+            test -s "$f" || { echo "::error::缺少 $f"; exit 1; }
+            test -s "$f.sha256" || { echo "::error::缺少 $f.sha256"; exit 1; }
+            sha256sum -c "$f.sha256"
+            gzip -t "$f"
+            want_arch=amd64
+            [ "$arch" = arm64 ] && want_arch=arm64
+            python3 - "$f" "$tag" "$want_arch" <<'PY'
+          import json, sys, tarfile
+          path, want_tag, want_arch = sys.argv[1], sys.argv[2], sys.argv[3]
+          with tarfile.open(path, "r:gz") as tf:
+              entries = json.load(tf.extractfile("manifest.json"))
+              matches = [e for e in entries if want_tag in (e.get("RepoTags") or [])]
+              if len(matches) != 1:
+                  raise SystemExit(f"{path}: missing RepoTags {want_tag}")
+              cfg = json.load(tf.extractfile(matches[0]["Config"]))
+              if cfg.get("architecture") != want_arch:
+                  raise SystemExit(f"{path}: architecture={cfg.get('architecture')!r}, want {want_arch!r}")
+          print(f"{path}: {want_tag} {want_arch} OK")
+          PY
+          done
 
       - name: Compose release notes
         run: |
@@ -554,7 +653,19 @@ jobs:
             echo "open-box-${version}-openwrt-arm64.ipk"
             echo "open-box-${version}-openwrt-x64.apk"
             echo "open-box-${version}-openwrt-arm64.apk"
+            echo "open-box-${version}-docker-linux-x64.tar.gz"
+            echo "open-box-${version}-docker-linux-arm64.tar.gz"
             echo "SHA256SUMS"
+            echo '```'
+            echo ""
+            echo "### Docker 离线镜像"
+            echo ""
+            echo "两种架构的镜像包均加载为 \`open-box:${version#v}\`："
+            echo ""
+            echo '```bash'
+            echo "sha256sum -c open-box-${version}-docker-linux-x64.tar.gz.sha256"
+            echo "docker load -i open-box-${version}-docker-linux-x64.tar.gz"
+            echo "sudo sh docker/install.sh --offline --archive ./open-box-${version}-docker-linux-x64.tar.gz --ip <容器IP>"
             echo '```'
             echo ""
             echo "### 安装"
