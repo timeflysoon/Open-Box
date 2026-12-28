@@ -117,7 +117,7 @@
 
 ## 10. 前端面板设置与测试站点链路（v0.1.511 对齐补充）
 - 面板设置（`config/*`）经 `/api/storage` 存取：GET 返回 `{entries}`，PUT 整体替换、PATCH 合并 entries/删除 removed；后端只接受 `config/` 前缀字符串条目，丢弃 `config/access-password-authenticated` 与非法值，请求体上限 4 MiB/条目上限 2000/键长 256 字节。前端启动先读全量快照，之后 `localStorage` 写入 400ms 防抖回传全量快照（只改 `config/`）；`config/test-sites` 为固定四站（`baidu/google/openai/telegram`）的 `{id,icon,name,url}` JSON，面板测试站点卡片编辑/重置后随该链路落到后端，缺字段/缺项由前端 computed 与后端 `clientapp.TestSites` 回退默认四站。
-- 背景图由 `/api/background-image` 单独存（`__background_image__`，必须是 `data:image/`、≤12 MiB）；备份导出 `panelSettings` 只带 `config/` 且名字不含 password 的键、导入整体替换并保留本机 password 键；新装/恢复出厂由 `internal/panelseed` 播种 511 随包默认并执行一次性 `Repair`（默认背景、仅在仍为前端 90/10 时改 75/7）。
+- 背景图由 `/api/background-image` 单独存（`__background_image__`，必须是 `data:image/`、≤12 MiB）；备份导出 `panelSettings` 只带 `config/` 且名字不含 password 的键、导入整体替换并保留本机 password 键；新装/恢复出厂由 `internal/panelseed` 播种 526 随包默认（含 `custom-background-enabled=true`、默认地址与图片）并执行一次性 `Repair`（默认背景、仅在仍为前端 90/10 时改 75/7）；前端首次 `/api/storage` 水合经 `replaceLocalSnapshot(..., true)` 派发 StorageEvent，保证设置 ref/背景 watcher 与远端同步。
 - 测试站点对外链路：`/api/openbox/site-latency` GET（按设置站点或默认四站实测）/POST（`{sites:[{id,url}]}` 校验 1–8 个、id 小写字母数字横线、URL http(s)）与 `/history`；`/client/v1/{routerId}/regions` 的 `testSites`（每项补 `iconSvg`）与 `testSettings`（speedtest/directTest URL、5000ms 超时、500/1000ms 阈值）取自同一批 `config/*` 设置。前端面板页「前端面板」三卡按 `settingsMenuOrder` + 剩余项渲染，`item-<key>` 供 `?scrollTo=` 定位；测试站点名称输入框占位符只取品牌图标名/域名（不看自定义 name），URL 空或非 http(s) 时红框并 `v-tip` 提示。
 
 ## 11. 后端设置页链路（v0.1.511 对齐补充）

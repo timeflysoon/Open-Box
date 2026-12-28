@@ -16,6 +16,7 @@
   "config/connection-sort-type": "downloadSpeed",
   "config/connection-table-columns-v2": "[\"sourceIP\",\"outbound\",\"host\",\"dlSpeed\",\"ulSpeed\",\"connectTime\"]",
   "config/corner-radius": "16",
+  "config/custom-background-enabled": "true",
   "config/custom-background-image": "local-image-1788361724032",
   "config/custom-global-node-name": "GLOBAL",
   "config/dark-theme": "dark",

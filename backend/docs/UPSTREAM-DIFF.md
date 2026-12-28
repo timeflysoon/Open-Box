@@ -377,13 +377,13 @@ main 以前只有“档案”会按默认值算，面板设置完全没播种 �
 ### 改法
 
 1. **随包播种**（`backend/internal/panelseed`，新增）：内嵌 509 的
-   `defaults/storage-defaults.json`（80 个 key，含 `config/access-*` 过滤规则）与
-   `defaults/background-image.txt`；`Seed(st)` 在「库里还没有任何 `config/*`」时写入 80 条设置
+   `defaults/storage-defaults.json`（上游 80 个 key 另加 `config/custom-background-enabled=true`，共 81 条，含 `config/access-*` 过滤规则）与
+   `defaults/background-image.txt`；`Seed(st)` 在「库里还没有任何 `config/*`」时写入 81 条设置
    + `__background_image__`（裸 data URL，与上游一致；main 读取时两种写法都认）。
 2. **一次性补账**（同包 `Repair(st)`）：给“在这套逻辑之前装上的机器”补一次默认背景 ——
-   仅当**既没有背景图、也没有背景地址**时写入随包图 + `local-image-…`；透明度 / 模糊
+   仅当**既没有背景图、也没有背景地址**时写入随包图 + `local-image-…` + `custom-background-enabled=true`；透明度 / 模糊
    **只在还是前端出厂值 90 / 10 时**才改成 75 / 7（用户调过的值不动）。标记键
-   `openbox/repair/panel-defaults-20261209`，只跑一次；用户之后清掉背景不会被塞回来。
+   `openbox/repair/panel-defaults-20261228`，只跑一次；用户之后清掉背景不会被塞回来。
 3. **恢复出厂设置**：在清空数据之后补一步 `panelseed.Seed`，重置完还是上游那套默认外观
    （上游 `wipeAll` 之后也再播一次）。
 4. 顺带修 `store.Clear`：官方库里有带子路径的 key（`openbox/repair/…`、`openbox/private/…`、
@@ -441,11 +441,11 @@ iconify 走 `https://api.iconify.design/search?query=&limit=&start=` 与
 
 ### 复验
 
-- `go test ./internal/panelseed/`：全新安装播 81 行（80 设置 + 背景图）、已有设置不覆盖、
-  幂等、补账只做一次、用户调过的 60/20 不动、已有背景图不覆盖。
+- `go test ./internal/panelseed/`：全新安装播 82 行（81 设置 + 背景图）、已有设置不覆盖、
+  幂等、补账只做一次、用户调过的 60/20 不动、已有背景图不覆盖；默认图解码 SHA256 锁定为 526 值。
 - `go test ./cmd/openbox-backend/`：`TestFreshInstallSeedsPanelDefaults` 走完整装配 →
-  `GET /api/storage` 返回 80 条（`corner-radius=16`、`dashboard-transparent=75`、
-  `blur-intensity=7`、`custom-background-image=local-image-1788361724032`）、
+  `GET /api/storage` 返回 81 条（`corner-radius=16`、`dashboard-transparent=75`、
+  `blur-intensity=7`、`custom-background-enabled=true`、`custom-background-image=local-image-1788361724032`）、
   `GET /api/background-image` 返回 `data:image/jpeg;base64,…`。
 - `.6`（v1.1.525 真机，换新后端 + 新 dist）启动日志
   `已补上随包默认面板背景(此前没有播种逻辑的老安装)`；`/api/storage` 变为 75 / 7 /
@@ -1530,3 +1530,9 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 上游/主支差异：526 用 `scripts/update.sh` 的 `tar -xzf` 解包扁平 Release 且冒烟跑 `bin/openbox-panel version`；main 自研 Go 更新器曾把根级 `BUILD-INFO.json`/`uninstall.sh`/`update.sh` 判作第二顶层目录并仍冒烟旧名 `bin/openbox-backend`。526/自研发布包均不带签名，ImmortalWrt 25.12 的 `/usr/libexec/package-manager-call` 不传 `--allow-untrusted`，标准 LuCI 上传安装未签名 `.apk` 报 99。526 的升级进度/弹窗使用 `source/sourceLabel/item/attempts/speedBps` 与三行详情（源/进度+速度/切源记录），main 缺字段且面板重启后无 job 时 `Status()` 回落 `idle`。526 升级脚本回退完整包时不会保留可选 `components.json` 失败造成的直连禁用标志。
 - main 对齐：`backend/internal/update` 根级普通文件按扁平包接收、冒烟改 `openbox-panel version`；`job.go` 补 526 进度字段与 0.5s 速率，`service.go` 从 `update/journal.json` 恢复 `committing/restarting_core/done/failed`（按当前版本过滤旧日志）；`panel/src/api/openbox.ts`、`composables/openboxUpdate.ts`、`OpenboxUpdateDialog.vue` 对齐 526 三行弹窗/格式化。`openwrt/bin/package-manager-call`+`luci-apk-compat.sh` 仅在 OpenWrt+apk+root 下包装 `install` 的本地 `.apk` 为 `apk add --allow-untrusted`，保留 `.openbox-orig`，面板启动/init 幂等安装、`cleanup` 还原，不改固件原脚本/签名/例外 F。`scripts/update.sh` 条件把根 `geodata/` 纳入 `COMPONENTS`，并在 `prepare_go_component_update` 的可选清单缺失/schema:1/plan 失败回退分支复位 `TRUSTED_DIRECT_BROKEN=0`，修复 LuCI 页升级报 `.sha256` 下载失败。未触碰 A~H，`uninstall.sh`/例外 F 语义未改。
 - 验证与边界：`backend/STATUS.md` 2026-12-28 v1.1.559/560/561/562 段与 `backend/docs/RECONCILE-526-UPGRADELUCI-STATIC.md` 第 3 节；v1.1.559/560/561/562 Release run `52219653622`/`52221580212`/`52227693103`/`52230838249` 全 success。`.6` 实测 `update.sh` 与 LuCI 页升级跨版本成功、根 Geo 与 `.5` 一致、LuCI 上传未签名 `.apk` 走 `--allow-untrusted` 成功、面板升级弹窗字段/完成状态与重启后 `done` 保持；测后 `.6` 精确恢复 v1.1.557 基线，`.5` 未改。边界：浏览器脚本 `ui_update_result.json` 的 `ok:false` 为隐藏弹窗 DOM 计数导致，独立 `after_reload_verify.json` 已确认无可见弹窗/无 `idle`；重载前首采样短暂显示初始 `idle`，同期 API 已 `probing`。
+
+## v1.1.526 API Key 空态加号、面板背景默认开启与首次水合（追加）
+
+- 上游/主支差异：526 `EmptyState` 的 action 按钮用 Heroicons PlusIcon（dist path `M12 4.5v15m7.5-7.5h-15`），main 用 `ArrowRightIcon`；526 新装默认开启面板背景并显示 `local-image-1788361724032` + 随包 JPEG（解码 29,187 B，SHA256 `77479b6d…a066e8`），main 图片/地址相同但 `panelseed` 种子缺 `config/custom-background-enabled`，且首次 `/api/storage` 水合只写 localStorage 不派发 StorageEvent，Vue 设置 ref 不更新而显示空地址/无背景。
+- main 对齐：`panel/src/components/common/EmptyState.vue` 改 `PlusIcon`；`panel/src/helper/persistentStorage.ts` 初次水合改 `replaceLocalSnapshot(mergedSnapshot, true)` 同步设置 ref 与背景 watcher。`backend/internal/panelseed/defaults/storage-defaults.json` 加 `custom-background-enabled=true`（共 81 条），`RepairKey` 升为 `openbox/repair/panel-defaults-20261228` 并为无图/空地址旧安装补默认图、地址与开关；默认图单测锁定 526 JPEG SHA256。
+- 验证：见 `backend/STATUS.md` 2026-12-28 面板背景段与 `backend/docs/RECONCILE-526-BACKGROUND-EMPTYSTATE-STATIC.md`。`.6` 临时构建对旧数据与删除 data 后全新安装均显示开关开启/默认地址/背景图（新装日志 `rows=82`，`/api/background-image` 38,939 B），API Key 空态为加号；测后 `.6` 完整恢复 v1.1.557 基线并还原 `/usr/libexec/package-manager-call` 原文件，`.5` 保持 v0.1.526。边界：开关仍可切换（与 526 一致），默认开启；用户主动清空后 Repair 不回填。

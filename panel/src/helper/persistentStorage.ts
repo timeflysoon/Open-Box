@@ -715,7 +715,9 @@ export const initializePersistentStorage = async () => {
           delete mergedSnapshot[key]
         })
 
-        replaceLocalSnapshotRaw(mergedSnapshot)
+        // 初次水合也要派发 StorageEvent:设置 ref 在 bootstrap 时已按本地/默认值初始化，
+        // 只改 localStorage 不会让 Vue 的 ref 更新（面板背景地址/开关等会继续显示旧值）。
+        replaceLocalSnapshot(mergedSnapshot, true)
 
         if (JSON.stringify(filteredRemote) !== JSON.stringify(remoteSnapshot)) {
           await saveRemoteSnapshot(filteredRemote)

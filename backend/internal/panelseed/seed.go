@@ -130,7 +130,8 @@ func Seed(st *store.Store) (int, error) {
 }
 
 // RepairKey 是「补一次默认背景」的标记(与上游 openbox/repair/* 同一套命名)。
-const RepairKey = "openbox/repair/panel-defaults-20261209"
+// 20261228 这一轮补上默认背景开关:旧安装如果仍是无图+空地址,只补这一次。
+const RepairKey = "openbox/repair/panel-defaults-20261228"
 
 // 前端 store/settings.ts 的出厂值:只在用户没动过(还是这两个数)时才改。
 const (
@@ -182,6 +183,11 @@ func Repair(st *store.Store) (bool, error) {
 	if name := strings.TrimSpace(e["config/custom-background-image"]); name != "" {
 		if err := st.PutSettingRaw("config/custom-background-image", name); err != nil {
 			return false, fmt.Errorf("panelseed: 写默认背景地址失败: %w", err)
+		}
+	}
+	if v := strings.TrimSpace(e["config/custom-background-enabled"]); v != "" {
+		if err := st.PutSettingRaw("config/custom-background-enabled", v); err != nil {
+			return false, fmt.Errorf("panelseed: 写默认背景开关失败: %w", err)
 		}
 	}
 	if v, ok, err := st.SettingRaw("config/dashboard-transparent"); err != nil {

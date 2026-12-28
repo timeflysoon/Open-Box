@@ -14,14 +14,14 @@
       class="btn btn-primary btn-sm"
       @click="emit('action')"
     >
-      <ArrowRightIcon class="h-4 w-4" />
+      <PlusIcon class="h-4 w-4" />
       {{ action }}
     </button>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ArrowRightIcon } from '@heroicons/vue/24/outline'
+import { PlusIcon } from '@heroicons/vue/24/outline'
 import type { Component } from 'vue'
 
 defineProps<{ icon?: Component; text?: string; action?: string }>()
