@@ -82,13 +82,14 @@ func makePackageWithTopDir(t *testing.T, version, arch string, files map[string]
 // ---------- 假的发布服务器 ----------
 
 type fakeUpgrade struct {
-	mu      sync.Mutex
-	base    string
-	tag     string
-	archive pkg
-	sums    string // 空 = 按真摘要给
-	block   chan struct{}
-	hits    []string
+	mu          sync.Mutex
+	base        string
+	tag         string
+	archive     pkg
+	sums        string // 空 = 按真摘要给
+	block       chan struct{}
+	failArchive bool
+	hits        []string
 }
 
 func (f *fakeUpgrade) set(fn func(*fakeUpgrade)) {
@@ -120,6 +121,10 @@ func (f *fakeUpgrade) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/dl/SHA256SUMS":
 		_, _ = io.WriteString(w, sums)
 	case r.URL.Path == "/dl/"+f.archive.name:
+		if f.failArchive {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		if block != nil {
 			select {
 			case <-block:

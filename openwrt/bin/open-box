@@ -143,7 +143,7 @@ _ob_fetch_once() {
   _ofo_px="${3:-}"
   _ofo_np="${4:-}"
   if command -v curl >/dev/null 2>&1; then
-    env http_proxy="$_ofo_px" https_proxy="$_ofo_px" HTTP_PROXY="$_ofo_px" HTTPS_PROXY="$_ofo_px" all_proxy="" ALL_PROXY="" no_proxy="$_ofo_np" curl -fsSL --noproxy "$_ofo_np" --connect-timeout 5 --max-time "$_ofo_to" "$_ofo_url" 2>/dev/null
+    env http_proxy="$_ofo_px" https_proxy="$_ofo_px" HTTP_PROXY="$_ofo_px" HTTPS_PROXY="$_ofo_px" all_proxy="" ALL_PROXY="" no_proxy="$_ofo_np" curl -fsSL --noproxy "$_ofo_np" --connect-timeout 3 --max-time "$_ofo_to" "$_ofo_url" 2>/dev/null
   elif command -v wget >/dev/null 2>&1; then
     env http_proxy="$_ofo_px" https_proxy="$_ofo_px" HTTP_PROXY="$_ofo_px" HTTPS_PROXY="$_ofo_px" all_proxy="" ALL_PROXY="" no_proxy="$_ofo_np" wget -q -O - --timeout="$_ofo_to" "$_ofo_url" 2>/dev/null
   else
@@ -153,12 +153,20 @@ _ob_fetch_once() {
 
 fetch() {
   _ft_to="${2:-10}"
-  if _ob_is_direct_url "$1"; then
-    if _ob_proxy_ready; then
+  # 本机内核 mixed 入站在监听时,所有来源(含内置镜像)都走 127.0.0.1:7891 并最多试 2 次:
+  # 直连 GitHub/镜像在本机常被 TLS reset 或连接超时,单次失败就换源会白等系统直连超时。
+  # 2 次都失败才退回裸连一次。与 scripts/update.sh 的 OPENBOX_FETCH_PROXY 逻辑一致。
+  if _ob_proxy_ready; then
+    _ft_try=0
+    while [ "$_ft_try" -lt 2 ]; do
+      _ft_try=$((_ft_try + 1))
       _ob_fetch_once "$1" "$_ft_to" "http://127.0.0.1:7891" "localhost,127.0.0.1,::1" && return 0
-      _ob_fetch_once "$1" "$_ft_to" "" "*"
-      return $?
-    fi
+      [ "$_ft_try" -lt 2 ] && sleep 1
+    done
+    _ob_fetch_once "$1" "$_ft_to" "" "*"
+    return $?
+  fi
+  if _ob_is_direct_url "$1"; then
     _ob_fetch_once "$1" "$_ft_to" "${http_proxy:-}" "${no_proxy:-}"
     return $?
   fi
@@ -170,7 +178,7 @@ _ob_head_tag_once() {
   _hto_px="${2:-}"
   _hto_np="${3:-}"
   if command -v curl >/dev/null 2>&1; then
-    env http_proxy="$_hto_px" https_proxy="$_hto_px" HTTP_PROXY="$_hto_px" HTTPS_PROXY="$_hto_px" all_proxy="" ALL_PROXY="" no_proxy="$_hto_np" curl -sI --noproxy "$_hto_np" --connect-timeout 5 --max-time 10 "$_hto_url" 2>/dev/null \
+    env http_proxy="$_hto_px" https_proxy="$_hto_px" HTTP_PROXY="$_hto_px" HTTPS_PROXY="$_hto_px" all_proxy="" ALL_PROXY="" no_proxy="$_hto_np" curl -sI --noproxy "$_hto_np" --connect-timeout 3 --max-time 10 "$_hto_url" 2>/dev/null \
       | sed -n 's/^[Ll]ocation: .*\/releases\/tag\/\(v[0-9][0-9A-Za-z._-]*\).*/\1/p' | head -n 1
   elif command -v wget >/dev/null 2>&1; then
     env http_proxy="$_hto_px" https_proxy="$_hto_px" HTTP_PROXY="$_hto_px" HTTPS_PROXY="$_hto_px" all_proxy="" ALL_PROXY="" no_proxy="$_hto_np" wget -q -O - --timeout=10 "$_hto_url" 2>/dev/null \
@@ -181,13 +189,18 @@ _ob_head_tag_once() {
 }
 
 _ob_head_tag() {
-  if _ob_is_direct_url "$1"; then
-    if _ob_proxy_ready; then
+  if _ob_proxy_ready; then
+    _ht_try=0
+    while [ "$_ht_try" -lt 2 ]; do
+      _ht_try=$((_ht_try + 1))
       _ht_tag=$(_ob_head_tag_once "$1" "http://127.0.0.1:7891" "localhost,127.0.0.1,::1")
       [ -n "$_ht_tag" ] && { printf '%s\n' "$_ht_tag"; return 0; }
-      _ob_head_tag_once "$1" "" "*"
-      return $?
-    fi
+      [ "$_ht_try" -lt 2 ] && sleep 1
+    done
+    _ob_head_tag_once "$1" "" "*"
+    return $?
+  fi
+  if _ob_is_direct_url "$1"; then
     _ob_head_tag_once "$1" "${http_proxy:-}" "${no_proxy:-}"
     return $?
   fi

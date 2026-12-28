@@ -263,62 +263,111 @@ func (s *Service) pipeline(ctx context.Context, j *job, channel string) error {
 		}
 	}
 
-	// 校验和清单先取:没有它就不知道该核对什么,也不用白下 100 MB
-	sums, err := fetchSums(ctx, s.Client, plan.Sums, plan.Via)
-	if err != nil {
-		return err
+	// 校验和清单先取:没有它就不知道该核对什么,也不用白下 100 MB。
+	// 直连/镜像按 downloadVias 的顺序逐个试(直连 GitHub 走本机 mixed 入站时也会 Tls 重置)。
+	vias := downloadVias(channel, plan.Via, s.Checker.MirrorPrefix)
+	var table release.Sums
+	var lastErr error
+	for _, via := range vias {
+		sums, err := fetchSums(ctx, s.Client, plan.Sums, via)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		t, err := release.ParseSums(bytes.NewReader(sums))
+		if err != nil {
+			lastErr = fmt.Errorf("SHA256SUMS 有问题:%w", err)
+			continue
+		}
+		if _, ok := t[plan.Archive.Name]; !ok {
+			lastErr = fmt.Errorf("SHA256SUMS 里没有 %s", plan.Archive.Name)
+			continue
+		}
+		table = t
+		break
 	}
-	table, err := release.ParseSums(bytes.NewReader(sums))
-	if err != nil {
-		return fmt.Errorf("SHA256SUMS 有问题:%w", err)
+	if table == nil {
+		if lastErr == nil {
+			lastErr = errors.New("没有可用的下载来源")
+		}
+		return lastErr
 	}
-	want, ok := table[plan.Archive.Name]
-	if !ok {
-		return fmt.Errorf("SHA256SUMS 里没有 %s", plan.Archive.Name)
-	}
+	want := table[plan.Archive.Name]
 
 	j.setStage(StageDownloading, "正在下载 "+plan.Archive.Name)
 	dir := filepath.Join(base, plan.Tag)
 	var ex *Extracted
-	err = open(ctx, s.Client, assetURL(plan.Archive, plan.Via), func(r io.Reader, total int64) error {
-		e, err := Extract(ctx, r, total, dir, ExtractHooks{
-			OnProgress: j.setBytes,
-			OnManifest: func(m release.Manifest) error {
-				// manifest 排在包的最前面,所以空间与身份检查在写文件之前就能做完
-				if m.Version != plan.Tag {
-					return fmt.Errorf("包里的版本是 %s,要装的是 %s", m.Version, plan.Tag)
-				}
-				if m.Arch != plan.Arch {
-					return fmt.Errorf("包里的架构是 %s,本机要 %s", m.Arch, plan.Arch)
-				}
-				return checkSpace(s.FreeSpace, dir, m.TotalSize())
-			},
-			FreeSpace: s.FreeSpace,
+	var usedVia string
+	var dlErr error
+	for idx, via := range vias {
+		src, label := sourceDisplay(via)
+		j.setSource(src, label)
+		if idx > 0 {
+			j.logf("换来源重试下载:%s", label)
+		}
+		os.RemoveAll(dir)
+		ex = nil
+		j.setStage(StageDownloading, "正在下载 "+plan.Archive.Name)
+		err = open(ctx, s.Client, assetURL(plan.Archive, via), func(r io.Reader, total int64) error {
+			// 还有其它来源可换时,给这一路套上低速看门狗;最后一路不套,慢也能下完。
+			if idx < len(vias)-1 {
+				r = &speedGuardReader{r: r, started: time.Now(), window: 10 * time.Second, min: 32 * 1024 * 10}
+			}
+			e, err := Extract(ctx, r, total, dir, ExtractHooks{
+				OnProgress: j.setBytes,
+				OnManifest: func(m release.Manifest) error {
+					// manifest 排在包的最前面,所以空间与身份检查在写文件之前就能做完
+					if m.Version != plan.Tag {
+						return fmt.Errorf("包里的版本是 %s,要装的是 %s", m.Version, plan.Tag)
+					}
+					if m.Arch != plan.Arch {
+						return fmt.Errorf("包里的架构是 %s,本机要 %s", m.Arch, plan.Arch)
+					}
+					return checkSpace(s.FreeSpace, dir, m.TotalSize())
+				},
+				FreeSpace: s.FreeSpace,
+			})
+			if err != nil {
+				return err
+			}
+			ex = e
+			return nil
 		})
 		if err != nil {
-			return err
+			dlErr = err
+			os.RemoveAll(dir)
+			ex = nil
+			continue
 		}
-		ex = e
-		return nil
-	})
-	if err != nil {
-		os.RemoveAll(dir)
-		return err
+		j.setStage(StageVerifying, "正在校验下载内容")
+		if !strings.EqualFold(ex.Sum, want) {
+			j.appendAttempt(label + "(校验失败)")
+			dlErr = fmt.Errorf("安装包的校验和对不上(下载到 %s,清单写 %s),已丢弃", short(ex.Sum), short(want))
+			os.RemoveAll(dir)
+			ex = nil
+			continue
+		}
+		if err := ex.Manifest.Verify(ex.Root); err != nil {
+			j.appendAttempt(label + "(校验失败)")
+			dlErr = fmt.Errorf("包里的文件和清单对不上:%w", err)
+			os.RemoveAll(dir)
+			ex = nil
+			continue
+		}
+		usedVia = via
+		break
 	}
+	if ex == nil {
+		os.RemoveAll(dir)
+		if dlErr == nil {
+			dlErr = errors.New("没有可用的下载来源")
+		}
+		return dlErr
+	}
+	src, label := sourceDisplay(usedVia)
+	j.setSource(src, label)
 	j.logf("下载完成:%d 字节,压缩包 sha256 %s", ex.Size, short(ex.Sum))
-
-	j.setStage(StageVerifying, "正在校验下载内容")
-	if !strings.EqualFold(ex.Sum, want) {
-		j.appendAttempt(sourceLabel + "(校验失败)")
-		os.RemoveAll(dir)
-		return fmt.Errorf("安装包的校验和对不上(下载到 %s,清单写 %s),已丢弃", short(ex.Sum), short(want))
-	}
-	if err := ex.Manifest.Verify(ex.Root); err != nil {
-		j.appendAttempt(sourceLabel + "(校验失败)")
-		os.RemoveAll(dir)
-		return fmt.Errorf("包里的文件和清单对不上:%w", err)
-	}
-	j.appendAttempt(sourceLabel + "(成功)")
+	j.appendAttempt(label + "(成功)")
 	j.logf("校验通过:%d 个文件", len(ex.Manifest.Files))
 
 	// 阶段名沿用 M6 第七节的 extracting:解压在下载阶段就顺手做完了,这一步是冒烟
@@ -393,7 +442,7 @@ func (s *Service) pipeline(ctx context.Context, j *job, channel string) error {
 
 // viaName 把通道标记变成人能读的写法。
 func viaName(via string) string {
-	if via == "" || via == "api" {
+	if via == "" || via == "api" || via == "direct" {
 		return "直连"
 	}
 	return "镜像 " + via
@@ -401,7 +450,7 @@ func viaName(via string) string {
 
 // sourceDisplay 把内部 via 标记变成 526 的 source / sourceLabel 写法。
 func sourceDisplay(via string) (source, label string) {
-	if via == "" || via == "api" {
+	if via == "" || via == "api" || via == "direct" {
 		return "direct", "GitHub 直连"
 	}
 	label = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(via, "https://"), "http://"), "/")

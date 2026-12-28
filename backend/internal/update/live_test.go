@@ -1,0 +1,400 @@
+package update
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// useLiveTestServer 把“GitHub 直连/镜像/API”都指到本地假服务器,且不探测真实本机代理。
+func useLiveTestServer(t *testing.T, github, api string, mirrors []string, proxy string) {
+	t.Helper()
+	og, oa, om, op := updateGitHubBase, updateAPIBase, builtinUpdateMirrors, localProxyProbe
+	updateGitHubBase, updateAPIBase = github, api
+	builtinUpdateMirrors = mirrors
+	localProxyProbe = func() string { return proxy }
+	t.Cleanup(func() {
+		updateGitHubBase, updateAPIBase, builtinUpdateMirrors, localProxyProbe = og, oa, om, op
+	})
+}
+
+func TestLiveLatestDirectRedirect(t *testing.T) {
+	var mu sync.Mutex
+	var methods, paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		methods = append(methods, r.Method)
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		http.Redirect(w, r, "https://github.com/timeflysoon/Open-Box/releases/tag/v1.1.600", http.StatusFound)
+	}))
+	defer srv.Close()
+	// 直连源使用本服务器的地址，Location 仍是真实 GitHub 路径，tagFromReleaseURL 只看路径。
+	useLiveTestServer(t, srv.URL, srv.URL, nil, "")
+
+	c := &Checker{Arch: "amd64"}
+	tag, via, err := c.latestLive(context.Background(), "auto")
+	if err != nil || tag != "v1.1.600" || via != "direct" {
+		t.Fatalf("tag=%q via=%q err=%v", tag, via, err)
+	}
+	if len(methods) != 1 || methods[0] != http.MethodGet || !strings.HasSuffix(paths[0], "/releases/latest") {
+		t.Fatalf("应 GET releases/latest 一次(不跟随跳转): methods=%v paths=%v", methods, paths)
+	}
+	res, err := c.Check(context.Background(), "v1.1.563")
+	if err != nil || !res.HasUpdate || res.Latest != "v1.1.600" || res.Via != "direct" {
+		t.Fatalf("check=%+v err=%v", res, err)
+	}
+}
+
+func TestLiveLatestFallsBackToMirrorAfterRetries(t *testing.T) {
+	var mu sync.Mutex
+	directHits, mirrorHits := 0, 0
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		directHits++
+		mu.Unlock()
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	defer direct.Close()
+	mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		mirrorHits++
+		mu.Unlock()
+		if !strings.HasSuffix(r.URL.Path, "/releases/latest") {
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "/releases/tag/v1.1.700", http.StatusFound)
+	}))
+	defer mirrorSrv.Close()
+	// 镜像前缀必须带尾斜杠；把假服务器地址当作前缀，测试同时覆盖 <前缀><完整地址> 的拼法。
+	prefix := mirrorSrv.URL + "/"
+	useLiveTestServer(t, direct.URL, direct.URL, []string{prefix}, "")
+
+	tag, via, err := (&Checker{Arch: "amd64"}).latestLive(context.Background(), "auto")
+	if err != nil || tag != "v1.1.700" || via != prefix {
+		t.Fatalf("tag=%q via=%q err=%v", tag, via, err)
+	}
+	if mirrorHits != 1 || directHits < 2 {
+		t.Fatalf("直连失败后应换镜像一次成功: direct=%d mirror=%d", directHits, mirrorHits)
+	}
+}
+
+func TestLiveLatestAtomFallbackOrdersVersions(t *testing.T) {
+	var mu sync.Mutex
+	var atomHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		atomHits++
+		mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/releases/latest"):
+			// 有些镜像不回跳转，只回 200；应继续走 atom，而不是把 200 当版本号。
+			_, _ = io.WriteString(w, "<html>not a redirect</html>")
+		case strings.HasSuffix(r.URL.Path, "/releases.atom"):
+			_, _ = io.WriteString(w, `<?xml version="1.0"?><feed>
+<entry><link href="https://github.com/timeflysoon/Open-Box/releases/tag/v1.1.599"/></entry>
+<entry><link href="https://github.com/timeflysoon/Open-Box/releases/tag/v1.1.610"/></entry>
+<entry><link href="https://github.com/timeflysoon/Open-Box/releases/tag/v1.1.600"/></entry>
+</feed>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	useLiveTestServer(t, srv.URL, srv.URL, nil, "")
+
+	tag, via, err := (&Checker{Arch: "amd64"}).latestLive(context.Background(), "auto")
+	if err != nil || tag != "v1.1.610" || via != "direct" {
+		t.Fatalf("tag=%q via=%q err=%v", tag, via, err)
+	}
+	if atomHits == 0 {
+		t.Fatal("atom 兜底没有被请求")
+	}
+}
+
+func TestLiveLatestUsesLocalProxy(t *testing.T) {
+	var mu sync.Mutex
+	hits := 0
+	var host string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		host = r.Host
+		mu.Unlock()
+		http.Redirect(w, r, "/releases/tag/v1.1.777", http.StatusFound)
+	}))
+	defer proxy.Close()
+	useLiveTestServer(t, "http://github.test", "http://api.test", nil, proxy.URL)
+
+	tag, via, err := (&Checker{Arch: "amd64"}).latestLive(context.Background(), "direct")
+	if err != nil || tag != "v1.1.777" || via != "direct" {
+		t.Fatalf("tag=%q via=%q err=%v", tag, via, err)
+	}
+	if hits != 1 || host != "github.test" {
+		t.Fatalf("应经本机 mixed 入站访问 github.test: hits=%d host=%q", hits, host)
+	}
+}
+
+func TestPlanLiveBuildsReleaseAssetURLs(t *testing.T) {
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/releases/latest") {
+			http.Redirect(w, r, "/releases/tag/v1.1.600", http.StatusFound)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer direct.Close()
+	fail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	defer fail.Close()
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/releases/latest") {
+			http.Redirect(w, r, "/releases/tag/v1.1.700", http.StatusFound)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mirror.Close()
+	useLiveTestServer(t, direct.URL, direct.URL, []string{mirror.URL + "/"}, "")
+
+	c := &Checker{Arch: "amd64"}
+	p, err := c.Plan(context.Background(), "auto", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Tag != "v1.1.600" || p.Arch != "amd64" || p.Via != "" {
+		t.Fatalf("plan=%+v", p)
+	}
+	wantArchive := direct.URL + "/timeflysoon/Open-Box/releases/download/v1.1.600/openbox-v1.1.600-linux-amd64.tar.gz"
+	wantSums := direct.URL + "/timeflysoon/Open-Box/releases/download/v1.1.600/SHA256SUMS"
+	if p.Archive.Name != "openbox-v1.1.600-linux-amd64.tar.gz" || p.Archive.URL != wantArchive ||
+		p.Sums.Name != "SHA256SUMS" || p.Sums.URL != wantSums {
+		t.Fatalf("archive=%+v sums=%+v", p.Archive, p.Sums)
+	}
+	// 指定 tag 时不再探最新版，直接按该 tag 拼地址。
+	p2, err := c.Plan(context.Background(), "direct", "v1.1.599")
+	if err != nil || p2.Tag != "v1.1.599" || !strings.Contains(p2.Archive.URL, "/releases/download/v1.1.599/") {
+		t.Fatalf("plan2=%+v err=%v", p2, err)
+	}
+
+	// auto 下直连不可用则用镜像，Via 保留镜像前缀供下载器拼地址。
+	useLiveTestServer(t, fail.URL, fail.URL, []string{mirror.URL + "/"}, "")
+	p3, err := c.Plan(context.Background(), "mirror", "")
+	if err != nil || p3.Tag != "v1.1.700" || p3.Via != mirror.URL+"/" {
+		t.Fatalf("plan3=%+v err=%v", p3, err)
+	}
+}
+
+func TestFetchLiveTextRetriesServerErrors(t *testing.T) {
+	var mu sync.Mutex
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		if hits == 1 {
+			http.Error(w, "temporary", http.StatusBadGateway)
+			return
+		}
+		_, _ = io.WriteString(w, "ok-body")
+	}))
+	defer srv.Close()
+	body, status, err := (&Checker{}).fetchLiveText(context.Background(), liveSource{attempts: 2}, srv.URL, 1024)
+	if err != nil || status != http.StatusOK || body != "ok-body" || hits != 2 {
+		t.Fatalf("body=%q status=%d err=%v hits=%d", body, status, err, hits)
+	}
+}
+
+func TestOpenRetriesAfterConnectionReset(t *testing.T) {
+	var mu sync.Mutex
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		n := hits
+		mu.Unlock()
+		if n == 1 {
+			// 模拟首连被 TLS/连接重置：直接劫持并关掉底层连接。
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			return
+		}
+		_, _ = io.WriteString(w, "payload")
+	}))
+	defer srv.Close()
+	var got string
+	err := open(context.Background(), &http.Client{}, srv.URL, func(r io.Reader, _ int64) error {
+		b, err := io.ReadAll(r)
+		got = string(b)
+		return err
+	})
+	if err != nil || got != "payload" || hits != 2 {
+		t.Fatalf("got=%q err=%v hits=%d", got, err, hits)
+	}
+}
+
+func TestNotesLiveAtomFallbackConvertsHTML(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/releases/tags/"):
+			http.Error(w, "rate limited", http.StatusForbidden)
+		case strings.HasSuffix(r.URL.Path, "/releases.atom"):
+			_, _ = io.WriteString(w, `<feed><entry>
+<id>tag:github.com,2008:Repository/1/v1.1.600</id>
+<updated>2026-12-28T08:24:24Z</updated>
+<link rel="alternate" href="https://github.com/timeflysoon/Open-Box/releases/tag/v1.1.600"/>
+<title>v1.1.600</title>
+<content type="html">&lt;h2&gt;标题&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;修了 &lt;code&gt;check&lt;/code&gt;&lt;/li&gt;&lt;li&gt;第二项&lt;/li&gt;&lt;/ul&gt;</content>
+</entry></feed>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	useLiveTestServer(t, srv.URL, srv.URL, nil, "")
+
+	n := (&Checker{Arch: "amd64"}).Notes(context.Background(), "v1.1.600")
+	if n.Note == nil {
+		t.Fatalf("应回退 atom: %+v", n)
+	}
+	if n.Note.Version != "v1.1.600" || !strings.HasPrefix(n.Note.Date, "2026-12-28") ||
+		!strings.Contains(n.Note.Body, "## 标题") || !strings.Contains(n.Note.Body, "- 修了 `check`") ||
+		!strings.Contains(n.Note.Body, "- 第二项") || strings.Contains(n.Note.Body, "<") {
+		t.Fatalf("atom 说明=%+v", n.Note)
+	}
+	if n.Via != "direct" {
+		t.Fatalf("via=%q", n.Via)
+	}
+}
+
+func TestDownloadViasOrderAndDedupe(t *testing.T) {
+	old := builtinUpdateMirrors
+	builtinUpdateMirrors = []string{"https://m1.example/", "https://m2.example/"}
+	t.Cleanup(func() { builtinUpdateMirrors = old })
+
+	got := downloadVias("direct", "https://plan-mirror.example/", "https://cfg.example/")
+	if len(got) != 1 || got[0] != "" {
+		t.Fatalf("direct 只能直连: %v", got)
+	}
+	got = downloadVias("mirror", "https://plan-mirror.example/", "https://cfg.example/")
+	want := []string{"https://plan-mirror.example/", "https://cfg.example/", "https://m1.example/", "https://m2.example/"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("mirror 顺序=%v want %v", got, want)
+	}
+	got = downloadVias("auto", "https://plan-mirror.example/", "")
+	want = []string{"", "https://plan-mirror.example/", "https://m1.example/", "https://m2.example/"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("auto 顺序=%v want %v", got, want)
+	}
+	got = downloadVias("auto", "api", "")
+	want = []string{"", "https://m1.example/", "https://m2.example/"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("auto+api 顺序=%v want %v", got, want)
+	}
+}
+
+func TestSpeedGuardReaderAbortsSlowSource(t *testing.T) {
+	g := &speedGuardReader{
+		r:       strings.NewReader("0123456789"),
+		started: time.Now().Add(-time.Second),
+		window:  10 * time.Millisecond,
+		min:     1024,
+	}
+	buf := make([]byte, 16)
+	n, err := g.Read(buf)
+	if n != 10 {
+		t.Fatalf("n=%d", n)
+	}
+	if _, ok := err.(errTooSlow); !ok {
+		t.Fatalf("应报低速: %v", err)
+	}
+	// 速度足够时不报错。
+	g2 := &speedGuardReader{r: strings.NewReader("0123456789"), started: time.Now().Add(-time.Second), window: 10 * time.Millisecond, min: 1}
+	if _, err := g2.Read(buf); err != nil {
+		t.Fatalf("够快不该报错: %v", err)
+	}
+}
+
+func TestRunFallsBackToMirrorWhenDirectDownloadFails(t *testing.T) {
+	s, f := newUpgradeService(t, files())
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(f.archive.archive)
+	}))
+	defer mirror.Close()
+	old := builtinUpdateMirrors
+	builtinUpdateMirrors = []string{mirror.URL + "/"}
+	t.Cleanup(func() { builtinUpdateMirrors = old })
+	f.set(func(f *fakeUpgrade) { f.failArchive = true })
+	if err := s.Run("auto"); err != nil {
+		t.Fatal(err)
+	}
+	st := waitJob(t, s)
+	if st.Status.Stage != StageFailed || !strings.Contains(st.Status.Message, "还没有实现") {
+		t.Fatalf("应走到提交前才停: %+v", st.Status)
+	}
+	for _, want := range []string{"换来源重试下载", "校验通过"} {
+		if !strings.Contains(st.LogTail, want) {
+			t.Fatalf("日志缺 %q:\n%s", want, st.LogTail)
+		}
+	}
+	if st.Status.Source != mirror.URL+"/" {
+		t.Fatalf("最终 source=%q", st.Status.Source)
+	}
+}
+
+func TestNotesLiveUsesSourcesAndAssetFallback(t *testing.T) {
+	var mu sync.Mutex
+	apiHits, assetHits := 0, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		mu.Unlock()
+		switch {
+		case strings.Contains(r.URL.Path, "/repos/timeflysoon/Open-Box/releases/tags/v1.1.600"):
+			mu.Lock()
+			apiHits++
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"tag_name":"v1.1.600","published_at":"2026-12-28T00:00:00Z","body":"修了更新检查"}`)
+		case strings.HasSuffix(r.URL.Path, "/releases/download/v1.1.600/release-notes.md"):
+			mu.Lock()
+			assetHits++
+			mu.Unlock()
+			_, _ = io.WriteString(w, "附件说明")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	useLiveTestServer(t, srv.URL, srv.URL, nil, "")
+
+	n := (&Checker{Arch: "amd64"}).Notes(context.Background(), "v1.1.600")
+	if n.Note == nil || n.Note.Body != "修了更新检查" || n.Note.Date == "" || n.Via != "direct" || apiHits != 1 {
+		t.Fatalf("notes=%+v apiHits=%d", n, apiHits)
+	}
+
+	// API 不可用时回退 release-notes.md。
+	failAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/releases/tags/") {
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+			return
+		}
+		_, _ = io.WriteString(w, "附件说明")
+	}))
+	defer failAPI.Close()
+	useLiveTestServer(t, failAPI.URL, failAPI.URL, nil, "")
+	n2 := (&Checker{Arch: "amd64"}).Notes(context.Background(), "v1.1.600")
+	if n2.Note == nil || n2.Note.Body != "附件说明" || n2.Via != "direct" {
+		t.Fatalf("notes fallback=%+v", n2)
+	}
+	_ = assetHits
+}

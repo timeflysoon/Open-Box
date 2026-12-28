@@ -574,22 +574,27 @@ _fetch_stdout_with_proxy() {
   _fsp_px="${2:-}"
   _fsp_np="${3:-}"
   case "$DOWNLOADER" in
-    curl) env http_proxy="$_fsp_px" https_proxy="$_fsp_px" HTTP_PROXY="$_fsp_px" HTTPS_PROXY="$_fsp_px" all_proxy="" ALL_PROXY="" no_proxy="$_fsp_np" curl -fsSL --noproxy "$_fsp_np" --connect-timeout 5 --max-time 15 "$_fsp_url" ;;
+    curl) env http_proxy="$_fsp_px" https_proxy="$_fsp_px" HTTP_PROXY="$_fsp_px" HTTPS_PROXY="$_fsp_px" all_proxy="" ALL_PROXY="" no_proxy="$_fsp_np" curl -fsSL --noproxy "$_fsp_np" --connect-timeout 3 --max-time 15 "$_fsp_url" ;;
     wget) env http_proxy="$_fsp_px" https_proxy="$_fsp_px" HTTP_PROXY="$_fsp_px" HTTPS_PROXY="$_fsp_px" all_proxy="" ALL_PROXY="" no_proxy="$_fsp_np" wget -q -T 15 -O - "$_fsp_url" ;;
   esac
 }
 
 fetch_to_stdout() {
-  if openbox_is_direct_url "$1"; then
-    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+  if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+    _ftso_try=0
+    while [ "$_ftso_try" -lt 3 ]; do
+      _ftso_try=$((_ftso_try + 1))
       _ftso_rc=0
       _fetch_stdout_with_proxy "$1" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _ftso_rc=$?
       [ "$_ftso_rc" = "0" ] && return 0
       [ "$_ftso_rc" = "60" ] && return 60
-      _ftso_rc=0
-      _fetch_stdout_with_proxy "$1" "" "*" || _ftso_rc=$?
-      return "$_ftso_rc"
-    fi
+      [ "$_ftso_try" -lt 3 ] && sleep 1
+    done
+    _ftso_rc=0
+    _fetch_stdout_with_proxy "$1" "" "*" || _ftso_rc=$?
+    return "$_ftso_rc"
+  fi
+  if openbox_is_direct_url "$1"; then
     _ftso_rc=0
     _fetch_stdout_with_proxy "$1" "${http_proxy:-}" "${no_proxy:-}" || _ftso_rc=$?
     return "$_ftso_rc"
@@ -609,16 +614,21 @@ _fetch_file_with_proxy() {
 }
 
 fetch_to_file() {
-  if openbox_is_direct_url "$1"; then
-    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+  if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+    _ftf_try=0
+    while [ "$_ftf_try" -lt 3 ]; do
+      _ftf_try=$((_ftf_try + 1))
       _ftf_rc=0
       _fetch_file_with_proxy "$1" "$2" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _ftf_rc=$?
       [ "$_ftf_rc" = "0" ] && return 0
       [ "$_ftf_rc" = "60" ] && return 60
-      _ftf_rc=0
-      _fetch_file_with_proxy "$1" "$2" "" "*" || _ftf_rc=$?
-      return "$_ftf_rc"
-    fi
+      [ "$_ftf_try" -lt 3 ] && sleep 1
+    done
+    _ftf_rc=0
+    _fetch_file_with_proxy "$1" "$2" "" "*" || _ftf_rc=$?
+    return "$_ftf_rc"
+  fi
+  if openbox_is_direct_url "$1"; then
     _ftf_rc=0
     _fetch_file_with_proxy "$1" "$2" "${http_proxy:-}" "${no_proxy:-}" || _ftf_rc=$?
     return "$_ftf_rc"
@@ -854,22 +864,27 @@ _fetch_probe_with_proxy() {
   _fp_px="${3:-}"
   _fp_np="${4:-}"
   case "$DOWNLOADER" in
-    curl) env http_proxy="$_fp_px" https_proxy="$_fp_px" HTTP_PROXY="$_fp_px" HTTPS_PROXY="$_fp_px" all_proxy="" ALL_PROXY="" no_proxy="$_fp_np" curl -fsSL --noproxy "$_fp_np" --connect-timeout 5 --max-time 10 -o "$_fp_out" "$_fp_url" ;;
+    curl) env http_proxy="$_fp_px" https_proxy="$_fp_px" HTTP_PROXY="$_fp_px" HTTPS_PROXY="$_fp_px" all_proxy="" ALL_PROXY="" no_proxy="$_fp_np" curl -fsSL --noproxy "$_fp_np" --connect-timeout 3 --max-time 10 -o "$_fp_out" "$_fp_url" ;;
     wget) env http_proxy="$_fp_px" https_proxy="$_fp_px" HTTP_PROXY="$_fp_px" HTTPS_PROXY="$_fp_px" all_proxy="" ALL_PROXY="" no_proxy="$_fp_np" wget -q -T 10 -O "$_fp_out" "$_fp_url" ;;
   esac
 }
 
 fetch_to_file_probe() {
-  if openbox_is_direct_url "$1"; then
-    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+  if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+    _ffp_try=0
+    while [ "$_ffp_try" -lt 3 ]; do
+      _ffp_try=$((_ffp_try + 1))
       _ffp_rc=0
       _fetch_probe_with_proxy "$1" "$2" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _ffp_rc=$?
       [ "$_ffp_rc" = "0" ] && return 0
       [ "$_ffp_rc" = "60" ] && return 60
-      _ffp_rc=0
-      _fetch_probe_with_proxy "$1" "$2" "" "*" || _ffp_rc=$?
-      return "$_ffp_rc"
-    fi
+      [ "$_ffp_try" -lt 3 ] && sleep 1
+    done
+    _ffp_rc=0
+    _fetch_probe_with_proxy "$1" "$2" "" "*" || _ffp_rc=$?
+    return "$_ffp_rc"
+  fi
+  if openbox_is_direct_url "$1"; then
     _ffp_rc=0
     _fetch_probe_with_proxy "$1" "$2" "${http_proxy:-}" "${no_proxy:-}" || _ffp_rc=$?
     return "$_ffp_rc"
@@ -996,7 +1011,7 @@ _probe_content_length_with_proxy() {
   _pcl_np="${3:-}"
   case "$DOWNLOADER" in
     curl)
-      env http_proxy="$_pcl_px" https_proxy="$_pcl_px" HTTP_PROXY="$_pcl_px" HTTPS_PROXY="$_pcl_px" all_proxy="" ALL_PROXY="" no_proxy="$_pcl_np" curl -sIL --noproxy "$_pcl_np" --connect-timeout 5 --max-time 10 "$_pcl_url" 2>/dev/null \
+      env http_proxy="$_pcl_px" https_proxy="$_pcl_px" HTTP_PROXY="$_pcl_px" HTTPS_PROXY="$_pcl_px" all_proxy="" ALL_PROXY="" no_proxy="$_pcl_np" curl -sIL --noproxy "$_pcl_np" --connect-timeout 3 --max-time 10 "$_pcl_url" 2>/dev/null \
         | tr -d '\r' | tr 'A-Z' 'a-z' \
         | awk '/^content-length:/{v=$2} END{if (v != "") print v}'
       ;;
@@ -1006,14 +1021,19 @@ _probe_content_length_with_proxy() {
 }
 
 probe_content_length() {
-  if openbox_is_direct_url "$1"; then
-    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+  if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+    _pcl_try=0
+    while [ "$_pcl_try" -lt 3 ]; do
+      _pcl_try=$((_pcl_try + 1))
       _pcl_res=$(_probe_content_length_with_proxy "$1" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}") || _pcl_res=""
       [ -n "$_pcl_res" ] && { printf '%s\n' "$_pcl_res"; return 0; }
-      _pcl_rc=0
-      _probe_content_length_with_proxy "$1" "" "*" || _pcl_rc=$?
-      return "$_pcl_rc"
-    fi
+      [ "$_pcl_try" -lt 3 ] && sleep 1
+    done
+    _pcl_rc=0
+    _probe_content_length_with_proxy "$1" "" "*" || _pcl_rc=$?
+    return "$_pcl_rc"
+  fi
+  if openbox_is_direct_url "$1"; then
     _pcl_rc=0
     _probe_content_length_with_proxy "$1" "${http_proxy:-}" "${no_proxy:-}" || _pcl_rc=$?
     return "$_pcl_rc"
@@ -1044,13 +1064,22 @@ download_with_progress() {
     STATUS_SOURCE_LABEL="$(openbox_short_source_label "$_dwf_src")"
     STATUS_SPEED=""
     _dwf_ok=0
-    if [ "$_dwf_src" = "direct" ] && [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+      _dwf_try=0
       _dwf_rc=0
-      download_with_progress_once "$_dwf_full" "$_dwf_out" "$_dwf_total" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _dwf_rc=$?
-      [ "$_dwf_rc" = "60" ] && die "HTTPS 证书校验失败(curl 退出码 60，缺少 CA 证书或系统时间异常)。请先安装 ca-bundle / ca-certificates 或校准系统时间后重试。"
-      if [ "$_dwf_rc" = "0" ] && openbox_verify_download "$_dwf_out" "$_dwf_sha"; then
-        _dwf_ok=1
-      else
+      while [ "$_dwf_try" -lt 3 ]; do
+        _dwf_try=$((_dwf_try + 1))
+        _dwf_rc=0
+        download_with_progress_once "$_dwf_full" "$_dwf_out" "$_dwf_total" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _dwf_rc=$?
+        [ "$_dwf_rc" = "60" ] && die "HTTPS 证书校验失败(curl 退出码 60，缺少 CA 证书或系统时间异常)。请先安装 ca-bundle / ca-certificates 或校准系统时间后重试。"
+        if [ "$_dwf_rc" = "0" ] && openbox_verify_download "$_dwf_out" "$_dwf_sha"; then
+          _dwf_ok=1
+          break
+        fi
+        rm -f "$_dwf_out"
+        [ "$_dwf_try" -lt 3 ] && sleep 1
+      done
+      if [ "$_dwf_ok" = "0" ]; then
         [ "$_dwf_rc" = "0" ] || append_attempt "${STATUS_SOURCE_LABEL}(7891)" "${DL_FAIL_REASON:-下载失败(rc=${_dwf_rc})}"
         [ "$_dwf_rc" != "0" ] || append_attempt "${STATUS_SOURCE_LABEL}(7891)" "${DL_FAIL_REASON:-校验失败}"
         rm -f "$_dwf_out"
@@ -1227,19 +1256,24 @@ _rr_head_tag() {
   _rht_px="${2:-}"
   _rht_np="${3:-}"
   case "$DOWNLOADER" in
-    curl) env http_proxy="$_rht_px" https_proxy="$_rht_px" HTTP_PROXY="$_rht_px" HTTPS_PROXY="$_rht_px" all_proxy="" ALL_PROXY="" no_proxy="$_rht_np" curl -sI --noproxy "$_rht_np" --connect-timeout 5 --max-time 10 "$_rht_url" 2>/dev/null ;;
+    curl) env http_proxy="$_rht_px" https_proxy="$_rht_px" HTTP_PROXY="$_rht_px" HTTPS_PROXY="$_rht_px" all_proxy="" ALL_PROXY="" no_proxy="$_rht_np" curl -sI --noproxy "$_rht_np" --connect-timeout 3 --max-time 10 "$_rht_url" 2>/dev/null ;;
     wget) env http_proxy="$_rht_px" https_proxy="$_rht_px" HTTP_PROXY="$_rht_px" HTTPS_PROXY="$_rht_px" all_proxy="" ALL_PROXY="" no_proxy="$_rht_np" wget -q -O - -T 10 "$_rht_url" 2>/dev/null | sed -n 's|.*/releases/tag/\(v[0-9][0-9A-Za-z._-]*\).*|\1|p' | head -n 1 ;;
   esac | sed -n 's/^[Ll]ocation: .*\/releases\/tag\/\(v[0-9][0-9A-Za-z._-]*\).*/\1/p; /^v[0-9][0-9A-Za-z._-]*$/p' | head -n 1
 }
 resolve_latest_tag_from() {
-  if _rr_is_direct "$1"; then
-    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+  if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+    _rlt_try=0
+    while [ "$_rlt_try" -lt 3 ]; do
+      _rlt_try=$((_rlt_try + 1))
       _rlt_tag=$(_rr_head_tag "$1" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}") || _rlt_tag=""
       [ -n "$_rlt_tag" ] && { printf '%s\n' "$_rlt_tag"; return 0; }
-      _rlt_rc=0
-      _rr_head_tag "$1" "" "*" || _rlt_rc=$?
-      return "$_rlt_rc"
-    fi
+      [ "$_rlt_try" -lt 3 ] && sleep 1
+    done
+    _rlt_rc=0
+    _rr_head_tag "$1" "" "*" || _rlt_rc=$?
+    return "$_rlt_rc"
+  fi
+  if _rr_is_direct "$1"; then
     _rlt_rc=0
     _rr_head_tag "$1" "${http_proxy:-}" "${no_proxy:-}" || _rlt_rc=$?
     return "$_rlt_rc"
@@ -1252,7 +1286,7 @@ _rr_get_text() {
   _rgt_px="${3:-}"
   _rgt_np="${4:-}"
   case "$DOWNLOADER" in
-    curl) env http_proxy="$_rgt_px" https_proxy="$_rgt_px" HTTP_PROXY="$_rgt_px" HTTPS_PROXY="$_rgt_px" all_proxy="" ALL_PROXY="" no_proxy="$_rgt_np" curl -fsSL --noproxy "$_rgt_np" --connect-timeout 5 --max-time "$_rgt_to" "$_rgt_url" ;;
+    curl) env http_proxy="$_rgt_px" https_proxy="$_rgt_px" HTTP_PROXY="$_rgt_px" HTTPS_PROXY="$_rgt_px" all_proxy="" ALL_PROXY="" no_proxy="$_rgt_np" curl -fsSL --noproxy "$_rgt_np" --connect-timeout 3 --max-time "$_rgt_to" "$_rgt_url" ;;
     wget) env http_proxy="$_rgt_px" https_proxy="$_rgt_px" HTTP_PROXY="$_rgt_px" HTTPS_PROXY="$_rgt_px" all_proxy="" ALL_PROXY="" no_proxy="$_rgt_np" wget -q -O - -T "$_rgt_to" "$_rgt_url" ;;
   esac
 }
@@ -1260,8 +1294,10 @@ ROUTER_RELEASE_LAST_RC=0
 router_release_text() {
   _rrt_to="${2:-10}"
   ROUTER_RELEASE_LAST_RC=0
-  if _rr_is_direct "$1"; then
-    if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+  if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
+    _rrt_try=0
+    while [ "$_rrt_try" -lt 3 ]; do
+      _rrt_try=$((_rrt_try + 1))
       if _rr_out=$(_rr_get_text "$1" "$_rrt_to" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" 2>/dev/null); then
         printf '%s\n' "$_rr_out"
         return 0
@@ -1269,14 +1305,17 @@ router_release_text() {
         ROUTER_RELEASE_LAST_RC=$?
       fi
       [ "$ROUTER_RELEASE_LAST_RC" = "60" ] && return 60
-      if _rr_out=$(_rr_get_text "$1" "$_rrt_to" "" "*" 2>/dev/null); then
-        printf '%s\n' "$_rr_out"
-        return 0
-      else
-        ROUTER_RELEASE_LAST_RC=$?
-      fi
-      return "$ROUTER_RELEASE_LAST_RC"
+      [ "$_rrt_try" -lt 3 ] && sleep 1
+    done
+    if _rr_out=$(_rr_get_text "$1" "$_rrt_to" "" "*" 2>/dev/null); then
+      printf '%s\n' "$_rr_out"
+      return 0
+    else
+      ROUTER_RELEASE_LAST_RC=$?
     fi
+    return "$ROUTER_RELEASE_LAST_RC"
+  fi
+  if _rr_is_direct "$1"; then
     if _rr_out=$(_rr_get_text "$1" "$_rrt_to" "${http_proxy:-}" "${no_proxy:-}" 2>/dev/null); then
       printf '%s\n' "$_rr_out"
       return 0
@@ -2129,7 +2168,9 @@ refresh_update_script() {
   STATUS_PID=$$
   STATUS_ITEM="script"
   STATUS_ATTEMPTS=""
-  write_status starting "" "" "正在获取最新升级脚本"
+  # 取新脚本可能要在多个来源间重试超过 20 秒:这一阶段属于「选源探测」,
+  # 写 probing 而不是 starting,避免 LuCI 的 starting 看门狗把仍在推进的更新误判为没启动。
+  write_status probing "" "" "正在获取最新升级脚本"
   _latest_url="https://github.com/$REPO/releases/latest"
   _ready=0
   # 保持现有内核及 DNS 接管；旧入口若已暂停内核，先恢复再获取脚本。
@@ -2144,7 +2185,7 @@ refresh_update_script() {
     rm -f -- "$_fresh"
     STATUS_SOURCE="$_source"
     STATUS_SOURCE_LABEL="$(openbox_short_source_label "$_source")"
-    write_status starting "" "" "正在获取最新升级脚本(${STATUS_SOURCE_LABEL})"
+    write_status probing "" "" "正在获取最新升级脚本(${STATUS_SOURCE_LABEL})"
     _refresh_tag="$EXPECT_VERSION"
     if [ -z "$_refresh_tag" ] || [ "$ROLLBACK_MODE" = "1" ]; then
       _rus_tag_rc=0
@@ -2186,7 +2227,7 @@ refresh_update_script() {
     # 继续用它升级,现有安装到校验通过前仍然不动。
     STATUS_SOURCE=""
     STATUS_SOURCE_LABEL=""
-    write_status starting "" "" "下载不到最新升级脚本,改用随包升级脚本继续"
+    write_status probing "" "" "下载不到最新升级脚本,改用随包升级脚本继续"
     info "下载不到最新升级脚本,改用随包升级脚本继续"
     STATUS_ATTEMPTS=""
     rm -f -- "$_fresh"
