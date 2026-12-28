@@ -143,7 +143,7 @@ _ob_fetch_once() {
   _ofo_px="${3:-}"
   _ofo_np="${4:-}"
   if command -v curl >/dev/null 2>&1; then
-    env http_proxy="$_ofo_px" https_proxy="$_ofo_px" HTTP_PROXY="$_ofo_px" HTTPS_PROXY="$_ofo_px" all_proxy="" ALL_PROXY="" no_proxy="$_ofo_np" curl -fsSL --noproxy "$_ofo_np" --connect-timeout 3 --max-time "$_ofo_to" "$_ofo_url" 2>/dev/null
+    env http_proxy="$_ofo_px" https_proxy="$_ofo_px" HTTP_PROXY="$_ofo_px" HTTPS_PROXY="$_ofo_px" all_proxy="" ALL_PROXY="" no_proxy="$_ofo_np" curl -fsSL --noproxy "$_ofo_np" --connect-timeout 2 --max-time "$_ofo_to" "$_ofo_url" 2>/dev/null
   elif command -v wget >/dev/null 2>&1; then
     env http_proxy="$_ofo_px" https_proxy="$_ofo_px" HTTP_PROXY="$_ofo_px" HTTPS_PROXY="$_ofo_px" all_proxy="" ALL_PROXY="" no_proxy="$_ofo_np" wget -q -O - --timeout="$_ofo_to" "$_ofo_url" 2>/dev/null
   else
@@ -160,7 +160,10 @@ fetch() {
     _ft_try=0
     while [ "$_ft_try" -lt 2 ]; do
       _ft_try=$((_ft_try + 1))
-      _ob_fetch_once "$1" "$_ft_to" "http://127.0.0.1:7891" "localhost,127.0.0.1,::1" && return 0
+      _ft_rc=0
+      _ob_fetch_once "$1" "$_ft_to" "http://127.0.0.1:7891" "localhost,127.0.0.1,::1" || _ft_rc=$?
+      [ "$_ft_rc" = "0" ] && return 0
+      [ "$_ft_rc" = "22" ] && return 22
       [ "$_ft_try" -lt 2 ] && sleep 1
     done
     _ob_fetch_once "$1" "$_ft_to" "" "*"
@@ -216,30 +219,49 @@ _ob_router_release_ok() {
     END { exit !ok }'
 }
 
-# 最新版本号:直连优先,不通或超时自动轮询内置镜像;校验 update.sh.sha256 过滤纯客户端 Release,
-# 镜像返回 <= 当前版本时继续查 releases.atom 与后续源
+# GitHub API 经镜像也常比 /releases/latest 的 302 可靠(gh-proxy 会把 /releases/latest
+# 302 到首页):取 tag_name,失败返回空。
+_ob_api_tag() {
+  _oat_body=$(fetch "$1" 12) || { printf ''; return 0; }
+  printf '%s\n' "$_oat_body" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\(v[0-9][^"]*\)".*/\1/p' | head -n 1
+}
+
+# 最新版本号:有本机代理时内置镜像优先、否则直连优先,API/HEAD/atom 逐级兜底;
+# 拿到有效版本号即返回,避免坏网络下串行重试拖住 LuCI 检查更新。
 latest_version() {
   _cur=$(meta_field version)
   _best_stale=""
-  for _prefix in "" $MIRRORS; do
+  # 本机有代理时镜像优先(gh-proxy 的 API/资产通常 2~5 秒可达),直连放最后兜底;
+  # 否则直连优先。避免坏网络下直连 302/atom/sha 串行超时拖住 LuCI 检查更新。
+  if _ob_proxy_ready; then
+    _lv_order="$MIRRORS __direct__"
+  else
+    _lv_order="__direct__ $MIRRORS"
+  fi
+  for _prefix in $_lv_order; do
+    [ "$_prefix" = "__direct__" ] && _prefix=""
     if [ -n "$_prefix" ]; then
       _base="${_prefix%/}/https://github.com/$REPO"
     else
       _base="https://github.com/$REPO"
     fi
     _cand=""
-    _latest=$(_ob_head_tag "$_base/releases/latest")
-    if [ -n "$_latest" ] && _ob_router_release_ok "$_base" "$_latest"; then
-      _cand="$_latest"
+    if [ -n "$_prefix" ]; then
+      _api="$_prefix/https://api.github.com/repos/$REPO/releases/latest"
+    else
+      _api="https://api.github.com/repos/$REPO/releases/latest"
     fi
+    _latest=$(_ob_api_tag "$_api")
+    [ -n "$_latest" ] || _latest=$(_ob_head_tag "$_base/releases/latest")
+    # 只做格式/版本比较,不再逐个源拉 update.sh.sha256 校验:本机代理下资产 CDN
+    # 经常 TLS reset,会把已拿到的版本号白白丢掉,LuCI 检查更新一等等一分钟。
+    printf '%s\n' "$_latest" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' && _cand="$_latest"
     _need_atom=0
     if [ -z "$_cand" ]; then
       _need_atom=1
-    elif [ -n "$_cur" ] && ! version_less_than "$_cur" "$_cand"; then
-      _need_atom=1
     fi
     if [ "$_need_atom" = "1" ]; then
-      _feed=$(fetch "$_base/releases.atom" 12) || _feed=""
+      _feed=$(fetch "$_base/releases.atom" 10) || _feed=""
       if [ -n "$_feed" ]; then
         _tags=$(printf '%s\n' "$_feed" | tr '"' '\n' \
           | sed -n 's|.*/releases/tag/\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' \
@@ -251,10 +273,8 @@ latest_version() {
           if [ -n "$_cand" ] && ! version_less_than "$_cand" "$_tag"; then
             break
           fi
-          if _ob_router_release_ok "$_base" "$_tag"; then
-            _cand="$_tag"
-            break
-          fi
+          _cand="$_tag"
+          break
         done
       fi
     fi
@@ -263,9 +283,10 @@ latest_version() {
         printf '%s\n' "$_cand"
         return 0
       fi
-      if [ -z "$_best_stale" ] || version_less_than "$_best_stale" "$_cand"; then
-        _best_stale="$_cand"
-      fi
+      # 已拿到不旧于当前版本的明确最新号(通常是 gh-proxy 的 API),直接返回,
+      # 不再为了确认有没有更新去串行探测后面几个源和 atom。
+      printf '%s\n' "$_cand"
+      return 0
     fi
   done
   [ -n "$_best_stale" ] || return 1

@@ -881,6 +881,7 @@ fetch_to_file_probe() {
       _fetch_probe_with_proxy "$1" "$2" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _ffp_rc=$?
       [ "$_ffp_rc" = "0" ] && return 0
       [ "$_ffp_rc" = "60" ] && return 60
+      [ "$_ffp_rc" = "22" ] && return 22
       [ "$_ffp_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
     done
     _ffp_rc=0
