@@ -2955,6 +2955,14 @@ POST_SWAP=1
 # 以前是换一个删一个 .old,第三个失败时前两个的旧版本已经没了,装置卡成半新半旧,
 # 只能手工修或重装。
 COMPONENTS="${UPDATE_COMPONENTS:-node panel bin openwrt debian}"
+# 自研 Go 包把随包 Geo 放在根 geodata/(上游 Node 包放在 panel/server/resources/geodata/)。
+# 完整安装包带根 geodata/ 时一并纳入两阶段替换与回退;没有该目录的上游包保持原组件清单。
+if [ -e "$STAGE_DIR/geodata" ]; then
+  case " $COMPONENTS " in
+    *" geodata "*) ;;
+    *) COMPONENTS="$COMPONENTS geodata" ;;
+  esac
+fi
 # init 脚本(OpenWrt)/ systemd 单元(Debian)铺到哪、叫什么:回退和铺装两处都按这两个变量走
 if [ "$PLATFORM" = "systemd" ]; then
   INITD_DIR="${OPENBOX_INITD_DIR:-/etc/systemd/system}"
