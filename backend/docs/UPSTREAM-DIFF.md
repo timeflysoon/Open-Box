@@ -1536,3 +1536,7 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 上游/主支差异：526 `EmptyState` 的 action 按钮用 Heroicons PlusIcon（dist path `M12 4.5v15m7.5-7.5h-15`），main 用 `ArrowRightIcon`；526 新装默认开启面板背景并显示 `local-image-1788361724032` + 随包 JPEG（解码 29,187 B，SHA256 `77479b6d…a066e8`），main 图片/地址相同但 `panelseed` 种子缺 `config/custom-background-enabled`，且首次 `/api/storage` 水合只写 localStorage 不派发 StorageEvent，Vue 设置 ref 不更新而显示空地址/无背景。
 - main 对齐：`panel/src/components/common/EmptyState.vue` 改 `PlusIcon`；`panel/src/helper/persistentStorage.ts` 初次水合改 `replaceLocalSnapshot(mergedSnapshot, true)` 同步设置 ref 与背景 watcher。`backend/internal/panelseed/defaults/storage-defaults.json` 加 `custom-background-enabled=true`（共 81 条），`RepairKey` 升为 `openbox/repair/panel-defaults-20261228` 并为无图/空地址旧安装补默认图、地址与开关；默认图单测锁定 526 JPEG SHA256。
 - 验证：见 `backend/STATUS.md` 2026-12-28 面板背景段与 `backend/docs/RECONCILE-526-BACKGROUND-EMPTYSTATE-STATIC.md`。`.6` 临时构建对旧数据与删除 data 后全新安装均显示开关开启/默认地址/背景图（新装日志 `rows=82`，`/api/background-image` 38,939 B），API Key 空态为加号；测后 `.6` 完整恢复 v1.1.557 基线并还原 `/usr/libexec/package-manager-call` 原文件，`.5` 保持 v0.1.526。边界：开关仍可切换（与 526 一致），默认开启；用户主动清空后 Repair 不回填。
+
+## 内核版本探测失败缓存修复（追加）
+
+- 问题：`cachedVersion`（`internal/singbox/version.go`）把失败（含 context 取消/升级瞬时无法执行导致的 `ok:false,raw:""`）按 binary size+mtime 永久缓存，面板不重启就一直显示“内核版本未知/不可用”，即使二进制已可执行。修复为只缓存成功（`v.OK`）结果，失败不落缓存，后续请求重试成功；成功仍按 size+mtime 命中避免重复起进程。新增取消 context 与瞬时失败重试 Linux 单测；`.6` 验证重启前接口 `ok:false`、重启后 `ok:true`，详见 `backend/STATUS.md` 2026-12-28 内核版本段与 `backend/docs/RECONCILE-526-KERNEL-VERSION-CACHE-STATIC.md`。

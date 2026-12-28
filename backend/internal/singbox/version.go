@@ -48,6 +48,11 @@ func cachedVersion(kind, exe string, run func() KernelVersion) KernelVersion {
 		return e.v
 	}
 	v := run()
+	// 只缓存成功结果。请求取消、升级替换瞬间二进制短暂不可执行等都会让 run 返回
+	// OK=false/raw 为空；若连失败一起缓存，二进制恢复后仍会一直报“未知”，只能重启面板。
+	if !v.OK {
+		return v
+	}
 	versionCacheMu.Lock()
 	versionCache[key] = versionCacheEntry{size: fi.Size(), mod: fi.ModTime().UnixNano(), v: v}
 	versionCacheMu.Unlock()

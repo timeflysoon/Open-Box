@@ -127,3 +127,48 @@ func TestVersionCacheInvalidatesOnBinaryChange(t *testing.T) {
 		t.Errorf("升级后应重新起一次: %d", got)
 	}
 }
+
+// 请求取消导致的失败不能缓存:否则一次被取消的页面请求会让之后所有版本查询一直失败。
+func TestVersionProbeCanceledFailureNotCached(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("假 sing-box 是 /bin/sh 脚本,Windows 上跑不了")
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	sb := fakeBin(t, `printf 'sing-box version 1.14.0-openbox-72\n'`)
+	if v := ReadKernelVersion(canceled, sb); v.OK {
+		t.Fatalf("已取消的请求不应成功: %+v", v)
+	}
+	if v := ReadKernelVersion(context.Background(), sb); !v.OK || v.Version != "1.14.0-openbox-72" {
+		t.Fatalf("取消后的下一次探测应恢复成功: %+v", v)
+	}
+
+	mh := fakeBin(t, `printf 'Mihomo Meta v1.19.34-openbox.33 linux amd64\n'`)
+	if v := ReadMihomoVersion(canceled, mh); v.OK {
+		t.Fatalf("已取消的请求不应成功: %+v", v)
+	}
+	if v := ReadMihomoVersion(context.Background(), mh); !v.OK || !strings.HasPrefix(v.Version, "Mihomo Meta v1.19.34") {
+		t.Fatalf("取消后的下一次 mihomo 探测应恢复成功: %+v", v)
+	}
+}
+
+// 同一个二进制(大小/mtime 都不变)第一次探测遇到瞬时启动失败,下一次应重新执行而不是命中失败缓存。
+func TestVersionProbeTransientFailureRetried(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("假 sing-box 是 /bin/sh 脚本,Windows 上跑不了")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "started-once")
+	bin := filepath.Join(dir, "sing-box")
+	script := "#!/bin/sh\nif [ -f " + marker + " ]; then printf 'sing-box version 1.14.0\\n'; else : > " + marker + "; exit 1; fi\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if v := ReadKernelVersion(context.Background(), bin); v.OK {
+		t.Fatalf("第一次应故意失败: %+v", v)
+	}
+	if v := ReadKernelVersion(context.Background(), bin); !v.OK || v.Version != "1.14.0" {
+		t.Fatalf("同一二进制瞬时失败后应重试成功: %+v", v)
+	}
+}
