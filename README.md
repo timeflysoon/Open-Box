@@ -146,7 +146,7 @@ curl -fsSL https://gh-proxy.com/raw.githubusercontent.com/liandu2024/Open-Box/ma
 
 #### 离线安装（OpenWrt 网页直传软件包 / 本地包安装）
 
-- **OpenWrt / iStoreOS 网页直传安装**：从 Releases 下载对应架构的离线包——OpenWrt 24 / iStoreOS 24 及之前（`opkg`）使用 `open-box-<版本>-openwrt-x64.ipk` / `open-box-<版本>-openwrt-arm64.ipk`；OpenWrt 25 及以上（`apk`）使用 `open-box-<版本>-openwrt-x64.apk` / `open-box-<版本>-openwrt-arm64.apk`（不要和安卓客户端 `open-box-android-*.apk` 混淆；若网页上传提示 `UNTRUSTED signature`，可 SSH 执行 `apk add --allow-untrusted <文件路径>`）。在路由器后台「系统 → 软件包 → 上传软件包」选择安装；全程不联网，自动校验架构、停止旧服务并等待内核退出，覆盖升级保留 `/opt/open-box/data`、`etc` 和已有面板端口（新装默认 3036，无 `panel-port` 的旧数据默认 2026）。
+- **OpenWrt / iStoreOS 网页直传安装**：从 Releases 下载对应架构的离线包——OpenWrt 24 / iStoreOS 24 及之前（`opkg`）使用 `open-box-<版本>-openwrt-x64.ipk` / `open-box-<版本>-openwrt-arm64.ipk`；OpenWrt 25 及以上（`apk`）使用 `open-box-<版本>-openwrt-x64.apk` / `open-box-<版本>-openwrt-arm64.apk`（不要和安卓客户端 `open-box-android-*.apk` 混淆；首次安装时若标准固件网页上传提示 `UNTRUSTED signature`，可 SSH 执行 `apk add --allow-untrusted <文件路径>`；安装/升级到带兼容层的版本后，面板启动会自动补齐标准 LuCI 本地上传兼容，之后可在「系统→软件包→上传软件包」直接升级）。在路由器后台「系统 → 软件包 → 上传软件包」选择安装；全程不联网，自动校验架构、停止旧服务并等待内核退出，覆盖升级保留 `/opt/open-box/data`、`etc` 和已有面板端口（新装默认 3036，无 `panel-port` 的旧数据默认 2026）。
 - **SSH 离线安装（256 MB 低内存 OpenWrt 或 Debian / Ubuntu）**：将对应架构完整 `.tar.gz`（可选连同同名 `.sha256`）和 `install.sh` 传到机器后执行：
 
 ```sh

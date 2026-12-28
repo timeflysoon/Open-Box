@@ -19,7 +19,7 @@ const smokeOutput = 4 << 10
 
 // SmokeTest 用暂存目录里的新二进制做冒烟检查(M6 第七节第 5 步):
 //
-//	openbox-backend -version     起得来、版本串打得出来
+//	openbox-panel version        起得来、版本串打得出来
 //	openbox-core hello           协议对得上(implementation / protocol)
 //	sing-box version             内核起得来
 //	sing-box check -c <当前配置>  新内核认现有的配置(配置不在就跳过)
@@ -28,12 +28,12 @@ const smokeOutput = 4 << 10
 func SmokeTest(ctx context.Context, root, configFile string) error {
 	bin := func(name string) string { return filepath.Join(root, "bin", name) }
 
-	out, err := runOutput(ctx, bin("openbox-backend"), "-version")
+	out, err := runOutput(ctx, bin("openbox-panel"), "version")
 	if err != nil {
-		return fmt.Errorf("新的 openbox-backend 起不来:%w", err)
+		return fmt.Errorf("新的 openbox-panel 起不来:%w", err)
 	}
-	if !strings.Contains(out, "openbox-backend") {
-		return fmt.Errorf("新的 openbox-backend -version 输出不对:%q", firstLine(out))
+	if !strings.HasPrefix(strings.TrimSpace(out), "openbox-panel ") {
+		return fmt.Errorf("新的 openbox-panel version 输出不对:%q", firstLine(out))
 	}
 
 	info, err := core.New(bin("openbox-core")).Hello(ctx)

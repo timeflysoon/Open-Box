@@ -1,0 +1,102 @@
+#!/bin/sh
+# open-box-luci-apk-compat
+#
+# Compatibility wrapper for OpenWrt 25.12's stock
+# /usr/libexec/package-manager-call.  apk-tools rejects unsigned local .apk
+# uploads unless --allow-untrusted is passed, but stock package-manager-call
+# drops that option.  Only local-file installs (the LuCI upload path, after
+# LuCI's own "untrusted source" confirmation) are intercepted; all other
+# actions are delegated to the original script.  Repo package names never
+# get this flag.
+
+_ob_orig="${OPENBOX_PMC_ORIG:-/usr/libexec/package-manager-call.openbox-orig}"
+if [ ! -x "$_ob_orig" ]; then
+  echo '{"code":127,"stderr":"package-manager-call original backup is missing"}'
+  exit 127
+fi
+
+_ob_action="${1:-}"
+if [ "$_ob_action" != "install" ]; then
+  exec "$_ob_orig" "$@"
+fi
+shift
+
+_ob_apk="${OPENBOX_PMC_APK:-/usr/bin/apk}"
+if [ ! -x "$_ob_apk" ]; then
+  exec "$_ob_orig" "$_ob_action" "$@"
+fi
+
+# Only take over a pure local .apk install (known flags + existing .apk files).
+# Anything else (repository package names, mixed args, unknown flags) is
+# handed back to the original script untouched.
+_ob_ok=1
+_ob_files=0
+for _ob_a in "$@"; do
+  case "$_ob_a" in
+    --autoremove|--force-removal-of-dependent-packages|--force-overwrite|--allow-untrusted)
+      ;;
+    -*) _ob_ok=0 ;;
+    *.apk)
+      if [ -f "$_ob_a" ]; then
+        _ob_files=$((_ob_files + 1))
+      else
+        _ob_ok=0
+      fi
+      ;;
+    *)
+      _ob_ok=0
+      ;;
+  esac
+done
+if [ "$_ob_ok" != "1" ] || [ "$_ob_files" -lt 1 ]; then
+  exec "$_ob_orig" "$_ob_action" "$@"
+fi
+
+_ob_flags=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --autoremove)
+      shift
+      ;;
+    --force-removal-of-dependent-packages)
+      _ob_flags="$_ob_flags -r"
+      shift
+      ;;
+    --force-overwrite)
+      _ob_flags="$_ob_flags --force-overwrite"
+      shift
+      ;;
+    --allow-untrusted)
+      shift
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+. /usr/share/libubox/jshn.sh
+
+(
+  if flock -x 200; then
+    pkmcmd="apk$_ob_flags add --allow-untrusted $*"
+    "$_ob_apk" $_ob_flags add --allow-untrusted "$@" </dev/null >/tmp/ipkg.out 2>/tmp/ipkg.err
+    code=$?
+    stdout=$(cat /tmp/ipkg.out)
+    stderr=$(cat /tmp/ipkg.err)
+  else
+    code=255
+    stdout=""
+    stderr="Failed to acquire lock"
+  fi
+
+  json_init
+  json_add_int code "$code"
+  [ -n "$pkmcmd" ] && json_add_string pkmcmd "$pkmcmd"
+  [ -n "$stdout" ] && json_add_string stdout "$stdout"
+  [ -n "$stderr" ] && json_add_string stderr "$stderr"
+  json_dump
+) 200>/tmp/ipkg.lock
+
+rm -f /tmp/ipkg.lock /tmp/ipkg.err /tmp/ipkg.out
+exit 0

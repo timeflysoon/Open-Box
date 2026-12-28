@@ -34,6 +34,16 @@ type pkg struct {
 
 func makePackage(t *testing.T, version, arch string, files map[string]string) pkg {
 	t.Helper()
+	return makePackageWithTopDir(t, version, arch, files, release.TopDir(version, arch))
+}
+
+func makeFlatPackage(t *testing.T, version, arch string, files map[string]string) pkg {
+	t.Helper()
+	return makePackageWithTopDir(t, version, arch, files, "")
+}
+
+func makePackageWithTopDir(t *testing.T, version, arch string, files map[string]string, topDir string) pkg {
+	t.Helper()
 	dir := t.TempDir()
 	root := filepath.Join(dir, "root")
 	for name, body := range files {
@@ -58,7 +68,7 @@ func makePackage(t *testing.T, version, arch string, files map[string]string) pk
 	}
 	name := release.ArchiveName(version, arch)
 	out := filepath.Join(dir, name)
-	if err := release.CreateArchive(root, out, m, release.TopDir(version, arch), time.Now().UTC()); err != nil {
+	if err := release.CreateArchive(root, out, m, topDir, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(out)
@@ -219,6 +229,42 @@ func TestExtractRoundTrip(t *testing.T) {
 	}
 }
 
+func TestExtractFlatPackageWithRootFiles(t *testing.T) {
+	filesWithRoot := files()
+	filesWithRoot["BUILD-INFO.json"] = `{"version":"v0.1.484-main.2"}`
+	filesWithRoot["meta.json"] = `{"version":"v0.1.484-main.2"}`
+	filesWithRoot["uninstall.sh"] = "#!/bin/sh\n"
+	filesWithRoot["update.sh"] = "#!/bin/sh\n"
+	p := makeFlatPackage(t, "v0.1.484-main.2", "amd64", filesWithRoot)
+	dir := t.TempDir()
+	got, err := Extract(context.Background(), bytes.NewReader(p.archive), int64(len(p.archive)), dir, ExtractHooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Root != dir {
+		t.Errorf("扁平包根目录应是暂存目录本身: got=%q want=%q", got.Root, dir)
+	}
+	for name, want := range filesWithRoot {
+		b, err := os.ReadFile(filepath.Join(got.Root, filepath.FromSlash(name)))
+		if err != nil || string(b) != want {
+			t.Errorf("根目录文件 %s 内容不对: %q %v", name, b, err)
+		}
+	}
+	if err := got.Manifest.Verify(got.Root); err != nil {
+		t.Errorf("Verify: %v", err)
+	}
+}
+
+func TestSmokeUsesCurrentPanelBinary(t *testing.T) {
+	err := SmokeTest(context.Background(), t.TempDir(), "")
+	if err == nil || !strings.Contains(err.Error(), "openbox-panel") {
+		t.Fatalf("冒烟应先跑暂存目录的 openbox-panel: %v", err)
+	}
+	if strings.Contains(err.Error(), "openbox-backend") {
+		t.Fatalf("不应再找已改名的 openbox-backend: %v", err)
+	}
+}
+
 // tarEntry 是一条要写进压缩包的东西;kind 空 = 普通文件。
 type tarEntry struct {
 	name string
@@ -272,6 +318,7 @@ func TestExtractRejectsUnsafeArchives(t *testing.T) {
 		{"符号链接", []tarEntry{ok, {name: top + "/bin/link", kind: tar.TypeSymlink, link: "/etc/passwd"}}, "不支持的条目类型"},
 		{"硬链接", []tarEntry{ok, {name: top + "/bin/link", kind: tar.TypeLink, link: top + "/bin/a"}}, "不支持的条目类型"},
 		{"两个顶层目录", []tarEntry{ok, {name: "other/x", body: "x"}}, "不止一个顶层目录"},
+		{"顶层目录夹根文件", []tarEntry{ok, {name: "BUILD-INFO.json", body: "x"}}, "同时有顶层目录"},
 		{"没有 manifest", []tarEntry{{name: top + "/bin/a", body: "x"}}, "没有 manifest.json"},
 		{"顶层目录与 manifest 不符", []tarEntry{{name: "wrong/manifest.json", body: manifest}}, "按 manifest 应该是"},
 	} {

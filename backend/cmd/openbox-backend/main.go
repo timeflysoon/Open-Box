@@ -295,6 +295,10 @@ func run(args []string) int {
 	// procd 里可能还留着以前调试 / 隔离验证注册的旧服务(init 脚本删了,procd 还按旧参数无限 respawn):
 	// 面板每次启动顺手注销一次,免得日志被刷满、白烧 CPU。只动 procd 注册,不删任何文件,见 internal/system/procd.go。
 	go reapProcdLeftovers(ctx, cfg, log)
+	// 兼容 OpenWrt 25.12 的 apk-tools：给 LuCI 本地上传 .apk 的 stock
+	// package-manager-call 套一个薄包装（只拦截本地文件安装，自带原脚本备份）；
+	// 面板通过任何方式升级后都会在新进程启动时补上，幂等、非 apk 系统不动作。
+	go applyLuciAPKCompat(cfg, log)
 	// 内核被强杀时可能留下悬空的策略路由(goto 的目标优先级已经不存在)。OpenWrt 的 init 脚本在
 	// 启动前 / 停止后各清一次;systemd、容器这些没有那段脚本的部署靠这里补上。
 	// 注意:内核正在跑时不能扫。随包 sing-box 自己就会装一条 `fwmark 0x2000000 goto 9010`(9010 有时
@@ -722,6 +726,8 @@ func runCleanup(args []string) int {
 		VTerm:       vterm,
 		Log:         log,
 	}).Run(ctx)
+	// 卸载时把 LuCI 的 package-manager-call 还原为原脚本（幂等；没装过不动作）。
+	restoreLuciAPKCompat(cfg, log)
 	if err != nil {
 		log.Error("卸载前清理失败", "err", err)
 		fmt.Fprintln(os.Stderr, "清理失败:", err)

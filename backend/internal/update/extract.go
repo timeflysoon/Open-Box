@@ -87,17 +87,27 @@ func Extract(ctx context.Context, r io.Reader, total int64, dir string, h Extrac
 		}
 		first, rest, _ := strings.Cut(name, "/")
 		// 顶层可能是「所有文件都在同一个外层目录里」(旧包),也可能是扁平的
-		// (manifest.json / bin/… 直接在根,与官方发布包一致)。
-		// 扁平包里的 "bin/a" 这类是根下的子目录,不算「外层目录」——靠 knownDirs
-		// 认出包内固定会有的目录名,跳过统一性判断;其余仍按旧规则要求只有一个外层目录。
-		switch first {
-		case release.ManifestName, release.MetaName, "bin", "panel", "openwrt", "debian", "geodata", "node":
-			flat = true // 扁平包,不参与外层目录判断
-		default:
-			if top == "" {
-				top = first
-			} else if first != top {
-				return nil, fmt.Errorf("压缩包里不止一个顶层目录(%q 与 %q)", top, first)
+		// (manifest.json / BUILD-INFO.json / bin/… 直接在根,与官方发布包一致)。
+		// 扁平包根目录下既有已知目录,也可能有 BUILD-INFO.json、uninstall.sh、
+		// update.sh 等普通文件:只要出现根目录普通文件(rest == "")就按扁平包处理。
+		// 旧包里这些文件都在唯一的顶层目录下面,不会触发这一分支。
+		if !flat {
+			if rest == "" && hdr.Typeflag != tar.TypeDir {
+				if top != "" {
+					return nil, fmt.Errorf("压缩包里同时有顶层目录(%q)和根目录文件(%q)", top, name)
+				}
+				flat = true
+			} else {
+				switch first {
+				case release.ManifestName, release.MetaName, "bin", "panel", "openwrt", "debian", "geodata", "node":
+					flat = true // 扁平包,不参与外层目录判断
+				default:
+					if top == "" {
+						top = first
+					} else if first != top {
+						return nil, fmt.Errorf("压缩包里不止一个顶层目录(%q 与 %q)", top, first)
+					}
+				}
 			}
 		}
 		switch hdr.Typeflag {

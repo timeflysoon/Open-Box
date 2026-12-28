@@ -30,7 +30,7 @@ func TestRealPackageRoundTrip(t *testing.T) {
 	// 模拟一台已经装了旧版本的机器:/opt/open-box 里放一份旧文件
 	root := t.TempDir()
 	old := map[string]string{
-		"bin/openbox-backend":     "OLD-BACKEND",
+		"bin/openbox-panel":       "OLD-PANEL",
 		"bin/openbox-core":        "OLD-CORE",
 		"panel/dist/index.html":   "<html>OLD</html>",
 		"data/state/profile.json": `{"old":true}`,
@@ -63,8 +63,9 @@ func TestRealPackageRoundTrip(t *testing.T) {
 	}
 	// 包里必须有这几个关键文件,解出来的也得在
 	for _, rel := range []string{
-		"bin/openbox-backend", "bin/openbox-core", "bin/openbox-backend-run",
-		"panel/dist/index.html", "manifest.json",
+		"bin/openbox-panel", "bin/openbox-core", "bin/sing-box", "bin/mihomo",
+		"panel/dist/index.html", "manifest.json", "meta.json", "BUILD-INFO.json",
+		"uninstall.sh", "update.sh",
 	} {
 		if _, err := os.Stat(filepath.Join(res.Root, rel)); err != nil {
 			t.Fatalf("解包后缺 %s:%v", rel, err)
@@ -97,19 +98,19 @@ func TestRealPackageRoundTrip(t *testing.T) {
 	}
 
 	// 新文件已经就位:后端不再是旧内容,且旧文件留了 .old
-	got, err := os.ReadFile(filepath.Join(root, "bin/openbox-backend"))
+	got, err := os.ReadFile(filepath.Join(root, "bin/openbox-panel"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) == "OLD-BACKEND" {
-		t.Fatal("提交后 bin/openbox-backend 还是旧内容,换位没生效")
+	if string(got) == "OLD-PANEL" {
+		t.Fatal("提交后 bin/openbox-panel 还是旧内容,换位没生效")
 	}
 	// 换位是按目录整块来的:整个 bin 被改成 bin.old,回滚时整块换回去
 	if _, err := os.Stat(filepath.Join(root, "bin.old")); err != nil {
 		t.Fatalf("旧的 bin 应留成 bin.old 以便回滚:%v", err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(root, "bin.old", "openbox-backend")); string(b) != "OLD-BACKEND" {
-		t.Fatal("bin.old 里应是旧的后端二进制")
+	if b, _ := os.ReadFile(filepath.Join(root, "bin.old", "openbox-panel")); string(b) != "OLD-PANEL" {
+		t.Fatal("bin.old 里应是旧的面板程序")
 	}
 	// 用户数据不能被碰
 	if b, _ := os.ReadFile(filepath.Join(root, "data/state/profile.json")); string(b) != `{"old":true}` {
@@ -127,11 +128,11 @@ func TestRealPackageRoundTrip(t *testing.T) {
 	if err := Rollback(context.Background(), journal, cur, Ops{}); err != nil {
 		t.Fatalf("回滚失败:%v", err)
 	}
-	back, err := os.ReadFile(filepath.Join(root, "bin/openbox-backend"))
+	back, err := os.ReadFile(filepath.Join(root, "bin/openbox-panel"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(back) != "OLD-BACKEND" {
+	if string(back) != "OLD-PANEL" {
 		t.Fatalf("回滚后应装回旧文件,实际 %q", string(back))
 	}
 }
