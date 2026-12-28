@@ -22,7 +22,7 @@ import (
 //   - urltest:testUrl 非空串或空串;expectedStatus 走 NormalizeExpectedStatus,写错得空串;interval 缺省 300s(不校验写法);
 //     tolerance 数组当缺省 100,否则按 Number 转,有限且不小于 0 取 floor,不然 100(null 转成 0 所以得 0,没写才是 100);
 //     idleTimeout 缺省 12h;bandwidth 严格等于 true;
-//   - loadbalance:同样的 testUrl / expectedStatus / bandwidth,interval 在 5s~24h 内原样保留,否则 120s;没有容差和空闲超时;
+//   - loadbalance:同样的 testUrl / expectedStatus / bandwidth,interval 在 5s~24h 内原样保留,否则 300s;没有容差和空闲超时;
 //   - failover:keywords / members 强制空;lanes 最多 3 个,id 缺省 lane-<序号>,重复的 id 末尾补 ~ 直到不重复,
 //     成员去重,name / icon 缺省空串,manual 严格等于 true 才写;interval 在 5s~24h 内保留否则 300s;tolerance、timeoutMs、
 //     failureThreshold、recoveryHoldMs 各有区间和缺省(数组当缺省,null 转成 0 所以区间含 0 的 recoveryHoldMs 得 0),取 floor;
@@ -243,22 +243,22 @@ func TestNormalizeGroupsLoadBalanceVectors(t *testing.T) {
 			testUrl, expected, interval, bw)
 	}
 	cases := []struct{ name, extra, want string }{
-		{"缺省", ``, lb("", "", "120s", "")},
+		{"缺省", ``, lb("", "", "300s", "")},
 		{"原样", `"testUrl":" http://a/ ","expectedStatus":"204","interval":" 30s "`, lb("http://a/", "204", "30s", "")},
 		{"5s 下界保留", `"interval":"5s"`, lb("", "", "5s", "")},
-		{"4s 太小回落", `"interval":"4s"`, lb("", "", "120s", "")},
-		{"4999ms 太小回落", `"interval":"4999ms"`, lb("", "", "120s", "")},
+		{"4s 太小回落", `"interval":"4s"`, lb("", "", "300s", "")},
+		{"4999ms 太小回落", `"interval":"4999ms"`, lb("", "", "300s", "")},
 		{"5000ms 保留", `"interval":"5000ms"`, lb("", "", "5000ms", "")},
 		{"24h 上界保留", `"interval":"24h"`, lb("", "", "24h", "")},
-		{"24h1s 太大回落", `"interval":"24h1s"`, lb("", "", "120s", "")},
+		{"24h1s 太大回落", `"interval":"24h1s"`, lb("", "", "300s", "")},
 		{"1440m 保留", `"interval":"1440m"`, lb("", "", "1440m", "")},
 		{"纯数字当秒", `"interval":"300"`, lb("", "", "300", "")},
-		{"纯数字 4 当秒太小", `"interval":"4"`, lb("", "", "120s", "")},
-		{"写错回落", `"interval":"abc"`, lb("", "", "120s", "")},
-		{"空白回落", `"interval":"  "`, lb("", "", "120s", "")},
-		{"非字符串回落", `"interval":300`, lb("", "", "120s", "")},
-		{"带宽", `"bandwidth":true`, lb("", "", "120s", `,"bandwidth":true`)},
-		{"没有容差和空闲超时", `"tolerance":5,"idleTimeout":"1h"`, lb("", "", "120s", "")},
+		{"纯数字 4 当秒太小", `"interval":"4"`, lb("", "", "300s", "")},
+		{"写错回落", `"interval":"abc"`, lb("", "", "300s", "")},
+		{"空白回落", `"interval":"  "`, lb("", "", "300s", "")},
+		{"非字符串回落", `"interval":300`, lb("", "", "300s", "")},
+		{"带宽", `"bandwidth":true`, lb("", "", "300s", `,"bandwidth":true`)},
+		{"没有容差和空闲超时", `"tolerance":5,"idleTimeout":"1h"`, lb("", "", "300s", "")},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -15,7 +15,7 @@ const (
 	DefaultInterval  = "300s"
 	DefaultTolerance = 100.0
 	// 负载均衡:检测间隔缺省 / 非法时的回落值,和最多能放的节点数
-	DefaultLoadBalanceInterval = "120s"
+	DefaultLoadBalanceInterval = "300s"
 	LoadBalanceMaxNodes        = 64
 	DefaultIdleTimeout         = "12h"
 	DefaultTestURL             = "http://www.gstatic.com/generate_204"
@@ -53,6 +53,15 @@ type Lane struct {
 	Members []string `json:"members"`
 	// 多节点页签在页签内怎么挑节点:true = 手动选择(内部 selector);不写 / false = 自动优选(内部 urltest)
 	Manual bool `json:"manual,omitempty"`
+	// 动态页签(对齐上游 526):mode 只存 "dynamic"(静态为缺省,不写);关键词 / 排除词 / 订阅范围
+	// 只在非空时输出,keywordMode / excludeKeywordMode 只存 "and"(or 跟随缺省,不写)
+	Mode               string   `json:"mode,omitempty"`
+	KeywordMode        string   `json:"keywordMode,omitempty"`
+	Keywords           []string `json:"keywords,omitempty"`
+	ExcludeKeywordMode string   `json:"excludeKeywordMode,omitempty"`
+	ExcludeKeywords    []string `json:"excludeKeywords,omitempty"`
+	SubscriptionIDs    []string `json:"subscriptionIds,omitempty"`
+	SubscriptionID     string   `json:"subscriptionId,omitempty"`
 }
 
 // FailoverSettings 是故障转移的检测参数。
@@ -291,7 +300,47 @@ func normalizeLanes(raw any) []Lane {
 		}
 		name, _ := jsx.NonEmpty(jsx.Get(lane, "name"))
 		icon, _ := jsx.NonEmpty(jsx.Get(lane, "icon"))
-		out = append(out, Lane{ID: id, Name: name, Icon: icon, Members: members, Manual: jsx.Get(lane, "manual") == true})
+		l := Lane{ID: id, Name: name, Icon: icon, Members: members, Manual: jsx.Get(lane, "manual") == true}
+		if mode, ok := jsx.NonEmpty(jsx.Get(lane, "mode")); ok && mode == "dynamic" {
+			l.Mode = "dynamic"
+		}
+		if km, ok := jsx.NonEmpty(jsx.Get(lane, "keywordMode")); ok && km == "and" {
+			l.KeywordMode = "and"
+		}
+		if kws := strList(jsx.Get(lane, "keywords")); len(kws) > 0 {
+			l.Keywords = kws
+		}
+		if ekm, ok := jsx.NonEmpty(jsx.Get(lane, "excludeKeywordMode")); ok && ekm == "and" {
+			l.ExcludeKeywordMode = "and"
+		}
+		if ekws := strList(jsx.Get(lane, "excludeKeywords")); len(ekws) > 0 {
+			l.ExcludeKeywords = ekws
+		}
+		if lm, ok := lane.(map[string]any); ok {
+			if rawIDs, has := lm["subscriptionIds"]; has {
+				if _, isArr := rawIDs.([]any); isArr {
+					if ids := uniqueStrings(strList(rawIDs)); len(ids) > 0 {
+						l.SubscriptionIDs = ids
+					}
+				}
+			} else if sid, ok := jsx.NonEmpty(lm["subscriptionId"]); ok {
+				l.SubscriptionID = sid
+			}
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// uniqueStrings:按原顺序去重。
+func uniqueStrings(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
 	}
 	return out
 }
@@ -364,7 +413,7 @@ func normalizeGroup(raw any, index int) *Group {
 		}
 	case "loadbalance":
 		// 负载均衡:只有检测地址 / 可接受状态码 / 检测间隔;没有容差和空闲超时。
-		// 间隔 5s ~ 24h 以内原样保留(同故障转移),缺省或越界回落到 120s。
+		// 间隔 5s ~ 24h 以内原样保留(同故障转移),缺省或越界回落到 300s。
 		g.extras = "loadbalance"
 		g.TestURL, _ = jsx.NonEmpty(jsx.Get(raw, "testUrl"))
 		g.ExpectedStatus, _ = NormalizeExpectedStatus(jsx.Get(raw, "expectedStatus"))

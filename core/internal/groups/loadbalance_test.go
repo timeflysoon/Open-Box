@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// 负载均衡(loadbalance)的期望值:对着上游 v0.1.387 的行为核对过,下面的用例只记结论。
+// 负载均衡(loadbalance)的期望值:对着上游 v0.1.526 的行为核对过,下面的用例只记结论。
 
 func lbNodes(n int) []any {
 	out := make([]any, n)
@@ -39,7 +39,7 @@ func lbGroup(extra map[string]any) []any {
 
 func TestLoadBalanceNormalizeInterval(t *testing.T) {
 	cases := map[any]string{
-		nil: "120s", "": "120s", "abc": "120s", "1s": "120s", "4s": "120s", "25h": "120s", 30: "120s",
+		nil: "300s", "": "300s", "abc": "300s", "1s": "300s", "4s": "300s", "25h": "300s", 30: "300s",
 		"5s": "5s", "90s": "90s", "5m": "5m", " 10m ": "10m", "24h": "24h", "1h30m": "1h30m", "5000ms": "5000ms",
 	}
 	for in, want := range cases {
@@ -69,7 +69,7 @@ func TestLoadBalanceNormalizeDropsUrltestFields(t *testing.T) {
 				t.Errorf("负载均衡不该带 %s: %s", bad, s)
 			}
 		}
-		for _, want := range []string{`"testUrl":"https://a.com/204"`, `"expectedStatus":"204"`, `"interval":"120s"`, `"type":"loadbalance"`} {
+		for _, want := range []string{`"testUrl":"https://a.com/204"`, `"expectedStatus":"204"`, `"interval":"300s"`, `"type":"loadbalance"`} {
 			if !strings.Contains(s, want) {
 				t.Errorf("缺 %s: %s", want, s)
 			}

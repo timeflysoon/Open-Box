@@ -1569,3 +1569,9 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 526/462：`:root --app-interactive-hover:#f1ead6`，暗色主题列表（含 forest、不含 emerald）才覆盖 `#264b3d`；订阅管理页节点卡片高亮为 `:hover` 使用该变量，实测 526 hover `rgb(241,234,214)`、深色文字。main 修复前把 emerald 也套成 `#264b3d`（`.6` 实测 hover `rgb(38,75,61)` 深底深字），且残留 337 时代的 `.proxy-node-card-active` 强制实心底色旧规则。
 - 对齐：`panel/src/assets/main.css` 仅让 `[data-theme='forest']` 使用 `#264b3d`（emerald 保持 `#f1ead6`），并删除过时的 `.proxy-node-card-active` 强制底色规则；未改 `ProxyNodeCard.vue`。
 - 验证与恢复：见 `backend/docs/RECONCILE-526-SUBSCRIPTION-CARD-HOVER-STATIC.md` 与 STATUS 2026-12-29 段；测后 `.6` 恢复测前 v1.1.570 dist，`.5` 未改；未改例外 F。
+
+
+## 添加分组四项与故障转移动态页签（2026-12-29，对齐 526）
+- 526 添加分组四项值为 `selector/urltest/failover/loadbalance`，故障转移弹窗页签栏/当前页签操作位于顶部工具栏，动态组/静态组切换在其下；故障转移 lane 支持 `mode:"dynamic"`、关键词/排除关键词/订阅范围与旧 `subscriptionId`，动态 lane 按当前节点现算（含链式代理，成环不收），单节点 single、多节点手选 selector/自动 urltest 子组 `__fo:<groupID>:<laneID>`，父 selector refs 去重+rejectTag/default；保存按非空页签校验；负载均衡默认间隔 300s、切类型保留；GET groups `types` 顺序按 526。
+- 对齐：`core/internal/groups/{group,emit}.go` 增加动态 lane 规范化/生成与 300s 默认，`backend/internal/nodegroups/service.go` 排 `Types`，`panel/src/api/openbox.ts` 与 `NodeGroupsPanel.vue` 对齐工具栏/动态静态切换/关键词范围/命中预览/间隔保留与保存校验；新增 `dynamic_lanes_test.go` 与向量用例更新。
+- 验证与恢复：本地 core/backend 单测、panel type-check/build 通过；`.6` 临时部署与 `.5` 逐项 UI/API/sing-box/mihomo 配置对照通过后，两机均从测前备份恢复基线（`.5` sing-box，`.6` v1.1.570 mihomo，pending=false）。既有 mihomo 基线差异 `timeout:5000`（以及例外 C 的 `business_preference:null`）非本轮引入，已在 RECONCILE 记录；未改例外 F。

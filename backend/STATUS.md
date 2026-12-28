@@ -1035,3 +1035,14 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 对齐实现：`panel/src/assets/main.css` 拆开 emerald/forest 的 `--app-card-border` 与 `--app-interactive-hover`，仅 `[data-theme='forest']` 保留 `#264b3d`；删除 `.proxy-node-card-active` 强制实心底色旧规则。未改组件、三语、后端。
 - 验证：`prettier --check src/assets/main.css`、`vue-tsc --noEmit`、`npm run build`（vite + precompress）通过；构建 CSS 静态断言旧强制规则为 0，仅 forest 覆盖 `#264b3d`。`.6` 临时替换 dist 后 headless Edge 实测悬停 `rgb(241,234,214)`、文字/边框/非悬停背景与 `.5` 一致，截图目视确认；`.6` 测前为 v1.1.570（二进制 `69b3d96a…`）原 dist 已从备份恢复，订阅 1 条启用、mihomo 运行、`pending=false`；`.5` 未改（526/sing-box、订阅 1 条、`pending=false`）。
 - 详见 `backend/docs/RECONCILE-526-SUBSCRIPTION-CARD-HOVER-STATIC.md`；未改 `uninstall.sh`/例外 F，未提交 `backend/internal/nodequality/tmp_verify5_test.go`。
+
+
+## 2026-12-29 添加分组四项与故障转移动态页签对齐 526
+
+- 预检：新增 `backend/docs/RECONCILE-526-GROUPS-STATIC.md`（462/main/526）。526 添加分组下拉为 `selector/urltest/failover/loadbalance`（手动选择/自动优选/故障转移/负载均衡）；故障转移弹窗顶部工具栏先放页签栏/当前页签操作，下面才是动态组/静态组切换；故障转移 lane 支持 `mode:"dynamic"`、关键词/排除/订阅范围及旧 `subscriptionId`；负载均衡默认间隔 300s 且切类型保留；GET groups `types` 顺序固定。
+- 前端对齐：`panel/src/api/openbox.ts` `OpenboxFailoverLane` 补动态字段；`panel/src/components/subscription/NodeGroupsPanel.vue` 将 blocked 通告/页签栏/当前页签操作移入弹窗工具栏，按当前编辑页签绑定动态组/静态组、关键词/排除/订阅范围与命中预览，保存校验按 526 非空页签规则并保留动态 lane 字段；切类型备份恢复 interval，进入负载均衡默认 300s。
+- core/后端对齐：`core/internal/groups/group.go` 新增动态 lane 字段与 526 规范化规则、`DefaultLoadBalanceInterval="300s"`；`emit.go` 抽公共 `matchDynamic`，按 526 顺序现算故障转移动态 lane（含链式代理/排除/成环保护），动态 lane 单节点 single、多节点手选 selector/自动 urltest 子组 `__fo:<groupID>:<laneID>`，父 selector refs 去重+rejectTag/default；`backend/internal/nodegroups/service.go` `Types` 顺序对齐。
+- 测试与构建：新增 `core/internal/groups/dynamic_lanes_test.go`；core `go test ./...` 全通过；backend `internal/nodegroups`/`internal/api/groups` 通过（`internal/mihomo` Windows 既有失败未变）；panel `vue-tsc --build --force` 与 `npm run build`（635 `.gz`）通过。
+- 真机对照（`.5` 526 / `.6` 临时新 panel+core，测后恢复）：API `types` 顺序一致；四项文案、300s 默认、设 123 切故障转移再回自动优选保留、切负载均衡默认 300；故障转移弹窗顶部页签/当前页签行与名称框位置一致；主用动态命中 18、关键词「香港HKT03」命中 1、备用1动态 18、保存临时组 lane 结构与两机保存结果一致；API PUT 动态/静态混合组两机 200，规范化 lane 一致，恢复基线后 equal true/pending false；sing-box 落盘 outbounds 两机完全一致（urltest 18 节点 300s、父 selector refs+拒绝/default）；mihomo 子组 18 代理/父 select 一致（既有基线差异 `.5` 有 `timeout:5000`/`openbox.business_preference:null`，`.6` 原基线同样缺，非本轮引入，业务优选为既有例外 C）。
+- 恢复：`.5` 从备份恢复 data/etc，sing-box 运行、1 订阅 18 节点 4 组、`pending=false`；`.6` 从备份恢复 v1.1.570 原 panel/core/dist/data/etc/meta（sha256 `69b3d96a…`/`33534576…`，index `2605bcfd…`），mihomo、1 订阅 18 节点 4 组、`pending=false`；两机 `/tmp/groups-*` 已清理，临时组已清；未改 `uninstall.sh`/例外 F/A~H，未提交 `backend/internal/nodequality/tmp_verify5_test.go`。
+- 详见 `backend/docs/RECONCILE-526-GROUPS-STATIC.md`。

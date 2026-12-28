@@ -348,7 +348,7 @@ func EmitUserGroups(groupsRaw any, nodesRaw any, options any) (*EmitResult, erro
 	// 动态组的成员:所有节点(含链式代理,511 实测动态 selector / urltest / 关键词组都收)按关键词挑;
 	// 有订阅范围的只在范围内订阅的节点里挑(范围含 ChainProxyScope 时链式代理也是候选)。
 	// 链式节点的上游线路绕回这个组(会成环)就不收。
-	// 边:链式节点 → 它的上游,静态组 / 故障转移 → 成员,动态组 → 已挑出的成员;按依赖顺序挨个挑,后面的组能看到前面的边。
+	// 边:链式节点 → 它的上游,静态组 / 故障转移 → 成员,动态组 / 故障转移动态页签 → 已挑出的成员;按依赖顺序挨个挑,后面的组能看到前面的边。
 	edges := map[string][]string{}
 	for _, n := range nodes {
 		if n.chain && n.detour != "" {
@@ -360,7 +360,15 @@ func EmitUserGroups(groupsRaw any, nodesRaw any, options any) (*EmitResult, erro
 		case g.Mode == "dynamic":
 		case g.Type == "failover":
 			for _, lane := range g.Lanes {
-				edges[g.Name] = append(edges[g.Name], lane.Members...)
+				// 动态页签在下面按顺序现算并追加;静态页签只把真实节点写进边,参与链式环检测
+				if lane.Mode == "dynamic" {
+					continue
+				}
+				for _, m := range lane.Members {
+					if nodeTagSet[m] {
+						edges[g.Name] = append(edges[g.Name], m)
+					}
+				}
 			}
 		default:
 			edges[g.Name] = g.Members
@@ -386,13 +394,9 @@ func EmitUserGroups(groupsRaw any, nodesRaw any, options any) (*EmitResult, erro
 		}
 		return walk(from)
 	}
-	dynMembers := map[*Group][]string{}
-	for _, g := range withoutCycles {
-		if g.Mode != "dynamic" {
-			continue
-		}
+	matchDynamic := func(scopeIDs []string, spec *Group, targetName string) []string {
 		inScope := map[string]bool{}
-		for _, id := range g.SubscriptionIDs {
+		for _, id := range scopeIDs {
 			inScope[id] = true
 		}
 		cands := []string{}
@@ -400,12 +404,43 @@ func EmitUserGroups(groupsRaw any, nodesRaw any, options any) (*EmitResult, erro
 			if len(inScope) > 0 && !inScope[scopeOf[t]] {
 				continue
 			}
-			if chainTag[t] && reaches(t, g.Name) {
+			if chainTag[t] && reaches(t, targetName) {
 				continue
 			}
 			cands = append(cands, t)
 		}
-		dynMembers[g] = dynamicMatch(g, cands, matchText)
+		return dynamicMatch(spec, cands, matchText)
+	}
+	dynMembers := map[*Group][]string{}
+	failoverLaneMembers := map[*Group][][]string{}
+	// 顺序和上游 526 一致:按组、按页签顺序挑动态成员;前一个动态页签 / 动态组挑出的节点会追加到
+	// 组名的边里,后面的链式环检测能看到。
+	for _, g := range withoutCycles {
+		if g.Type == "failover" {
+			resolved := make([][]string, len(g.Lanes))
+			for i := range g.Lanes {
+				lane := &g.Lanes[i]
+				if lane.Mode != "dynamic" {
+					continue
+				}
+				spec := &Group{
+					Keywords: lane.Keywords, KeywordMode: lane.KeywordMode,
+					ExcludeKeywords: lane.ExcludeKeywords, ExcludeKeywordMode: lane.ExcludeKeywordMode,
+				}
+				scope := lane.SubscriptionIDs
+				if len(scope) == 0 && lane.SubscriptionID != "" {
+					scope = []string{lane.SubscriptionID}
+				}
+				resolved[i] = matchDynamic(scope, spec, g.Name)
+				edges[g.Name] = append(edges[g.Name], resolved[i]...)
+			}
+			failoverLaneMembers[g] = resolved
+			continue
+		}
+		if g.Mode != "dynamic" {
+			continue
+		}
+		dynMembers[g] = matchDynamic(g.SubscriptionIDs, g, g.Name)
 		edges[g.Name] = dynMembers[g]
 	}
 
@@ -428,14 +463,22 @@ func EmitUserGroups(groupsRaw any, nodesRaw any, options any) (*EmitResult, erro
 	emitFailover := func(g *Group) {
 		lanes := []LaneState{}
 		refs := []string{}
+		resolvedLanes := failoverLaneMembers[g]
 		for index, lane := range g.Lanes {
+			laneMembers := lane.Members
+			if lane.Mode == "dynamic" {
+				laneMembers = []string{}
+				if index < len(resolvedLanes) && resolvedLanes[index] != nil {
+					laneMembers = resolvedLanes[index]
+				}
+			}
 			valid := []string{}
-			for _, m := range lane.Members {
+			for _, m := range laneMembers {
 				if nodeTagSet[m] {
 					valid = append(valid, m)
 				}
 			}
-			st := LaneState{ID: lane.ID, Name: lane.Name, Icon: lane.Icon, Index: index, Members: lane.Members, Valid: valid}
+			st := LaneState{ID: lane.ID, Name: lane.Name, Icon: lane.Icon, Index: index, Members: laneMembers, Valid: valid}
 			switch len(valid) {
 			case 0:
 				st.Mode = "empty"

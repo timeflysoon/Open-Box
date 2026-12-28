@@ -31,7 +31,7 @@ const (
 )
 
 // Types 是前端可选的组类型。
-var Types = []string{"urltest", "selector", "failover", "loadbalance"}
+var Types = []string{"selector", "urltest", "failover", "loadbalance"}
 
 // ErrCoreUnavailable:openbox-core 不可用(没装或没配置)。
 var ErrCoreUnavailable = errors.New("openbox-core 不可用,无法处理节点组")

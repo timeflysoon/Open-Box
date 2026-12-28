@@ -244,25 +244,25 @@ func TestEmitLoadBalanceVectors(t *testing.T) {
 	lb := func(url, interval, exp, bw string, m ...string) string {
 		return lbOb("L", url, interval, exp, bw, m...)
 	}
-	checkEmit(t, g(``), nd("A", "B"), `{}`, er{outs: all(lb(emitURL, "120s", "", "", "A", "B")), public: pub("L")})
+	checkEmit(t, g(``), nd("A", "B"), `{}`, er{outs: all(lb(emitURL, "300s", "", "", "A", "B")), public: pub("L")})
 	checkEmit(t, g(`,"interval":"30s","testUrl":"http://own/","expectedStatus":"204"`), nd("A", "B"), `{"testUrl":"http://t/"}`,
 		er{outs: all(lb("http://own/", "30s", "204", "", "A", "B")), public: pub("L")})
 	checkEmit(t, g(``), nd("A", "B"), `{"testUrl":"http://t/","expectedStatus":"200-299"}`,
-		er{outs: all(lb("http://t/", "120s", "200-299", "", "A", "B")), public: pub("L")})
-	checkEmit(t, g(`,"bandwidth":true`), nd("A", "B"), `{}`, er{outs: all(lb(emitURL, "120s", "", "1", "A", "B")), public: pub("L")})
-	checkEmit(t, g(`,"bandwidth":true`), nd("A", "B"), `{"disableBandwidth":true}`, er{outs: all(lb(emitURL, "120s", "", "", "A", "B")), public: pub("L")})
+		er{outs: all(lb("http://t/", "300s", "200-299", "", "A", "B")), public: pub("L")})
+	checkEmit(t, g(`,"bandwidth":true`), nd("A", "B"), `{}`, er{outs: all(lb(emitURL, "300s", "", "1", "A", "B")), public: pub("L")})
+	checkEmit(t, g(`,"bandwidth":true`), nd("A", "B"), `{"disableBandwidth":true}`, er{outs: all(lb(emitURL, "300s", "", "", "A", "B")), public: pub("L")})
 	// 只收真实节点:组、内置出站、不存在的名字、自己都不写;链式节点是真实节点
 	checkEmit(t, `[{"id":"s","name":"S","members":["A"]},{"id":"l","name":"L","type":"loadbalance","members":["S","直连","拒绝","L","Z","R","A","A"]}]`,
 		`[{"tag":"A"},{"tag":"R","chain":true}]`, `{}`,
-		er{outs: all(selOb("S", "A"), lb(emitURL, "120s", "", "", "R", "A")), public: pub("S", "L")})
+		er{outs: all(selOb("S", "A"), lb(emitURL, "300s", "", "", "R", "A")), public: pub("S", "L")})
 	// 空成员:照写空数组,不挂占位
 	checkEmit(t, `[{"id":"l","name":"L","type":"loadbalance"}]`, nd("A"), `{}`,
-		er{outs: all(`{"type":"loadbalance","tag":"L","outbounds":[],"url":"` + emitURL + `","interval":"120s"}`), public: pub("L")})
+		er{outs: all(`{"type":"loadbalance","tag":"L","outbounds":[],"url":"` + emitURL + `","interval":"300s"}`), public: pub("L")})
 	checkEmit(t, `[{"id":"l","name":"L","type":"loadbalance","members":["S"]},{"id":"s","name":"S","members":["A"]}]`, nd("A"), `{}`,
-		er{outs: all(`{"type":"loadbalance","tag":"L","outbounds":[],"url":"`+emitURL+`","interval":"120s"}`, selOb("S", "A")), public: pub("L", "S")})
+		er{outs: all(`{"type":"loadbalance","tag":"L","outbounds":[],"url":"`+emitURL+`","interval":"300s"}`, selOb("S", "A")), public: pub("L", "S")})
 	// 动态:全部节点(511 实测:动态组含链式代理,除非链式上游绕回这个组)
 	checkEmit(t, `[{"id":"l","name":"L","type":"loadbalance","mode":"dynamic"}]`, `[{"tag":"A"},{"tag":"R","chain":true},{"tag":"B"}]`, `{}`,
-		er{outs: all(lb(emitURL, "120s", "", "", "A", "R", "B")), public: pub("L")})
+		er{outs: all(lb(emitURL, "300s", "", "", "A", "R", "B")), public: pub("L")})
 	// 数量上限 64
 	many := func(n int) string {
 		tags := make([]string, n)
@@ -383,7 +383,7 @@ func TestEmitCycleVectors(t *testing.T) {
 		er{outs: all(selOb("D", "A"), selOb("S", "D")), public: pub("D", "S")})
 	// 故障转移 / 负载均衡不依赖别的组:引用它们的组不会被连累
 	checkEmit(t, `[{"id":"s","name":"S","members":["F","L"]},{"id":"f","name":"F","type":"failover","lanes":[{"id":"l","members":["A"]}]},{"id":"l","name":"L","type":"loadbalance","members":["S"]}]`, nd("A"), `{}`,
-		er{outs: all(selOb("S", "F", "L"), foSel("F", "A", "A", "拒绝"), `{"type":"loadbalance","tag":"L","outbounds":[],"url":"`+emitURL+`","interval":"120s"}`),
+		er{outs: all(selOb("S", "F", "L"), foSel("F", "A", "A", "拒绝"), `{"type":"loadbalance","tag":"L","outbounds":[],"url":"`+emitURL+`","interval":"300s"}`),
 			public:   pub("S", "F", "L"),
 			failover: []string{`{"id":"f","tag":"F","lanes":[{"id":"l","name":"","icon":"","index":0,"members":["A"],"valid":["A"],"mode":"single","ref":"A","subTag":null}],"rejectTag":"拒绝","settings":` + foSettings("300s", 300000, "100", emitURL, "", "5000", "2", "true", "60000") + `}`}})
 	// 停用的普通组不进 dropped

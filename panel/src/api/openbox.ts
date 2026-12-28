@@ -1031,6 +1031,14 @@ export interface OpenboxFailoverLane {
   // 手动选择:多节点页签不按测速自动择优,在代理页点选节点(不稳时不会来回跳);不写 = 自动优选
   manual?: boolean
   members: string[]
+  // 动态页签(对齐上游 526):按关键词从当前节点里现挑;不写 mode = 静态
+  mode?: OpenboxGroupMode
+  keywords?: string[]
+  keywordMode?: OpenboxKeywordMode
+  excludeKeywords?: string[]
+  excludeKeywordMode?: OpenboxKeywordMode
+  subscriptionIds?: string[]
+  subscriptionId?: string
 }
 export interface OpenboxFailoverSettings {
   // 单次节点端到端探测的等待上限
