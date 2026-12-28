@@ -34,6 +34,30 @@ export const updatePercent = computed(() => {
   if (!p || !p.total || p.bytes === null) return null
   return Math.min(100, Math.round((p.bytes / p.total) * 100))
 })
+// 以下四项与上游 v0.1.526 的升级弹窗计算口径保持一致:后端不返回就显示空串,
+// 由弹窗整行/整块隐藏,旧后端也能正常工作。
+export const updateSourceLabel = computed(() => {
+  const p = updateProgress.value
+  return p?.sourceLabel?.trim() || p?.source?.trim() || ''
+})
+export const updateTransfer = computed(() => {
+  const p = updateProgress.value
+  if (!p || p.bytes === null || p.bytes === undefined) return ''
+  const done = (p.bytes / (1024 * 1024)).toFixed(1)
+  if (p.total && p.total > 0) return `${done} / ${(p.total / (1024 * 1024)).toFixed(1)} MB`
+  return `${done} MB`
+})
+export const updateSpeed = computed(() => {
+  const v = updateProgress.value?.speedBps
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return ''
+  if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB/s`
+  if (v >= 1024) {
+    const kb = v / 1024
+    return `${kb >= 10 ? Math.round(kb) : kb.toFixed(1)} KB/s`
+  }
+  return `${Math.round(v)} B/s`
+})
+export const updateAttempts = computed(() => updateProgress.value?.attempts?.trim() || '')
 
 const readActiveFlag = () => {
   try {
@@ -71,7 +95,12 @@ const finish = (stage: string, message: string) => {
     showNotification({ content: 'obUpdateDone', type: 'alert-success' })
     window.setTimeout(() => window.location.reload(), 1500)
   } else if (stage === 'failed') {
-    showNotification({ content: 'obUpdateFailed', params: { message }, type: 'alert-error', timeout: 8000 })
+    showNotification({
+      content: 'obUpdateFailed',
+      params: { message },
+      type: 'alert-error',
+      timeout: 8000,
+    })
   } else if (stage === 'cancelled') {
     showNotification({ content: 'obUpdateCancelled', type: 'alert-warning' })
   }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -208,6 +209,72 @@ func TestValidTag(t *testing.T) {
 		if ValidTag(s) != want {
 			t.Errorf("%q", s)
 		}
+	}
+}
+
+func TestServiceStatusRecoversJournalAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	journal := filepath.Join(dir, "update", JournalName)
+	s := &Service{Checker: &Checker{}, Version: "v1.1.561", DataDir: dir}
+	write := func(j *Journal) {
+		t.Helper()
+		if err := WriteJournal(journal, j); err != nil {
+			t.Fatalf("写升级日志: %v", err)
+		}
+	}
+	// 面板在提交后重启:新进程不能再返回 idle,否则前端弹窗会卡在 idle。
+	write(&Journal{Status: JournalRestarting, From: "v1.1.559", To: "v1.1.561"})
+	if got := s.Status(context.Background()).Status; got.Stage != StageRestartingCore || !got.Running {
+		t.Fatalf("restarting 应恢复为进行中, got=%+v", got)
+	}
+	write(&Journal{Status: JournalHealthy, From: "v1.1.559", To: "v1.1.561", Message: "已升级到 v1.1.561"})
+	if got := s.Status(context.Background()).Status; got.Stage != StageDone || got.Running || got.Message != "已升级到 v1.1.561" {
+		t.Fatalf("healthy 应恢复为 done, got=%+v", got)
+	}
+	// 别的版本留下的旧日志不能当成当前升级结果。
+	write(&Journal{Status: JournalHealthy, From: "v1.1.557", To: "v1.1.560", Message: "已升级到 v1.1.560"})
+	if got := s.Status(context.Background()).Status; got.Stage != "idle" {
+		t.Fatalf("旧版本 healthy 不应覆盖当前状态, got=%+v", got)
+	}
+	// 回滚/失败也属于终态,重启后应继续给前端失败结论。
+	write(&Journal{Status: JournalRolledBack, From: "v1.1.561", To: "v1.1.562", Message: "新版本自检没过"})
+	if got := s.Status(context.Background()).Status; got.Stage != StageFailed || got.Message != "新版本自检没过" {
+		t.Fatalf("rolled-back 应恢复为 failed, got=%+v", got)
+	}
+	write(&Journal{Status: JournalCommitting, From: "v1.1.561", To: "v1.1.562"})
+	if got := s.Status(context.Background()).Status; got.Stage != StageCommitting || !got.Running {
+		t.Fatalf("committing 应恢复为进行中, got=%+v", got)
+	}
+}
+
+func TestJobSnapshotMatches526ProgressFields(t *testing.T) {
+	j := newJob(func() {})
+	j.setItem("package")
+	j.setSource("direct", "GitHub 直连")
+	j.setStage(StageDownloading, "正在下载")
+	t0 := time.Unix(100, 0)
+	j.setBytesAt(1<<20, 10<<20, t0)
+	j.setBytesAt(2<<20, 10<<20, t0.Add(time.Second))
+	j.appendAttempt("GitHub 直连(成功)")
+	p, _ := j.snapshot()
+	if p.Item != "package" || p.Source != "direct" || p.SourceLabel != "GitHub 直连" ||
+		p.Attempts != "GitHub 直连(成功)" || p.Bytes == nil || *p.Bytes != 2<<20 ||
+		p.Total == nil || *p.Total != 10<<20 || p.SpeedBps == nil || *p.SpeedBps != 1<<20 {
+		t.Fatalf("526 进度字段不对: %+v", p)
+	}
+	// 只有 downloading 阶段上报速度,其他阶段必须清空。
+	j.setStage(StageVerifying, "正在校验下载内容")
+	p, _ = j.snapshot()
+	if p.SpeedBps != nil {
+		t.Fatalf("非下载阶段不应有 speedBps: %+v", p.SpeedBps)
+	}
+	src, label := sourceDisplay("api")
+	if src != "direct" || label != "GitHub 直连" {
+		t.Fatalf("直连 sourceDisplay=%q/%q", src, label)
+	}
+	src, label = sourceDisplay("https://m.example/")
+	if src != "https://m.example/" || label != "m.example" {
+		t.Fatalf("镜像 sourceDisplay=%q/%q", src, label)
 	}
 }
 

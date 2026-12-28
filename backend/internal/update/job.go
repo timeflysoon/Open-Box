@@ -41,15 +41,22 @@ const logLines = 200
 
 // job 是一次升级的进度与日志。所有字段由 mu 保护:Status / Cancel 与工作 goroutine 并发访问。
 type job struct {
-	mu      sync.Mutex
-	stage   string
-	message string
-	bytes   int64
-	total   int64
-	started bool // 已经开始下载,bytes / total 才有意义
-	running bool
-	log     []string
-	cancel  context.CancelFunc
+	mu              sync.Mutex
+	stage           string
+	message         string
+	bytes           int64
+	total           int64
+	started         bool // 已经开始下载,bytes / total 才有意义
+	running         bool
+	source          string
+	sourceLabel     string
+	attempts        string
+	item            string
+	speedBps        *float64
+	lastSampleAt    time.Time
+	lastSampleBytes int64
+	log             []string
+	cancel          context.CancelFunc
 }
 
 func newJob(cancel context.CancelFunc) *job {
@@ -60,16 +67,61 @@ func newJob(cancel context.CancelFunc) *job {
 func (j *job) setStage(stage, message string) {
 	j.mu.Lock()
 	j.stage, j.message = stage, message
+	if stage != StageDownloading {
+		j.speedBps = nil
+		j.lastSampleAt = time.Time{}
+		j.lastSampleBytes = 0
+	}
 	j.mu.Unlock()
 	if message != "" {
 		j.logf("%s:%s", stage, message)
 	}
 }
 
+// setSource 记录这次下载实际使用的来源(526 的 source / sourceLabel)。
+func (j *job) setSource(source, label string) {
+	j.mu.Lock()
+	j.source, j.sourceLabel = source, label
+	j.mu.Unlock()
+}
+
+// setItem 记录正在升级的组件(526 的 item)。
+func (j *job) setItem(item string) {
+	j.mu.Lock()
+	j.item = item
+	j.mu.Unlock()
+}
+
+// appendAttempt 记录一次切源/下载尝试(526 的 attempts,用 " | " 分隔)。
+func (j *job) appendAttempt(entry string) {
+	if entry == "" {
+		return
+	}
+	j.mu.Lock()
+	if j.attempts == "" {
+		j.attempts = entry
+	} else {
+		j.attempts += " | " + entry
+	}
+	j.mu.Unlock()
+}
+
 // setBytes 更新下载进度。
 func (j *job) setBytes(done, total int64) {
+	j.setBytesAt(done, total, time.Now())
+}
+
+// setBytesAt 更新下载进度并按至少 0.5 秒的采样间隔估算速度。
+func (j *job) setBytesAt(done, total int64, now time.Time) {
 	j.mu.Lock()
 	j.bytes, j.total, j.started = done, total, true
+	if j.lastSampleAt.IsZero() {
+		j.lastSampleAt, j.lastSampleBytes = now, done
+	} else if elapsed := now.Sub(j.lastSampleAt).Seconds(); elapsed >= 0.5 && done >= j.lastSampleBytes {
+		speed := float64(done-j.lastSampleBytes) / elapsed
+		j.speedBps = &speed
+		j.lastSampleAt, j.lastSampleBytes = now, done
+	}
 	j.mu.Unlock()
 }
 
@@ -104,10 +156,17 @@ func (j *job) isRunning() bool {
 func (j *job) snapshot() (Progress, string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	p := Progress{Stage: j.stage, Message: j.message, Running: j.running}
+	p := Progress{
+		Stage: j.stage, Message: j.message, Running: j.running,
+		Attempts: j.attempts, Item: j.item, Source: j.source, SourceLabel: j.sourceLabel,
+	}
 	if j.started {
 		done, total := j.bytes, j.total
 		p.Bytes, p.Total = &done, &total
+	}
+	if j.stage == StageDownloading && j.speedBps != nil {
+		speed := *j.speedBps
+		p.SpeedBps = &speed
 	}
 	return p, strings.Join(j.log, "\n")
 }
@@ -168,6 +227,7 @@ func (s *Service) pipeline(ctx context.Context, j *job, channel string) error {
 	}
 	base := filepath.Join(s.DataDir, "update")
 
+	j.setItem("package")
 	j.setStage(StageStarting, "准备升级")
 	// 上一次升级没收尾(日志停在 committing / restarting)时不许再开:
 	// 那说明有文件换了一半或者新版本还没自检,再叠一次只会更难收拾
@@ -189,6 +249,8 @@ func (s *Service) pipeline(ctx context.Context, j *job, channel string) error {
 	if err != nil {
 		return fmt.Errorf("探测最新版失败:%w", err)
 	}
+	source, sourceLabel := sourceDisplay(plan.Via)
+	j.setSource(source, sourceLabel)
 	j.logf("目标版本 %s(架构 %s,通道 %s)", plan.Tag, plan.Arch, viaName(plan.Via))
 	// 版本号要拿来当暂存目录名,先卡写法:v0.1.484 或 v0.1.484-main.2,别的形态(带斜杠之类)直接拒绝
 	if !ValidTag(plan.Tag) {
@@ -247,13 +309,16 @@ func (s *Service) pipeline(ctx context.Context, j *job, channel string) error {
 
 	j.setStage(StageVerifying, "正在校验下载内容")
 	if !strings.EqualFold(ex.Sum, want) {
+		j.appendAttempt(sourceLabel + "(校验失败)")
 		os.RemoveAll(dir)
 		return fmt.Errorf("安装包的校验和对不上(下载到 %s,清单写 %s),已丢弃", short(ex.Sum), short(want))
 	}
 	if err := ex.Manifest.Verify(ex.Root); err != nil {
+		j.appendAttempt(sourceLabel + "(校验失败)")
 		os.RemoveAll(dir)
 		return fmt.Errorf("包里的文件和清单对不上:%w", err)
 	}
+	j.appendAttempt(sourceLabel + "(成功)")
 	j.logf("校验通过:%d 个文件", len(ex.Manifest.Files))
 
 	// 阶段名沿用 M6 第七节的 extracting:解压在下载阶段就顺手做完了,这一步是冒烟
@@ -332,6 +397,15 @@ func viaName(via string) string {
 		return "直连"
 	}
 	return "镜像 " + via
+}
+
+// sourceDisplay 把内部 via 标记变成 526 的 source / sourceLabel 写法。
+func sourceDisplay(via string) (source, label string) {
+	if via == "" || via == "api" {
+		return "direct", "GitHub 直连"
+	}
+	label = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(via, "https://"), "http://"), "/")
+	return via, label
 }
 
 // short 取 sha256 的前 12 位,给日志与报错用。

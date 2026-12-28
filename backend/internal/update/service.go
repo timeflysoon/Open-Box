@@ -115,8 +115,53 @@ func (s *Service) Status(ctx context.Context) Status {
 	s.mu.Unlock()
 	if j != nil {
 		st.Status, st.LogTail = j.snapshot()
+	} else if p := s.recoveredProgress(); p != nil {
+		st.Status = *p
 	}
 	return st
+}
+
+// recoveredProgress 从升级日志恢复面板重启后的最终状态,避免新进程把
+// 上一次正在进行的升级误报成空闲(idle),让前端弹窗永远停在 idle。
+func (s *Service) recoveredProgress() *Progress {
+	if s.DataDir == "" {
+		return nil
+	}
+	j, err := ReadJournal(filepath.Join(s.DataDir, "update", JournalName))
+	if err != nil || j == nil {
+		return nil
+	}
+	matches := func(v string) bool {
+		return s.Version == "" || s.Version == "dev" || v == s.Version
+	}
+	switch j.Status {
+	case JournalCommitting:
+		return &Progress{Stage: StageCommitting, Message: "正在替换文件", Running: true}
+	case JournalRestarting:
+		if j.To == "" || !matches(j.To) {
+			return nil
+		}
+		return &Progress{Stage: StageRestartingCore, Message: "等待新版本自检", Running: true}
+	case JournalHealthy:
+		if j.To == "" || !matches(j.To) {
+			return nil
+		}
+		msg := j.Message
+		if msg == "" {
+			msg = "已升级到 " + j.To
+		}
+		return &Progress{Stage: StageDone, Message: msg}
+	case JournalRolledBack, JournalFailed:
+		if !matches(j.From) && !matches(j.To) {
+			return nil
+		}
+		msg := j.Message
+		if msg == "" {
+			msg = "升级失败"
+		}
+		return &Progress{Stage: StageFailed, Message: msg}
+	}
+	return nil
 }
 
 // geo 读随包规则库的清单。没有 geodata.json 时退回数目录里的 .srs 文件(版本与日期就给不出来)。
