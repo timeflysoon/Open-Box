@@ -57,15 +57,23 @@ export const subscriptionProgressLabel = (
         return host ? `${label} · ${host}` : label
       }
       if (progress.method === 'proxy') {
-        return host ? t('subscriptionProgressFetchingProxyHost', { host }) : t('subscriptionProgressFetchingProxy')
+        return host
+          ? t('subscriptionProgressFetchingProxyHost', { host })
+          : t('subscriptionProgressFetchingProxy')
       }
       if (progress.method === 'curl') {
-        return host ? t('subscriptionProgressFetchingCurlHost', { host }) : t('subscriptionProgressFetchingCurl')
+        return host
+          ? t('subscriptionProgressFetchingCurlHost', { host })
+          : t('subscriptionProgressFetchingCurl')
       }
       if (kind === 'preview') {
-        return host ? t('subscriptionProgressPreviewSingleHost', { host }) : t('subscriptionProgressPreviewSingle')
+        return host
+          ? t('subscriptionProgressPreviewSingleHost', { host })
+          : t('subscriptionProgressPreviewSingle')
       }
-      return host ? t('subscriptionProgressSaveSingleHost', { host }) : t('subscriptionProgressSaveSingle')
+      return host
+        ? t('subscriptionProgressSaveSingleHost', { host })
+        : t('subscriptionProgressSaveSingle')
     }
     case 'parsing':
       return t('subscriptionProgressParsing')
@@ -82,18 +90,18 @@ export const subscriptionProgressLabel = (
   }
 }
 
-// 只有多链接抓取、以及后半段固定阶段有确切的百分比;单条抓取是「不确定进度」,返回 null,
-// 界面画一条来回走的进度条(与上游一致)。
+// 只有多链接抓取（total > 1）才有确切百分比;单条 / 不知道总条数时一律 null,
+// 底栏只显示 spinner + 阶段文案,不画进度条(对齐 526:oeProbeForEagerK22 > 1 才算)。
 export const subscriptionProgressPercent = (
   progress: SubscriptionProgress | null | undefined,
   totalHint = 0,
 ): number | null => {
   if (!progress) return null
   const total = progress.total && progress.total > 1 ? progress.total : totalHint
+  if (total <= 1) return null
   switch (progress.stage) {
     case 'fetching':
-      if (total > 1) return Math.min(85, Math.round(((progress.completed ?? 0) / total) * 85))
-      return null
+      return Math.min(85, Math.round(((progress.completed ?? 0) / total) * 85))
     case 'parsing':
       return 88
     case 'vetting':

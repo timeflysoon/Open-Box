@@ -1559,3 +1559,8 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 526 `configapi.fetchOneURL` 在 Go HTTP 直连传输失败且地址非内网/本机时用本机面板代理 `http://127.0.0.1:7891` 重试，仍失败再用系统 curl 回退（`curlFetch`/`curlChildEnv`/`curlFetchText` 等）。main 原默认 Fetcher 只有一次 Go HTTP 直连。
 - 对齐：`subs.New` 默认 Fetcher 增加 `localPanelProxyURL` 探测与 Go HTTP 经 7891 重试；仍失败用系统 curl（URL/UA 经 stdin `--config -`，避免进程参数泄露），返回与 Go 路径一致的 `FetchError`/用量；`sub.DescribeHTTPStatus` 导出共用。显式 `proxyOutbound` 的请求不改变出口。`SubscriptionsPage.vue` 删除确认弹窗按钮移入 `#footer` 与 526 一致（弹窗标题/文案原先已存在）。
 - 验证：见 STATUS 2026-12-28 段；`.6` 真机预览/刷新在首个连接 RST 后回退成功，删除弹窗实测存在；测后恢复 v1.1.563 基线。
+
+## 订阅删除耗时与添加订阅忙碌底栏（2026-12-28，对齐 526）
+- 删除订阅：526 前端/后端均同步等待热更新（`handleSubscriptionDelete` → `runApplyNow`），但 `PrepareMihomoRuleProviders` 用源 `.srs` 内容 sha256 + `boundedLRU` 缓存已转换的 Mihomo provider；main 修复前每次热更新都对全部规则集重新 decompile + convert-ruleset（`.6` 实测 `Converter.Convert` 约 8.36s，整次删除约 9.8s）。main 在 `mihomo.Converter` 增加同口径源指纹缓存并校验目标文件存在，删除耗时降到约 1.4s（UI 端到端约 1.7s）。
+- 添加订阅底栏：526 的进度 helper 仅在总条目数 > 1 时给确定百分比（`oeProbeForEagerK22 > 1`）；单条时 `percent=null`，只显示 `loading loading-spinner loading-xs text-primary shrink-0` +「正在热更新到内核…」。main `subscriptionProgressPercent` 修复前对单条也返回 88/92/96/98，导致多出绿色确定进度条；改为 `total <= 1` 返回 `null` 后与 526 截图一致（保存按钮 spinner 类名两边一致）。
+- 验证与恢复：见 `backend/docs/RECONCILE-526-SUBSCRIPTION-DELETE-PROGRESS-STATIC.md` 与 STATUS 2026-12-28 段；未改例外 F。

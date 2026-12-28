@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +126,75 @@ func TestConverterConvert(t *testing.T) {
 	}
 	if fs.writes != before+1 { // 仅临时 JSON
 		t.Errorf("不应重写已有 provider: 写入 %d → %d", before, fs.writes)
+	}
+}
+
+func TestConverterCachesBySourceFingerprint(t *testing.T) {
+	fs := newMemFS()
+	sources := map[string]string{
+		"/geo/geosite-cn.srs": `{"version":3,"rules":[{"domain_suffix":["cn","qq.com"]}]}`,
+		"/geo/geoip-cn.srs":   `{"version":3,"rules":[{"ip_cidr":["1.0.1.0/24"]}]}`,
+	}
+	for p, body := range sources {
+		if err := fs.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls []string
+	c := newConverter(fs, sources, &calls)
+
+	res1, err := c.Convert(context.Background(), []string{"geosite-cn", "geoip-cn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("首次应转换 2 个规则集: %v", calls)
+	}
+	writes := fs.writes
+	// 源 .srs 没变:直接用缓存里的 provider,不再 decompile / 重写文件。
+	res2, err := c.Convert(context.Background(), []string{"geosite-cn", "geoip-cn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 || fs.writes != writes {
+		t.Fatalf("源未变不应重新转换: calls=%v writes %d→%d", calls, writes, fs.writes)
+	}
+	for tag := range res1.Providers {
+		if !reflect.DeepEqual(res2.Providers[tag], res1.Providers[tag]) {
+			t.Errorf("%s 缓存结果不一致: %+v vs %+v", tag, res2.Providers[tag], res1.Providers[tag])
+		}
+	}
+
+	// 只有一个源 .srs 内容变了:只重转它,另一个仍命中缓存。
+	updated := `{"version":3,"rules":[{"domain_suffix":["cn","example.org"]}]}`
+	if err := fs.WriteFile("/geo/geosite-cn.srs", []byte(updated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sources["/geo/geosite-cn.srs"] = updated
+	res3, err := c.Convert(context.Background(), []string{"geosite-cn", "geoip-cn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 3 || calls[2] != "/geo/geosite-cn.srs" {
+		t.Fatalf("源变更后应只重转 geosite-cn: %v", calls)
+	}
+	if res3.Providers["geosite-cn"].Path == res1.Providers["geosite-cn"].Path {
+		t.Errorf("内容变了 provider 文件名应变化: %s", res3.Providers["geosite-cn"].Path)
+	}
+	if !reflect.DeepEqual(res3.Providers["geoip-cn"], res1.Providers["geoip-cn"]) {
+		t.Errorf("未变的规则集应继续复用: %+v", res3.Providers["geoip-cn"])
+	}
+
+	// 目标 provider 文件被清理:缓存失效并重新生成。
+	full := filepath.Join("/d/mihomo/rules", filepath.Base(res3.Providers["geoip-cn"].Path))
+	if err := fs.Remove(full); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Convert(context.Background(), []string{"geoip-cn"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 4 || calls[3] != "/geo/geoip-cn.srs" || !fs.Exists(full) {
+		t.Fatalf("provider 文件缺失时应重转: calls=%v exists=%v", calls, fs.Exists(full))
 	}
 }
 

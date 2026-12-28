@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -99,6 +101,20 @@ type Converter struct {
 	Decompile func(ctx context.Context, srs, out string) error
 	// MRS 把 yaml 载荷转成 .mrs(511 的 domain / ipcidr provider 格式);nil = 退回 yaml。
 	MRS MRSEncoder
+
+	// 526 的 PrepareMihomoRuleProviders 按源文件内容指纹缓存已转换的 provider:
+	// 热更新重算配置时,源 .srs 没变就不再重新 decompile + convert-ruleset。
+	cacheMu    sync.Mutex
+	cache      map[string]providerCacheEntry
+	cacheOrder []string
+}
+
+const providerCacheMax = 128
+
+type providerCacheEntry struct {
+	fingerprint string
+	provider    Provider
+	target      string
 }
 
 // Converted 是 Convert 的结果:每个规则集名对应的 provider,和它的类别(domain / ipcidr)。
@@ -146,6 +162,12 @@ func (c *Converter) convertOne(ctx context.Context, tag, kind string) (Provider,
 	if err != nil {
 		return Provider{}, err
 	}
+	fp := sourceFingerprint(c.FS, srs)
+	if fp != "" {
+		if p, ok := c.cachedProvider(tag, fp); ok {
+			return p, nil
+		}
+	}
 	tmp := filepath.Join(c.RulesDir, "."+randomHex(16)+".json")
 	defer func() { _ = c.FS.Remove(tmp) }()
 	if err := c.Decompile(ctx, srs, tmp); err != nil {
@@ -159,5 +181,68 @@ func (c *Converter) convertOne(ctx context.Context, tag, kind string) (Provider,
 	if err != nil {
 		return Provider{}, err
 	}
-	return WriteProviderEncoded(c.FS, c.RulesDir, tag, src, kind, c.MRS)
+	p, err := WriteProviderEncoded(c.FS, c.RulesDir, tag, src, kind, c.MRS)
+	if err != nil {
+		return Provider{}, err
+	}
+	if fp != "" {
+		c.storeProvider(tag, fp, p)
+	}
+	return p, nil
+}
+
+// sourceFingerprint 对应 526 的 sourceFileCacheFingerprint:源 .srs 内容没变就复用缓存。
+// 源文件读不到时不走缓存(仍按原流程交给 Decompile 报原来的错误文案)。
+func sourceFingerprint(fs FS, path string) string {
+	if fs == nil {
+		return ""
+	}
+	raw, err := fs.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func (c *Converter) cachedProvider(tag, fp string) (Provider, bool) {
+	c.cacheMu.Lock()
+	e, ok := c.cache[tag]
+	c.cacheMu.Unlock()
+	if !ok || e.fingerprint != fp {
+		return Provider{}, false
+	}
+	if c.FS != nil && c.FS.Exists(e.target) {
+		return e.provider, true
+	}
+	// 目标文件被清理掉了,丢掉这条缓存并按原流程重新转换。
+	c.cacheMu.Lock()
+	if cur, ok := c.cache[tag]; ok && cur.fingerprint == fp && cur.target == e.target {
+		delete(c.cache, tag)
+		for i, k := range c.cacheOrder {
+			if k == tag {
+				c.cacheOrder = append(c.cacheOrder[:i], c.cacheOrder[i+1:]...)
+				break
+			}
+		}
+	}
+	c.cacheMu.Unlock()
+	return Provider{}, false
+}
+
+func (c *Converter) storeProvider(tag, fp string, p Provider) {
+	target := filepath.Join(c.RulesDir, filepath.Base(p.Path))
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if c.cache == nil {
+		c.cache = map[string]providerCacheEntry{}
+	}
+	if _, exists := c.cache[tag]; !exists {
+		for len(c.cacheOrder) >= providerCacheMax {
+			delete(c.cache, c.cacheOrder[0])
+			c.cacheOrder = c.cacheOrder[1:]
+		}
+		c.cacheOrder = append(c.cacheOrder, tag)
+	}
+	c.cache[tag] = providerCacheEntry{fingerprint: fp, provider: p, target: target}
 }
