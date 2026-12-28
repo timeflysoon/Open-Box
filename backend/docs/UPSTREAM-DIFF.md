@@ -1544,5 +1544,5 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 ## 更新检查/升级网络链路（2026-12-28，追加）
 
 - 上游 526 对照：`scripts/update.sh`（upstream/main 与 v0.1.526 应用包同 sha256 `584840b2…`）明文使用 `OPENBOX_FETCH_PROXY=127.0.0.1:7891` 与 `BUILTIN_MIRRORS`（ghfast/gh-proxy/gh.llkk），依次尝试直连/镜像；526 应用包内 LuCI `main.js` 与本仓库仅差 `REPO` 一处。
-- 修复：backend `internal/update/{check,fetch,job}.go` 按 526 面板策略改为本机 7891 代理感知、内置镜像（gh-proxy 优先）、releases/latest 302 + 镜像 API + atom 兜底、下载来源回退与 32KB/s 低速换源、open 重试 3 次；`scripts/update.sh` 所有来源在有代理时先走 7891 重试 3 次、探测连接超时 3s、获取脚本阶段 status 用 `probing`；`openwrt/bin/open-box` 的 `fetch`/`_ob_head_tag` 同样代理重试；发布工作流新增 `release-notes.md` 资产供说明兜底。
+- 修复：backend `internal/update/{check,fetch,job}.go` 按 526 面板策略改为本机 7891 代理感知、内置镜像（gh-proxy 优先）、releases/latest 302 + 镜像 API + atom 兜底、下载来源回退与 32KB/s 低速换源、open 重试 3 次；`scripts/update.sh` 所有来源在有代理时先走 7891 重试 6 次（镜像顺序 gh-proxy 优先）、探测连接超时 3s、获取脚本阶段 status 用 `probing`；Go 单来源 6 秒上限；`openwrt/bin/open-box` 的 `fetch`/`_ob_head_tag` 同样代理重试；发布工作流新增 `release-notes.md` 资产供说明兜底。
 - 验证与边界：见 `backend/docs/RECONCILE-526-UPDATE-NETWORK-STATIC.md`（本地单测、`.6` 检查/后端更新/LuCI 更新/LuCI CLI 检查、v1.1.563 基线恢复）；未改例外 F/H 与安装事务语义，未改 `.5`。

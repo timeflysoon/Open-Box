@@ -390,7 +390,7 @@ type liveTagResult struct {
 // latestFromSource 在单个来源上取最新版:先 releases/latest 的 302 Location(上游同款,
 // 不碰 api.github.com 避免限流),再看 releases.atom(有的镜像不回跳转,或 /latest 返回首页)。
 func (c *Checker) latestFromSource(ctx context.Context, src liveSource) (string, error) {
-	srcCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	srcCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	target := updateGitHubBase + "/" + c.repo() + "/releases/latest"
 	if src.base != "" {

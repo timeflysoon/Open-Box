@@ -22,7 +22,7 @@
 
 - `backend/internal/update/check.go`
   - 新 `liveSources`：`direct` 仅直连；`mirror` 仅镜像；`auto` 直连优先、再内置镜像（gh-proxy 排前，另含 `Checker.MirrorPrefix`）。检测到 7891 监听时所有来源走本机 mixed 入站。
-  - 新 `latestFromSource`：GET `releases/latest`（不跟随跳转，取 302 Location 的 tag）→ 经镜像取 GitHub API `releases/latest`（兼容 gh-proxy 首页 302）→ `releases.atom` 排序取最大 tag；单来源 10s 上限；`latestLive` 直连失败后镜像并发抢答（避免串行多来源拖 60s，且不让旧缓存镜像抢在直连前返回旧版）。
+  - 新 `latestFromSource`：GET `releases/latest`（不跟随跳转，取 302 Location 的 tag）→ 经镜像取 GitHub API `releases/latest`（兼容 gh-proxy 首页 302）→ `releases.atom` 排序取最大 tag；单来源 6s 上限；`latestLive` 直连失败后镜像并发抢答（避免串行多来源拖 60s，且不让旧缓存镜像抢在直连前返回旧版）。
   - `planLive`：真实环境按最新/指定 tag 生成 `openbox-<tag>-linux-<arch>.tar.gz` 与 `SHA256SUMS` 的固定地址，不再依赖限流的 `api.github.com`。
   - `Notes`：真实环境走同一直连/镜像/代理来源，API 被限流时从 `releases.atom` 的 `<content>` 转 Markdown，最后回退 `release-notes.md` 附件。
   - 测试接缝 `updateGitHubBase/updateAPIBase/localProxyProbe`，不影响生产默认值。
@@ -34,10 +34,10 @@
   - 校验和清单、安装包都按 `downloadVias` 逐个来源尝试，校验失败/低速/来源错误都换下一个来源；成功后 `source/sourceLabel` 记录实际来源与 attempts。
   - `via=="direct"` 归一成直连显示。
 - `scripts/update.sh`
-  - `fetch_to_file` / `fetch_to_file_probe` / `fetch_to_stdout` / `download_with_progress` / `probe_content_length` / `resolve_latest_tag_from` / `router_release_text`：有 `OPENBOX_FETCH_PROXY` 时对任意来源（含镜像）先走 7891 最多 3 次（间隔 1s，rc=60 立即失败），全失败再退回裸连一次；探测阶段连接超时从 5s 收紧到 3s，减少单次超时等待。
+  - `fetch_to_file` / `fetch_to_file_probe` / `fetch_to_stdout` / `download_with_progress` / `probe_content_length` / `resolve_latest_tag_from` / `router_release_text`：有 `OPENBOX_FETCH_PROXY` 时对任意来源（含镜像，镜像顺序改为 gh-proxy 优先）先走 7891 最多 6 次（间隔 1s，rc=60 立即失败），全失败再退回裸连一次；探测阶段连接超时从 5s 收紧到 3s，减少单次超时等待。
   - `refresh_update_script` 的获取脚本阶段写 `stage=probing`（选源探测），不写 `stage=starting`，避免 LuCI 20 秒看门狗把仍在重试的更新误判为「没启动」。
 - `openwrt/bin/open-box`
-  - 本机内核在监听时 `fetch` / `_ob_head_tag` 对所有 URL 走 7891 最多 2 次再裸连一次；探测连接超时 3s；与 `update.sh` 的 `OPENBOX_FETCH_PROXY` 逻辑一致，LuCI「检查更新」调用 `open-box check` 不再单次被 TLS reset 卡死。
+  - 本机内核在监听时 `fetch` / `_ob_head_tag` 对所有 URL 走 7891 最多 2 次再裸连一次（镜像顺序 gh-proxy 优先）；探测连接超时 3s；与 `update.sh` 的 `OPENBOX_FETCH_PROXY` 逻辑一致，LuCI「检查更新」调用 `open-box check` 不再单次被 TLS reset 卡死。
 - `.github/workflows/release-backend.yml`
   - Release 上传新增 `release-notes.md` 附件（上游同款，供 `Notes` 附件兜底）；不改构建产物与 SHA256SUMS 内容。
 

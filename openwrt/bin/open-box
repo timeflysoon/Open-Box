@@ -26,7 +26,7 @@ DB="$ROOT/data/openbox.sqlite"
 META="$ROOT/meta.json"
 REPO="timeflysoon/Open-Box"
 # 与 scripts/update.sh 的 BUILTIN_MIRRORS 保持一致
-MIRRORS="https://ghfast.top https://gh-proxy.com https://gh.llkk.cc"
+MIRRORS="https://gh-proxy.com https://ghfast.top https://gh.llkk.cc"
 
 # ---- openbox-port-check:start ----
 # 这一段在 scripts/install.sh 里有一份**一模一样**的拷贝(安装脚本是单独 curl 下来先跑的,

@@ -58,11 +58,14 @@ REPO="timeflysoon/Open-Box"
 INSTALL_ROOT="/opt/open-box"
 # 获取最新升级脚本早于主流程，也需要内置镜像列表，必须先初始化。
 BUILTIN_MIRRORS="
-https://ghfast.top
 https://gh-proxy.com
+https://ghfast.top
 https://gh.llkk.cc
 "
 OPENBOX_DL_CONNECT_SECS="${OPENBOX_DL_CONNECT_SECS:-15}"
+# 代理下每个来源的探测重试次数:7891 出站在本机网络会成片 TLS reset/超时,
+# 3 次仍可能整段落在坏窗口里(2026-12-28 .6 实测),放宽到 6 次。
+OPENBOX_FETCH_TRIES="${OPENBOX_FETCH_TRIES:-6}"
 OPENBOX_DL_LOW_SECS="${OPENBOX_DL_LOW_SECS:-20}"
 OPENBOX_DL_MIN_SPEED="${OPENBOX_DL_MIN_SPEED:-30720}"
 ADOPTED_SOURCE=""
@@ -582,13 +585,13 @@ _fetch_stdout_with_proxy() {
 fetch_to_stdout() {
   if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
     _ftso_try=0
-    while [ "$_ftso_try" -lt 3 ]; do
+    while [ "$_ftso_try" -lt "$OPENBOX_FETCH_TRIES" ]; do
       _ftso_try=$((_ftso_try + 1))
       _ftso_rc=0
       _fetch_stdout_with_proxy "$1" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _ftso_rc=$?
       [ "$_ftso_rc" = "0" ] && return 0
       [ "$_ftso_rc" = "60" ] && return 60
-      [ "$_ftso_try" -lt 3 ] && sleep 1
+      [ "$_ftso_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
     done
     _ftso_rc=0
     _fetch_stdout_with_proxy "$1" "" "*" || _ftso_rc=$?
@@ -616,13 +619,13 @@ _fetch_file_with_proxy() {
 fetch_to_file() {
   if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
     _ftf_try=0
-    while [ "$_ftf_try" -lt 3 ]; do
+    while [ "$_ftf_try" -lt "$OPENBOX_FETCH_TRIES" ]; do
       _ftf_try=$((_ftf_try + 1))
       _ftf_rc=0
       _fetch_file_with_proxy "$1" "$2" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _ftf_rc=$?
       [ "$_ftf_rc" = "0" ] && return 0
       [ "$_ftf_rc" = "60" ] && return 60
-      [ "$_ftf_try" -lt 3 ] && sleep 1
+      [ "$_ftf_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
     done
     _ftf_rc=0
     _fetch_file_with_proxy "$1" "$2" "" "*" || _ftf_rc=$?
@@ -872,13 +875,13 @@ _fetch_probe_with_proxy() {
 fetch_to_file_probe() {
   if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
     _ffp_try=0
-    while [ "$_ffp_try" -lt 3 ]; do
+    while [ "$_ffp_try" -lt "$OPENBOX_FETCH_TRIES" ]; do
       _ffp_try=$((_ffp_try + 1))
       _ffp_rc=0
       _fetch_probe_with_proxy "$1" "$2" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" || _ffp_rc=$?
       [ "$_ffp_rc" = "0" ] && return 0
       [ "$_ffp_rc" = "60" ] && return 60
-      [ "$_ffp_try" -lt 3 ] && sleep 1
+      [ "$_ffp_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
     done
     _ffp_rc=0
     _fetch_probe_with_proxy "$1" "$2" "" "*" || _ffp_rc=$?
@@ -1023,11 +1026,11 @@ _probe_content_length_with_proxy() {
 probe_content_length() {
   if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
     _pcl_try=0
-    while [ "$_pcl_try" -lt 3 ]; do
+    while [ "$_pcl_try" -lt "$OPENBOX_FETCH_TRIES" ]; do
       _pcl_try=$((_pcl_try + 1))
       _pcl_res=$(_probe_content_length_with_proxy "$1" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}") || _pcl_res=""
       [ -n "$_pcl_res" ] && { printf '%s\n' "$_pcl_res"; return 0; }
-      [ "$_pcl_try" -lt 3 ] && sleep 1
+      [ "$_pcl_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
     done
     _pcl_rc=0
     _probe_content_length_with_proxy "$1" "" "*" || _pcl_rc=$?
@@ -1263,11 +1266,11 @@ _rr_head_tag() {
 resolve_latest_tag_from() {
   if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
     _rlt_try=0
-    while [ "$_rlt_try" -lt 3 ]; do
+    while [ "$_rlt_try" -lt "$OPENBOX_FETCH_TRIES" ]; do
       _rlt_try=$((_rlt_try + 1))
       _rlt_tag=$(_rr_head_tag "$1" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}") || _rlt_tag=""
       [ -n "$_rlt_tag" ] && { printf '%s\n' "$_rlt_tag"; return 0; }
-      [ "$_rlt_try" -lt 3 ] && sleep 1
+      [ "$_rlt_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
     done
     _rlt_rc=0
     _rr_head_tag "$1" "" "*" || _rlt_rc=$?
@@ -1296,7 +1299,7 @@ router_release_text() {
   ROUTER_RELEASE_LAST_RC=0
   if [ -n "${OPENBOX_FETCH_PROXY:-}" ]; then
     _rrt_try=0
-    while [ "$_rrt_try" -lt 3 ]; do
+    while [ "$_rrt_try" -lt "$OPENBOX_FETCH_TRIES" ]; do
       _rrt_try=$((_rrt_try + 1))
       if _rr_out=$(_rr_get_text "$1" "$_rrt_to" "$OPENBOX_FETCH_PROXY" "${OPENBOX_FETCH_NO_PROXY:-localhost,127.0.0.1,::1}" 2>/dev/null); then
         printf '%s\n' "$_rr_out"
@@ -1305,7 +1308,7 @@ router_release_text() {
         ROUTER_RELEASE_LAST_RC=$?
       fi
       [ "$ROUTER_RELEASE_LAST_RC" = "60" ] && return 60
-      [ "$_rrt_try" -lt 3 ] && sleep 1
+      [ "$_rrt_try" -lt "$OPENBOX_FETCH_TRIES" ] && sleep 1
     done
     if _rr_out=$(_rr_get_text "$1" "$_rrt_to" "" "*" 2>/dev/null); then
       printf '%s\n' "$_rr_out"
