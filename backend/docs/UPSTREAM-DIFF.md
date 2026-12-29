@@ -1597,3 +1597,10 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 解锁检测：#14 526 的检测周期 tablist 带 `v-segmented="{content:false}"`，main 缺该指令（文本只出现一遍、无滑动高亮复制层）；`UnlockScheduleCard.vue` 补上后三语抓取与 `.5` 一样三档出现两遍。
 - 诊断包：#18 526 相对 main 旧 `CollectUpstream` 新增 `apiKeys`、`goRuntime`（7 个 runtime/metrics 指标 + gomaxprocs）、`taskMetrics`（9 个后台任务，例外 C 的 business_pref.poll 不补）、`logs.kernelCrash`、`measurements.bandwidth` 的 `degraded/maxDailyBytesWithRetries/todayDownloadedBytes/todayAttemptCount`、`measurements.unlock`、`settings.autoRestart/unlockSchedule`、`kernel.status` 去尾换行、`measurements.nodeQuality` 节点的 `freshMs/lastProbeOK/sampleAgeMs`；`wanExits` 属例外 H 不补。已加 `internal/taskmetrics` 并接入对应后台循环，新增 `diagnostics/runtime_metrics.go`、扩充 `diagnostics/upstream.go` 与 `main.go` 注入，`nodequality` 恢复三项字段；`.6` 新二进制对照 `.5`：上述结构与键一致（仅 H/C、main 档案未显式写入的可选默认子键、设备各自生成的内核配置内容不同）。
 - 验证：见 STATUS 2026-12-29 后端设置段；本地 backend 相关包测试/vet/build、panel type-check/build、i18n 校验通过；`.6` 部署新 backend+dist，两机最终 sing-box 运行、`pendingRestart=false`，`.5` 临时修改已恢复。
+
+
+## 526 「客户端」页签前端对齐（2026-12-29，追加）
+
+- 前端按 526 补齐客户端页签结构/交互：地区/节点/本地/内容过滤卡片类名、标题行、按钮与无障碍标签；节点码图标与协议标签；本地分流直连 DNS 开关改可点整行文字（仍 PUT `clientSystemDns`）。
+- 地区组编辑弹窗补 `mobile-fullscreen`、三页签按 526 懒挂载并保留已访问页草稿、规则行补 `data-rule-format` 格式化按钮与 ipaddr 校验、TagInput/GeoRuleValue/DNS 表单布局；内容过滤规则集行与按钮属性；确认弹窗默认 `max-w-lg` 与 `whitespace-pre-wrap`。
+- 仅改前端 `panel/src/components/clientapp/*`、`components/common/ConfirmDialog.vue`、`components/routing/GeoRuleValue.vue`、`helper/shareLink.ts`；后端无差异未改。`.6` 真机对照 `.5`（三语、sing-box/mihomo、390px、规则格式化、DNS 开关、弹窗与接口）通过，详见 `backend/docs/RECONCILE-526-CLIENT-STATIC.md` 第 2 节。

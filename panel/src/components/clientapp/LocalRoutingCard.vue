@@ -1,10 +1,14 @@
 <template>
   <!-- 本地分流(客户端):一行 = 设备图标 + 名称 + 最后同步 + 开关 / 二维码 / 复制链接 / 导出文件 -->
   <div class="card bg-base-100 border-base-300/60 relative border">
-    <div class="app-card-inset flex flex-col gap-3">
+    <div class="card-body gap-3 p-4">
       <div class="flex flex-col gap-1">
-        <h2 class="text-base font-semibold">{{ $t('clientConfigTitle') }}</h2>
-        <p class="text-base-content/60 text-xs leading-relaxed">{{ $t('clientConfigDescription') }}</p>
+        <div class="flex items-center gap-2">
+          <h2 class="text-base font-semibold">{{ $t('clientConfigTitle') }}</h2>
+        </div>
+        <p class="text-base-content/60 text-xs leading-relaxed">
+          {{ $t('clientConfigDescription') }}
+        </p>
       </div>
 
       <div
@@ -27,7 +31,11 @@
             :off-text="$t('groupDisabledBadge')"
           />
           <span class="text-base-content/50 text-xs">
-            {{ lastSync ? $t('clientConfigLastSync', { time: lastSync }) : $t('clientConfigNeverSynced') }}
+            {{
+              lastSync
+                ? $t('clientConfigLastSync', { time: lastSync })
+                : $t('clientConfigNeverSynced')
+            }}
           </span>
         </div>
         <i18n-t
@@ -46,7 +54,10 @@
           class="btn btn-ghost btn-square btn-xs"
           :class="issue.enabled !== false ? 'text-success' : 'text-base-content/40'"
           :disabled="!issue || toggling"
-          v-tip.contain="$t(issue.enabled !== false ? 'clientConfigPowerOff' : 'clientConfigPowerOn')"
+          :aria-label="$t(issue.enabled !== false ? 'clientConfigPowerOff' : 'clientConfigPowerOn')"
+          v-tip.contain="
+            $t(issue.enabled !== false ? 'clientConfigPowerOff' : 'clientConfigPowerOn')
+          "
           @click="toggleEnabled"
         >
           <PowerIcon class="h-4 w-4" />
@@ -55,6 +66,7 @@
           type="button"
           class="btn btn-ghost btn-square btn-xs"
           :disabled="!code"
+          :aria-label="$t('shareCodeButton')"
           v-tip.contain="$t('shareCodeButton')"
           @click="showQr = true"
         >
@@ -64,6 +76,7 @@
           type="button"
           class="btn btn-ghost btn-square btn-xs"
           :disabled="!code"
+          :aria-label="$t('copyLink')"
           v-tip.contain="$t('copyLink')"
           @click="copy(code)"
         >
@@ -73,6 +86,7 @@
           type="button"
           class="btn btn-ghost btn-square btn-xs"
           :disabled="!code || exporting"
+          :aria-label="$t('clientConfigExportFile')"
           v-tip.contain="$t('clientConfigExportFile')"
           @click="exportFile"
         >
@@ -86,19 +100,23 @@
           />
         </button>
       </div>
-      <div class="border-base-300/60 flex items-center justify-between gap-3 border-t pt-3">
-        <div class="flex min-w-0 flex-col">
-          <span class="text-sm">{{ $t('clientSystemDns') }}</span>
-          <span class="text-base-content/60 mt-1 text-xs">{{ $t('clientSystemDnsHint') }}</span>
-        </div>
+      <label
+        class="app-card-gap border-base-300/60 flex items-center justify-between border-t pt-[var(--app-card-space)] text-sm"
+      >
+        <span>
+          <span class="block">{{ $t('clientSystemDns') }}</span>
+          <span class="text-base-content/60 mt-1 block text-xs">{{
+            $t('clientSystemDnsHint')
+          }}</span>
+        </span>
         <input
           type="checkbox"
-          class="toggle toggle-sm shrink-0"
+          class="toggle toggle-sm"
           :checked="systemDns"
           :disabled="systemDnsBusy"
           @change="setSystemDns"
         />
-      </div>
+      </label>
     </div>
 
     <DialogWrapper
@@ -187,7 +205,6 @@
 </template>
 
 <script setup lang="ts">
-import { fetchProfile, saveProfile } from '@/api/openbox'
 import {
   fetchClientConfig,
   fetchClientConfigFile,
@@ -196,16 +213,17 @@ import {
   type OpenboxClientAppInfo,
   type OpenboxClientConfigIssue,
 } from '@/api/clientApp'
-import DialogWrapper from '@/components/common/DialogWrapper.vue'
+import { fetchProfile, saveProfile } from '@/api/openbox'
 import PairCodeRotateConfirm from '@/components/clientapp/PairCodeRotateConfirm.vue'
+import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
-import { copyText } from '@/helper/clipboard'
 import {
   buildClientImportCode,
   clientConfigExportFileName,
   panelPublicBase,
   pickLanAddress,
 } from '@/helper/clientAppCode'
+import { copyText } from '@/helper/clipboard'
 import { showNotification } from '@/helper/notification'
 import {
   ArrowDownTrayIcon,
@@ -276,7 +294,9 @@ const name = computed(
 )
 
 // 码里的 lan / pub 跟着浏览器当前打开面板的地址走(见 helper/clientAppCode.ts)
-const lan = computed(() => (issue.value ? pickLanAddress(issue.value.lanAddresses, issue.value.panelPort) : ''))
+const lan = computed(() =>
+  issue.value ? pickLanAddress(issue.value.lanAddresses, issue.value.panelPort) : '',
+)
 const publicBase = computed(() => panelPublicBase())
 
 const code = computed(() => {
@@ -306,9 +326,17 @@ const rotate = async () => {
   rotating.value = true
   try {
     issue.value = await rotateClientConfig()
-    showNotification({ content: 'pairCodeRotated', params: { code: issue.value.pairCode }, type: 'alert-success' })
+    showNotification({
+      content: 'pairCodeRotated',
+      params: { code: issue.value.pairCode },
+      type: 'alert-success',
+    })
   } catch (error) {
-    showNotification({ content: 'pairCodeRotateFailed', params: { message: errorMessage(error) }, type: 'alert-error' })
+    showNotification({
+      content: 'pairCodeRotateFailed',
+      params: { message: errorMessage(error) },
+      type: 'alert-error',
+    })
   } finally {
     rotating.value = false
   }
@@ -396,7 +424,11 @@ const exportFile = async () => {
     document.body.removeChild(a)
     setTimeout(() => URL.revokeObjectURL(url), 1000)
     // 和上游一样把配对码一起报出来:导出的文件要配这个码才导入得进去
-    showNotification({ content: 'clientConfigExported', params: { file: fileName, code: current.pairCode ?? '' }, type: 'alert-success' })
+    showNotification({
+      content: 'clientConfigExported',
+      params: { file: fileName, code: current.pairCode ?? '' },
+      type: 'alert-success',
+    })
   } catch (error) {
     showNotification({
       content: 'clientConfigExportFailed',

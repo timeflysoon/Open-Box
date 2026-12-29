@@ -1,5 +1,5 @@
 <template>
-  <div class="app-inline-gap flex flex-1 items-center min-w-0">
+  <div class="flex min-w-0 flex-1 items-center gap-1.5">
     <GeoCategorySelect
       v-model="value"
       :kind="kind"

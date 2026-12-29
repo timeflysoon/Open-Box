@@ -1,84 +1,89 @@
 <template>
   <!-- 节点分流(客户端):共享网络每台服务器一个码,点二维码在弹窗里看 -->
-  <div class="app-card-inset flex flex-col gap-3">
-    <div class="flex flex-col gap-1">
-      <h2 class="text-base font-semibold">{{ $t('shareAppCodesTitle') }}</h2>
-      <p class="text-base-content/60 text-xs leading-relaxed">
-        {{ $t('shareAppCodesDescription') }}
-      </p>
-    </div>
-
-    <p
-      v-if="!rows.length"
-      class="text-base-content/50 text-xs"
-    >
-      {{ $t('shareAppCodesEmpty') }}
-    </p>
-    <div
-      v-else
-      class="divide-base-content/10 divide-y"
-    >
-      <div
-        v-for="r in rows"
-        :key="r.server.id"
-        class="flex items-center gap-2 py-2 first:pt-0 last:pb-0"
-      >
-        <ServerStackIcon class="text-base-content/50 h-4 w-4 shrink-0" />
-        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5 text-sm">
-          <span class="truncate">{{ r.server.name }}</span>
-          <StatusBadge
-            v-if="r.server.enabled === false"
-            :on="false"
-            on-text=""
-            :off-text="$t('groupDisabledBadge')"
-          />
-          <span class="text-base-content/50 text-xs">
-            {{ r.server.protocol }} · {{ $t('serverPortLabel') }} {{ r.server.port }}
-          </span>
+  <div class="relative bg-transparent">
+    <div class="card-body gap-3 p-4">
+      <div class="flex flex-col gap-1">
+        <div class="flex items-center gap-2">
+          <h2 class="text-base font-semibold">{{ $t('shareAppCodesTitle') }}</h2>
         </div>
-        <i18n-t
-          v-if="r.pairCode"
-          v-tip="$t('pairCodeTip')"
-          keypath="pairCodeDisplay"
-          tag="span"
-          class="badge badge-sm badge-ghost shrink-0 gap-0 whitespace-nowrap"
-        >
-          <template #code>
-            <span class="font-mono tracking-widest">{{ r.pairCode }}</span>
-          </template>
-        </i18n-t>
-        <button
-          type="button"
-          class="btn btn-ghost btn-square btn-xs"
-          :disabled="!r.code"
-          :aria-label="$t('shareCodeButton')"
-          v-tip="$t('shareCodeButton')"
-          @click="openQr(r)"
-        >
-          <QrCodeIcon class="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          class="btn btn-ghost btn-square btn-xs"
-          :disabled="!r.code"
-          :aria-label="$t('copyLink')"
-          v-tip="$t('copyLink')"
-          @click="copy(r.code)"
-        >
-          <ClipboardDocumentIcon class="h-4 w-4" />
-        </button>
+        <p class="text-base-content/60 text-xs leading-relaxed">
+          {{ $t('shareAppCodesDescription') }}
+        </p>
       </div>
-    </div>
 
-    <ShareCodeDialog
-      v-model="showQr"
-      mode="app"
-      :server="current?.server ?? null"
-      :seal="currentSeal"
-      :rotating="!!current && rotatingId === current.server.id"
-      :info="info"
-      @rotate="current && rotate(current.server)"
-    />
+      <p
+        v-if="!rows.length"
+        class="text-base-content/50 text-xs"
+      >
+        {{ $t('shareAppCodesEmpty') }}
+      </p>
+      <div
+        v-else
+        class="divide-base-content/10 divide-y"
+      >
+        <div
+          v-for="r in rows"
+          :key="r.server.id"
+          class="flex items-center gap-2 py-2 first:pt-0 last:pb-0"
+        >
+          <ShareIcon class="text-base-content/50 h-4 w-4 shrink-0" />
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5 text-sm">
+            <span class="truncate">{{ r.server.name }}</span>
+            <StatusBadge
+              v-if="r.server.enabled === false"
+              :on="false"
+              on-text=""
+              :off-text="$t('groupDisabledBadge')"
+            />
+            <span class="text-base-content/50 text-xs">
+              {{ serverProtocolLabel(r.server.protocol) }} · {{ $t('serverPortLabel') }}
+              {{ r.server.port }}
+            </span>
+          </div>
+          <i18n-t
+            v-if="r.pairCode"
+            v-tip="$t('pairCodeTip')"
+            keypath="pairCodeDisplay"
+            tag="span"
+            class="badge badge-sm badge-ghost shrink-0 gap-0 whitespace-nowrap"
+          >
+            <template #code>
+              <span class="font-mono tracking-widest">{{ r.pairCode }}</span>
+            </template>
+          </i18n-t>
+          <button
+            type="button"
+            class="btn btn-ghost btn-square btn-xs"
+            :disabled="!r.code"
+            :aria-label="$t('shareCodeButton')"
+            v-tip="$t('shareCodeButton')"
+            @click="openQr(r)"
+          >
+            <QrCodeIcon class="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-square btn-xs"
+            :disabled="!r.code"
+            :aria-label="$t('copyLink')"
+            v-tip="$t('copyLink')"
+            @click="copy(r.code)"
+          >
+            <ClipboardDocumentIcon class="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      <ShareCodeDialog
+        v-model="showQr"
+        mode="app"
+        :server="current?.server ?? null"
+        :seal="currentSeal"
+        :rotating="!!current && rotatingId === current.server.id"
+        :info="info"
+        @rotate="current && rotate(current.server)"
+      />
+    </div>
   </div>
 </template>
 
@@ -95,8 +100,8 @@ import ShareCodeDialog from '@/components/share/ShareCodeDialog.vue'
 import { buildShareAppCode, panelPublicBase, pickLanAddress } from '@/helper/clientAppCode'
 import { copyText } from '@/helper/clipboard'
 import { showNotification } from '@/helper/notification'
-import { canShareLink } from '@/helper/shareLink'
-import { ClipboardDocumentIcon, QrCodeIcon, ServerStackIcon } from '@heroicons/vue/24/outline'
+import { canShareLink, serverProtocolLabel } from '@/helper/shareLink'
+import { ClipboardDocumentIcon, QrCodeIcon, ShareIcon } from '@heroicons/vue/24/outline'
 import { computed, ref, watch } from 'vue'
 
 const props = defineProps<{ info: OpenboxClientAppInfo; servers: OpenboxServer[] }>()

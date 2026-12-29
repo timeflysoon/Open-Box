@@ -3,7 +3,8 @@
   <DialogWrapper
     v-model="isOpen"
     :title="$t(group ? 'shareRegionsEditTitle' : 'shareRegionsAddTitle')"
-    box-class="h-[90dvh] w-full max-w-4xl"
+    box-class="w-full max-w-4xl"
+    mobile-fullscreen
   >
     <!-- 页签和规则页的提示行都放工具栏槽,和上游 v0.1.500 一样:同一个 app-card-gap 容器,与下面内容区只隔一个卡片间距 -->
     <template #toolbar>
@@ -29,10 +30,16 @@
         </div>
         <div v-show="tab === 'rules'">
           <div class="flex items-center justify-between gap-2">
-            <p class="text-base-content/60 text-xs">
-              {{ $t(form.rules.length || lanSubnets.length ? 'shareRegionsRulesHint' : 'shareRegionsNoRules') }}
+            <p class="text-base-content/50 text-xs">
+              {{
+                $t(
+                  form.rules.length || lanSubnets.length
+                    ? 'shareRegionsRulesHint'
+                    : 'shareRegionsNoRules',
+                )
+              }}
             </p>
-            <div class="flex shrink-0 items-center app-inline-gap">
+            <div class="app-inline-gap flex shrink-0 items-center">
               <button
                 type="button"
                 class="btn btn-ghost btn-xs"
@@ -120,7 +127,9 @@
               />
             </div>
           </div>
-          <div class="border-base-content/10 flex max-h-48 min-h-11 flex-wrap content-start items-center gap-1.5 overflow-y-auto rounded-lg border p-2">
+          <div
+            class="border-base-content/10 flex max-h-48 min-h-11 flex-wrap content-start items-center gap-1.5 overflow-y-auto rounded-lg border p-2"
+          >
             <p
               v-if="!form.regions.length"
               class="text-base-content/50 w-full text-center text-xs"
@@ -131,7 +140,6 @@
               v-for="c in form.regions"
               :key="c"
               class="badge badge-outline gap-1 pr-1"
-              :title="c"
             >
               <CountryFlag
                 :code="c"
@@ -149,7 +157,13 @@
             </span>
           </div>
           <p class="text-base-content/50 text-xs">
-            {{ $t(form.regionMatch === 'outside' ? 'shareRegionsRegionsHintOutside' : 'shareRegionsRegionsHint') }}
+            {{
+              $t(
+                form.regionMatch === 'outside'
+                  ? 'shareRegionsRegionsHintOutside'
+                  : 'shareRegionsRegionsHint',
+              )
+            }}
           </p>
         </div>
 
@@ -169,6 +183,7 @@
 
       <!-- 规则 -->
       <div
+        v-if="visitedTabs.has('rules')"
         v-show="tab === 'rules'"
         class="app-card-gap flex flex-col"
       >
@@ -189,13 +204,23 @@
             >
               <option>{{ $t('routingPolicyIpCidr') }}</option>
             </select>
-            <div class="flex min-w-0 flex-1 items-center gap-2 max-sm:order-3 max-sm:grow max-sm:basis-[60%]">
+            <div
+              class="flex min-w-0 flex-1 items-center gap-1.5 max-sm:order-3 max-sm:grow max-sm:basis-[60%]"
+            >
               <input
                 :value="subnet"
                 type="text"
                 class="input input-sm min-w-0 flex-1 font-mono text-xs"
                 disabled
               />
+              <button
+                type="button"
+                data-rule-format
+                class="btn btn-ghost btn-xs shrink-0"
+                disabled
+              >
+                {{ $t('routingPolicyRuleFormat') }}
+              </button>
             </div>
             <select
               class="select select-sm w-32 shrink-0 max-sm:order-1 max-sm:w-auto max-sm:min-w-0 max-sm:grow max-sm:basis-[40%]"
@@ -233,7 +258,9 @@
                     {{ $t(rt.labelKey) }}
                   </option>
                 </select>
-                <div class="flex min-w-0 flex-1 items-center gap-2 max-sm:order-3 max-sm:grow max-sm:basis-[60%]">
+                <div
+                  class="flex min-w-0 flex-1 items-center gap-1.5 max-sm:order-3 max-sm:grow max-sm:basis-[60%]"
+                >
                   <GeoRuleValue
                     v-if="element.type === 'geosite' || element.type === 'geoip'"
                     v-model="element.value"
@@ -246,17 +273,28 @@
                     v-model="element.value"
                     :placeholder="$t('routingPolicyRuleUrlPlaceholder')"
                   />
-                  <!-- 域名 / 关键词 / IP 段:标签输入(回车、逗号、空格拆成标签),值仍以逗号拼在 element.value 里 -->
-                  <TagInput
-                    v-else
-                    :key="element.type"
-                    :ref="(el: unknown) => setTagInput(element.key, el)"
-                    :model-value="splitTags(element.value, ADDRESS_SEPARATOR)"
-                    :label="$t(placeholderOf(element.type))"
-                    :placeholder="$t(placeholderOf(element.type))"
-                    :separator="ADDRESS_SEPARATOR"
-                    @update:model-value="(tags: string[]) => (element.value = tags.join(','))"
-                  />
+                  <template v-else>
+                    <!-- 域名 / 关键词 / IP 段:标签输入(回车、逗号、空格拆成标签),值仍以逗号拼在 element.value 里 -->
+                    <TagInput
+                      :key="element.type"
+                      :ref="(el: unknown) => setTagInput(element.key, el)"
+                      class="min-w-0 flex-1"
+                      :model-value="splitTags(element.value, ADDRESS_SEPARATOR)"
+                      :label="$t(placeholderOf(element.type))"
+                      :placeholder="$t(placeholderOf(element.type))"
+                      :separator="ADDRESS_SEPARATOR"
+                      @update:model-value="(tags: string[]) => (element.value = tags.join(','))"
+                    />
+                    <button
+                      type="button"
+                      data-rule-format
+                      class="btn btn-ghost btn-xs shrink-0"
+                      :disabled="!canFormatRule(element.type)"
+                      @click="formatRule(element)"
+                    >
+                      {{ $t('routingPolicyRuleFormat') }}
+                    </button>
+                  </template>
                 </div>
                 <select
                   v-model="element.action"
@@ -308,14 +346,16 @@
       </div>
 
       <!-- DNS:直连 / 代理各一行(设计和路由器「DNS 设置」页的 DNS 上游一致),含中国大陆的组代理侧不能用系统 DNS -->
-      <div v-show="tab === 'dns'">
+      <div
+        v-if="visitedTabs.has('dns')"
+        v-show="tab === 'dns'"
+      >
         <ShareRegionDnsList
           v-model="form.dns"
           :in-cn="inCn"
           hide-title
         />
       </div>
-
     </div>
 
     <!-- 底栏:取消 / 保存固定在内容区下面,与 v0.1.331 一致 -->
@@ -359,9 +399,10 @@ import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import TagInput from '@/components/common/TagInput.vue'
 import GeoRuleValue from '@/components/routing/GeoRuleValue.vue'
 import RuleUrlValue from '@/components/routing/RuleUrlValue.vue'
-import { countryName, findCountry, COUNTRIES } from '@/constant/countries'
+import { COUNTRIES, countryName, findCountry } from '@/constant/countries'
 import { WAN_UPSTREAM, regionDnsDefaults } from '@/constant/shareRegionDns'
 import { showNotification } from '@/helper/notification'
+import { canFormatRule, formatRuleTags } from '@/helper/ruleFormat'
 import { ADDRESS_SEPARATOR, splitTags } from '@/helper/tagInput'
 import {
   Bars3Icon,
@@ -370,6 +411,7 @@ import {
   TrashIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
+import * as ipaddr from 'ipaddr.js'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Draggable from 'vuedraggable'
@@ -421,6 +463,11 @@ const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
 const form = ref<Form | null>(null)
 const tab = ref<Tab>('name')
+// 和上游一样按访问懒挂载页签,访问过的页签只隐藏不销毁(切走再回来输入草稿还在)
+const visitedTabs = ref(new Set<Tab>(['name']))
+watch(tab, (value) => {
+  visitedTabs.value.add(value)
+})
 
 const newId = () => {
   const used = new Set(props.groups.map((g) => g.id))
@@ -435,6 +482,7 @@ watch(
   (open) => {
     if (!open) return
     tab.value = 'name'
+    visitedTabs.value = new Set(['name'])
     const g = props.group
     form.value = g
       ? {
@@ -469,7 +517,8 @@ const regionName = (code: string) => {
 }
 
 // 这一组含不含中国大陆:「在这些地区」里有 CN,或「在这些地区之外」里没有 CN
-const inCnOf = (f: Form) => (f.regionMatch === 'outside' ? !f.regions.includes('CN') : f.regions.includes('CN'))
+const inCnOf = (f: Form) =>
+  f.regionMatch === 'outside' ? !f.regions.includes('CN') : f.regions.includes('CN')
 const inCn = computed(() => (form.value ? inCnOf(form.value) : false))
 
 // 别的组已经占了的地区:一个地区只能属于一组(后端也这么校验)。
@@ -477,15 +526,21 @@ const inCn = computed(() => (form.value ? inCnOf(form.value) : false))
 const claimedRegions = computed(() => {
   const mine = form.value?.id
   return new Set(
-    props.groups.filter((g) => g.id !== mine && g.regionMatch !== 'outside').flatMap((g) => g.regions),
+    props.groups
+      .filter((g) => g.id !== mine && g.regionMatch !== 'outside')
+      .flatMap((g) => g.regions),
   )
 })
 // 可选的地区:去掉已经在这一组里的和别的组占着的,按当前语言的国家名排序
 const availableRegions = computed(() => {
   const mine = new Set(form.value?.regions || [])
   const outside = form.value?.regionMatch === 'outside'
-  return COUNTRIES.filter((c) => !mine.has(c.code) && (outside || !claimedRegions.value.has(c.code)))
-    .sort((a, b) => countryName(a, locale.value).localeCompare(countryName(b, locale.value), locale.value))
+  return COUNTRIES.filter(
+    (c) => !mine.has(c.code) && (outside || !claimedRegions.value.has(c.code)),
+  )
+    .sort((a, b) =>
+      countryName(a, locale.value).localeCompare(countryName(b, locale.value), locale.value),
+    )
     .map((c) => c.code)
 })
 
@@ -494,14 +549,19 @@ const syncDnsPreset = (was: boolean) => {
   const f = form.value
   if (!f) return
   const now = inCnOf(f)
-  if (now !== was && JSON.stringify(f.dns) === JSON.stringify(regionDnsDefaults(was ? 'cn' : 'intl'))) {
+  if (
+    now !== was &&
+    JSON.stringify(f.dns) === JSON.stringify(regionDnsDefaults(was ? 'cn' : 'intl'))
+  ) {
     f.dns = regionDnsDefaults(now ? 'cn' : 'intl')
   }
 }
 
 const addRegion = (code: string) => {
   const f = form.value
-  const upper = String(code || '').trim().toUpperCase()
+  const upper = String(code || '')
+    .trim()
+    .toUpperCase()
   if (!f || !upper || f.regions.includes(upper)) return
   const was = inCnOf(f)
   f.regions.push(upper)
@@ -527,13 +587,41 @@ const setMatch = (match: 'inside' | 'outside') => {
 // ---- 规则 ----
 
 const RULE_TYPES: { type: OpenboxShareRuleType; labelKey: string; placeholderKey: string }[] = [
-  { type: 'domainSuffix', labelKey: 'routingPolicyDomainSuffix', placeholderKey: 'routingPolicyRuleDomainSuffixPlaceholder' },
-  { type: 'domain', labelKey: 'routingPolicyDomain', placeholderKey: 'routingPolicyRuleDomainPlaceholder' },
-  { type: 'domainKeyword', labelKey: 'routingPolicyDomainKeyword', placeholderKey: 'routingPolicyRuleDomainKeywordPlaceholder' },
-  { type: 'ipcidr', labelKey: 'routingPolicyIpCidr', placeholderKey: 'routingPolicyRuleIpCidrPlaceholder' },
-  { type: 'geosite', labelKey: 'routingPolicyGeosite', placeholderKey: 'routingPolicyRuleGeoPlaceholder' },
-  { type: 'geoip', labelKey: 'routingPolicyGeoip', placeholderKey: 'routingPolicyRuleGeoPlaceholder' },
-  { type: 'ruleUrl', labelKey: 'routingPolicyRuleUrl', placeholderKey: 'routingPolicyRuleUrlPlaceholder' },
+  {
+    type: 'domainSuffix',
+    labelKey: 'routingPolicyDomainSuffix',
+    placeholderKey: 'routingPolicyRuleDomainSuffixPlaceholder',
+  },
+  {
+    type: 'domain',
+    labelKey: 'routingPolicyDomain',
+    placeholderKey: 'routingPolicyRuleDomainPlaceholder',
+  },
+  {
+    type: 'domainKeyword',
+    labelKey: 'routingPolicyDomainKeyword',
+    placeholderKey: 'routingPolicyRuleDomainKeywordPlaceholder',
+  },
+  {
+    type: 'ipcidr',
+    labelKey: 'routingPolicyIpCidr',
+    placeholderKey: 'routingPolicyRuleIpCidrPlaceholder',
+  },
+  {
+    type: 'geosite',
+    labelKey: 'routingPolicyGeosite',
+    placeholderKey: 'routingPolicyRuleGeoPlaceholder',
+  },
+  {
+    type: 'geoip',
+    labelKey: 'routingPolicyGeoip',
+    placeholderKey: 'routingPolicyRuleGeoPlaceholder',
+  },
+  {
+    type: 'ruleUrl',
+    labelKey: 'routingPolicyRuleUrl',
+    placeholderKey: 'routingPolicyRuleUrlPlaceholder',
+  },
 ]
 const ACTIONS: { value: 'direct' | 'proxy'; labelKey: string }[] = [
   { value: 'direct', labelKey: 'shareRegionsActionDirect' },
@@ -548,15 +636,18 @@ const addRule = () => {
   const f = form.value
   if (!f) return
   const last = f.rules[f.rules.length - 1]
-  f.rules.push({ key: ++ruleKeySeed, type: 'domainSuffix', value: '', action: last?.action || 'direct' })
+  f.rules.push({
+    key: ++ruleKeySeed,
+    type: 'domainSuffix',
+    value: '',
+    action: last?.action || 'direct',
+  })
 }
 
 // 同一类型里别的行已经选过的值,选择器里不再给
 const excludeOf = (index: number) => {
   const rules = form.value?.rules || []
-  return rules
-    .filter((r, i) => i !== index && r.type === rules[index]?.type)
-    .map((r) => r.value)
+  return rules.filter((r, i) => i !== index && r.type === rules[index]?.type).map((r) => r.value)
 }
 
 // 规则行的标签输入:还没回车提交的那半行文字放在各自的 pending 里,保存前统一 commit() 收进标签
@@ -566,40 +657,33 @@ const setTagInput = (key: number, el: unknown) => {
   else tagInputs.delete(key)
 }
 
-// 一行里带了多个值(空格、逗号、顿号隔开)时,保存前自动拆成一行一个;新行沿用这一行的类型和走向
-const SPLIT_PATTERN = /[\s,，;；、]+/
-const splitRuleRow = (index: number) => {
-  const rules = form.value?.rules
-  const row = rules?.[index]
-  if (!rules || !row || row.type === 'geosite' || row.type === 'geoip' || row.type === 'ruleUrl') return
-  const parts = row.value.split(SPLIT_PATTERN).map((s) => s.trim()).filter(Boolean)
-  if (parts.length <= 1) {
-    row.value = parts[0] ?? ''
-    return
-  }
-  row.value = parts[0]
-  rules.splice(
-    index + 1,
-    0,
-    ...parts.slice(1).map((value) => ({ key: ++ruleKeySeed, type: row.type, value, action: row.action })),
-  )
+// 格式化:把这一行里的每个值按类型削一遍(URL → 域名、co.uk 不被削成 co.uk、去重)
+const formatRule = (row: RuleRow) => {
+  if (!canFormatRule(row.type)) return
+  tagInputs.get(row.key)?.commit()
+  const tags = splitTags(row.value, ADDRESS_SEPARATOR)
+  if (tags.length) row.value = formatRuleTags(row.type, tags).join(',')
 }
+
+// 一行里可能塞了多个值(空格、逗号、顿号隔开):导入计数和保存都按拆开后的值算
+const partsOf = (row: RuleRow) =>
+  row.type === 'geosite' || row.type === 'geoip' || row.type === 'ruleUrl'
+    ? [row.value.trim()].filter(Boolean)
+    : splitTags(row.value, ADDRESS_SEPARATOR)
 
 // 家里局域网网段:路由器自动加,只读。规则里已经写了同一网段就不重复显示
 const normCidr = (raw: string) => {
   const v = raw.trim()
-  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/.exec(v)
-  if (!m) return v
-  const bits = Number(m[5])
-  if (bits > 32) return v
-  const ip = (((+m[1] << 24) | (+m[2] << 16) | (+m[3] << 8) | +m[4]) >>> 0)
-  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0
-  const n = (ip & mask) >>> 0
-  return `${n >>> 24}.${(n >>> 16) & 255}.${(n >>> 8) & 255}.${n & 255}/${bits}`
+  return ipaddr.IPv4.isValidCIDRFourPartDecimal(v)
+    ? `${ipaddr.IPv4.networkAddressFromCIDR(v).toString()}/${v.split('/')[1]}`
+    : v
 }
 const lanRows = computed(() => {
   const have = new Set(
-    (form.value?.rules || []).filter((r) => r.type === 'ipcidr').map((r) => normCidr(r.value)),
+    (form.value?.rules || [])
+      .filter((r) => r.type === 'ipcidr')
+      .flatMap(partsOf)
+      .map(normCidr),
   )
   return (props.lanSubnets || []).filter((s) => !have.has(normCidr(s)))
 })
@@ -608,21 +692,16 @@ const lanRows = computed(() => {
 const GEO_RE = /^[a-z0-9!@._-]{1,80}$/
 const DOMAIN_RE = /^[A-Za-z0-9*_.-]{1,253}$/
 const URL_RE = /^https?:\/\/\S+$/i
-const IPV4_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
-const isIpOrCidr = (raw: string) => {
-  const [addr, prefix, ...rest] = raw.split('/')
-  if (rest.length) return false
-  const v4 = IPV4_RE.test(addr)
-  const v6 = !v4 && /^[0-9a-f:]+$/i.test(addr) && addr.includes(':') && addr.split('::').length <= 2
-  if (!v4 && !v6) return false
-  if (prefix === undefined) return true
-  if (!/^\d+$/.test(prefix)) return false
-  return Number(prefix) <= (v4 ? 32 : 128)
-}
+const isIpOrCidr = (raw: string) =>
+  ipaddr.IPv4.isValidFourPartDecimal(raw) ||
+  ipaddr.IPv6.isValid(raw) ||
+  ipaddr.IPv4.isValidCIDRFourPartDecimal(raw) ||
+  ipaddr.IPv6.isValidCIDR(raw)
 const ruleValueOk = (type: string, value: string) => {
   if (type === 'geosite' || type === 'geoip') return GEO_RE.test(value)
   if (type === 'ipcidr') return isIpOrCidr(value)
-  if (type === 'ruleUrl') return URL_RE.test(value) && value.length <= SHARE_REGION_LIMITS.ruleUrlMax
+  if (type === 'ruleUrl')
+    return URL_RE.test(value) && value.length <= SHARE_REGION_LIMITS.ruleUrlMax
   return DOMAIN_RE.test(value)
 }
 
@@ -630,14 +709,6 @@ const ruleValueOk = (type: string, value: string) => {
 
 const showImport = ref(false)
 const filledRules = () => (form.value?.rules || []).filter((r) => r.value.trim())
-// 一行里可能塞了多个值(保存时会拆成一行一个),算「还能导入多少条」要按拆开后的条数算
-const partsOf = (row: RuleRow) =>
-  row.type === 'geosite' || row.type === 'geoip' || row.type === 'ruleUrl'
-    ? [row.value.trim()].filter(Boolean)
-    : row.value
-        .split(SPLIT_PATTERN)
-        .map((s) => s.trim())
-        .filter(Boolean)
 const importMax = computed(() =>
   Math.max(0, SHARE_REGION_LIMITS.rulesPerGroup - filledRules().flatMap(partsOf).length),
 )
@@ -666,7 +737,8 @@ const onImport = (entries: { type: string; value: string }[]) => {
 
 const submit = () => {
   const f = form.value
-  if (!f) return
+  if (!f || props.saving) return
+  tagInputs.forEach((input) => input.commit())
   const name = f.name.trim()
   if (!name) {
     tab.value = 'name'
@@ -691,16 +763,17 @@ const submit = () => {
       return
     }
   }
-  if (inCnOf(f) && [f.dns.proxy, ...f.dns.proxyExtras.map((x) => x.server)].includes(WAN_UPSTREAM)) {
+  if (
+    inCnOf(f) &&
+    [f.dns.proxy, ...f.dns.proxyExtras.map((x) => x.server)].includes(WAN_UPSTREAM)
+  ) {
     tab.value = 'dns'
     showNotification({ content: 'shareRegionsDnsSystemNotInCn', type: 'alert-error' })
     return
   }
-  tagInputs.forEach((input) => input.commit())
-  for (let i = 0; i < f.rules.length; i++) splitRuleRow(i)
-  const rules = f.rules
-    .map((r) => ({ type: r.type, value: r.value.trim(), action: r.action }))
-    .filter((r) => r.value)
+  const rules = f.rules.flatMap((r) =>
+    partsOf(r).map((value) => ({ type: r.type, value, action: r.action })),
+  )
   const bad = rules.findIndex((r) => !ruleValueOk(r.type, r.value))
   if (bad >= 0) {
     tab.value = 'rules'

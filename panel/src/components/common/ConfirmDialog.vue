@@ -5,9 +5,9 @@
     v-model="confirmState.open"
     :title="confirmState.title || $t('confirm')"
     modal-class="z-[1000]"
-    :box-class="confirmState.boxClass || 'w-full max-w-md'"
+    :box-class="confirmState.boxClass || 'w-full max-w-lg'"
   >
-    <p class="text-sm leading-relaxed">{{ confirmState.message }}</p>
+    <p class="text-sm whitespace-pre-wrap">{{ confirmState.message }}</p>
     <template #footer>
       <button
         type="button"

@@ -6,8 +6,9 @@
       <label
         v-if="!hideTitle"
         class="text-xs font-medium"
-      >{{ $t('shareRegionsDnsTitle') }}</label>
-      <div class="ml-auto flex items-center gap-1">
+        >{{ $t('shareRegionsDnsTitle') }}</label
+      >
+      <div class="app-inline-gap ml-auto flex items-center">
         <button
           v-tip="$t('dnsUpstreamRestore')"
           type="button"
@@ -39,23 +40,29 @@
           <span
             v-if="!row.wan"
             class="text-base-content/60"
-          >{{ protocolLabel(row.protocol) }}</span>
+            >{{ protocolLabel(row.protocol) }}</span
+          >
           <template v-if="row.wan">
             <span class="font-sans">{{ $t('shareRegionsDnsSystem') }}</span>
-            <span class="text-base-content/50 truncate font-sans">{{ $t('shareRegionsDnsSystemText') }}</span>
+            <span class="text-base-content/50 truncate font-sans">{{
+              $t('shareRegionsDnsSystemText')
+            }}</span>
             <span
               v-if="row.side === 'proxy'"
               class="text-base-content/50 font-sans"
-            >{{ $t('dnsUpstreamWanDirectTag') }}</span>
+              >{{ $t('dnsUpstreamWanDirectTag') }}</span
+            >
           </template>
           <span
             v-else
             class="truncate"
-          >{{ row.server }}<span class="text-base-content/50">:{{ row.port }}</span></span>
+            >{{ row.server }}<span class="text-base-content/50">:{{ row.port }}</span></span
+          >
           <span
             v-if="row.index > 0"
             class="text-base-content/50 font-sans"
-          >{{ $t('dnsUpstreamBackupTag') }}</span>
+            >{{ $t('dnsUpstreamBackupTag') }}</span
+          >
         </div>
         <button
           type="button"
@@ -129,10 +136,13 @@
               class="tab"
               :class="draft.side === s && 'tab-active'"
               @click="draft.side = s"
-            >{{ sideName(s) }}</a>
+              >{{ sideName(s) }}</a
+            >
           </div>
           <p class="text-base-content/50 text-xs">
-            {{ $t(draft.side === 'direct' ? 'shareRegionsDnsDirectNote' : 'shareRegionsDnsProxyNote') }}
+            {{
+              $t(draft.side === 'direct' ? 'shareRegionsDnsDirectNote' : 'shareRegionsDnsProxyNote')
+            }}
           </p>
         </div>
         <div class="flex flex-col gap-1">
@@ -146,13 +156,15 @@
               class="tab"
               :class="!draft.wan && 'tab-active'"
               @click="draft.wan = false"
-            >{{ $t('dnsUpstreamSourceIp') }}</a>
+              >{{ $t('dnsUpstreamSourceIp') }}</a
+            >
             <a
               role="tab"
               class="tab"
               :class="[draft.wan && 'tab-active', !wanAllowed(draft.side) && 'tab-disabled']"
               @click="wanAllowed(draft.side) && (draft.wan = true)"
-            >{{ $t('shareRegionsDnsSystem') }}</a>
+              >{{ $t('shareRegionsDnsSystem') }}</a
+            >
           </div>
           <template v-if="wanAllowed(draft.side)">
             <p
@@ -175,7 +187,9 @@
             :value="draft.protocol"
             class="select select-sm w-20 shrink-0"
             :aria-label="$t('dnsUpstreamProtocol')"
-            @change="onProtocolSelect(($event.target as HTMLSelectElement).value as ShareDnsProtocol)"
+            @change="
+              onProtocolSelect(($event.target as HTMLSelectElement).value as ShareDnsProtocol)
+            "
           >
             <option value="udp">UDP</option>
             <option value="tcp">TCP</option>
@@ -184,19 +198,28 @@
           <span
             v-if="draft.wan"
             class="text-base-content/60 min-w-0 flex-1 truncate text-xs"
-          >{{ $t('shareRegionsDnsSystemText') }}</span>
+            >{{ $t('shareRegionsDnsSystemText') }}</span
+          >
           <template v-else>
             <input
               v-model.trim="draft.server"
               type="text"
               class="input input-sm min-w-32 flex-1 font-mono"
               :class="{ 'input-error': draft.server && addressInvalid }"
-              :placeholder="$t(draft.protocol === 'tls' ? 'dnsUpstreamDotHost' : 'dnsUpstreamSourceIp')"
-              :aria-label="$t(draft.protocol === 'tls' ? 'dnsUpstreamDotHost' : 'dnsUpstreamSourceIp')"
+              :placeholder="
+                draft.protocol === 'tls'
+                  ? 'dns.example.net'
+                  : draft.side === 'direct'
+                    ? '223.5.5.5'
+                    : '1.1.1.1'
+              "
+              :aria-label="
+                $t(draft.protocol === 'tls' ? 'dnsUpstreamDotHost' : 'dnsUpstreamSourceIp')
+              "
               spellcheck="false"
               @change="onServerChange"
               @paste="onServerPaste"
-            >
+            />
             <NumberStepper
               v-model="draft.port"
               :label="$t('dnsUpstreamPort')"
@@ -225,13 +248,15 @@
                 class="tab"
                 :class="draft.bootstrap.server === WAN_UPSTREAM && 'tab-active'"
                 @click="draft.bootstrap.server = WAN_UPSTREAM"
-              >{{ $t('shareRegionsDnsSystem') }}</a>
+                >{{ $t('shareRegionsDnsSystem') }}</a
+              >
               <a
                 role="tab"
                 class="tab"
                 :class="draft.bootstrap.server !== WAN_UPSTREAM && 'tab-active'"
                 @click="draft.bootstrap.server === WAN_UPSTREAM && (draft.bootstrap.server = '')"
-              >{{ $t('dnsUpstreamSourceIp') }}</a>
+                >{{ $t('dnsUpstreamSourceIp') }}</a
+              >
             </div>
           </div>
           <p
@@ -260,7 +285,7 @@
               placeholder="223.5.5.5"
               :aria-label="$t('dnsUpstreamEncryptedBootstrap')"
               spellcheck="false"
-            >
+            />
             <NumberStepper
               v-model="draft.bootstrap.port"
               :label="$t('dnsUpstreamPort')"
@@ -317,7 +342,12 @@ import {
   type ShareDnsProtocol,
 } from '@/constant/shareRegionDns'
 import { showNotification } from '@/helper/notification'
-import { ArrowUturnLeftIcon, PencilSquareIcon, PlusIcon, TrashIcon } from '@heroicons/vue/24/outline'
+import {
+  ArrowUturnLeftIcon,
+  PencilSquareIcon,
+  PlusIcon,
+  TrashIcon,
+} from '@heroicons/vue/24/outline'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -385,7 +415,9 @@ const sideRows = (side: Side): Row[] => {
     side === 'direct'
       ? readOne(side, d.direct, d.directProtocol, d.directPort, d.directBootstrap)
       : readOne(side, d.proxy, d.proxyProtocol, d.proxyPort, d.proxyBootstrap)
-  const extrasRaw = (side === 'direct' ? d.directExtras : d.proxyExtras) as Array<Record<string, unknown>> | undefined
+  const extrasRaw = (side === 'direct' ? d.directExtras : d.proxyExtras) as
+    | Array<Record<string, unknown>>
+    | undefined
   const extras = (Array.isArray(extrasRaw) ? extrasRaw : [])
     .slice(0, MAX_DNS_EXTRAS)
     .map((x) => readOne(side, x?.server, x?.protocol, x?.port, x?.bootstrap))
@@ -413,12 +445,24 @@ const write = (list: Upstream[]) => {
           },
         ]
     const m = dnsUpstreamOut(normalizeDnsUpstream(main, side))
-    const ex = extras.slice(0, MAX_DNS_EXTRAS).map((x) => dnsUpstreamOut(normalizeDnsUpstream(x, side)))
+    const ex = extras
+      .slice(0, MAX_DNS_EXTRAS)
+      .map((x) => dnsUpstreamOut(normalizeDnsUpstream(x, side)))
     if (side === 'direct') {
-      Object.assign(out, { direct: m.server, directProtocol: m.protocol, directPort: m.port, directExtras: ex })
+      Object.assign(out, {
+        direct: m.server,
+        directProtocol: m.protocol,
+        directPort: m.port,
+        directExtras: ex,
+      })
       if ('bootstrap' in m && m.bootstrap) out.directBootstrap = m.bootstrap
     } else {
-      Object.assign(out, { proxy: m.server, proxyProtocol: m.protocol, proxyPort: m.port, proxyExtras: ex })
+      Object.assign(out, {
+        proxy: m.server,
+        proxyProtocol: m.protocol,
+        proxyPort: m.port,
+        proxyExtras: ex,
+      })
       if ('bootstrap' in m && m.bootstrap) out.proxyBootstrap = m.bootstrap
     }
   }
@@ -451,7 +495,11 @@ const normalizedDraft = computed<NormalizedDnsUpstream | null>(() =>
   draft.value ? normalizeDnsUpstream(draft.value, draft.value.side) : null,
 )
 const showBootstrap = computed(
-  () => !!draft.value && !draft.value.wan && !!normalizedDraft.value && needsBootstrap(normalizedDraft.value),
+  () =>
+    !!draft.value &&
+    !draft.value.wan &&
+    !!normalizedDraft.value &&
+    needsBootstrap(normalizedDraft.value),
 )
 // 地址/端口这一行自身是否合法(不含 bootstrap);用于输入框红框
 const addressInvalid = computed(() => {
@@ -554,7 +602,12 @@ const saveEditor = () => {
   const e = normalizeDnsUpstream(d, d.side)
   const current = editing.value
   // 把这一条从原来那一侧挪走以后,原来那一侧不能空(含中国大陆的组代理 DNS)
-  if (current && current.side !== d.side && !wanAllowed(current.side) && countOf(current.side) <= 1) {
+  if (
+    current &&
+    current.side !== d.side &&
+    !wanAllowed(current.side) &&
+    countOf(current.side) <= 1
+  ) {
     notifyError('shareRegionsDnsLastOne')
     return
   }

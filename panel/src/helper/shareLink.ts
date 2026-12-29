@@ -9,21 +9,22 @@ import type { OpenboxServer } from '@/api/openbox'
 
 export const TLS_SERVER_NAME = 'open-box.local'
 
-// 只在局域网 / 本机里能用的地址:私网和链路本地 IP、回环、localhost、.local / .lan 域名、不带点的主机名。
-// 这类地址写进分享链接,人在外面就连不上
-export const isLocalAddress = (raw: string): boolean => {
-  const a = raw.trim().replace(/^\[|\]$/g, '').toLowerCase()
-  if (!a) return false
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(a)
-  if (v4) {
-    const [x, y] = [Number(v4[1]), Number(v4[2])]
-    return x === 10 || x === 127 || x === 0 || (x === 169 && y === 254) || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168)
-  }
-  if (a.includes(':')) return a === '::1' || a.startsWith('fe80:') || a.startsWith('fc') || a.startsWith('fd')
-  return a === 'localhost' || a.endsWith('.local') || a.endsWith('.lan') || !a.includes('.')
+const SERVER_PROTOCOL_LABEL: Record<string, string> = {
+  shadowsocks: 'Shadowsocks',
+  vless: 'VLESS',
+  tuic: 'TUIC',
+  hysteria2: 'Hysteria2',
+  mixed: 'SOCKS5 / HTTP',
 }
+export const serverProtocolLabel = (protocol: string): string =>
+  SERVER_PROTOCOL_LABEL[protocol] || protocol
 
-const hostPart = (address: string) => (address.includes(':') && !address.startsWith('[') ? `[${address}]` : address)
+// 只在局域网 / 本机里能用的地址:与「客户端」码里的 isLanOnlyHost 同一套口径(526 已合并)。
+// 这类地址写进分享链接,人在外面就连不上
+export { isLanOnlyHost as isLocalAddress } from '@/helper/clientAppCode'
+
+const hostPart = (address: string) =>
+  address.includes(':') && !address.startsWith('[') ? `[${address}]` : address
 
 // 服务端档案接口把共享服务器密码脱敏后,按钮/展示只需要知道"有凭据可生成链接";
 // 真正拼接分享链接仍要求已拿到明文(hasPassword/hasObfs 占位不算)。
@@ -85,7 +86,9 @@ export const buildShareLink = (s: OpenboxServer): string => {
       return `hysteria2://${encodeURIComponent(s.password || '')}@${host}:${s.port}/?insecure=1&sni=${TLS_SERVER_NAME}${obfs}#${name}`
     }
     case 'mixed': {
-      const auth = s.username ? `${encodeURIComponent(s.username)}:${encodeURIComponent(s.password || '')}@` : ''
+      const auth = s.username
+        ? `${encodeURIComponent(s.username)}:${encodeURIComponent(s.password || '')}@`
+        : ''
       return `socks5://${auth}${host}:${s.port}#${name}`
     }
     default:
@@ -108,7 +111,10 @@ export const randomUuid = () => {
 export const randomPassword = (bytes = 16) => {
   const buf = new Uint8Array(bytes)
   crypto.getRandomValues(buf)
-  return btoa(String.fromCharCode(...buf)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return btoa(String.fromCharCode(...buf))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
 }
 
 // SS 2022 的密钥必须是 32 字节 base64(带 =)
@@ -118,7 +124,8 @@ export const randomSs2022Key = () => {
   return btoa(String.fromCharCode(...buf))
 }
 
-export const randomServerId = () => `s${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`
+export const randomServerId = () =>
+  `s${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`
 
 // 默认取当前打开面板用的主机名
 export const defaultHost = () => location.hostname

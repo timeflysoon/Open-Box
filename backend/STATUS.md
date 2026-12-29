@@ -1091,3 +1091,10 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 本地：`go build ./...`、`go vet ./...`、相关包 `go test` 通过（`go test ./...` 仅既有 Windows `internal/mihomo`/`internal/nsprobe` 失败）；新增 `taskmetrics/taskmetrics_test.go`、`diagnostics/runtime_metrics_test.go` 并扩充 `diagnostics/upstream_test.go`；panel `npm run type-check`/`npm run build`（635 `.gz`）/`verify-i18n.py --upstream E:/tmp/up526-i18n` 通过。
 - 设备：`.6` 部署新 backend+dist；两机最终均 sing-box 运行中、`pendingRestart=false`；`.5` 临时档案已恢复，`.6` profile `bandwidth` 已恢复测前原样。
 - 推送:`493b56e8` 的 Backend CI run `52494575968`(Test / Build (amd64) / Build (arm64))全 success。
+
+
+## 2026-12-29 客户端页签对齐 526（前端）
+
+- 修复：`ShareRegionsList.vue`/`ShareNodeCodesCard.vue`/`LocalRoutingCard.vue`/`ContentFilterCard.vue` 卡片结构与无障碍标签对齐 526；`ShareRegionEditDialog.vue` 三页签懒挂载保留草稿、规则格式化按钮/ipaddr 校验、移动端 fullscreen；`ShareRegionDnsList.vue` placeholder/布局；`PairCodeRotateConfirm.vue`/`ConfirmDialog.vue` `max-w-lg` + `whitespace-pre-wrap`；`GeoRuleValue.vue` flex gap；`shareLink.ts` `serverProtocolLabel`/`isLocalAddress` 口径合并。
+- 真机：`.6` 部署自构建 dist，与 `.5` 对照 clients 页四卡、地区组添加/编辑（名称/规则/DNS）、内容过滤添加/编辑、确认框、规则格式化、DNS 开关；简/繁/英三语一致（仅示例数据/动态配对码与例外 D 下载卡不同）；sing-box/mihomo 切换均一致，最终均 sing-box running、`pendingRestart=false`；390px 弹窗几何一致；`.5`/`.6` 临时服务器已删除、`clientSystemDns=true`、shareRegions 默认。
+- 校验：`npx prettier`、`npm run type-check`、`npm run build`（635 gz）通过；`python panel/scripts/verify-i18n.py --upstream E:/tmp/up526-i18n` 通过；`go test ./internal/api/clientapp ./internal/api/contentfilter ./internal/api/service ./cmd/openbox-backend` 通过；后端未改。详见 `backend/docs/RECONCILE-526-CLIENT-STATIC.md` 第 2 节。

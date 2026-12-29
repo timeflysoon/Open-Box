@@ -7,7 +7,7 @@
     <div class="card-body gap-3 p-4 text-sm">
       <div class="flex items-center justify-between gap-2">
         <h2 class="text-base font-semibold">{{ $t('cfTitle') }}</h2>
-        <div class="flex shrink-0 items-center app-inline-gap">
+        <div class="app-inline-gap flex shrink-0 items-center">
           <button
             type="button"
             class="btn btn-ghost btn-square btn-sm"
@@ -45,13 +45,13 @@
         <div
           v-for="set in list.sets"
           :key="set.id"
-          class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2 py-2 first:pt-0 last:pb-0 sm:flex"
+          class="flex items-center gap-2 py-2 first:pt-0 last:pb-0"
         >
           <ShieldCheckIcon class="text-base-content/50 h-4 w-4 shrink-0" />
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
               <span
-                class="break-words"
+                class="min-w-0 break-words"
                 :class="!set.enabled && 'text-base-content/60'"
               >
                 {{ set.name }}
@@ -69,7 +69,7 @@
               {{ $t('cfSkipped', { n: set.skipped }) }}
             </p>
           </div>
-          <div class="col-start-2 flex shrink-0 items-center app-inline-gap">
+          <div class="app-inline-gap flex shrink-0 items-center">
             <button
               type="button"
               role="switch"
@@ -84,7 +84,6 @@
               <PowerIcon class="h-4 w-4" />
             </button>
             <button
-              type="button"
               class="btn btn-ghost btn-xs btn-square"
               :disabled="busy || loading || !set.sourceUrl"
               :aria-label="$t('cfUpdate')"
@@ -94,7 +93,6 @@
               <ArrowPathIcon class="h-4 w-4" />
             </button>
             <button
-              type="button"
               class="btn btn-ghost btn-xs btn-square"
               :disabled="busy || loading"
               :aria-label="$t('cfEdit')"
@@ -104,7 +102,6 @@
               <PencilSquareIcon class="h-4 w-4" />
             </button>
             <button
-              type="button"
               class="btn btn-ghost btn-xs btn-square hover:text-error"
               :disabled="busy || loading"
               :aria-label="$t('cfDelete')"
@@ -345,7 +342,13 @@ const dialects: { value: OpenboxContentFilterDialect; label: string }[] = [
   { value: 'stash', label: 'Stash' },
 ]
 
-const list = ref<OpenboxContentFilterList>({ sets: [], sha256: '', size: 0, version: 0, hostnames: [] })
+const list = ref<OpenboxContentFilterList>({
+  sets: [],
+  sha256: '',
+  size: 0,
+  version: 0,
+  hostnames: [],
+})
 const loading = ref(true)
 const busy = ref(false)
 const editorOpen = ref(false)

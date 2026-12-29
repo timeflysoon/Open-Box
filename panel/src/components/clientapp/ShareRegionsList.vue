@@ -1,111 +1,128 @@
 <template>
   <!-- 地区分流:紧凑列表(拖动排序 / 编辑 / 删除),细节在编辑弹窗里。每次操作整份保存,不用重启内核 -->
-  <div class="app-card-inset flex flex-col gap-3">
-    <div class="flex flex-col gap-1">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 class="text-base font-semibold">{{ $t('shareRegionsTitle') }}</h2>
-        <div class="flex shrink-0 items-center app-inline-gap">
-          <button
-            type="button"
-            class="btn btn-ghost btn-square btn-sm"
-            :disabled="saving"
-            v-tip="$t('shareRegionsRestore')"
-            @click="reset"
-          >
-            <ArrowUturnLeftIcon class="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            class="btn btn-primary btn-circle btn-sm"
-            :disabled="saving || list.length >= SHARE_REGION_LIMITS.groups"
-            :aria-label="$t('shareRegionsAdd')"
-            v-tip="list.length >= SHARE_REGION_LIMITS.groups ? $t('shareRegionsMax', { max: SHARE_REGION_LIMITS.groups }) : $t('shareRegionsAdd')"
-            @click="openEdit(null)"
-          >
-            <PlusIcon class="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-      <p class="text-base-content/60 text-xs leading-relaxed">{{ $t('shareRegionsDescription') }}</p>
-    </div>
-
-    <Draggable
-      v-model="list"
-      :animation="150"
-      :force-fallback="true"
-      :fallback-on-body="true"
-      handle=".drag-handle"
-      ghost-class="opacity-40"
-      item-key="id"
-      class="divide-base-content/10 divide-y"
-      @end="persist([...list])"
-    >
-      <template #item="{ element }">
-        <div class="flex items-center gap-2 py-2 first:pt-0 last:pb-0">
-          <Bars3Icon class="drag-handle text-base-content/40 h-4 w-4 shrink-0 cursor-move" />
-          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-            <div class="flex min-w-0 flex-wrap items-center gap-2">
-              <span class="truncate text-sm">{{ groupName(element) }}</span>
-              <span
-                v-if="element.default"
-                class="badge badge-sm"
-              >
-                {{ $t('shareRegionsDefaultBadge') }}
-              </span>
-            </div>
-            <span
-              v-if="element.description"
-              class="text-base-content/60 truncate text-xs"
-            >
-              {{ element.description }}
-            </span>
-            <div class="text-base-content/60 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
-              <span
-                v-if="summary(element)"
-                class="flex min-w-0 items-center gap-1"
-              >
-                <CountryFlag
-                  v-for="c in element.regions.slice(0, 4)"
-                  :key="c"
-                  :code="c"
-                  :size="14"
-                  :title="regionName(c)"
-                />
-                <span class="truncate">{{ summary(element) }}</span>
-              </span>
-              <span>{{ $t('shareRegionsRuleCount', { count: element.rules.length }) }}</span>
-              <span>{{ $t('shareRegionsCatchAllSummary', { action: actionText(element.catchAll) }) }}</span>
-            </div>
+  <div class="bg-transparent">
+    <div class="card-body gap-3 p-4 text-sm">
+      <div class="flex flex-col gap-1">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 class="text-base font-semibold">{{ $t('shareRegionsTitle') }}</h2>
           </div>
-          <button
-            type="button"
-            class="btn btn-ghost btn-square btn-xs"
-            v-tip="$t('edit')"
-            @click="openEdit(element)"
-          >
-            <PencilSquareIcon class="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            class="btn btn-ghost btn-square btn-xs hover:text-error"
-            v-tip="$t('delete')"
-            @click="remove(element)"
-          >
-            <TrashIcon class="h-4 w-4" />
-          </button>
+          <div class="app-inline-gap flex shrink-0 items-center">
+            <button
+              type="button"
+              class="btn btn-ghost btn-square btn-sm"
+              :disabled="saving"
+              :aria-label="$t('shareRegionsRestore')"
+              v-tip="$t('shareRegionsRestore')"
+              @click="reset"
+            >
+              <ArrowUturnLeftIcon class="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm btn-square"
+              :disabled="saving || list.length >= SHARE_REGION_LIMITS.groups"
+              :aria-label="$t('shareRegionsAdd')"
+              v-tip="
+                list.length >= SHARE_REGION_LIMITS.groups
+                  ? $t('shareRegionsMax', { max: SHARE_REGION_LIMITS.groups })
+                  : $t('shareRegionsAdd')
+              "
+              @click="openEdit(null)"
+            >
+              <PlusIcon class="h-4 w-4" />
+            </button>
+          </div>
         </div>
-      </template>
-    </Draggable>
+        <p class="text-base-content/60 text-xs leading-relaxed">
+          {{ $t('shareRegionsDescription') }}
+        </p>
+      </div>
 
-    <ShareRegionEditDialog
-      v-model="dialogOpen"
-      :group="editing"
-      :groups="list"
-      :defaults="info.defaultShareRegions"
-      :lan-subnets="info.lanSubnets"
-      :saving="saving"
-      @saved="onDialogSaved"
-    />
+      <Draggable
+        v-model="list"
+        :animation="150"
+        :force-fallback="true"
+        :fallback-on-body="true"
+        handle=".drag-handle"
+        ghost-class="opacity-40"
+        item-key="id"
+        class="divide-base-content/10 divide-y"
+        @end="persist([...list])"
+      >
+        <template #item="{ element }">
+          <div class="flex items-center gap-2 py-2 first:pt-0 last:pb-0">
+            <Bars3Icon class="drag-handle text-base-content/40 h-4 w-4 shrink-0 cursor-move" />
+            <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div class="flex min-w-0 flex-wrap items-center gap-2">
+                <span class="truncate">{{ groupName(element) }}</span>
+                <span
+                  v-if="element.default"
+                  class="badge badge-sm"
+                >
+                  {{ $t('shareRegionsDefaultBadge') }}
+                </span>
+              </div>
+              <span
+                v-if="element.description"
+                class="text-base-content/60 truncate text-xs"
+              >
+                {{ element.description }}
+              </span>
+              <div
+                class="text-base-content/60 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs"
+              >
+                <span
+                  v-if="summary(element)"
+                  class="flex min-w-0 items-center gap-1"
+                >
+                  <CountryFlag
+                    v-for="c in element.regions.slice(0, 4)"
+                    :key="c"
+                    :code="c"
+                    :size="14"
+                    :title="regionName(c)"
+                  />
+                  <span class="truncate">{{ summary(element) }}</span>
+                </span>
+                <span>{{ $t('shareRegionsRuleCount', { count: element.rules.length }) }}</span>
+                <span>{{
+                  $t('shareRegionsCatchAllSummary', { action: actionText(element.catchAll) })
+                }}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-ghost btn-square btn-xs"
+              :aria-label="$t('edit')"
+              v-tip="$t('edit')"
+              @click="openEdit(element)"
+            >
+              <PencilSquareIcon class="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-square btn-xs hover:text-error"
+              :aria-label="$t('delete')"
+              v-tip="$t('delete')"
+              @click="remove(element)"
+            >
+              <TrashIcon class="h-4 w-4" />
+            </button>
+          </div>
+        </template>
+      </Draggable>
+
+      <ShareRegionEditDialog
+        v-model="dialogOpen"
+        :group="editing"
+        :groups="list"
+        :defaults="info.defaultShareRegions"
+        :lan-subnets="info.lanSubnets"
+        :saving="saving"
+        @saved="onDialogSaved"
+      />
+    </div>
   </div>
 </template>
 
@@ -116,8 +133,8 @@ import {
   type OpenboxClientAppInfo,
   type OpenboxShareRegionGroup,
 } from '@/api/clientApp'
-import CountryFlag from '@/components/common/CountryFlag.vue'
 import ShareRegionEditDialog from '@/components/clientapp/ShareRegionEditDialog.vue'
+import CountryFlag from '@/components/common/CountryFlag.vue'
 import { confirm } from '@/composables/confirm'
 import { countryName, findCountry } from '@/constant/countries'
 import { showNotification } from '@/helper/notification'

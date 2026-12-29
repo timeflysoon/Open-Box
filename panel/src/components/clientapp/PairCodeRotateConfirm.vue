@@ -3,6 +3,7 @@
   <DialogWrapper
     v-model="open"
     :title="$t('pairCodeRotateTitle')"
+    box-class="w-full max-w-lg"
   >
     <div class="flex flex-col gap-4 p-2">
       <p class="text-sm">{{ message }}</p>
