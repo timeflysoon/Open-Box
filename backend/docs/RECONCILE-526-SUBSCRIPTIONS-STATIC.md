@@ -50,7 +50,7 @@
 
 ## 3. 真机对照证据
 
-- 部署：`.6` 2026-12-29 更新 Linux amd64 backend `openbox-panel` md5 `38508e98dc5393c712f5d3f5f8628362`（`go build -trimpath ... v1.1.577`）与新 dist（`SubscriptionsPage-2TH15jJH.js` 等）；`.5` 保持 v0.1.526 对照。
+- 部署：`.6` 2026-12-29 更新 Linux amd64 backend `openbox-panel` md5 `38508e98dc5393c712f5d3f5f8628362`（`go build -trimpath ... v1.1.577`）与新 dist（最终重建 `SubscriptionsPage-Buyk-62J.js` 等）；`.5` 保持 v0.1.526 对照。
 - 前轮订阅弹窗/分享快照（同开工基线，文件在 `E:/tmp`）：
   - `subsAddStates-{5,6}-zh-CN.json`：`initial`、`autoUpdateOn` 相等；`nodeDnsOpen`、`proxyOutbound`、`login`、`loginFilled`、`paste`、`reopened` 仅例外 G 的「添加 DNS」差异，其余字段/按钮/顺序一致。
   - `subsEditWait-{5,6}.json`：`.6` 500/1500ms 显示「正在检测订阅 · api6.nimenshishangdi.cc」底栏进度、保存可用；3000ms 后「取消 | 保存」（`.5` 设备较快已结束）。
@@ -70,6 +70,6 @@
 
 ## 4. 校验
 
-- 后端：`gofmt`；`go test -count=1 -p 1`（除平台相关 `internal/mihomo`、`internal/nsprobe`）全部通过；`GOOS=linux go vet ./...` 通过；`go test ./internal/api/latency ./internal/nodeunlock ./internal/singbox ./internal/api/nodeinfo` 通过。CI 的 `REQUIRE_SINGBOX=1` 会真跑新增的预览 occurrences/改名/testUrl 用例。
+- 后端：`gofmt`；`go test -count=1 -p 1`（除平台相关 `internal/mihomo`、`internal/nsprobe`）全部通过；`GOOS=linux go vet ./...` 通过；`go test ./internal/api/latency ./internal/nodeunlock ./internal/singbox ./internal/api/nodeinfo` 通过；本地用 sing-box v1.14.4（Windows amd64 临时测试）以 `REQUIRE_SINGBOX=1` 真跑 `TestPreviewOccurrencesAndTestURL`/`TestPreviewOccurrenceParsing` 与整个 latency 包通过。CI 的 `REQUIRE_SINGBOX=1` 真跑新增用例：`4188d28d` 首次运行发现测试断言把非数字 occurrence 回退后的越界结果误判为成功，修正断言后 `de39df15` 的 Backend CI run `52567331751`（Test / Build (amd64) / Build (arm64)）全 success。
 - 前端：`npm run type-check` 通过；`npm run build` 通过（635 个 `.gz`）；无前端单测运行器，以类型检查/构建 + 真机 DOM 对照覆盖。
 - 三语：`python panel/scripts/verify-i18n.py --upstream E:/tmp/up526-i18n` 通过（zh/zh-TW/en 各 2793 键，本轮未新增键）。
