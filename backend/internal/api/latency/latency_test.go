@@ -371,6 +371,81 @@ func TestPreview(t *testing.T) {
 	}
 }
 
+// 526:预览测速按「原名 + occurrences[i]」找节点;同名出站要能分别测,越界/不存在回
+// not-found 且 error 为 "not found";请求里的 testUrl 优先于档案测速地址。
+func TestPreviewOccurrencesAndTestURL(t *testing.T) {
+	bin := needSingBox(t)
+	port, hits := fwdProxy(t)
+	e := newEnv(t, bin)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	// 档案里的默认地址是 t.invalid,只有请求里的 testUrl 生效才可能成功。
+	content := fmt.Sprintf(`{"outbounds":[
+		{"type":"http","tag":"Dup","server":"127.0.0.1","server_port":%d,"username":"u","password":"p"},
+		{"type":"http","tag":"Dup","server":"127.0.0.1","server_port":1,"username":"u","password":"p"}
+	]}`, port)
+	w := e.post(t, "/api/openbox/nodes/latency", map[string]any{
+		"content": content, "name": "T", "renameOptions": map[string]any{"enabled": false},
+		"tags": []string{"Dup", "Dup", "Dup", "Dup"}, "occurrences": []any{1.0, 0.0, 5.0, "0"},
+		"testUrl": srv.URL, "timeoutMs": 2500,
+	})
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	res := decodeResults(t, w)
+	if len(res) != 4 {
+		t.Fatalf("结果数不对: %+v", res)
+	}
+	if res[0].OK || !res[1].OK || !res[3].OK || hits() == 0 {
+		t.Fatalf("同名节点应按 occurrences 分别取第 2 / 第 1 个: %+v hits=%d", res, hits())
+	}
+	if res[2].OK || res[2].Reason != "not-found" || res[2].Error != "not found" {
+		t.Fatalf("越界 occurrence 应 not-found + not found: %+v", res[2])
+	}
+	// 改名后预览表给的是原名(originalTag),测速仍应按原名找到改名后的节点。
+	if w := e.post(t, "/api/openbox/nodes/latency", map[string]any{
+		"content": httpProxySub(port, "香港 01"), "name": "T", "renameOptions": map[string]any{"enabled": true},
+		"tags": []string{"香港 01"}, "testUrl": srv.URL, "timeoutMs": 2500,
+	}); w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	} else if res := decodeResults(t, w); len(res) != 1 || !res[0].OK {
+		t.Fatalf("按原名应测到改名后的节点: %+v", res)
+	}
+}
+
+func TestPreviewOccurrenceParsing(t *testing.T) {
+	raw := []any{1.9, -1.0, "1", nil, map[string]any{"0": 1.0}}
+	arr := previewOccurrenceList(raw, len(raw))
+	// 1.9 向下取整为 1;负数 / 字符串 / null / 对象按「该标签的第几次出现」回退。
+	for i, want := range []int{1, 1, 2, 3, 4} {
+		if got := previewOccurrenceAt(arr, i, i); got != want {
+			t.Errorf("occurrences[%d]: got %d, want %d", i, got, want)
+		}
+	}
+	// 缺省、非数组、长度不匹配:整份忽略,按 fallback。
+	for _, raw := range []any{"bad", map[string]any{"0": 1.0}, 1.0, nil, []any{1.0}} {
+		if got := previewOccurrenceList(raw, 2); got != nil {
+			t.Errorf("应忽略 occurrences: %v -> %v", raw, got)
+		}
+	}
+	if got := previewOccurrenceAt(nil, 0, 1); got != 1 {
+		t.Errorf("缺省应按 fallback: %d", got)
+	}
+	if got := previewOccurrenceAt([]any{123456789.0}, 0, 0); got != 1000000 {
+		t.Errorf("超大值应封顶: %d", got)
+	}
+	if got := previewTestURL(" http://a.test/ ", "fallback"); got != "http://a.test/" {
+		t.Errorf("合法 testUrl 应生效: %q", got)
+	}
+	for _, bad := range []any{"", "ftp://x", "not a url", "http://", 123.0, nil} {
+		if got := previewTestURL(bad, "fallback"); got != "fallback" {
+			t.Errorf("非法 testUrl 应回落: %v -> %q", bad, got)
+		}
+	}
+}
+
 func TestChain(t *testing.T) {
 	bin := needSingBox(t)
 	port, hits := fwdProxy(t)

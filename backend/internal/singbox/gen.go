@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/core"
@@ -324,16 +325,40 @@ type Override struct {
 
 // PreviewOverride 把一份预览出来的节点(还没保存的订阅)变成 Override。
 func PreviewOverride(nodes []sub.Node, nodeDNS map[string]any, name string) (*Override, error) {
+	o, _, err := PreviewOverrideTagged(nodes, nodeDNS, name)
+	return o, err
+}
+
+// PreviewOverrideTagged 与 PreviewOverride 相同,并返回每个节点在临时配置里的实际 tag
+// (与传入 nodes 一一对应)。526 起预览测速按「原名 + 同名里的第几个」选节点:同名的节点
+// 仍然都放进配置,但配置里的 tag 必须互不相同,否则内核会以「出站名称重复」拒绝生成。
+func PreviewOverrideTagged(nodes []sub.Node, nodeDNS map[string]any, name string) (*Override, []string, error) {
 	const previewID = "preview"
 	o := &Override{Nodes: []any{}, Subs: []any{map[string]any{"id": previewID, "name": name, "enabled": true, "nodeDns": nodeDNS}}}
-	for _, n := range nodes {
+	tags := make([]string, 0, len(nodes))
+	used := make(map[string]bool, len(nodes))
+	for i, n := range nodes {
 		m, err := nodeJSON(subs.CatalogNode{SubscriptionID: previewID, SubscriptionName: name, Node: n})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		tag, _ := m["tag"].(string)
+		if used[tag] {
+			base := tag
+			for k := i; ; k++ {
+				candidate := base + "#preview-" + strconv.Itoa(k)
+				if !used[candidate] {
+					tag = candidate
+					break
+				}
+			}
+			m["tag"] = tag
+		}
+		used[tag] = true
+		tags = append(tags, tag)
 		o.Nodes = append(o.Nodes, m)
 	}
-	return o, nil
+	return o, tags, nil
 }
 
 // ChainOverride 把一条链式代理(分享链接 + 上游)变成只含它的 Override;链接解析不了返回错误。

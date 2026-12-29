@@ -977,6 +977,8 @@ export const testNodeLatency = async (payload: {
   renameOptions?: OpenboxRenameOptions
   nodeDns?: OpenboxSubscriptionNodeDns | null
   tags: string[]
+  occurrences?: number[]
+  testUrl?: string
   timeoutMs?: number
 }): Promise<OpenboxLatencyResult[]> => {
   const data = await requestJson<{ results: OpenboxLatencyResult[] }>('/api/openbox/nodes/latency', {
@@ -2590,15 +2592,16 @@ export const fetchNodeExit = (tag: string, refresh = false) =>
 // ===== 解锁检测(节点标签浮层的「解锁」页签,对齐上游 v0.1.511) =====
 // 服务端经这个节点逐一探 12 个服务的首页,按 HTTP 状态判:yes / originals / restricted / banned / no / failed;
 // detail 细分成 full / rate_limit / vpn / timeout。刷新跳过 30 分钟缓存(15 秒内的重复刷新仍按缓存答)。
-export type OpenboxNodeUnlockStatus = 'yes' | 'originals' | 'restricted' | 'banned' | 'no' | 'failed'
+export type OpenboxNodeUnlockStatus = 'yes' | 'originals' | 'restricted' | 'banned' | 'no' | 'failed' | 'untested'
 export interface OpenboxNodeUnlockItem {
   id: string
   // 上游 v0.1.511 每条都带 name(固定英文品牌名)与 region(服务自己报的地区);
-  // 面板显示用的是自己的 NAMES 表,这两个字段只为形状一致
+  // 526 起还带检测时间 at(未检测占位没有)
   name?: string
   status: OpenboxNodeUnlockStatus
   detail?: 'full' | 'rate_limit' | 'vpn' | 'timeout'
   region?: string
+  at?: number
 }
 export interface OpenboxNodeUnlock {
   ok: boolean

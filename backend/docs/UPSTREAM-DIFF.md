@@ -1609,3 +1609,9 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 
 - 预检与结果：`backend/docs/RECONCILE-526-DIALOGS5-STATIC.md`（10 行预检表 + 第 2 节真机记录）。5 组弹窗（添加/修改分组、添加目标分流、修改前置自定义分流、添加终端规则、添加链式代理、添加服务器）后端校验/接口无差异；修复前端 4 个文件：`NodeGroupsPanel.vue` 可接受状态码改 TagInput、故障转移节点评分开关按自动多节点页签置灰并清 `bandwidth:false`、补无障碍标签；`RoutingPoliciesCard.vue` 备注上限 40→60、TagInput label、格式化按钮常显置灰、自定义页签 aria-label、解锁模式 `v-segmented`；`ChainProxyManager.vue` 移除名称 `maxlength=64`；终端/链式代理展开的自定义 DNS 面板补标题（仍单条，不加「添加 DNS」，遵守例外 G）。
 - 验证：`.6` 部署新 dist，与 `.5` 对照 zh-CN 24 步交互、三语快照、sing-box/mihomo 双内核一致（仅例外 C/G 与动态值）；`.6` 临时 `routing.custom`/groups 已还原；本地 type-check/build/verify-i18n 通过，Backend CI run `52533568844` 全 success。
+
+## 2026-12-30 订阅管理与解锁小卡片对齐 526（追加）
+
+- 预检与结果：新增 `backend/docs/RECONCILE-526-SUBSCRIPTIONS-STATIC.md`。订阅管理：添加/修改订阅弹窗节点 DNS 顺序、底栏保存/登录/预览进度与预览可保存对齐 526（例外 G 不补添加 DNS）；分享弹窗与刷新订阅提示无差异；预览测速补 `testUrl`（合法覆盖、非法回落）、`occurrences`（等长数组、正数 floor、其余按同名次序回退）、按 `originalTag` 映射、同名出站唯一内部 tag、`not-found`+`not found`，前端按原名+序号保存并带设置测速地址/超时。
+- 解锁小卡片：`NodeUnlockPanel.vue` 按 526 改三列网格/地区列/状态列/分组/分隔/检测时间/untested/骨架/空态刷新/缓存与保留旧结论；后端 `nodeunlock` 无缓存非刷新立即回 12 项 `untested` 占位（0.0s，不探测不落库），手动刷新才探测，item 带 `at`、顶层显式 `cached`。
+- 验证：`.6` 部署新 backend+dist，`.5`/`.6` API 与三语（zh-CN/zh-TW/en-US）双内核（sing-box/mihomo）DOM 快照一致；`.6` 基线恢复（profile/groups/panelSettings 逐字段相等），两机最终 sing-box running、pending=false。本地全量 backend 测试（除平台相关包）、vet、panel type-check/build、verify-i18n 通过。

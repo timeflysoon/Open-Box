@@ -67,6 +67,9 @@ const (
 	StatusBanned     = "banned"
 	StatusNo         = "no"
 	StatusFailed     = "failed"
+	// StatusUntested 是 526 的占位状态:还没有缓存结果时先回 12 个「未检测」,
+	// 手动刷新(refresh:true)才真的经节点探测。
+	StatusUntested = "untested"
 
 	DetailFull      = "full"
 	DetailRateLimit = "rate_limit"
@@ -99,16 +102,33 @@ type Item struct {
 	Status string `json:"status"`
 	Detail string `json:"detail"`
 	Region string `json:"region"`
+	// At 是这一项检测完成的时间(毫秒,与顶层一致);未检测的占位项没有。
+	At int64 `json:"at,omitempty"`
 }
 
 // Result 对应前端 api/openbox.ts 的 OpenboxNodeUnlock。
 type Result struct {
 	OK        bool   `json:"ok"`
 	At        int64  `json:"at"`
-	Cached    bool   `json:"cached,omitempty"`
+	Cached    bool   `json:"cached"`
 	Source    string `json:"source"`
 	Streaming []Item `json:"streaming"`
 	AI        []Item `json:"ai"`
+}
+
+// untestedResult 是 526 在没有缓存、且不是手动刷新时的即时回包(不发任何探测)。
+func untestedResult() *Result {
+	r := &Result{OK: true, At: 0, Cached: true, Source: Source,
+		Streaming: make([]Item, 0, len(streamingProviders)),
+		AI:        make([]Item, 0, len(aiProviders)),
+	}
+	for _, p := range streamingProviders {
+		r.Streaming = append(r.Streaming, Item{ID: p.id, Name: p.name, Status: StatusUntested})
+	}
+	for _, p := range aiProviders {
+		r.AI = append(r.AI, Item{ID: p.id, Name: p.name, Status: StatusUntested})
+	}
+	return r
 }
 
 // netflix 的三个固定标题页(与上游 511 的探测表逐字一致):
@@ -820,7 +840,8 @@ func hasRegion(status string) bool {
 // decisive:至少有一个服务给出了结论(不是 failed)。全部 failed 时面板保留上一次结果。
 func decisive(items []Item) bool {
 	for _, it := range items {
-		if it.Status != StatusFailed {
+		// 526:untested 占位不是结论(与前端 ki 同口径);空状态同样不算。
+		if it.Status != "" && it.Status != StatusFailed && it.Status != StatusUntested {
 			return true
 		}
 	}
@@ -929,6 +950,22 @@ func (s *Service) disney(ctx context.Context, tag string) Item {
 
 // Query 查一个节点。refresh 为真时跳过缓存(15 秒内刚查过的仍按缓存答,与出口查询同一口径)。
 func (s *Service) Query(ctx context.Context, tag string, refresh bool) (*Result, error) {
+	if tag == "" {
+		return nil, ErrNoOutbound
+	}
+	// 526:打开面板的「读」不占用出口协调:有缓存给缓存,没有就立即回未检测占位;
+	// 只有手动刷新(refresh:true)才申请出口、起内核探测。
+	if !refresh {
+		s.mu.Lock()
+		if e, ok := s.cache[tag]; ok && !e.res.Empty() {
+			out := e.res
+			out.Cached = true
+			s.mu.Unlock()
+			return &out, nil
+		}
+		s.mu.Unlock()
+		return untestedResult(), nil
+	}
 	var claim *egresscoord.Claim
 	if s.Tracker != nil {
 		h, err := s.Tracker.AcquireForeground(ctx, egresscoord.KindUnlockManual, s.egressForegroundWait(), s.egressResources(tag))
@@ -969,7 +1006,8 @@ func (s *Service) Query(ctx context.Context, tag string, refresh bool) (*Result,
 	s.mu.Unlock()
 
 	res, err := s.query(ctx, tag, nil, true, refresh)
-	if err == nil && res != nil {
+	// 526:untested 占位(At=0)不落缓存、不记账,等手动刷新真的探测后才保存。
+	if err == nil && res != nil && res.At > 0 {
 		s.mu.Lock()
 		if s.cache == nil {
 			s.cache = map[string]entry{}
@@ -1059,9 +1097,6 @@ func (s *Service) query(ctx context.Context, tag string, allow map[string]bool, 
 	if tag == "" {
 		return nil, ErrNoOutbound
 	}
-	if s.Probes == nil && s.ProbesJobs == nil {
-		return nil, errors.New("解锁检测没有配置探测来源")
-	}
 	now := s.now()
 
 	if useCache {
@@ -1078,6 +1113,13 @@ func (s *Service) query(ctx context.Context, tag string, allow map[string]bool, 
 			}
 		}
 		s.mu.Unlock()
+		// 526:没有缓存且不是手动刷新 → 直接回「未检测」占位,不起内核、不探测。
+		if !refresh {
+			return untestedResult(), nil
+		}
+	}
+	if s.Probes == nil && s.ProbesJobs == nil {
+		return nil, errors.New("解锁检测没有配置探测来源")
 	}
 
 	all := make([]provider, 0, len(streamingProviders)+len(aiProviders))
@@ -1179,6 +1221,7 @@ func (s *Service) query(ctx context.Context, tag string, allow map[string]bool, 
 			}
 			it = judge(p, home, extra, exitRegion)
 		}
+		it.At = res.At // 526 每项带同一个检测时间
 		if i < streamCount {
 			res.Streaming = append(res.Streaming, it)
 		} else {

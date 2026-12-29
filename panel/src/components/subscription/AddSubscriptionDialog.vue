@@ -305,6 +305,21 @@
             <p class="text-base-content/50 text-xs">{{ $t('subscriptionContentHint') }}</p>
           </div>
 
+          <!-- 订阅 DNS 解析:只解析这份订阅的节点服务器域名,协议、地址、端口、引导 DNS 用共用的
+               CustomDnsFields 填;三种来源都能配 -->
+          <ExpandTransition>
+            <div
+              v-if="nodeDnsOpen"
+              class="flex flex-col gap-2"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <label class="text-xs font-medium">{{ $t('subscriptionNodeDnsLabel') }}</label>
+                <!-- 例外 G:不提供「添加 DNS」按钮(customDnsAdd),保持单条 DNS -->
+              </div>
+              <CustomDnsFields :draft="nodeDnsDraft" />
+              <p class="text-base-content/50 text-xs">{{ $t('subscriptionNodeDnsPlainHint') }}</p>
+            </div>
+          </ExpandTransition>
           <!-- 带宽定期检查(和 v0.1.389 一样):开关 + 统一周期 + 说明按钮,三种来源都有。
                右边是「订阅链接直连 / 节点直连」两个开关,粘贴节点的来源没有链接,不显示 -->
           <div
@@ -374,21 +389,6 @@
             <p class="text-base-content/50 text-xs">{{ $t('subscriptionProxyOutboundHint') }}</p>
           </div>
 
-          <!-- 订阅 DNS 解析:只解析这份订阅的节点服务器域名,协议、地址、端口、引导 DNS 用共用的
-               CustomDnsFields 填;三种来源都能配 -->
-          <ExpandTransition>
-            <div
-              v-if="nodeDnsOpen"
-              class="flex flex-col gap-2"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <label class="text-xs font-medium">{{ $t('subscriptionNodeDnsLabel') }}</label>
-                <!-- 例外 G:不提供「添加 DNS」按钮(customDnsAdd),保持单条 DNS -->
-              </div>
-              <CustomDnsFields :draft="nodeDnsDraft" />
-              <p class="text-base-content/50 text-xs">{{ $t('subscriptionNodeDnsPlainHint') }}</p>
-            </div>
-          </ExpandTransition>
         </div>
       </div>
 
@@ -440,21 +440,21 @@
     <template #footer>
       <div class="flex w-full items-center justify-between gap-3">
         <div class="min-w-0 flex-1">
-          <!-- 保存时后端逐行推进度:阶段文案 + 可确定时画进度条(对齐 511 底栏) -->
+          <!-- 保存 / 登录 / 预览时后端逐行推进度:阶段文案 + 可确定时画进度条(对齐 526 底栏) -->
           <div
-            v-if="saving"
+            v-if="footerProgress"
             role="status"
             aria-live="polite"
             class="flex min-w-0 flex-col gap-1"
           >
             <div class="text-base-content/70 flex min-w-0 items-center gap-1.5 text-xs">
               <span class="loading loading-spinner loading-xs text-primary shrink-0"></span>
-              <span class="truncate tabular-nums">{{ saveProgressLabel }}</span>
+              <span class="truncate tabular-nums">{{ footerProgress.label }}</span>
             </div>
             <progress
-              v-if="saveProgressPercent !== null"
+              v-if="footerProgress.percent !== null"
               class="progress progress-primary h-1 w-full max-w-64"
-              :value="saveProgressPercent"
+              :value="footerProgress.percent"
               max="100"
             ></progress>
           </div>
@@ -809,12 +809,33 @@ const previewTokenKey = ref('')
 const previewing = ref(false)
 const previewErrorMessage = ref('')
 const previewProgress = ref<SubscriptionProgress | null>(null)
+const loginProgress = ref<SubscriptionProgress | null>(null)
 const saveProgress = ref<SubscriptionProgress | null>(null)
 const saving = ref(false)
 // 多链接抓取时前端知道条数,后端没带 total 也能按它算「第几条 / 共几条」
 const urlCount = computed(() => urlEntries.value.filter(({ url }) => url.trim()).length)
-const saveProgressLabel = computed(() => subscriptionProgressLabel(t, 'save', saveProgress.value, urlCount.value))
-const saveProgressPercent = computed(() => subscriptionProgressPercent(saveProgress.value, urlCount.value))
+// 底栏进度优先级与 526 一致:保存 > 登录 > 预览
+const footerProgress = computed(() => {
+  if (saving.value) {
+    return {
+      label: subscriptionProgressLabel(t, 'save', saveProgress.value, urlCount.value),
+      percent: subscriptionProgressPercent(saveProgress.value, urlCount.value),
+    }
+  }
+  if (loggingIn.value) {
+    return {
+      label: subscriptionProgressLabel(t, 'login', loginProgress.value, 0),
+      percent: subscriptionProgressPercent(loginProgress.value, 0),
+    }
+  }
+  if (previewing.value) {
+    return {
+      label: subscriptionProgressLabel(t, 'preview', previewProgress.value, urlCount.value),
+      percent: subscriptionProgressPercent(previewProgress.value, urlCount.value),
+    }
+  }
+  return null
+})
 
 // content (when the paste-mode textarea is non-empty) wins over url — mirrors
 // server/api/subscriptions.mjs's resolveNodes priority, so what's shown in the preview panel is
@@ -893,7 +914,7 @@ const rememberPreviewToken = (result: OpenboxSubscriptionPreview | null | undefi
 // 订阅 DNS 解析填错不在这里拦:上游是允许点保存的,点了才跳到来源分区把出错的那段展开
 // (见 handleSave),这样「为什么不能存」有话说,而不是一个灰掉的按钮。
 const canSave = computed(
-  () => hasSource.value && !previewing.value && !loggingIn.value && !saving.value,
+  () => hasSource.value && !loggingIn.value && !saving.value,
 )
 
 // Monotonic guard against out-of-order responses: a slow preview call for stale input must
@@ -984,6 +1005,7 @@ const runLogin = async () => {
   if (!validateProxyOutbound()) return null
   const seq = ++loginSeq
   loggingIn.value = true
+  loginProgress.value = null
   loginId.value = ''
   clearPreviewToken()
   try {
@@ -996,6 +1018,10 @@ const runLogin = async () => {
       ...(proxyOutboundNeeded.value ? { proxyOutbound: proxyOutbound.value.trim() } : {}),
       name: effectiveName.value,
       renameOptions: effectiveRenameOptions.value,
+    }, {
+      onProgress: (progress) => {
+        if (seq === loginSeq) loginProgress.value = progress
+      },
     })
     if (seq !== loginSeq || !isOpen.value) return null
     loginId.value = result.loginId
@@ -1014,7 +1040,10 @@ const runLogin = async () => {
     if (seq !== loginSeq) return null
     throw error
   } finally {
-    if (seq === loginSeq) loggingIn.value = false
+    if (seq === loginSeq) {
+      loggingIn.value = false
+      loginProgress.value = null
+    }
   }
 }
 
@@ -1072,11 +1101,14 @@ const resetForm = () => {
   usage.value = props.subscription?.usage || null
   loginSeq += 1
   loggingIn.value = false
+  loginProgress.value = null
   preview.value = null
   clearPreviewToken()
   previewing.value = false
+  previewProgress.value = null
   previewErrorMessage.value = ''
   saving.value = false
+  saveProgress.value = null
 }
 
 watch(isOpen, (open) => {
@@ -1099,6 +1131,7 @@ watch(isOpen, (open) => {
     loginSeq += 1
     loginForm.password = ''
     loggingIn.value = false
+    loginProgress.value = null
   }
 })
 

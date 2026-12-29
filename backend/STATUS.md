@@ -1107,3 +1107,11 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 真机：`.6` 部署新 dist，与 `.5` 对照 zh-CN 24 步交互、三语（zh-CN/zh-TW/en-US）五组弹窗快照、sing-box/mihomo 双内核；除例外 C（业务优选）/G（添加 DNS）与动态节点值外输入元数据/按钮/标签/下拉/文案一致。`.6` 临时注入 `routing.custom` 对照编辑/加规则/加页签后已还原，profile 与 groups 逐字段回到测试前，两机最终 sing-box running、`pending=false`。
 - 校验：`vue-tsc --build --force`、`vite build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n` 通过；本轮无后端改动。
 - 推送:`6e5c432c` 的 Backend CI run `52533568844`（Test / Build (amd64) / Build (arm64)）全 success。
+
+## 2026-12-29~30 订阅管理与解锁小卡片对齐 526（前端+后端）
+
+- 预检与逐项结论：新增 `backend/docs/RECONCILE-526-SUBSCRIPTIONS-STATIC.md`（6 行预检表 + 2 节改动 + 3 节真机证据）。范围：添加订阅或节点、新增订阅分享、修改订阅、刷新订阅、测试这条订阅的节点延迟，以及节点悬浮小卡片「解锁检测」。
+- 前端：`AddSubscriptionDialog.vue` 订阅 DNS 折叠区移到带宽前；底栏进度统一 `footerProgress`（保存>登录>预览）并为登录接 `onProgress`；预览期间保存可用。`SubscriptionPreviewPanel.vue` 预览测速带 `occurrences`/`testUrl`/`timeoutMs`，按「原名+同名序号」存结果，单测失败提示用原名；`api/openbox.ts` 补 `untested` 状态和 item `at`。`NodeUnlockPanel.vue` 按 526 重写为三列网格（平台/地区/状态）、流媒体/AI 分组与分隔线、地区旗+名+代码、检测时间 tooltip、untested 灰态、同构骨架/空态刷新、页头刷新联动、客户端缓存/保留旧结论/toast key 与文案。保留例外 G（无添加 DNS）与 H（无多 WAN）。
+- 后端：`api/latency/latency.go` 预览测速支持合法 `testUrl` 覆盖（非法/非字符串回落）、`occurrences`（等长数组生效，正数向下取整，其余按本次同名出现次序回退）、按 `originalTag` 选节点、未命中回 `not-found`+`not found`；`singbox/gen.go` 新增 `PreviewOverrideTagged`，同名出站给临时配置唯一 tag 并返回映射；`nodeunlock/unlock.go` 新增 `untested` 占位（无缓存且非手动刷新立即返回、不探测不缓存不记账）、`Item.At`、显式 `cached:false`，`decisive` 排除 untested。
+- 真机：`.6` 部署新 backend（md5 `38508e98dc5393c712f5d3f5f8628362`）+ 新 dist；`.5`/`.6` 预览测速同名 occurrence 0/1/翻转/回退/浮点/越界与 `not-found` 逐项一致；真实订阅改名后按原名测速成功（`.6` 462ms~1070ms），UI 预览行内测速显示 `462ms`。解锁面板 API 行形状一致（`.6` 无缓存 0.0s 回 12 项 untested；refresh:true 8.0s 回 `cached:false` 且每项带 `at`）；三语（zh-CN/zh-TW/en-US）与双内核（sing-box/mihomo）DOM 快照逐项相等，untested 灰态与页头刷新 loading→结果→toast 验证通过。`.6` profile/groups/panelSettings 已恢复基线逐字段相等；`.5` 新增的 unlock record 已删除并重启；两机最终 sing-box running、pendingRestart=false。
+- 校验：`go test -count=1 -p 1`（除 mihomo/nsprobe）全通过、`GOOS=linux go vet ./...` 通过、定向 latency/nodeunlock/singbox/nodeinfo 通过；`npm run type-check`、`npm run build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n` 通过。

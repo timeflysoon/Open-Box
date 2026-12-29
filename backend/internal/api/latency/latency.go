@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -92,6 +93,11 @@ type nodesReq struct {
 	RenameOptions map[string]any  `json:"renameOptions"`
 	NodeDNS       map[string]any  `json:"nodeDns"`
 	Tags          []string        `json:"tags"`
+	// 526:预览测速可选 testUrl(不合法/没传就用档案里的测速地址);occurrences[i] 是 tags[i]
+	// 在该原名里的第几个(从 0 数,浮点向下取整,负数 / 非数字按 0)。用 any 收:
+	// 上游对非数组 / 非数字不报错,统一按 0。
+	TestURL     any `json:"testUrl"`
+	Occurrences any `json:"occurrences"`
 	// 已保存节点
 	Jobs     []storedJob `json:"jobs"`
 	Progress bool        `json:"progress"`
@@ -196,6 +202,47 @@ func validJobURL(s string) bool {
 	return false
 }
 
+// previewOccurrenceList 取 occurrences:只有严格是数组且与 tags 等长才生效(462/526 同款);
+// 其余情况(缺省、非数组、长度不对)整份忽略,按同名标签的出现次序回退。
+func previewOccurrenceList(raw any, n int) []any {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) != n {
+		return nil
+	}
+	return arr
+}
+
+// previewOccurrenceAt 取某一项的 occurrence:正数向下取整(526 接受 1.9 → 1、0.2 → 0);
+// 非数字 / 负数 / 缺项按 fallback(该标签在本次请求里是第几次出现,从 0 数)。
+// 极大的值不必精确转 int,超过任何实际节点数即可。
+func previewOccurrenceAt(arr []any, index, fallback int) int {
+	if arr == nil || index < 0 || index >= len(arr) {
+		return fallback
+	}
+	f, ok := arr[index].(float64)
+	if !ok || f < 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+		return fallback
+	}
+	if f >= 1_000_000 {
+		return 1_000_000
+	}
+	return int(math.Floor(f))
+}
+
+// previewTestURL 取请求里的 testUrl:只认合法的 http(s) 地址(与测速任务同一口径),
+// 没传 / 非字符串 / 不合法时沿用档案里的测速地址(526 实测:非法 testUrl 不报错,回落默认)。
+func previewTestURL(raw any, fallback string) string {
+	s, ok := raw.(string)
+	if !ok {
+		return fallback
+	}
+	s = strings.TrimSpace(s)
+	if !validJobURL(s) {
+		return fallback
+	}
+	return s
+}
+
 func (h *handlers) nodes(w http.ResponseWriter, r *http.Request) {
 	raw, rerr := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if rerr != nil {
@@ -276,6 +323,8 @@ func (h *handlers) nodes(w http.ResponseWriter, r *http.Request) {
 		built *singbox.Built
 		jobs  []probe.Job
 		err   error
+		// 预览里没找到的目标(原名 / 同名序号越界):526 的临时测速返回带 error:"not found"
+		previewMissing []bool
 	)
 	if req.isPreview() {
 		if len(req.Tags) == 0 {
@@ -292,7 +341,7 @@ func (h *handlers) nodes(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, "解析订阅失败")
 			return
 		}
-		ov, err := singbox.PreviewOverride(nodes, req.NodeDNS, req.Name)
+		ov, nodeTags, err := singbox.PreviewOverrideTagged(nodes, req.NodeDNS, req.Name)
 		if err != nil {
 			fail(w, err, "准备测速失败")
 			return
@@ -301,10 +350,34 @@ func (h *handlers) nodes(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, "生成配置失败")
 			return
 		}
-		u := h.testURL(ctx)
+		// 526:tags 里是预览表显示的原名(originalTag),occurrences 是它在同名里的序号。
+		// 按预览节点的顺序(与预览表 / PreviewEntry 一致)取对应节点在临时配置里的 tag。
+		byOriginal := make(map[string][]string, len(nodes))
+		for i := range nodes {
+			orig := nodes[i].OriginalTag
+			if orig == "" {
+				orig = nodes[i].Tag
+			}
+			byOriginal[orig] = append(byOriginal[orig], nodeTags[i])
+		}
+		fallbackURL := h.testURL(ctx)
+		u := previewTestURL(req.TestURL, fallbackURL)
 		exp := h.testExpected(ctx) // 预览测的就是全局地址:可接受状态码与已保存节点同一套
-		for _, t := range req.Tags {
-			jobs = append(jobs, probe.Job{Tag: t, URL: u, Expected: exp})
+		previewMissing = make([]bool, len(req.Tags))
+		occList := previewOccurrenceList(req.Occurrences, len(req.Tags))
+		seenRequested := make(map[string]int, len(req.Tags))
+		for i, t := range req.Tags {
+			fallback := seenRequested[t]
+			seenRequested[t]++
+			occ := previewOccurrenceAt(occList, i, fallback)
+			jobTag := ""
+			if list := byOriginal[t]; occ >= 0 && occ < len(list) {
+				jobTag = list[occ]
+			}
+			if jobTag == "" {
+				previewMissing[i] = true
+			}
+			jobs = append(jobs, probe.Job{Tag: jobTag, URL: u, Expected: exp})
 		}
 	} else {
 		if len(req.Jobs) == 0 {
@@ -349,6 +422,11 @@ func (h *handlers) nodes(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			fail(w, err, "测速失败")
 			return
+		}
+		for i, missing := range previewMissing {
+			if missing && i < len(res) {
+				res[i] = probe.Result{Reason: "not-found", Error: "not found"}
+			}
 		}
 		httpx.JSON(w, http.StatusOK, map[string]any{"results": res})
 		return

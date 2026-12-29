@@ -83,7 +83,7 @@ func fakeProbes(results []probe.Result, calls *int) Probes {
 func query(t *testing.T, results []probe.Result) map[string]Item {
 	t.Helper()
 	svc := &Service{Probes: fakeProbes(results, nil)}
-	res, err := svc.Query(context.Background(), "n1", false)
+	res, err := svc.Query(context.Background(), "n1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func disneyProbes(batch []probe.Result, dev, tok, gq probe.Result) ProbesJobs {
 func disneyQuery(t *testing.T, dev, tok, gq probe.Result) Item {
 	t.Helper()
 	svc := &Service{ProbesJobs: disneyProbes(defaults(), dev, tok, gq)}
-	res, err := svc.Query(context.Background(), "n1", false)
+	res, err := svc.Query(context.Background(), "n1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestDisney(t *testing.T) {
 
 func TestQueryShapeAndOrder(t *testing.T) {
 	svc := &Service{Probes: fakeProbes(defaults(), nil)}
-	res, err := svc.Query(context.Background(), "n1", false)
+	res, err := svc.Query(context.Background(), "n1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,17 +388,27 @@ func TestQueryCacheAndRefresh(t *testing.T) {
 	calls := 0
 	svc := &Service{Probes: fakeProbes(nil, &calls), Now: func() time.Time { return now }}
 
+	// 526:没有缓存且不是刷新 → 立即回 12 个「未检测」占位,不发探测、不缓存。
 	first, err := svc.Query(context.Background(), "n1", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Cached || calls != 1 || !first.AllFailed() {
-		t.Fatalf("第一次: cached=%v calls=%d allFailed=%v", first.Cached, calls, first.AllFailed())
+	if !first.OK || first.At != 0 || !first.Cached || calls != 0 || first.Streaming[0].Status != StatusUntested || first.AI[5].Status != StatusUntested {
+		t.Fatalf("第一次应为未检测占位: %+v calls=%d", first, calls)
+	}
+
+	// refresh:true 才真的探测;结果带检测时间,每一项也带同一时间。
+	got, err := svc.Query(context.Background(), "n1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Cached || calls != 1 || got.At == 0 || got.Streaming[0].Status == StatusUntested || got.Streaming[0].At != got.At {
+		t.Fatalf("首次刷新: cached=%v calls=%d %+v", got.Cached, calls, got.Streaming[0])
 	}
 
 	second, _ := svc.Query(context.Background(), "n1", false)
-	if !second.Cached || calls != 1 {
-		t.Fatalf("缓存命中: cached=%v calls=%d", second.Cached, calls)
+	if !second.Cached || calls != 1 || second.At != got.At {
+		t.Fatalf("缓存命中: cached=%v calls=%d at=%d", second.Cached, calls, second.At)
 	}
 
 	now = now.Add(5 * time.Second)
@@ -413,11 +423,16 @@ func TestQueryCacheAndRefresh(t *testing.T) {
 		t.Fatalf("超时后 refresh: cached=%v calls=%d", fourth.Cached, calls)
 	}
 
-	if _, err := svc.Query(context.Background(), "n2", false); err != nil {
+	// 另一个节点首次非刷新只拿占位;手动刷新才探。
+	other, err := svc.Query(context.Background(), "n2", false)
+	if err != nil || other.At != 0 || other.Streaming[0].Status != StatusUntested || calls != 2 {
+		t.Fatalf("新节点占位: %+v calls=%d err=%v", other, calls, err)
+	}
+	if _, err := svc.Query(context.Background(), "n2", true); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 3 {
-		t.Fatalf("另一个节点应重新探:calls=%d", calls)
+		t.Fatalf("另一个节点刷新应重新探:calls=%d", calls)
 	}
 }
 
@@ -425,7 +440,7 @@ func TestQueryNoOutbound(t *testing.T) {
 	svc := &Service{Probes: func(context.Context, string, []string) ([]probe.Result, error) {
 		return nil, ErrNoOutbound
 	}}
-	if _, err := svc.Query(context.Background(), "n1", false); !errors.Is(err, ErrNoOutbound) {
+	if _, err := svc.Query(context.Background(), "n1", true); !errors.Is(err, ErrNoOutbound) {
 		t.Fatalf("想要 ErrNoOutbound,got %v", err)
 	}
 	if _, err := svc.Query(context.Background(), "", false); !errors.Is(err, ErrNoOutbound) {
@@ -435,7 +450,7 @@ func TestQueryNoOutbound(t *testing.T) {
 
 func TestQueryShortResultsFillFailed(t *testing.T) {
 	svc := &Service{Probes: fakeProbes(defaults()[:2], nil)}
-	res, err := svc.Query(context.Background(), "n1", false)
+	res, err := svc.Query(context.Background(), "n1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +510,7 @@ func TestProbeJobsCarryMethodAndUA(t *testing.T) {
 		batch = append([]probe.Job{}, jobs...)
 		return defaults(), nil
 	}}
-	if _, err := svc.Query(context.Background(), "n1", false); err != nil {
+	if _, err := svc.Query(context.Background(), "n1", true); err != nil {
 		t.Fatal(err)
 	}
 	if len(batch) != totalResults {
@@ -532,7 +547,7 @@ func TestDisneyFlowCarriesHeaders(t *testing.T) {
 		}
 		return []probe.Result{withBody(200, disneyOKGQ)}, nil
 	}}
-	if _, err := svc.Query(context.Background(), "n1", false); err != nil {
+	if _, err := svc.Query(context.Background(), "n1", true); err != nil {
 		t.Fatal(err)
 	}
 	if len(steps) != 3 {
@@ -555,7 +570,7 @@ func TestDisneyFlowCarriesHeaders(t *testing.T) {
 // detail 与 region 即使是空串也要出现(上游是空串,不是省略)。
 func TestItemJSONShape(t *testing.T) {
 	svc := &Service{Probes: fakeProbes(defaults(), nil)}
-	res, err := svc.Query(context.Background(), "n1", false)
+	res, err := svc.Query(context.Background(), "n1", true)
 	if err != nil {
 		t.Fatal(err)
 	}

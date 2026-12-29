@@ -184,12 +184,12 @@
                       <span class="app-inline-gap ml-auto inline-flex shrink-0 items-center">
                         <!-- 测速结果:毫秒数按阈值着色;失败显示原因(悬停看详情);没测过留空占位 -->
                         <span
-                          v-tip="latencyTitle(entry.originalTag)"
+                          v-tip="latencyTitle(entry.originalTag, rowOccurrences[index] ?? 0)"
                           :class="[
                             'max-w-28 min-w-[6ch] truncate text-right text-[0.6875rem] tabular-nums',
-                            latency[entry.originalTag] && !latency[entry.originalTag].ok ? 'text-error' : getColorForLatency(latency[entry.originalTag]?.ms ?? 0),
+                            latency[latencyKey(entry.originalTag, rowOccurrences[index] ?? 0)] && !latency[latencyKey(entry.originalTag, rowOccurrences[index] ?? 0)].ok ? 'text-error' : getColorForLatency(latency[latencyKey(entry.originalTag, rowOccurrences[index] ?? 0)]?.ms ?? 0),
                           ]"
-                        >{{ latencyText(entry.originalTag) }}</span>
+                        >{{ latencyText(entry.originalTag, rowOccurrences[index] ?? 0) }}</span>
                         <button
                           type="button"
                           class="btn btn-ghost btn-square btn-sm text-success hover:text-error shrink-0"
@@ -203,13 +203,13 @@
                         <button
                           type="button"
                           class="btn btn-ghost btn-square btn-sm shrink-0"
-                          :disabled="!source || testingAll || testing.has(entry.originalTag)"
+                          :disabled="!source || testingAll || testing.has(latencyKey(entry.originalTag, rowOccurrences[index] ?? 0))"
                           :aria-label="`${$t('subscriptionLatencyTestOne')}: ${entry.originalTag}`"
                           v-tip="$t('subscriptionLatencyTestOne')"
-                          @click.stop="testOne(entry.originalTag)"
+                          @click.stop="testOne(entry.originalTag, rowOccurrences[index] ?? 0)"
                         >
                           <span
-                            v-if="testingAll || testing.has(entry.originalTag)"
+                            v-if="testingAll || testing.has(latencyKey(entry.originalTag, rowOccurrences[index] ?? 0))"
                             class="loading loading-spinner loading-xs"
                           />
                           <BoltIcon
@@ -253,10 +253,12 @@
 import type { OpenboxLatencyResult, OpenboxRenameOptions, OpenboxSubscriptionNodeDns, OpenboxSubscriptionPreview, OpenboxSubscriptionUrlEntry, OpenboxSkippedNode, SubscriptionProgress } from '@/api/openbox'
 import { shareSubscriptionNode, testNodeLatency } from '@/api/openbox'
 import SubscriptionNodeShareDialog from '@/components/subscription/SubscriptionNodeShareDialog.vue'
+import { TEST_URL } from '@/constant'
 import { getColorForLatency } from '@/helper'
 import { latencyReasonText } from '@/helper/latencyReason'
 import { showNotification } from '@/helper/notification'
 import { subscriptionProgressLabel, subscriptionProgressPercent } from '@/helper/subscriptionProgress'
+import { speedtestTimeout, speedtestUrl } from '@/store/settings'
 import {
   ArrowRightIcon,
   ArrowUturnLeftIcon,
@@ -364,49 +366,68 @@ const rows = computed(() => {
   return props.preview?.preview || []
 })
 
-// 节点延迟。按原名(originalTag)存,和改名覆盖用同一个键——预览行、节点摘要、
-// 覆盖表三者都靠它对齐。
+// 节点延迟。526 按「原名 + 同名里的第几个」存:0 时键就是原名,其余用 \0 拼序号,
+// 和改名覆盖的键互不干扰。
+const latencyKey = (originalTag: string, occurrence = 0) =>
+  occurrence ? `${originalTag}\0${occurrence}` : originalTag
 const latency = ref<Record<string, OpenboxLatencyResult>>({})
 const testing = ref(new Set<string>())
 const testingAll = ref(false)
 
+// 当前表里每个原名是第几次出现(和 526 的 teSparseProviderYxb 一致):预览可能含同名节点,
+// 单个测速 / 一键测速都带 occurrences,否则同名的第二行永远只能测到第一个。
+const rowOccurrences = computed(() => {
+  const seen = new Map<string, number>()
+  return rows.value.map((row) => {
+    const n = seen.get(row.originalTag) || 0
+    seen.set(row.originalTag, n + 1)
+    return n
+  })
+})
+
+// 预览测速用面板设置里的测速地址与超时(526 同样随请求带 testUrl / timeoutMs)
+const previewTestOptions = () => ({
+  testUrl: speedtestUrl.value || TEST_URL,
+  timeoutMs: speedtestTimeout.value,
+})
+
 // 测速由服务端按节点完整配置真的拨号(sing-box tools fetch),所以这里只需要把
 // 来源和要测的原名传过去——节点里含密码,没有理由为了测速让它们过一趟浏览器。
 
-const latencyText = (originalTag: string) => {
-  const r = latency.value[originalTag]
+const latencyText = (originalTag: string, occurrence = 0) => {
+  const r = latency.value[latencyKey(originalTag, occurrence)]
   if (!r) return ''
   return r.ok ? `${r.ms}ms` : latencyReasonText(r.reason)
 }
 // 悬停显示失败原因加服务端给的具体错误;成功和没测过都不出提示
-const latencyTitle = (originalTag: string) => {
-  const r = latency.value[originalTag]
+const latencyTitle = (originalTag: string, occurrence = 0) => {
+  const r = latency.value[latencyKey(originalTag, occurrence)]
   if (!r || r.ok) return ''
   return [latencyReasonText(r.reason), r.error].filter(Boolean).join(' ')
 }
-// 单个节点测速失败弹一条提示(名字用预览里显示的新名,没有就用原名);一键测速不逐条弹
+// 单个节点测速失败弹一条提示(名字用原名,与 526 一致);一键测速不逐条弹
 const notifyLatencyFailed = (originalTag: string, reason?: string) => {
-  const name = (props.preview?.preview || []).find((row) => row.originalTag === originalTag)?.newTag || originalTag
   showNotification({
     content: 'subscriptionLatencyNodeFailed',
-    params: { name, reason: latencyReasonText(reason || 'error') },
+    params: { name: originalTag, reason: latencyReasonText(reason || 'error') },
     type: 'alert-error',
   })
 }
-const testOne = async (originalTag: string) => {
+const testOne = async (originalTag: string, occurrence = 0) => {
   const src = requestSource.value
-  if (!src || testing.value.has(originalTag) || !canRunSourceAction()) return
-  testing.value = new Set(testing.value).add(originalTag)
+  const key = latencyKey(originalTag, occurrence)
+  if (!src || testing.value.has(key) || !canRunSourceAction()) return
+  testing.value = new Set(testing.value).add(key)
   try {
-    const [result] = await testNodeLatency({ ...src, renameOptions: props.renameOptions, nodeDns: props.nodeDns, tags: [originalTag] })
-    latency.value = { ...latency.value, [originalTag]: result }
+    const [result] = await testNodeLatency({ ...src, renameOptions: props.renameOptions, nodeDns: props.nodeDns, tags: [originalTag], occurrences: [occurrence], ...previewTestOptions() })
+    latency.value = { ...latency.value, [key]: result }
     if (!result.ok) notifyLatencyFailed(originalTag, result.reason)
   } catch {
-    latency.value = { ...latency.value, [originalTag]: { ok: false, error: 'request failed' } }
+    latency.value = { ...latency.value, [key]: { ok: false, error: 'request failed' } }
     notifyLatencyFailed(originalTag, 'error')
   } finally {
     const next = new Set(testing.value)
-    next.delete(originalTag)
+    next.delete(key)
     testing.value = next
   }
 }
@@ -416,14 +437,21 @@ const testOne = async (originalTag: string) => {
 const testAll = async () => {
   const src = requestSource.value
   if (testingAll.value || !src || !canRunSourceAction()) return
-  const tags = (props.preview?.preview || []).map((row) => row.originalTag)
+  const list = props.preview?.preview || []
+  const tags = list.map((row) => row.originalTag)
   if (!tags.length) return
+  const seen = new Map<string, number>()
+  const occurrences = list.map((row) => {
+    const n = seen.get(row.originalTag) || 0
+    seen.set(row.originalTag, n + 1)
+    return n
+  })
 
   testingAll.value = true
   try {
-    const results = await testNodeLatency({ ...src, renameOptions: props.renameOptions, nodeDns: props.nodeDns, tags })
+    const results = await testNodeLatency({ ...src, renameOptions: props.renameOptions, nodeDns: props.nodeDns, tags, occurrences, ...previewTestOptions() })
     const next = { ...latency.value }
-    tags.forEach((tag, i) => { next[tag] = results[i] })
+    tags.forEach((tag, i) => { next[latencyKey(tag, occurrences[i])] = results[i] ?? { ok: false, reason: 'error' } })
     latency.value = next
   } catch {
     // 整批失败(比如面板本身不可达)不逐条标红:那会让人以为是节点全挂了
