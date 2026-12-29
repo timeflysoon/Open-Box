@@ -402,6 +402,7 @@
                 <div
                   role="tablist"
                   :aria-label="$t('unlockMatchModeLabel')"
+                  v-segmented
                   class="tabs-box tabs tabs-xs w-fit shrink-0"
                   :class="!unlockEnabled && 'pointer-events-none opacity-50'"
                 >
@@ -682,6 +683,7 @@
                     type="button"
                     role="tab"
                     :aria-selected="activeTabId === tab.id"
+                    :aria-label="tab.outbound || $t('routingCustomUnassigned')"
                     class="custom-tab-handle flex min-w-0 cursor-move items-center gap-1"
                     :title="tab.outbound || $t('routingCustomUnassigned')"
                     @click="activeTabId = tab.id"
@@ -780,6 +782,7 @@
                   v-else-if="TAG_INPUT_TYPES.includes(rule.type)"
                   :key="rule.key"
                   :model-value="splitTagsOf(rule.value)"
+                  :label="$t(placeholderKey(rule.type))"
                   :placeholder="$t(placeholderKey(rule.type))"
                   :separator="SPLIT_PATTERN"
                   @update:model-value="(tags: string[]) => (rule.value = tags.join(','))"
@@ -795,10 +798,10 @@
                 />
                 <!-- 格式化:粘贴整条 URL 或带路径的域名,点一下按类型削成域名 / 后缀 / 关键词 -->
                 <button
-                  v-if="canFormatRule(rule.type)"
                   type="button"
                   data-rule-format
                   class="btn btn-ghost btn-xs shrink-0"
+                  :disabled="!canFormatRule(rule.type)"
                   @mousedown.prevent
                   @click="formatRuleRow(rule)"
                 >
@@ -1644,7 +1647,7 @@ const pickedElsewhere = (row: RuleRow) =>
     .map((r) => r.value)
 const saving = ref(false)
 
-const NOTE_MAX = 40
+const NOTE_MAX = 60
 
 // 前置自定义分流的新行归当前页签、出口跟页签走;站点集的行没有出口
 const addRule = (type: RuleType = 'domainSuffix', value = '', note = '') => {

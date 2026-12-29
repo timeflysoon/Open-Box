@@ -174,6 +174,10 @@
           :id="dnsPanelId"
           class="flex flex-col gap-1"
         >
+          <div class="flex items-center justify-between gap-2">
+            <label class="text-xs font-medium">{{ $t('clientRouteDnsLabel') }}</label>
+            <!-- 例外 G:不提供「添加 DNS」按钮(customDnsAdd),保持单条 DNS -->
+          </div>
           <CustomDnsFields :draft="dnsDraft" />
           <p class="text-base-content/50 text-xs">{{ $t('clientRouteDnsHint') }}</p>
         </div>

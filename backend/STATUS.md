@@ -1099,3 +1099,10 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 真机：`.6` 部署自构建 dist，与 `.5` 对照 clients 页四卡、地区组添加/编辑（名称/规则/DNS）、内容过滤添加/编辑、确认框、规则格式化、DNS 开关；简/繁/英三语一致（仅示例数据/动态配对码与例外 D 下载卡不同）；sing-box/mihomo 切换均一致，最终均 sing-box running、`pendingRestart=false`；390px 弹窗几何一致；`.5`/`.6` 临时服务器已删除、`clientSystemDns=true`、shareRegions 默认。
 - 校验：`npx prettier`、`npm run type-check`、`npm run build`（635 gz）通过；`python panel/scripts/verify-i18n.py --upstream E:/tmp/up526-i18n` 通过；`go test ./internal/api/clientapp ./internal/api/contentfilter ./internal/api/service ./cmd/openbox-backend` 通过；后端未改。详见 `backend/docs/RECONCILE-526-CLIENT-STATIC.md` 第 2 节。
 - 推送:`2c427ec4` 的 Backend CI run `52517384869`(Test / Build (amd64) / Build (arm64))全 success。
+
+## 2026-12-29 设置页五组弹窗对齐 526（前端）
+
+- 预检与逐项结论：新增 `backend/docs/RECONCILE-526-DIALOGS5-STATIC.md`（开通前 10 行预检表 + 第 2 节对照记录）。5 组弹窗（出站节点添加/修改分组、目标分流添加/修改前置自定义、终端分流添加、链式代理添加、共享网络添加服务器）按 462 明文、main 源码、526 dist 与 `.5` 运行态核对；后端校验/接口无差异未改。
+- 修复（仅前端）：`NodeGroupsPanel.vue` 可接受状态码改 526 同款 `TagInput`（分隔符 `/[/,，\r\n]+/`、编辑拆分/保存合并、保存前 commit）、故障转移节点评分开关按「无自动多节点页签」置灰并清 `bandwidth:false`、补 `bandwidthHelpTitle` 无障碍标签与模式页签 `aria-selected`；`RoutingPoliciesCard.vue` 备注上限 40→60、规则 TagInput 补 label、格式化按钮常显并按类型置灰、自定义页签补 aria-label 与解锁模式补 `v-segmented`；`ChainProxyManager.vue` 移除名称 `maxlength=64`；终端/链式代理展开的自定义 DNS 面板补「自定义 DNS」标题（仍为单条，不加「添加 DNS」按钮，遵守例外 G）。
+- 真机：`.6` 部署新 dist，与 `.5` 对照 zh-CN 24 步交互、三语（zh-CN/zh-TW/en-US）五组弹窗快照、sing-box/mihomo 双内核；除例外 C（业务优选）/G（添加 DNS）与动态节点值外输入元数据/按钮/标签/下拉/文案一致。`.6` 临时注入 `routing.custom` 对照编辑/加规则/加页签后已还原，profile 与 groups 逐字段回到测试前，两机最终 sing-box running、`pending=false`。
+- 校验：`vue-tsc --build --force`、`vite build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n` 通过；本轮无后端改动。

@@ -286,16 +286,22 @@
               class="flex min-w-min flex-1 flex-wrap items-center gap-3"
             >
               <div class="flex shrink-0 items-center gap-1">
-                <label class="flex min-h-8 cursor-pointer items-center gap-2 text-xs font-medium">
+                <label
+                  class="flex min-h-8 items-center gap-2 text-xs font-medium"
+                  :class="bandwidthToggleDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'"
+                >
                   <span>{{ $t('bandwidthEnable') }}</span>
                   <input
-                    v-model="draft.bandwidth"
+                    v-model="bandwidthChecked"
                     type="checkbox"
                     class="toggle toggle-sm"
+                    :disabled="bandwidthToggleDisabled"
                   />
                 </label>
                 <!-- 与上游一致:说明按钮用公共 HelpTrigger(圆圈 i) -->
                 <HelpTrigger
+                  aria-haspopup="dialog"
+                  :aria-label="$t('bandwidthHelpTitle')"
                   @click.stop="showBandwidthHelp = true"
                 />
               </div>
@@ -334,14 +340,18 @@
             </div>
             <div class="flex shrink-0 flex-col gap-1 sm:w-40">
               <label
+                :for="expectedStatusInputId"
                 class="text-xs font-medium"
                 v-tip="$t('groupExpectedStatusHint')"
               >{{ $t('groupExpectedStatus') }}</label>
-              <input
-                v-model="draft.expectedStatus"
-                type="text"
-                class="input input-sm w-full font-mono text-xs"
+              <TagInput
+                ref="expectedStatusInput"
+                :model-value="expectedStatusTags"
+                :input-id="expectedStatusInputId"
+                :label="$t('groupExpectedStatus')"
                 :placeholder="$t('groupExpectedStatusPlaceholder')"
+                :separator="EXPECTED_STATUS_SEPARATOR"
+                @update:model-value="setExpectedStatusTags"
               />
             </div>
           </div>
@@ -459,6 +469,7 @@
               <button
                 type="button"
                 role="tab"
+                :aria-selected="targetMode === 'dynamic'"
                 :class="['tab', targetMode === 'dynamic' && 'tab-active']"
                 @click="setTargetMode('dynamic')"
               >
@@ -467,6 +478,7 @@
               <button
                 type="button"
                 role="tab"
+                :aria-selected="targetMode === 'static'"
                 :class="['tab', targetMode === 'static' && 'tab-active']"
                 @click="setTargetMode('static')"
               >
@@ -1222,6 +1234,7 @@ watch(showBandwidthHelp, (open) => {
 // 关键词标签输入:还没回车提交的文字放在 pending 里,保存 / 关弹窗时由 commit() 收进标签
 const keywordInput = ref<InstanceType<typeof TagInput> | null>(null)
 const excludeInput = ref<InstanceType<typeof TagInput> | null>(null)
+const expectedStatusInput = ref<InstanceType<typeof TagInput> | null>(null)
 const keywordPending = ref('')
 const excludePending = ref('')
 const showExclude = ref(false)
@@ -1533,6 +1546,14 @@ const allLanesSingle = computed(() => (draft.value?.lanes ?? []).every((l) => va
 const anyAutoLaneMulti = computed(() =>
   (draft.value?.lanes ?? []).some((l) => !l.manual && validCount(l) > 1),
 )
+// 526:故障转移只有「至少一个自动页签且含多个有效节点」才允许开启节点评分;其余页签下置灰并显示为关
+const bandwidthToggleDisabled = computed(() => isFailover.value && !anyAutoLaneMulti.value)
+const bandwidthChecked = computed({
+  get: () => !!draft.value?.bandwidth && !bandwidthToggleDisabled.value,
+  set: (v: boolean) => {
+    if (draft.value && !bandwidthToggleDisabled.value) draft.value.bandwidth = v
+  },
+})
 // 容差项的悬浮说明:开了带宽择优(综合评分)→ 容差不参与比较;否则按「全单节点 / 有自动多节点页签 / 只有手动多节点页签」分三种
 const toleranceTip = computed(() => {
   if (draft.value?.bandwidth) return t('groupToleranceDisabledByScoring')
@@ -1660,6 +1681,7 @@ const paramsHoldSeconds = computed<number>({
 // 「自定义测速地址」折叠区:默认收起
 const showCustomTestUrl = ref(false)
 const customTestUrlId = `group-test-url-${Math.random().toString(36).slice(2, 8)}`
+const expectedStatusInputId = `group-expected-status-${Math.random().toString(36).slice(2, 8)}`
 
 // 类型切换:普通 ↔ 故障转移之间成员形状不同,两边各留一份草稿便于切回;组成员进不了页签的列出来拦住保存
 const lastType = ref<OpenboxGroupType>('urltest')
@@ -2071,6 +2093,16 @@ const persist = async (next: OpenboxUserGroup[]) => {
 }
 
 // 「可接受状态码」:200-399 或 204,多段用 / 连接;空 / * = 用全局设置。写法不对返回 null(服务端校验同一套规则)
+const EXPECTED_STATUS_SEPARATOR = /[/,，\r\n]+/
+const expectedStatusTags = computed(() =>
+  (draft.value?.expectedStatus || '')
+    .split(EXPECTED_STATUS_SEPARATOR)
+    .map((s) => s.trim())
+    .filter(Boolean),
+)
+const setExpectedStatusTags = (tags: string[]) => {
+  if (draft.value) draft.value.expectedStatus = tags.join('/')
+}
 const normalizeExpectedStatus = (raw: string | undefined): string | null => {
   const text = (raw ?? '').trim().replace(/\s+/g, '')
   if (!text || text === '*') return ''
@@ -2091,6 +2123,7 @@ const saveDraft = async (typeChangeConfirmed = false) => {
   // 还停在输入框里没回车的关键词先收进标签,免得保存时丢掉
   keywordInput.value?.commit()
   excludeInput.value?.commit()
+  expectedStatusInput.value?.commit()
   // 保存时再做一次范围校正,避免输入框尚未触发 blur 时把临时值写进配置。
   if (draft.value.type === 'urltest' || draft.value.type === 'failover' || draft.value.type === 'loadbalance') normalizeIntervalSeconds()
   if (draft.value.type === 'selector') delete draft.value.bandwidth
@@ -2163,6 +2196,7 @@ const saveDraft = async (typeChangeConfirmed = false) => {
       // 页签是唯一的成员来源:members / keywords 清空;页签名去掉首尾空白
       item = {
         ...base, mode: 'static', members: [], keywords: [],
+        ...(anyAutoLaneMulti.value ? {} : { bandwidth: false }),
         lanes: (base.lanes ?? []).map((l) => ({
           ...cloneLane(l),
           name: l.name.trim(),
