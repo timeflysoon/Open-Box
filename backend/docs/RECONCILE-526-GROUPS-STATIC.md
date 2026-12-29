@@ -41,3 +41,11 @@
 ## 未改动/边界
 
 - 未改 `uninstall.sh` 与例外 F，未触碰 A~H 例外；未恢复 mihomo 既有 `timeout` 差异（本轮只对齐添加分组四项/故障转移页签/负载均衡默认间隔）。未提交 `backend/internal/nodequality/tmp_verify5_test.go`。
+
+
+## Release 验证（v1.1.573）
+
+- 发布：tag `v1.1.573` → `0aa73876838232b7d034e21636d809871bc08fe5`；Release `v1.1.573`（2026-12-28T19:15:36Z，draft=false、prerelease=false，30 资产全部 uploaded，`release-notes.md` 与正文一致）。包内 `meta.json`：`version=v1.1.573`、`sourceCommit=0aa73876…`、`builtAt=2026-12-28T19:10:54Z`、`openbox-core=ecba53d8…`、sing-box `1.14.4-openbox-72`、Mihomo `v1.19.34-openbox.33`、规则库 `0683769f…de38`。
+- 资产（`E:/tmp/release573/all`）：30/30 大小与 API 一致、下载 HTTP 200；13 个 `.sha256` 校验全 OK，`SHA256SUMS` 双架构两条 OK；`update.sh` `653c0b0b…`/`install.sh` `cd8e3f21…`/`uninstall.sh` `7323d86d…` 与 tag 树内一致；x64 apk `fa7d9c5e…`（`.6` 安装用 apk 同值）。
+- `.6` 真机（Release x64 apk 安装，apk DB `open-box 1.1.573-r0 x86_64`）：`/api/openbox/update/check` → `current=v1.1.573, latest=v1.1.573, hasUpdate=false`；headless Edge「设置→分组→添加分组」四项 `option` 与 `.5`（526）逐项一致（`selector` 手动选择 / `urltest` 自动优选 / `failover` 故障转移 / `loadbalance` 负载均衡，默认 300/100；`E:/tmp/release573/ui-573.json`）；发布 dist `SubscriptionsPage-Dk7J4lEB.js`（sha256 `50f3cfb7…`）option 顺序 selector→urltest→failover→loadbalance，含 `excludeKeywordMode`。
+- Release 行为（`E:/tmp/release573/verify.json`）：PUT 临时故障转移组 `tmp-rel573-dyn` 200，动态 lane 保存 `mode:"dynamic"`、`excludeKeywords:["__no_such_node_573__"]`、`subscriptionIds` 1 项；mihomo 落盘 `__fo:tmp-rel573-dyn:l1` 为 18 代理 url-test（interval 300、tolerance 100），父 select `["__fo:tmp-rel573-dyn:l1","🇭🇰香港HKT03","REJECT"]`；还原后 groups 与基线相等、`pending=false`、mihomo 运行、1 订阅 18 节点 4 组。`.5` 未改，`.6` 保持 v1.1.573 发布版基线。
