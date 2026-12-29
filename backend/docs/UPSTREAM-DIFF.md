@@ -1604,3 +1604,8 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 前端按 526 补齐客户端页签结构/交互：地区/节点/本地/内容过滤卡片类名、标题行、按钮与无障碍标签；节点码图标与协议标签；本地分流直连 DNS 开关改可点整行文字（仍 PUT `clientSystemDns`）。
 - 地区组编辑弹窗补 `mobile-fullscreen`、三页签按 526 懒挂载并保留已访问页草稿、规则行补 `data-rule-format` 格式化按钮与 ipaddr 校验、TagInput/GeoRuleValue/DNS 表单布局；内容过滤规则集行与按钮属性；确认弹窗默认 `max-w-lg` 与 `whitespace-pre-wrap`。
 - 仅改前端 `panel/src/components/clientapp/*`、`components/common/ConfirmDialog.vue`、`components/routing/GeoRuleValue.vue`、`helper/shareLink.ts`；后端无差异未改。`.6` 真机对照 `.5`（三语、sing-box/mihomo、390px、规则格式化、DNS 开关、弹窗与接口）通过，详见 `backend/docs/RECONCILE-526-CLIENT-STATIC.md` 第 2 节。
+
+## 2026-12-29 设置页五组弹窗对齐 526（追加）
+
+- 预检与结果：`backend/docs/RECONCILE-526-DIALOGS5-STATIC.md`（10 行预检表 + 第 2 节真机记录）。5 组弹窗（添加/修改分组、添加目标分流、修改前置自定义分流、添加终端规则、添加链式代理、添加服务器）后端校验/接口无差异；修复前端 4 个文件：`NodeGroupsPanel.vue` 可接受状态码改 TagInput、故障转移节点评分开关按自动多节点页签置灰并清 `bandwidth:false`、补无障碍标签；`RoutingPoliciesCard.vue` 备注上限 40→60、TagInput label、格式化按钮常显置灰、自定义页签 aria-label、解锁模式 `v-segmented`；`ChainProxyManager.vue` 移除名称 `maxlength=64`；终端/链式代理展开的自定义 DNS 面板补标题（仍单条，不加「添加 DNS」，遵守例外 G）。
+- 验证：`.6` 部署新 dist，与 `.5` 对照 zh-CN 24 步交互、三语快照、sing-box/mihomo 双内核一致（仅例外 C/G 与动态值）；`.6` 临时 `routing.custom`/groups 已还原；本地 type-check/build/verify-i18n 通过，Backend CI run `52533568844` 全 success。
