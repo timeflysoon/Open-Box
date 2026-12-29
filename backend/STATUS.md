@@ -1078,3 +1078,5 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 预检与逐项结论：新增 `backend/docs/RECONCILE-526-DNS-STATIC.md`（18 行预检表 + 真机对照）。DNS 页 6 个板块（劫持/上游/指定域名 DNS/重写/域名过滤/域名解析查询）按 462 明文、main 源码、526 `.5` 运行态与 526 分块核对：三语键除例外 G 的 `customDnsAdd` 外无差异；`DnsPage` 520→526 非混淆字面量一致；除例外 E（fakeIpFilter）与 G（指定域名 DNS 多上游/备用 DNS）外，真机 UI/弹窗/校验/上游测试/四接口及两内核一致。
 - 修复：`panel/src/components/dns/DnsUpstreamCard.vue` 的 `needsBootstrap` 改为调用 `@/helper/dohAddress.needsDnsBootstrap(protocol, server, port, dohPath)`（删除本地 `dotHostOf`/旧判断）；526 的 DoH 仅在地址为域名时显示「DoH/DoT 解析 DNS」，地址为空或 IP 不显示，main 改前 DoH 恒显示并保存 bootstrap。仅前端改动；未动 A~H。
 - 验证：`npm run type-check`、`npm run build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n` 通过；新 dist 部署 `.6` 后 `.5`/`.6` 10 组输入弹窗 DOM 全等、上游弹窗 4 协议 tour `diff=0`；真机逐项对照两内核与三语，临时修改均恢复（sing-box/dnsmasq/fakeIpForProxy=true/pending=false）。`.6` 保留新 dist，`.5` 无持久改动。
+
+- 推送:`87e7210c` 的 Backend CI run `52483919680`(Test / Build (amd64) / Build (arm64))全 success。
