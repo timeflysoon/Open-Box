@@ -24,6 +24,7 @@ type RouteTestInput struct {
 // PredictRouteInput 是 POST /api/openbox/penetration 的请求体。
 type PredictRouteInput struct {
 	Target string `json:"target"`
+	Port   any    `json:"port,omitempty"`
 }
 
 // Input 按 routetest 的端口口径(数字或数字字符串,1–65535 的整数才算)转成内部输入。

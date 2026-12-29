@@ -2,7 +2,6 @@ package singbox
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,17 +19,9 @@ import (
 // 只读配置、只发这一个请求,不碰进程和配置。内核没在跑、没开控制接口、或鉴权失败都返回 error,
 // 由调用方当作「这一层没清掉」处理。
 func KernelFlushDNS(ctx context.Context, configFile string) error {
-	b, err := readLimited(configFile, 16<<20)
+	addr, secret, _, err := loadConfigSummary(configFile)
 	if err != nil {
-		return fmt.Errorf("读不到当前配置: %w", err)
-	}
-	var cfg map[string]any
-	if err := json.Unmarshal(b, &cfg); err != nil {
-		return errors.New("当前配置不是合法 JSON")
-	}
-	addr, secret := controllerOf(cfg)
-	if addr == "" {
-		return errors.New("配置里没有开启控制接口")
+		return err
 	}
 	return KernelFlushDNSAt(ctx, addr, secret)
 }

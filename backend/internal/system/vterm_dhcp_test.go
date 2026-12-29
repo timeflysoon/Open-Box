@@ -438,6 +438,52 @@ func TestParseDHCPLease(t *testing.T) {
 	}
 }
 
+func TestVTermReusedDHCPReusesCachedLease(t *testing.T) {
+	ctx := context.Background()
+	n, d, _ := newDHCPNet(t)
+	v, err := n.Ensure(ctx, "br-lan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := n.AcquireDHCP(ctx, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Ms < 0 {
+		t.Fatalf("首次取址耗时应记录:%+v", first)
+	}
+	v2, err := n.Ensure(ctx, "br-lan")
+	if err != nil || !v2.Reused {
+		t.Fatalf("应沿用虚拟终端:%+v err=%v", v2, err)
+	}
+	before := len(d.dcalls)
+	second, err := n.AcquireDHCP(ctx, v2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.dcalls) != before {
+		t.Fatalf("沿用终端不该重新取址/清地址:%v", d.dcalls[before:])
+	}
+	if second.IP != first.IP || second.Gateway != first.Gateway || second.Ms != first.Ms || len(second.DNS) != len(first.DNS) {
+		t.Fatalf("第二次应原样复用首次租约:first=%+v second=%+v", first, second)
+	}
+	// 拆掉重建后缓存必须作废,不能拿上次的租约。
+	if err := n.Teardown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	v3, err := n.Ensure(ctx, "br-lan")
+	if err != nil || v3.Reused {
+		t.Fatalf("重建后不应标记沿用:%+v err=%v", v3, err)
+	}
+	before = len(d.dcalls)
+	if _, err := n.AcquireDHCP(ctx, v3); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.dcalls) == before {
+		t.Fatal("重建后应重新取址")
+	}
+}
+
 // 真实 DHCP:沙箱里用 busybox 的 udhcpd 当服务器、udhcpc 当客户端。要 root、netns、busybox(带 udhcpc / udhcpd),缺一样就跳过。
 func TestVTermRealDHCP(t *testing.T) {
 	for _, kind := range []string{"udhcpc", "dhcpcd", "dhclient"} {

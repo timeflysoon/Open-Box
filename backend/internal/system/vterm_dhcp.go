@@ -118,6 +118,11 @@ func (n *VTermNet) AcquireDHCP(ctx context.Context, v VirtualTerminal) (DHCPLeas
 	if n.cur == nil || n.cur.Namespace != ns || n.cur.PeerIf != peer || v.Namespace != ns || v.PeerIf != peer {
 		return DHCPLease{}, errors.New("这不是本程序当前在用的虚拟终端,没有取址")
 	}
+	// 沿用的虚拟终端直接复用第一次取到的租约(与上游 462/526 的 state.lease 一致):
+	// 不再重跑 DHCP、也不清地址和路由。dhcpMs 仍保留首次取址耗时,前端 source.reused=true。
+	if v.Reused && n.lease != nil {
+		return *n.lease, nil
+	}
 	client, kind, err := n.dhcpClient()
 	if err != nil {
 		return DHCPLease{}, err
@@ -146,6 +151,8 @@ func (n *VTermNet) AcquireDHCP(ctx context.Context, v VirtualTerminal) (DHCPLeas
 			return DHCPLease{}, err
 		}
 	}
+	saved := lease
+	n.lease = &saved
 	return lease, nil
 }
 

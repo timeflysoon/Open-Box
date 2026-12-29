@@ -20,6 +20,12 @@ type HoldProber interface {
 	ProbeHold(ctx context.Context, ns string, req nsprobe.Request, during func(nsprobe.Result)) (nsprobe.Result, string, error)
 }
 
+// HoldEventProber 是能提前报 connected 事件的探测器(*nsprobe.Exec 实现):TCP 连上、响应还没回来时就能
+// 开始查内核连接表,和上游 462/526 一样让证据收集与等待响应并行。
+type HoldEventProber interface {
+	ProbeHoldEvents(ctx context.Context, ns string, req nsprobe.Request, onConnected, during func(nsprobe.Result)) (nsprobe.Result, string, error)
+}
+
 // RouteGetter 问系统路由(*routeget.Getter 实现)。
 type RouteGetter interface {
 	Get(ctx context.Context, dst, src, iif string) (routeget.Info, error)
@@ -44,9 +50,11 @@ func (h *handlers) viewConfig(ctx context.Context) routetest.ViewConfig {
 	cfg := routetest.ViewConfig{}
 	if h.d.KernelKind != nil && h.d.KernelKind(ctx) == "mihomo" {
 		cfg.Mihomo = true
-	}
-	if h.d.Builtin != nil {
-		cfg.Direct, cfg.Block = h.d.Builtin(ctx)
+		// 内置出站改名只有 mihomo 才用得上(sing-box 的 rule 自带可读文本);不按内核跳过的话,
+		// 每次终端测试都会白白重算一遍 mihomo 组与内置 tag,白白吃 CPU。
+		if h.d.Builtin != nil {
+			cfg.Direct, cfg.Block = h.d.Builtin(ctx)
+		}
 	}
 	return cfg
 }
@@ -54,7 +62,7 @@ func (h *handlers) viewConfig(ctx context.Context) routetest.ViewConfig {
 // lookupKernel 在连接还开着的时候查内核连接表。刚建立的连接不会立刻出现在表里,链路也往往只记到节点组
 // (叶子节点还在拨号),所以这里按上游的节奏重试几次,并在一小会儿后重读一次拿更长的链路。
 // 一次没查到就判「没进内核」会把正常走代理的连接说成「连接表里没找到」——那是错判,不是事实。
-func (h *handlers) lookupKernel(ctx context.Context, srcIP string, r nsprobe.Result) *kernelLook {
+func (h *handlers) lookupKernel(ctx context.Context, srcIP string, tunMark uint32, r nsprobe.Result) *kernelLook {
 	k := &kernelLook{}
 	if r.LocalPort == 0 {
 		return k
@@ -78,8 +86,19 @@ func (h *handlers) lookupKernel(ctx context.Context, srcIP string, r nsprobe.Res
 				hit = c // 同一个来源地址 + 端口只会有一条;万一重复取最后一条
 			}
 			if hit != nil {
+				// 与 462/526 一致:先认到这条连接就停，链路可能还只记到节点组，
+				// 由下面等 250ms 后的重读补全；不要在这里反复等到 chains 非空。
 				k.conn = hit
-				if len(hit.Chains) > 0 || time.Now().After(deadline) {
+				break
+			}
+		}
+		// 内核连接表里没有,但 conntrack 已经能看到这条流且没被改写成进内核、也没打 tun 标记(旁路直连):
+		// 再等内核连接表也不会出现,直接结束,不要白等到 1.5 秒(旁路连接不必等)。
+		if k.conn == nil && h.d.Conntrack != nil && r.LocalPort != 0 && r.ConnectTo != "" && r.Port != 0 {
+			if entries, err := h.d.Conntrack.Find(ctx, conntrack.Query{Proto: "tcp", Src: srcIP, Sport: r.LocalPort, Dst: r.ConnectTo, Dport: r.Port}); err == nil && len(entries) > 0 {
+				ct := entries[len(entries)-1]
+				rewritten := !sameIP(ct.RSrc, ct.Dst) || ct.RSport != ct.Dport
+				if !rewritten && ct.Mark != tunMark {
 					break
 				}
 			}
@@ -98,7 +117,8 @@ func (h *handlers) lookupKernel(ctx context.Context, srcIP string, r nsprobe.Res
 		k.err = lastErr
 	}
 	// 链路刚建时可能只记到节点组:再等一会儿重读一次,更长就用后面这份
-	if k.conn != nil && k.conn.ID != "" {
+	// 首次命中通常已经带完整链路(叶子 + 组,至少两项);只有只记到节点组一项时才需要等 250ms 重读补全。
+	if k.conn != nil && k.conn.ID != "" && len(k.conn.Chains) < 2 {
 		select {
 		case <-ctx.Done():
 		case <-time.After(kernelChainSettle):

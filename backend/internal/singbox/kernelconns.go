@@ -56,23 +56,15 @@ type KernelSnapshot struct {
 // KernelConnections 读正在运行的 sing-box 的连接快照(只读,GET /connections,sing-box 官方 Clash API)。
 // 控制地址和 secret 取自正式配置;内核没在跑、没开控制接口、鉴权失败都返回 error。
 func KernelConnections(ctx context.Context, configFile string) (KernelSnapshot, error) {
-	b, err := readLimited(configFile, 16<<20)
+	addr, secret, direct, err := loadConfigSummary(configFile)
 	if err != nil {
-		return KernelSnapshot{}, fmt.Errorf("读不到当前配置: %w", err)
-	}
-	var cfg map[string]any
-	if err := json.Unmarshal(b, &cfg); err != nil {
-		return KernelSnapshot{}, errors.New("当前配置不是合法 JSON")
-	}
-	addr, secret := controllerOf(cfg)
-	if addr == "" {
-		return KernelSnapshot{}, errors.New("配置里没有开启控制接口")
+		return KernelSnapshot{}, err
 	}
 	snap, err := KernelConnectionsAt(ctx, addr, secret)
 	if err != nil {
 		return KernelSnapshot{}, err
 	}
-	snap.DirectTags = directTagsOf(cfg)
+	snap.DirectTags = direct
 	return snap, nil
 }
 

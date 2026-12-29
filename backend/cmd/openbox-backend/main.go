@@ -1546,6 +1546,16 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Resolved: func(ctx context.Context) bool { return system.FlushResolved(ctx, system.ExecRunner) },
 		Log:      log,
 	}
+	// 526 的 FlushFullDNSCache:只清内核、7854 重写、dnsmasq/resolved,不刷新节点直连 IP。
+	// 路由页的规则推算/真实访问/模拟终端只用这一层;dnsFlushLayers 里的 NodeDirect 会做整份
+	// gen.Build(解析所有节点地址),每次点击都多算一遍配置,明显拖慢响应并抬高 CPU。
+	probeDNSFlush := dnscache.Layers{
+		Kernel:   dnsFlushLayers.Kernel,
+		Rewrite:  dnsFlushLayers.Rewrite,
+		Dnsmasq:  dnsFlushLayers.Dnsmasq,
+		Resolved: dnsFlushLayers.Resolved,
+		Log:      log,
+	}
 	// 现算「此刻分流设置」的指纹(core 的 routingFingerprint,与上游 system/deploy.mjs 第 329 行同一个调用):
 	// 部署成功时记进 config.meta.json 的 routingHash,翻面之前拿两者比——不一致说明分流改过而内核还在跑
 	// 旧配置,按新设置算开关会写错文件(上游 api/deploy-runner.mjs 的 applyHotFlip 第 262 行那道闸)。
@@ -3144,7 +3154,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			return kctl.Connections(ctx)
 		},
 		FlushDNS: func(ctx context.Context) error {
-			return kctl.FlushDNS(ctx)
+			if r := probeDNSFlush.Flush(ctx); !r.Any() {
+				return errors.New("内核和本机的 DNS 缓存都没清掉")
+			}
+			return nil
 		},
 		// 域名目标先经内核的 DNS 入站真问一次(档案开了 IPv6 才再问 AAAA)
 		IPv6: func(ctx context.Context) bool {
@@ -3216,7 +3229,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		// 探测前清 DNS 缓存:内核的答案按线路缓存,不清会拿上一条线路问出来的;dnsmasq 命中缓存时内核连这次
 		// 查询都收不到(占位地址可能已经不在内核的映射表里,连上去就是超时)。上游 terminal-test 同样先清这两层。
 		FlushDNS: func(ctx context.Context) error {
-			if r := dnsFlushLayers.Flush(ctx); !r.Any() {
+			if r := probeDNSFlush.Flush(ctx); !r.Any() {
 				return errors.New("内核和本机的 DNS 缓存都没清掉")
 			}
 			return nil

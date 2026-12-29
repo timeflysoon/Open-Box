@@ -1615,3 +1615,7 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 预检与结果：新增 `backend/docs/RECONCILE-526-SUBSCRIPTIONS-STATIC.md`。订阅管理：添加/修改订阅弹窗节点 DNS 顺序、底栏保存/登录/预览进度与预览可保存对齐 526（例外 G 不补添加 DNS）；分享弹窗与刷新订阅提示无差异；预览测速补 `testUrl`（合法覆盖、非法回落）、`occurrences`（等长数组、正数 floor、其余按同名次序回退）、按 `originalTag` 映射、同名出站唯一内部 tag、`not-found`+`not found`，前端按原名+序号保存并带设置测速地址/超时。
 - 解锁小卡片：`NodeUnlockPanel.vue` 按 526 改三列网格/地区列/状态列/分组/分隔/检测时间/untested/骨架/空态刷新/缓存与保留旧结论；后端 `nodeunlock` 无缓存非刷新立即回 12 项 `untested` 占位（0.0s，不探测不落库），手动刷新才探测，item 带 `at`、顶层显式 `cached`。
 - 验证：`.6` 部署新 backend+dist，`.5`/`.6` API 与三语（zh-CN/zh-TW/en-US）双内核（sing-box/mihomo）DOM 快照一致；`.6` 基线恢复（profile/groups/panelSettings 逐字段相等），两机最终 sing-box running、pending=false。本地全量 backend 测试（除平台相关包）、vet、panel type-check/build、verify-i18n 通过；`4188d28d`（测试修正 `de39df15`）的 Backend CI run `52567331751` 全 success。
+
+## 2026-12-30 连接 → 路由快捷站点与快速切换对齐 526（追加）
+
+- 预检与结果：新增 `backend/docs/RECONCILE-526-ROUTE-SITES-STATIC.md`（9 行预检表 + 改动 + 真机证据）。前端 `RouteComparison.vue` watcher 取消防抖/旧响应并按 target/port/mode/method 快照校验，模式切换保留旧数据，三语 `aria-description`/`aria-label`/`v-tip` 对齐；`api/openbox.ts`、`penetration.go`、`dnsdiag.go` 补规则查询端口参数。后端终测 `connected` 事件并行取证、去掉响应体读取与固定等待、`lookupKernel` 提前命中/旁路早退、vterm 复用租约缓存、sing-box 配置摘要缓存；真机 `.5/.6` 快速轮点请求数与耗时、三语/双内核 DOM、内存占用均通过，详见文档。

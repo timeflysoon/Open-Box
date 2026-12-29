@@ -682,6 +682,33 @@ func TestExecProbeHold(t *testing.T) {
 			t.Fatalf("%v", err)
 		}
 	})
+	t.Run("connected 事件先回调,最终结果出来再调 during", func(t *testing.T) {
+		lines := `{"event":"connected","url":"a","port":80,"method":"GET","ok":false,"localPort":40002,"connectMs":5,"connectTo":"1.2.3.4"}` + "\n" + line
+		fp := &fakeProc{stdout: strings.NewReader(lines), stdinClosed: make(chan struct{})}
+		var started []string
+		var order []string
+		var connected Result
+		res, _, err := holdExec(fp, &started).ProbeHoldEvents(context.Background(), "openbox-probe", Request{Target: "a.b", Method: "GET"},
+			func(r Result) {
+				order = append(order, "connected")
+				connected = r
+				select {
+				case <-fp.stdinClosed:
+					t.Error("connected 回调时 stdin 不该已经关")
+				default:
+				}
+			},
+			func(Result) { order = append(order, "during") })
+		if err != nil || !res.OK || res.LocalPort != 40001 || connected.LocalPort != 40002 || connected.ConnectTo != "1.2.3.4" || connected.ConnectMs == nil || *connected.ConnectMs != 5 {
+			t.Fatalf("res=%+v err=%v connected=%+v", res, err, connected)
+		}
+		if strings.Join(order, ",") != "connected,during" {
+			t.Fatalf("回调顺序:%v", order)
+		}
+		if !strings.Contains(started[6], `"emitConnected":true`) {
+			t.Fatalf("请求里应要求子进程发 connected 事件:%q", started)
+		}
+	})
 }
 
 // tlsFor 取一个已启动的 TLS 测试服务器的端口和信任它的 tls.Config。

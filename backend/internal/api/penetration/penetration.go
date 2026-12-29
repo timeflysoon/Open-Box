@@ -9,7 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/dnsdiag"
 	"github.com/timeflysoon/Open-Box/backend/internal/httpx"
@@ -19,6 +22,39 @@ import (
 // Service 是本分组要用的功能(*penetration.Service 满足)。
 type Service interface {
 	Query(ctx context.Context, target string) (*penetration.Result, error)
+}
+
+// optionsService 是 *penetration.Service 的可选能力:带上已知目标端口推算。
+type optionsService interface {
+	QueryWithOptions(ctx context.Context, raw string, port int, network string) (*penetration.Result, error)
+}
+
+var errPortRange = errors.New("port must be 1-65535")
+
+// parsePredictPort 按 462/526 的口径校验规则路由的 port:缺省 / null / 空串表示未指定;
+// 数字必须是 1-65535 的整数,字符串去掉首尾空白后必须是纯十进制整数(8080.0 不算)。
+func parsePredictPort(raw any) (int, error) {
+	switch v := raw.(type) {
+	case nil:
+		return 0, nil
+	case float64:
+		if v != math.Trunc(v) || v < 1 || v > 65535 {
+			return 0, errPortRange
+		}
+		return int(v), nil
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return 0, nil
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > 65535 {
+			return 0, errPortRange
+		}
+		return n, nil
+	default:
+		return 0, errPortRange
+	}
 }
 
 // Deps 是本分组的依赖。
@@ -62,7 +98,32 @@ func (h *handlers) query(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &in) {
 		return
 	}
-	res, err := h.s.Query(r.Context(), in.Target)
+	port, portErr := parsePredictPort(in.Port)
+	if portErr != nil {
+		// 462/526 都先校验 target 再校验 port:两个都错时回 target 的错误。
+		if _, terr := penetration.ParseTarget(in.Target); terr != nil {
+			var ie *penetration.InputError
+			if errors.As(terr, &ie) {
+				httpx.Message(w, http.StatusBadRequest, ie.Msg)
+			} else {
+				httpx.Message(w, http.StatusBadRequest, terr.Error())
+			}
+			return
+		}
+		httpx.Message(w, http.StatusBadRequest, portErr.Error())
+		return
+	}
+	var res *penetration.Result
+	var err error
+	if port > 0 {
+		if os, ok := h.s.(optionsService); ok {
+			res, err = os.QueryWithOptions(r.Context(), in.Target, port, "")
+		} else {
+			res, err = h.s.Query(r.Context(), in.Target)
+		}
+	} else {
+		res, err = h.s.Query(r.Context(), in.Target)
+	}
 	if err != nil {
 		var ie *penetration.InputError
 		switch {

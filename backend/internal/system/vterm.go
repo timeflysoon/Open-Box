@@ -112,8 +112,9 @@ type VTermNet struct {
 	LookPath  func(file string) (string, error)
 	ScriptDir string
 
-	mu  sync.Mutex
-	cur *VirtualTerminal // 本进程建好、仍在用的
+	mu    sync.Mutex
+	cur   *VirtualTerminal // 本进程建好、仍在用的
+	lease *DHCPLease       // 本次虚拟终端生命周期里第一次取到的租约;沿用终端不再重新取址(与 462/526 对齐)
 }
 
 func (n *VTermNet) names() (ns, host, peer string) {
@@ -379,6 +380,7 @@ func (n *VTermNet) Ensure(ctx context.Context, lanDevice string) (VirtualTermina
 	if n.cur != nil {
 		n.cur = nil
 	}
+	n.lease = nil
 
 	// 先拆遗留(上次异常退出、或上面判断不能沿用的)。拆不干净就不继续建。
 	if err := n.teardownLocked(ctx); err != nil {
@@ -461,6 +463,7 @@ func (n *VTermNet) Ensure(ctx context.Context, lanDevice string) (VirtualTermina
 	}
 	t := VirtualTerminal{Namespace: ns, HostIf: host, PeerIf: peer, LANDevice: lanDevice, MAC: VTermMAC}
 	n.cur = &t
+	n.lease = nil
 	return t, nil
 }
 
@@ -480,6 +483,7 @@ func (n *VTermNet) Teardown(ctx context.Context) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.cur = nil
+	n.lease = nil
 	return n.teardownLocked(ctx)
 }
 
@@ -498,6 +502,7 @@ func (n *VTermNet) Recover(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	n.cur = nil
+	n.lease = nil
 	return true, n.teardownLocked(ctx)
 }
 

@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/conntrack"
@@ -313,6 +314,31 @@ func (h *handlers) probe(ctx context.Context, out map[string]any, env probeEnv, 
 	var res nsprobe.Result
 	var stderr string
 	var err error
+	// 入口取证可以和等待 HTTP 响应并行:子进程 TCP 连上就发 connected 事件,这里立即起 goroutine 查
+	// 内核连接表(含等链路补全)和 conntrack/route/nft;结果先写进局部 map,等探测结束后再并进响应。
+	canGather := h.d.Conntrack != nil || h.d.Route != nil
+	tunMark := uint32(defaultTunInputMark)
+	if env.firstLayer != nil {
+		tunMark = env.firstLayer.InputMark
+	}
+	var gatherWG sync.WaitGroup
+	gatherStarted := false
+	var gatheredOut, gatheredEx map[string]any
+	startGather := func(r nsprobe.Result) {
+		if gatherStarted {
+			return
+		}
+		gatherStarted = true
+		gatherWG.Add(1)
+		go func() {
+			defer gatherWG.Done()
+			kk := h.lookupKernel(ctx, env.srcIP, tunMark, r)
+			go2 := map[string]any{}
+			ex2 := map[string]any{}
+			h.fillKernelAndEntry(ctx, go2, ex2, env, in, r, kk)
+			gatheredOut, gatheredEx = go2, ex2
+		}()
+	}
 	// 域名目标:先清内核和 dnsmasq 的 DNS 缓存(上游同样在这一步做,顺序也一样:先清缓存,再接日志)。
 	// 不清的话 dnsmasq 会用自己的缓存答,内核收不到这次查询:一是拿到的占位地址可能已经不在内核的映射表里,
 	// 二是日志里截不到内核的处理过程,「真实路由」这一栏就没有证据可看。
@@ -341,17 +367,19 @@ func (h *handlers) probe(ctx context.Context, out map[string]any, env probeEnv, 
 	hp, canHold := h.d.Prober.(HoldProber)
 	hold := canHold && h.d.Kernel != nil
 	if hold {
-		res, stderr, err = hp.ProbeHold(ctx, env.ns, req, func(r nsprobe.Result) { k = h.lookupKernel(ctx, env.srcIP, r) })
+		if he, ok := h.d.Prober.(HoldEventProber); ok && canGather {
+			res, stderr, err = he.ProbeHoldEvents(ctx, env.ns, req, startGather, nil)
+		} else {
+			res, stderr, err = hp.ProbeHold(ctx, env.ns, req, func(r nsprobe.Result) { k = h.lookupKernel(ctx, env.srcIP, tunMark, r) })
+		}
 	} else {
 		res, stderr, err = h.d.Prober.Probe(ctx, env.ns, req)
 	}
-	if tap != nil {
-		select { // 日志经 WebSocket 送过来有一点延迟
-		case <-time.After(kernelLogSettle):
-		case <-ctx.Done():
-		}
-		stopTap()
+	if gatherStarted {
+		gatherWG.Wait()
 	}
+	// 内核日志都在 DNS 查询和建连之前产生;响应回来时已经送到,直接关订阅,不再额外等(与 462/526 一致)。
+	stopTap()
 	port := in.Port
 	if port == 0 {
 		port = 443
@@ -411,7 +439,14 @@ func (h *handlers) probe(ctx context.Context, out map[string]any, env probeEnv, 
 	// 入口取证该不该跑,和上游 api/terminal-test.mjs 的 startGather 一致:连上了就跑;没连上但失败发生在
 	// 连接阶段也跑(SYN_SENT 那条照样能说明包被送去了哪);DNS 阶段就失败时不跑,直接按「没连上」回。
 	// 判旁路不需要内核连接表,所以没接 Kernel 时照样做,只有「内核里有没有这条连接」这一项退化成 seen:false。
-	if (h.d.Conntrack != nil || h.d.Route != nil) && gatherable(res) {
+	if gatherStarted {
+		for key, val := range gatheredOut {
+			out[key] = val
+		}
+		if f, ok := gatheredEx["forward"]; ok {
+			ex["forward"] = f
+		}
+	} else if canGather && gatherable(res) {
 		h.fillKernelAndEntry(ctx, out, ex, env, in, res, k)
 	} else {
 		entryFallback(out, res)
@@ -421,9 +456,6 @@ func (h *handlers) probe(ctx context.Context, out map[string]any, env probeEnv, 
 		out["probeStderr"] = stderr
 	}
 }
-
-// kernelLogSettle 是探测结束后再等多久才关日志订阅。内核打日志在先、应答在后,这里只是等日志送到。
-const kernelLogSettle = 200 * time.Millisecond
 
 // flushDNSTimeout 是探测前清 DNS 缓存的上限(上游 3 秒):清不了也照常探测,不能把整次测试拖住。
 const flushDNSTimeout = 3 * time.Second

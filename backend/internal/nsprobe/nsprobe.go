@@ -35,7 +35,6 @@ const (
 	// dnsTimeout 是向每台 DNS 服务器问一次的超时。
 	dnsTimeout     = 3 * time.Second
 	defaultTCPPort = 443
-	maxBodyRead    = 64 << 10
 )
 
 // Request 是传给子命令的请求。DNS 是 DHCP 给的服务器(IPv4 地址,可写成 "ip:端口",默认 53),按顺序问。
@@ -48,6 +47,9 @@ type Request struct {
 	// HoldMs > 0:探测出结果(且连上了)之后先不关连接,等标准输入关闭或这么多毫秒(最长 MaxHoldMs)再退出。
 	// 后端趁这段时间读内核的连接表和 conntrack,认出这条连接;连接已经关了,内核连接表里就没有它了。
 	HoldMs int `json:"holdMs,omitempty"`
+	// EmitConnected:连上之后先往 stdout 打一行 {"event":"connected",...} 再打最终结果。
+	// 只给 ProbeHoldEvents 用:后端趁探测还在等响应时就开始收集证据(与 462/526 的 connected 事件一致)。
+	EmitConnected bool `json:"emitConnected,omitempty"`
 }
 
 // MaxHoldMs 是 HoldMs 的上限,防止探测进程被拖着不退出。
@@ -84,9 +86,10 @@ type Result struct {
 
 // prober 带着可被测试替换的部分。
 type prober struct {
-	tls  *tls.Config
-	hold bool     // 探测成功后连接留着,由 release 一起关
-	held []func() // hold 时要关的东西
+	tls       *tls.Config
+	hold      bool     // 探测成功后连接留着,由 release 一起关
+	held      []func() // hold 时要关的东西
+	onConnect func(Result)
 }
 
 func (p *prober) release() {
@@ -106,7 +109,12 @@ func Run(ctx context.Context, req Request) (Result, error) {
 // RunHold 与 Run 一样,但探测成功后连接不关,返回的 release 才关(可以重复调用)。
 // 后端要在连接还开着的时候去内核连接表里认它。
 func RunHold(ctx context.Context, req Request) (Result, func(), error) {
-	p := &prober{hold: true}
+	return RunHoldNotify(ctx, req, nil)
+}
+
+// RunHoldNotify 同 RunHold,onConnect 非空时在 TCP 刚连上(响应还没回来)回调一份当前结果快照。
+func RunHoldNotify(ctx context.Context, req Request, onConnect func(Result)) (Result, func(), error) {
+	p := &prober{hold: true, onConnect: onConnect}
 	res, err := p.run(ctx, req)
 	return res, p.release, err
 }
@@ -166,7 +174,7 @@ func ms(d time.Duration) *int {
 }
 
 // dialer 直连:目标是域名时连的是解析出的 IPv4(res.ConnectTo),端口不变;记下本地端口和连接耗时。
-func dial(ctx context.Context, res *Result, addr string) (net.Conn, error) {
+func dial(ctx context.Context, res *Result, addr string, onConnect func(Result)) (net.Conn, error) {
 	if res.ConnectTo != "" {
 		_, port, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -183,12 +191,15 @@ func dial(ctx context.Context, res *Result, addr string) (net.Conn, error) {
 	if ta, ok := c.LocalAddr().(*net.TCPAddr); ok {
 		res.LocalPort = ta.Port
 	}
+	if onConnect != nil {
+		onConnect(*res)
+	}
 	return c, nil
 }
 
 func (p *prober) probeTCP(ctx context.Context, target string, port int, res *Result) error {
 	start := time.Now()
-	c, err := dial(ctx, res, net.JoinHostPort(target, strconv.Itoa(port)))
+	c, err := dial(ctx, res, net.JoinHostPort(target, strconv.Itoa(port)), p.onConnect)
 	if err != nil {
 		return err
 	}
@@ -204,7 +215,7 @@ func (p *prober) probeTCP(ctx context.Context, target string, port int, res *Res
 // probeTLS 连上之后做一次 TLS 握手,耗时是「连接 + 握手」。目标是 IP 时证书通常对不上,不校验(只测连通与握手)。
 func (p *prober) probeTLS(ctx context.Context, target string, port int, res *Result) error {
 	start := time.Now()
-	c, err := dial(ctx, res, net.JoinHostPort(target, strconv.Itoa(port)))
+	c, err := dial(ctx, res, net.JoinHostPort(target, strconv.Itoa(port)), p.onConnect)
 	if err != nil {
 		return err
 	}
@@ -241,7 +252,7 @@ func (p *prober) probeTLS(ctx context.Context, target string, port int, res *Res
 func (p *prober) probeHTTP(ctx context.Context, in routetest.Input, res *Result) error {
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return dial(ctx, res, addr)
+			return dial(ctx, res, addr, p.onConnect)
 		},
 		TLSClientConfig:     p.tls,
 		TLSHandshakeTimeout: DefaultTimeout,
@@ -271,7 +282,6 @@ func (p *prober) probeHTTP(ctx context.Context, in routetest.Input, res *Result)
 		return err
 	}
 	took := time.Since(start)
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBodyRead))
 	if p.hold {
 		// 响应体没读完时关 Body 会把连接一起关掉,所以留到 release 再关
 		kept = true
@@ -372,6 +382,12 @@ func describeDNS(err error) string {
 	return "DNS 解析失败:" + msg
 }
 
+// probeWire 是子进程 stdout 的一行:最终结果 Event 为空;连上时的事件行 Event="connected"。
+type probeWire struct {
+	Event string `json:"event,omitempty"`
+	Result
+}
+
 // Main 是隐藏子命令 `ns-probe <请求 JSON>` 的入口:跑一次探测,结果 JSON 打到 stdout。
 // 请求有问题打错误到 stderr、返回 2;探测本身失败不算错(写在结果的 error 里,返回 0)。
 func Main(args []string, stdout, stderr io.Writer) int {
@@ -393,9 +409,17 @@ func MainIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	hold := req.HoldMs > 0
 	run := Run
 	var release func()
+	enc := json.NewEncoder(stdout)
 	if hold {
 		run = func(ctx context.Context, r Request) (Result, error) {
-			res, rel, err := RunHold(ctx, r)
+			var emit func(Result)
+			if req.EmitConnected {
+				emit = func(snap Result) {
+					// 事件行与最终结果同一套字段,多一个 event。父进程看到 connected 就先开始取证,不用等响应。
+					_ = enc.Encode(probeWire{Event: "connected", Result: snap})
+				}
+			}
+			res, rel, err := RunHoldNotify(ctx, r, emit)
 			release = rel
 			return res, err
 		}
@@ -408,7 +432,7 @@ func MainIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	if err := json.NewEncoder(stdout).Encode(res); err != nil {
+	if err := enc.Encode(res); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}

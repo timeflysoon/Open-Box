@@ -1116,3 +1116,10 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 真机：`.6` 部署新 backend（md5 `38508e98dc5393c712f5d3f5f8628362`）+ 新 dist；`.5`/`.6` 预览测速同名 occurrence 0/1/翻转/回退/浮点/越界与 `not-found` 逐项一致；真实订阅改名后按原名测速成功（`.6` 462ms~1070ms），UI 预览行内测速显示 `462ms`。解锁面板 API 行形状一致（`.6` 无缓存 0.0s 回 12 项 untested；refresh:true 8.0s 回 `cached:false` 且每项带 `at`）；三语（zh-CN/zh-TW/en-US）与双内核（sing-box/mihomo）DOM 快照逐项相等，untested 灰态与页头刷新 loading→结果→toast 验证通过。`.6` profile/groups/panelSettings 已恢复基线逐字段相等；`.5` 新增的 unlock record 已删除并重启；两机最终 sing-box running、pendingRestart=false。
 - 校验：`go test -count=1 -p 1`（除 mihomo/nsprobe）全通过、`GOOS=linux go vet ./...` 通过、定向 latency/nodeunlock/singbox/nodeinfo 通过；`npm run type-check`、`npm run build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n` 通过。
 - 推送：`4188d28d`（测试断言修正 `de39df15`）的 Backend CI run `52567331751`（Test / Build (amd64) / Build (arm64)）全 success。
+
+## 2026-12-30 连接→路由四站点快速切换与占用对齐 526（前端+后端）
+
+- 预检与逐项结论：见 `backend/docs/RECONCILE-526-ROUTE-SITES-STATIC.md`（9 行 462/main/526 预检表 + 第 2 节改动 + 第 3 节真机证据）。前端 `RouteComparison.vue` 统一 watcher 失效旧请求并做 target/port/mode/method 快照校验，`api/openbox.ts` + `penetration.go`/`dnsdiag.go` 补规则查询端口参数，模式切换保留旧数据，三语 `aria-description`/`aria-label`/`v-tip` 对齐；后端最终测 `connected` 事件并行取证、去掉响应体读取与固定等待、`lookupKernel` 提前命中/旁路早退、vterm 复用租约缓存、sing-box 配置摘要缓存、终测 DNS 清缓存层按 526。A~H 未动。
+- 真机：`.6` md5 `34faf604f0f3fe0b5a4d8559623dea6b` + 新 dist，与 `.5` 快速轮点（zh-CN，sing-box/mihomo 各 8 连点）均只发 1 次 penetration + 1 次 capability + 1 次 terminal-test，最终「已推算/访问成功」、无残留 loading/toast；三语/双内核 DOM 属性一致；空载 VmRSS `.6` 34.5MB / `.5` 59.7MB。具体数字与切内核后首次规则查询冷缓存说明见文档。
+- 校验：`npm run type-check`、`npm run build`、`verify-i18n.py` 通过；后端相关包 `go test`、`go vet`、`gofmt` 通过（本机 nsprobe 既有 Windows 文本断言用 `-skip TestRunFailures`）；两机最终 sing-box running、pending=false，`.5` 无持久改动。
+- 推送：待提交后补记 CI run。

@@ -13,13 +13,24 @@ import (
 )
 
 type fake struct {
-	res *penetration.Result
-	err error
-	got string
+	res        *penetration.Result
+	err        error
+	got        string
+	gotPort    int
+	gotNetwork string
 }
 
 func (f *fake) Query(_ context.Context, target string) (*penetration.Result, error) {
 	f.got = target
+	f.gotPort = 0
+	f.gotNetwork = ""
+	return f.res, f.err
+}
+
+func (f *fake) QueryWithOptions(ctx context.Context, target string, port int, network string) (*penetration.Result, error) {
+	f.got = target
+	f.gotPort = port
+	f.gotNetwork = network
 	return f.res, f.err
 }
 
@@ -54,6 +65,48 @@ func TestQueryShape(t *testing.T) {
 	for _, k := range []string{"matchError", "chainError", "routingStale", "preResolve", "assumed"} {
 		if _, has := out[k]; has {
 			t.Errorf("空的 %s 不该出现: %s", k, rec.Body)
+		}
+	}
+}
+
+func TestPredictPort(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		port int
+	}{
+		{`{"target":"www.baidu.com","port":8080}`, 8080},
+		{`{"target":"www.baidu.com","port":"8080"}`, 8080},
+		{`{"target":"www.baidu.com","port":" 8080 "}`, 8080},
+		{`{"target":"www.baidu.com","port":8080.0}`, 8080},
+		{`{"target":"www.baidu.com","port":null}`, 0},
+		{`{"target":"www.baidu.com","port":""}`, 0},
+	} {
+		f := &fake{res: &penetration.Result{Chain: []string{}}}
+		rec := do(f, http.MethodPost, tc.body)
+		if rec.Code != 200 || f.gotPort != tc.port || f.gotNetwork != "" {
+			t.Errorf("%s: code=%d port=%d network=%q body=%s", tc.body, rec.Code, f.gotPort, f.gotNetwork, rec.Body)
+		}
+	}
+	for _, tc := range []struct {
+		body string
+		msg  string
+	}{
+		{`{"target":"www.baidu.com","port":0}`, "port must be 1-65535"},
+		{`{"target":"www.baidu.com","port":70000}`, "port must be 1-65535"},
+		{`{"target":"www.baidu.com","port":-1}`, "port must be 1-65535"},
+		{`{"target":"www.baidu.com","port":1.5}`, "port must be 1-65535"},
+		{`{"target":"www.baidu.com","port":"abc"}`, "port must be 1-65535"},
+		{`{"target":"www.baidu.com","port":"8080.0"}`, "port must be 1-65535"},
+		{`{"target":"www.baidu.com","port":true}`, "port must be 1-65535"},
+		{`{"target":"www.baidu.com","port":[]}`, "port must be 1-65535"},
+		{`{"target":"www.baidu.com","port":{}}`, "port must be 1-65535"},
+		{`{"target":"-x","port":0}`, "target must be a valid domain or IP address"},
+		{`{"port":0}`, "target is required"},
+	} {
+		f := &fake{res: &penetration.Result{Chain: []string{}}}
+		rec := do(f, http.MethodPost, tc.body)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), `"message":"`+tc.msg+`"`) {
+			t.Errorf("%s: %d %s", tc.body, rec.Code, rec.Body)
 		}
 	}
 }

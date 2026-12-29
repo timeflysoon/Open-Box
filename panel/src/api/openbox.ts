@@ -1788,10 +1788,10 @@ export interface OpenboxPenetrationResult {
   }
 }
 
-export const queryPenetration = async (target: string): Promise<OpenboxPenetrationResult> => {
+export const queryPenetration = async (target: string, port?: number | null): Promise<OpenboxPenetrationResult> => {
   return requestJson<OpenboxPenetrationResult>('/api/openbox/penetration', {
     method: 'POST',
-    body: JSON.stringify({ target }),
+    body: JSON.stringify({ target, ...(port ? { port } : {}) }),
   })
 }
 
