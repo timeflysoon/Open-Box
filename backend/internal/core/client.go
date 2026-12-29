@@ -86,6 +86,23 @@ func WithMaxConcurrent(n int) Option {
 	return func(c *Client) { c.sem = make(chan struct{}, max(n, 1)) }
 }
 
+// WithInProcess 让客户端在进程内调用核心,不再起 openbox-core 子进程(对齐 526 的单进程形态)。
+// in 的入参是发给 openbox-core 的请求 JSON,返回值是它写出的响应 JSON(openbox-panel 传 core/engine.Invoke)。
+func WithInProcess(in func([]byte) []byte) Option {
+	return func(c *Client) {
+		if in == nil {
+			return
+		}
+		c.path = ""
+		c.run = func(ctx context.Context, stdin []byte) ([]byte, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return in(stdin), nil
+		}
+	}
+}
+
 // New 创建客户端。path 可以只写名字(从 PATH 找)。
 func New(path string, opts ...Option) *Client {
 	c := &Client{

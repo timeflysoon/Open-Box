@@ -147,6 +147,7 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/traffic"
 	"github.com/timeflysoon/Open-Box/backend/internal/update"
 	"github.com/timeflysoon/Open-Box/backend/internal/urlprobe"
+	coreengine "github.com/timeflysoon/Open-Box/core/engine"
 )
 
 // version 由编译时 -ldflags "-X main.version=..." 注入。
@@ -278,7 +279,7 @@ func run(args []string) int {
 		return 1
 	}
 
-	checkCore(cfg.Core, log)
+	checkCore(log)
 
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -420,7 +421,7 @@ func recoverUpdate(ctx context.Context, cfg system.Config, ln net.Listener, log 
 			return nil
 		},
 		CoreHello: func(ctx context.Context) error {
-			_, err := core.New(cfg.Core).Hello(ctx)
+			_, err := core.New("", core.WithInProcess(coreengine.Invoke)).Hello(ctx)
 			return err
 		},
 		Exit: os.Exit,
@@ -852,14 +853,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 图标库(igoutu / iconify 搜索、下载到本地、本地图标增删查):对齐上游 v0.1.509
 	iconsapi.Register(srv.Mux(), iconsapi.Deps{Store: st, Log: log})
 
-	// 全进程共用一个 core 客户端:并发名额是全进程共享的(最多 DefaultMaxConcurrent 个核心进程),
-	// 同时打开纯方法结果缓存——同一份入参的 routingFingerprint / normalizeRouting / builtinTags /
-	// forwardPlan 等只起一次进程(状态轮询的待重启判断、部署前后的 DNS 计划、翻面闸都会反复问同样的问题)。
-	// 526 是进程内调用,没有这些进程开销;分进程的架构下这是把重复调用合并掉的代价最小的做法。
-	var coreClient *core.Client
-	if core.Available(cfg.Core) {
-		coreClient = core.New(cfg.Core, core.WithMemo())
-	}
+	// core 随面板进程内链接(core/engine,对齐 526 的单进程形态):配置生成、指纹、DNS 计划都在本进程里算,
+	// 不再起 openbox-core 子进程。全进程共用一个客户端,保留纯方法结果缓存(状态轮询的待重启判断、
+	// 部署前后的 DNS 计划、翻面闸会反复问同样的 routingFingerprint / normalizeRouting / builtinTags / forwardPlan)。
+	coreClient := core.New(cfg.Core, core.WithMemo(), core.WithInProcess(coreengine.Invoke))
 	// 核心不可用时档案接口照常工作,只是旧版分流迁移和默认节点组不可用
 	var coreAPI profile.Core
 	var groupsCore nodegroups.Core
@@ -4236,21 +4233,17 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	return srv, background, nil
 }
 
-// checkCore 启动时握手一次,只记日志:核心不可用时面板的其它功能(登录、设置)仍可用,
-// 需要核心的接口(M1 起)会在调用时返回明确错误。
-func checkCore(path string, log *slog.Logger) {
-	if !core.Available(path) {
-		log.Warn("找不到 openbox-core,生成配置等功能将不可用", "path", path)
-		return
-	}
+// checkCore 启动时握手一次,只记日志:核心已随面板进程内链接(core/engine,与 526 同款,不再有
+// openbox-core 子进程),握手失败只说明构建有问题,面板其它功能(登录、设置)照常可用。
+func checkCore(log *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	info, err := core.New(path).Hello(ctx)
+	info, err := core.New("", core.WithInProcess(coreengine.Invoke)).Hello(ctx)
 	if err != nil {
-		log.Warn("openbox-core 握手失败", "path", path, "err", err)
+		log.Warn("进程内核心握手失败", "err", err)
 		return
 	}
-	log.Info("openbox-core 可用", "path", path, "implementation", info.Implementation, "protocol", info.Protocol, "build", info.BuildID)
+	log.Info("进程内核心可用", "implementation", info.Implementation, "protocol", info.Protocol, "build", info.BuildID)
 }
 
 // platformName 把服务管理器类型换成内核装配用的平台名(上游 platform 的取值只有 openwrt / systemd / container)。

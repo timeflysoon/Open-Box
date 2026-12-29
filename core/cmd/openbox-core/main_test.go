@@ -3,6 +3,8 @@ package main
 import (
 	"reflect"
 	"testing"
+
+	"github.com/timeflysoon/Open-Box/core/engine"
 )
 
 // Node 端(index.mjs / deploy.mjs)实际会调用的全部方法;缺一个面板就会在运行时报错。
@@ -17,7 +19,7 @@ var nodeMethods = []string{
 }
 
 func TestAllNodeMethodsRegistered(t *testing.T) {
-	got := newRegistry().Methods()
+	got := engine.Methods()
 	want := append([]string(nil), nodeMethods...)
 	// 两边都排序后比较
 	sortStrings(got)

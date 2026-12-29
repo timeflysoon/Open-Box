@@ -1,28 +1,15 @@
-// openbox-core:无状态的 stdin/stdout JSON 计算核心,由面板 Node 服务端按需拉起。
+// openbox-core:无状态的 stdin/stdout JSON 计算核心。
+// 自研后端已进程内调用(core/engine);这个二进制保留给升级自检与需要独立进程的场合,
+// 与进程内调用共用同一份注册表。
 package main
 
 import (
 	"os"
 
-	"github.com/timeflysoon/Open-Box/core/internal/authz"
-	"github.com/timeflysoon/Open-Box/core/internal/config"
-	"github.com/timeflysoon/Open-Box/core/internal/groups"
-	"github.com/timeflysoon/Open-Box/core/internal/mihomo"
-	"github.com/timeflysoon/Open-Box/core/internal/protocol"
-	"github.com/timeflysoon/Open-Box/core/internal/routing"
+	"github.com/timeflysoon/Open-Box/core/engine"
 )
-
-func newRegistry() *protocol.Registry {
-	r := protocol.NewRegistry()
-	routing.Register(r)
-	groups.Register(r)
-	config.Register(r)
-	mihomo.Register(r)
-	authz.Register(r)
-	return r
-}
 
 func main() {
 	// 退出码恒为 0:任何失败都已在 Serve 里变成 ok:false。
-	protocol.Serve(os.Stdin, os.Stdout, newRegistry())
+	engine.Serve(os.Stdin, os.Stdout)
 }

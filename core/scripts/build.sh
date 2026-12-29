@@ -42,7 +42,7 @@ INDEX="${3:-$CORE/../panel/server/index.mjs}"
 ID="${OPENBOX_CORE_BUILD_ID:-}"
 if [ -z "$ID" ] && [ ! -f "$INDEX" ]; then
   # main 上没有 panel/server:按源码内容生成,同一份源码得到同一个值
-  ID=$(cd "$CORE" && find cmd internal go.mod -type f \( -name '*.go' -o -name go.mod \) ! -name '*_test.go' | LC_ALL=C sort | "$PYBIN" -c '
+  ID=$(cd "$CORE" && find cmd engine internal go.mod -type f \( -name '*.go' -o -name go.mod \) ! -name '*_test.go' | LC_ALL=C sort | "$PYBIN" -c '
 import hashlib, sys
 h = hashlib.sha256()
 for name in sys.stdin.read().split():

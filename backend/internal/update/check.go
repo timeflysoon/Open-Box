@@ -30,12 +30,12 @@ const (
 	updateTimeout  = 8 * time.Second
 )
 
-// 与 scripts/update.sh 的 BUILTIN_MIRRORS 同一组内置镜像。上游面板的检查更新也走内置镜像,
+// 与 scripts/update.sh 的 BUILTIN_MIRRORS 同一组内置镜像、同一顺序(也同 462 明文的 UPDATE_MIRRORS):
+// ghfast.top → gh-proxy.com → gh.llkk.cc。上游面板的检查更新也走内置镜像,
 // 这样 IPv4 直连 GitHub 不通、但镜像可用时,「检查更新」仍能拿到版本号。
-// 把 gh-proxy 排在最前:另外两个在本机网络下常被 TLS 重置,gh-proxy 实测可用率最高。
 var builtinUpdateMirrors = []string{
-	"https://gh-proxy.com/",
 	"https://ghfast.top/",
+	"https://gh-proxy.com/",
 	"https://gh.llkk.cc/",
 }
 
@@ -398,7 +398,7 @@ func (c *Checker) latestFromSource(ctx context.Context, src liveSource) (string,
 	status := resp.StatusCode
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
 	_ = resp.Body.Close()
-	if tag := tagFromReleaseURL(loc); tag != "" && tagRe.MatchString(tag) {
+	if tag := tagFromReleaseURL(loc); tag != "" && tagRe.MatchString(tag) && c.isRouterRelease(srcCtx, src, tag) {
 		return tag, nil
 	}
 	lastErr := fmt.Errorf("HTTP %d", status)
@@ -427,9 +427,33 @@ func (c *Checker) latestFromSource(ctx context.Context, src liveSource) (string,
 		return tags[i] > tags[j]
 	})
 	if len(tags) > 0 {
-		return tags[0], nil
+		for _, t := range tags {
+			if c.isRouterRelease(srcCtx, src, t) {
+				return t, nil
+			}
+		}
+		return "", errors.New("没有找到包含升级脚本的路由器正式版")
 	}
 	return "", lastErr
+}
+
+// sha256AssetRe 匹配 update.sh.sha256 里的校验和(一行「<64 位小写十六进制>  update.sh」)。
+var sha256AssetRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// isRouterRelease 对齐 526 的 isRouterRelease:取该版本发布里的 update.sh.sha256(路由器升级脚本的校验和,
+// 上限 1 KiB),响应 2xx 且第一段是 64 位十六进制才算「包含升级脚本的路由器正式版」。
+// 上游发布列表里混着安卓客户端等不带升级脚本的版本,不能拿来给路由器升级。
+func (c *Checker) isRouterRelease(ctx context.Context, src liveSource, tag string) bool {
+	if !tagRe.MatchString(tag) {
+		return false
+	}
+	rawURL := updateGitHubBase + "/" + c.repo() + "/releases/download/" + url.PathEscape(tag) + "/update.sh.sha256"
+	body, status, err := c.fetchLiveText(ctx, src, rawURL, 1024)
+	if err != nil || status < 200 || status >= 300 {
+		return false
+	}
+	fields := strings.Fields(strings.TrimSpace(body))
+	return len(fields) > 0 && sha256AssetRe.MatchString(fields[0])
 }
 
 // latestLive 逐个来源按顺序尝试:先 GitHub 直连,不通再按内置镜像的顺序一个一个问(与 462 的 fetchLatestTag

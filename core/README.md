@@ -1,7 +1,8 @@
 # core/ — 自己维护的 openbox-core(开源 Go 实现)
 
-替换上游闭源的 `panel/server/native/openbox-core`。它是一个**无状态**的 stdin/stdout JSON 程序,
-由自研后端(`backend/`,Go)以子进程方式每次调用时拉起,**不是服务**:HTTP API、订阅解析、部署回滚、服务控制都在后端。
+替换上游闭源的 `panel/server/native/openbox-core`。它是一个**无状态**的 JSON 计算核心,
+由自研后端(`backend/`,Go)调用:后端进程内直接链接 `engine/`(对齐上游 526 的单进程形态,不再起子进程),
+`openbox-core` 二进制仍保留、与进程内调用共用同一份注册表(升级自检等场合用)。**不是服务**:HTTP API、订阅解析、部署回滚、服务控制都在后端。
 
 ## 协议
 - stdin:`{"protocol":1,"method":"...","args":[...],"license":"...","geoTags":[...]}`
@@ -21,7 +22,8 @@
 | authz | checkActivationCode activationState authorizationState | 已实现(一律解锁) |
 
 ## 目录
-- `cmd/openbox-core/` 入口与方法注册
+- `cmd/openbox-core/` 二进制入口(只调 `engine.Serve`)
+- `engine/` 进程内调用入口(`Invoke` / `Serve` / `Methods`)与方法注册,自研后端直接链接
 - `internal/protocol/` 协议、hello、大小限制
 - `internal/{routing,groups,config,authz}/` 各类方法;`internal/config/` 是 configDetailed 的装配(`build.go`)和链式代理核对(`chain.go`),以及 node-dns / tun-options / 常量
 - `internal/emit/` 节点 → sing-box 出站 / endpoint;`internal/mihomo/` 节点 → Mihomo proxies(先走 emit 再翻字段)

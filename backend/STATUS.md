@@ -1064,3 +1064,9 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - `internal/update/check.go`:检查更新改为逐源顺序尝试(462/526 同款):每源只 `HEAD releases/latest` 一次(8s、redirect manual)读 Location,有应答无跳转才看同源 `releases.atom`;删 `raceLatest` 并发与每源重试/API 兜底。
 - 本地:`gofmt -l` 无输出,`go vet` 通过;新增 `internal/core/memo_test.go`、`cmd/openbox-backend/memlimit_test.go`、`expandmemo_test.go`,更新 `internal/update/live_test.go`;`go test ./internal/core ./internal/update ./cmd/openbox-backend` 通过。本轮未跑真机(按维护者要求只对齐代码)。未触碰例外 A~H;`tmp_verify5_test.go` 仍未跟踪。
 - 推送:`a1660b31` 的 Backend CI run `52455207197`(Test / Build (amd64) / Build (arm64))全 success。
+
+## 2026-12-29(续) 进程内调用 core、检查更新补路由器正式版过滤与镜像顺序
+
+- 进程内 core(对齐 526 单进程,不再有 openbox-core 子进程):`core/engine` 新包(`Invoke`/`Serve`/`Methods`,与 `cmd/openbox-core` 共用注册表;调用互斥串行;`core/scripts/build.sh` buildID 源码集加 `engine/`);`backend/go.mod` require core + `replace => ../core`;`internal/core.WithInProcess`;`main.go` 的 `coreClient` 改为 `core.New(cfg.Core, core.WithMemo(), core.WithInProcess(coreengine.Invoke))`,`checkCore` 与恢复自检的 `CoreHello` 改进程内 hello;`openbox-core` 二进制仍随包(升级自检用),打包未动。`main_test.go` 的 TestAppWiring 备份断言改为进程内 core 下导出 200 + 导入 200。
+- 检查更新:`internal/update/check.go` 新增 `isRouterRelease`(取 `<repo>/releases/download/<tag>/update.sh.sha256` ≤1KiB,2xx 且首段 64 位小写 hex),HEAD 与 atom 候选都要过这一关,全不合格报「没有找到包含升级脚本的路由器正式版」;`builtinUpdateMirrors` 改为 ghfast.top → gh-proxy.com → gh.llkk.cc(462/上游 526 update.sh 顺序)。`DefaultRepo` 保持 timeflysoon/Open-Box 不动;nut-bridge GC 不适用。
+- 测试:core `go vet ./...`/`go test ./...` 通过;backend `go test ./internal/core ./internal/update ./cmd/openbox-backend -count=1` 通过、Linux arm64 静态交叉编译通过、`gofmt`/`go vet` 通过。预检与说明追加在 `backend/docs/RECONCILE-526-RESOURCE-STATIC.md` 第 4 节。

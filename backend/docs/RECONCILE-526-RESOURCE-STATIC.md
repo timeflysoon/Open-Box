@@ -34,3 +34,18 @@
 - `gofmt -l internal/core internal/update cmd/openbox-backend` 无输出;`go vet ./internal/core ./internal/update ./cmd/openbox-backend` 通过。
 - 新增单测:`internal/core/memo_test.go`(同参只起一次、参数变重算、非纯方法不缓存、带 CallOption 不缓存不污染、失败不缓存、并发单飞、不同方法不共用、缓存原样返回 JSON);`cmd/openbox-backend/memlimit_test.go`(526 表逐档边界、GOMEMLIMIT 已设整套不动、只设 GOGC 时仍设上限、读不到内存不动、cgroup v1/v2 取小、max/大数忽略、1<<50 边界);`cmd/openbox-backend/expandmemo_test.go`(同计划复用不再 decompile、计划变重算、规则集文件变重算、降级不缓存);`internal/update/live_test.go`(HEAD 302、直连 502 后顺序换镜像、atom 排序兜底、本机代理、5xx 只问一次、来源逐个尝试且同一时刻最多一个请求在飞)。
 - `go test ./internal/core ./internal/update ./cmd/openbox-backend` 通过(见提交前实测)。
+
+## 4. 追加(2026-12-29):进程内 core 与检查更新过滤/镜像顺序
+
+- 进程内 core(对齐 526 单进程):
+  - `core/engine/engine.go`(新):进程内调用入口 `Invoke([]byte) []byte` / `Serve(in,out)` / `Methods()`,与 `cmd/openbox-core` 共用同一份注册表(二进制入口只调 `engine.Serve`);调用串行化(核心按一次一请求写,没有并发同步);`core/scripts/build.sh` 的 buildID 源码集加入 `engine/`;新 `core/engine/engine_test.go`。
+  - `backend/go.mod`:require `github.com/timeflysoon/Open-Box/core v0.0.0` + `replace => ../core`(core 纯标准库、无第三方依赖;backend CI / release 都是整仓 checkout,`working-directory: backend` 下可解析)。
+  - `backend/internal/core`:新增 `WithInProcess(in func([]byte) []byte)`(请求 JSON 直接交给进程内核心,不再 exec);`main.go` 的 core 客户端改为 `core.New(cfg.Core, core.WithMemo(), core.WithInProcess(coreengine.Invoke))`;`checkCore` 与升级恢复的 `CoreHello` 改成进程内 hello;启动不再依赖 bin/openbox-core 存在。新 `internal/core/inprocess_test.go`。
+  - `cmd/openbox-backend/main_test.go`:TestAppWiring 里「没有 core → 备份导出 500 / 导入 503」改成进程内 core 下导出 200 + 原样导入 200。
+  - 效果:一次启动/检查更新/状态轮询的 openbox-core 子进程数为 0(526 同款);`openbox-core` 二进制仍随包发布(升级自检 `internal/update/smoke.go` 用),打包脚本与产物清单未动。
+- 检查更新对齐(能对齐的两点):
+  - `internal/update/check.go`:加 `isRouterRelease`:取 `<repo>/releases/download/<tag>/update.sh.sha256`(上限 1 KiB),响应 2xx 且第一段是 64 位小写十六进制才算「包含升级脚本的路由器正式版」(526 的 `isRouterRelease` 反汇编 e0b120:同样取该资产、限制 0x400 字节、再套一条正则);HEAD 指到的 tag 不合格时回退同源 `releases.atom`,atom 候选按版本从高到低逐个校验;全不合格报「没有找到包含升级脚本的路由器正式版」(526 同文案),外层仍是「没能取到路由器最新版本号:%s」。
+  - `builtinUpdateMirrors` 顺序改为 ghfast.top → gh-proxy.com → gh.llkk.cc(462 的 UPDATE_MIRRORS 与上游 526 scripts/update.sh 的 BUILTIN_MIRRORS 一致)。
+  - 未改:`DefaultRepo` 仍是 timeflysoon/Open-Box(main 的发布渠道;sync-upstream 会把地址换回自己的仓库并禁止 liandu2024 残留)。
+- 不适用:nut-bridge 的 `OPENBOX_NUT_BRIDGE_GOMEMLIMIT/GOGC`(main 没有 nut-bridge 组件)。
+- 本地验证:`cd core && go vet ./... && go test ./...`(含 engine 新测)通过;`gofmt -l internal/core internal/update cmd/openbox-backend` 无输出,`go vet ./internal/core ./internal/update ./cmd/openbox-backend` 通过;`go test ./internal/core ./internal/update ./cmd/openbox-backend -count=1` 通过;`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build ./cmd/openbox-backend` 通过(replace 跨模块交叉编译 OK);`sh -n core/scripts/build.sh`。
