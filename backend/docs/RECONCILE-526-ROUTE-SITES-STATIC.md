@@ -84,3 +84,4 @@ A~H 未触碰；未恢复任何有意例外（链式代理空态、概览文案�
 - 后端：`go test -count=1 -skip '^TestRunFailures$' ./internal/api/penetration ./internal/api/terminaltest ./internal/singbox ./internal/system ./internal/nsprobe ./internal/dnsdiag ./internal/api/routetest ./internal/routetest` 全部 `ok`。新增/覆盖单测：`TestPredictPort`、`TestExecProbeHold/connected 事件先回调`、`TestVTermReusedDHCPReusesCachedLease`、`configcache_test.go`。`go vet` 上述改动相关包通过；`gofmt -l` 改动文件无输出；`git diff --check` 通过（仅 `RouteComparison.vue` 提交时自动从工作区 CRLF 归一为 LF）。
 - 说明：本机 Windows 下 `internal/nsprobe` 全量测试中的 `TestRunFailures` 因 Windows 系统错误文本（`connection refused` 英文）与 Linux 断言不同是既有平台差异，上面用 `-skip` 跳过；CI Linux 会跑全量。
 - 设备状态：`.6` 已恢复新后端 + 新 dist（备份文件与 `/tmp` 本轮临时包已清理），`.5` 无持久改动；两机最终 sing-box running、pendingRestart=false。
+- CI：`efc77c9d` 的 Backend CI run `52592903410`（Test / Build (amd64) / Build (arm64)）全 success。

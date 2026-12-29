@@ -1122,4 +1122,4 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 预检与逐项结论：见 `backend/docs/RECONCILE-526-ROUTE-SITES-STATIC.md`（9 行 462/main/526 预检表 + 第 2 节改动 + 第 3 节真机证据）。前端 `RouteComparison.vue` 统一 watcher 失效旧请求并做 target/port/mode/method 快照校验，`api/openbox.ts` + `penetration.go`/`dnsdiag.go` 补规则查询端口参数，模式切换保留旧数据，三语 `aria-description`/`aria-label`/`v-tip` 对齐；后端最终测 `connected` 事件并行取证、去掉响应体读取与固定等待、`lookupKernel` 提前命中/旁路早退、vterm 复用租约缓存、sing-box 配置摘要缓存、终测 DNS 清缓存层按 526。A~H 未动。
 - 真机：`.6` md5 `34faf604f0f3fe0b5a4d8559623dea6b` + 新 dist，与 `.5` 快速轮点（zh-CN，sing-box/mihomo 各 8 连点）均只发 1 次 penetration + 1 次 capability + 1 次 terminal-test，最终「已推算/访问成功」、无残留 loading/toast；三语/双内核 DOM 属性一致；空载 VmRSS `.6` 34.5MB / `.5` 59.7MB。具体数字与切内核后首次规则查询冷缓存说明见文档。
 - 校验：`npm run type-check`、`npm run build`、`verify-i18n.py` 通过；后端相关包 `go test`、`go vet`、`gofmt` 通过（本机 nsprobe 既有 Windows 文本断言用 `-skip TestRunFailures`）；两机最终 sing-box running、pending=false，`.5` 无持久改动。
-- 推送：待提交后补记 CI run。
+- 推送：`efc77c9d` 的 Backend CI run `52592903410`（Test / Build (amd64) / Build (arm64)）全 success。
