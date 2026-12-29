@@ -1063,3 +1063,4 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - `cmd/openbox-backend/expandmemo.go`:DNS 转发计划展开按「计划 JSON + 规则集文件 size/mtime」记一份,部署里两次 `dnsSync.Plan` 不再重复起 `sing-box rule-set decompile`;降级 all 的结果不缓存。
 - `internal/update/check.go`:检查更新改为逐源顺序尝试(462/526 同款):每源只 `HEAD releases/latest` 一次(8s、redirect manual)读 Location,有应答无跳转才看同源 `releases.atom`;删 `raceLatest` 并发与每源重试/API 兜底。
 - 本地:`gofmt -l` 无输出,`go vet` 通过;新增 `internal/core/memo_test.go`、`cmd/openbox-backend/memlimit_test.go`、`expandmemo_test.go`,更新 `internal/update/live_test.go`;`go test ./internal/core ./internal/update ./cmd/openbox-backend` 通过。本轮未跑真机(按维护者要求只对齐代码)。未触碰例外 A~H;`tmp_verify5_test.go` 仍未跟踪。
+- 推送:`a1660b31` 的 Backend CI run `52455207197`(Test / Build (amd64) / Build (arm64))全 success。
