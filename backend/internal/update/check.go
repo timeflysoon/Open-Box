@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -205,7 +204,6 @@ type liveSource struct {
 	base     string // "" = GitHub 直连,其它为镜像前缀(带尾斜杠)
 	via      string // 返回给前端的来源标记
 	proxyURL string // 非空时走本机内核的 mixed 入站,和上游 open-box/update.sh 一致
-	attempts int
 }
 
 // 这两个变量是测试接缝:真实环境指向 GitHub 与本机内核 mixed 入站 127.0.0.1:7891。
@@ -245,11 +243,8 @@ func updateHTTPClient(proxyURL string, timeout time.Duration) *http.Client {
 func (c *Checker) liveSources(channel string) ([]liveSource, error) {
 	proxy := localProxyProbe()
 	var out []liveSource
-	withProxy := func(base, via string, attempts int) liveSource {
-		if proxy != "" {
-			return liveSource{base: base, via: via, proxyURL: proxy, attempts: attempts}
-		}
-		return liveSource{base: base, via: via, attempts: attempts}
+	withProxy := func(base, via string) liveSource {
+		return liveSource{base: base, via: via, proxyURL: proxy}
 	}
 	prefixes := append([]string(nil), builtinUpdateMirrors...)
 	if p := strings.TrimSpace(c.MirrorPrefix); p != "" {
@@ -257,18 +252,18 @@ func (c *Checker) liveSources(channel string) ([]liveSource, error) {
 	}
 	switch channel {
 	case "direct":
-		out = append(out, withProxy("", "direct", 3))
+		out = append(out, withProxy("", "direct"))
 	case "mirror":
 		if p := strings.TrimSpace(c.MirrorPrefix); p != "" {
 			prefixes = []string{strings.TrimRight(p, "/") + "/"}
 		}
 		for _, p := range prefixes {
-			out = append(out, withProxy(p, p, 2))
+			out = append(out, withProxy(p, p))
 		}
 	case "", "auto":
-		out = append(out, withProxy("", "direct", 2))
+		out = append(out, withProxy("", "direct"))
 		for _, p := range prefixes {
-			out = append(out, withProxy(p, p, 2))
+			out = append(out, withProxy(p, p))
 		}
 	default:
 		return nil, errors.New("通道只能是 auto、direct 或 mirror")
@@ -284,38 +279,28 @@ func (c *Checker) fetchLiveText(ctx context.Context, src liveSource, rawURL stri
 	client := updateHTTPClient(src.proxyURL, updateTimeout)
 	defer client.CloseIdleConnections()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	var lastErr error
-	for attempt := 1; attempt <= src.attempts; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-		if err != nil {
-			return "", 0, err
-		}
-		req.Header.Set("User-Agent", "Open-Box")
-		req.Header.Set("Accept", "application/vnd.github+json")
-		resp, err := client.Do(req)
-		if err != nil {
-			if errors.Is(ctx.Err(), context.Canceled) {
-				return "", 0, ctx.Err()
-			}
-			lastErr = err
-			continue
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			lastErr = readErr
-			continue
-		}
-		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
-			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
-			continue
-		}
-		return string(body), resp.StatusCode, nil
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return "", 0, err
 	}
-	if lastErr == nil {
-		lastErr = errors.New("所有来源都取不到")
+	req.Header.Set("User-Agent", "Open-Box")
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := client.Do(req)
+	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "", 0, ctx.Err()
+		}
+		return "", 0, err
 	}
-	return "", 0, lastErr
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return "", 0, readErr
+	}
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		return "", 0, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return string(body), resp.StatusCode, nil
 }
 
 var atomTagRe = regexp.MustCompile(`/releases/tag/(v[0-9][0-9A-Za-z._-]*)`)
@@ -382,15 +367,11 @@ func noteFromAtom(feed, tag string) *Note {
 	return nil
 }
 
-type liveTagResult struct {
-	tag string
-	via string
-}
-
-// latestFromSource 在单个来源上取最新版:先 releases/latest 的 302 Location(上游同款,
-// 不碰 api.github.com 避免限流),再看 releases.atom(有的镜像不回跳转,或 /latest 返回首页)。
+// latestFromSource 在单个来源上取最新版(与 462 的 fetchLatestTag 同一套路,526 的 fetchLatestTagFromSource
+// 也是同一个做法):HEAD <来源>/releases/latest 不跟随跳转,从 Location 里取 tag;每个来源只请求一次,不重试。
+// HEAD 有应答但没给出跳转(有的镜像不回跳转、只回首页)时,再看这个来源的 releases.atom(526 同款兜底)。
 func (c *Checker) latestFromSource(ctx context.Context, src liveSource) (string, error) {
-	srcCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	srcCtx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
 	target := updateGitHubBase + "/" + c.repo() + "/releases/latest"
 	if src.base != "" {
@@ -399,54 +380,34 @@ func (c *Checker) latestFromSource(ctx context.Context, src liveSource) (string,
 	client := updateHTTPClient(src.proxyURL, updateTimeout)
 	defer client.CloseIdleConnections()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	var lastErr error
-	for attempt := 1; attempt <= src.attempts; attempt++ {
-		req, err := http.NewRequestWithContext(srcCtx, http.MethodGet, target, nil)
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("User-Agent", "Open-Box")
-		req.Header.Set("Accept", "application/vnd.github+json")
-		resp, err := client.Do(req)
-		if err != nil {
-			if srcCtx.Err() != nil {
-				return "", srcCtx.Err()
-			}
-			lastErr = err
-			continue
-		}
-		loc := resp.Header.Get("Location")
-		status := resp.StatusCode
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
-		_ = resp.Body.Close()
-		if tag := tagFromReleaseURL(loc); tag != "" && tagRe.MatchString(tag) {
-			return tag, nil
-		}
-		lastErr = fmt.Errorf("HTTP %d", status)
-	}
-	// 镜像有时不支持 /releases/latest 的 302(gh-proxy 会回首页),GitHub API 经镜像
-	// 仍可用:先问 API,再退回 releases.atom。
-	apiURL := updateAPIBase + "/repos/" + c.repo() + "/releases/latest"
-	if body, status, err := c.fetchLiveText(srcCtx, src, apiURL, 512<<10); err == nil && status == http.StatusOK {
-		var r struct {
-			Tag string `json:"tag_name"`
-		}
-		if json.Unmarshal([]byte(body), &r) == nil && tagRe.MatchString(r.Tag) {
-			return r.Tag, nil
-		}
-	}
-	body, status, err := c.fetchLiveText(srcCtx, src, updateGitHubBase+"/"+c.repo()+"/releases.atom", 512<<10)
+	req, err := http.NewRequestWithContext(srcCtx, http.MethodHead, target, nil)
 	if err != nil {
-		if lastErr != nil {
-			return "", lastErr
-		}
 		return "", err
 	}
-	if status != http.StatusOK {
-		if lastErr != nil {
-			return "", lastErr
+	req.Header.Set("User-Agent", "Open-Box")
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, derr := client.Do(req)
+	if derr != nil {
+		if srcCtx.Err() != nil {
+			return "", srcCtx.Err()
 		}
-		return "", fmt.Errorf("HTTP %d", status)
+		// 连不上这个来源就不再问它要 atom 了(同一个主机,再等一轮超时只会更慢)。
+		return "", derr
+	}
+	loc := resp.Header.Get("Location")
+	status := resp.StatusCode
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
+	_ = resp.Body.Close()
+	if tag := tagFromReleaseURL(loc); tag != "" && tagRe.MatchString(tag) {
+		return tag, nil
+	}
+	lastErr := fmt.Errorf("HTTP %d", status)
+	body, astatus, aerr := c.fetchLiveText(srcCtx, src, updateGitHubBase+"/"+c.repo()+"/releases.atom", 512<<10)
+	if aerr != nil {
+		return "", lastErr
+	}
+	if astatus != http.StatusOK {
+		return "", lastErr
 	}
 	seen := map[string]bool{}
 	var tags []string
@@ -468,103 +429,23 @@ func (c *Checker) latestFromSource(ctx context.Context, src liveSource) (string,
 	if len(tags) > 0 {
 		return tags[0], nil
 	}
-	if lastErr != nil {
-		return "", lastErr
-	}
-	return "", errors.New("没有找到版本号")
+	return "", lastErr
 }
 
-// raceLatest 在多个镜像间并发取版本号,谁先给出合法版本号就用谁,其余请求取消。
-func (c *Checker) raceLatest(ctx context.Context, sources []liveSource) (string, string, error) {
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	resCh := make(chan liveTagResult, len(sources))
-	errCh := make(chan error, len(sources))
-	var wg sync.WaitGroup
-	for _, src := range sources {
-		wg.Add(1)
-		go func(src liveSource) {
-			defer wg.Done()
-			tag, err := c.latestFromSource(runCtx, src)
-			if err != nil {
-				errCh <- err
-				return
-			}
-			select {
-			case resCh <- liveTagResult{tag: tag, via: src.via}:
-				cancel()
-			default:
-			}
-		}(src)
-	}
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	select {
-	case res := <-resCh:
-		cancel()
-		<-done
-		if res.tag != "" {
-			return res.tag, res.via, nil
-		}
-	case <-done:
-	}
-	select {
-	case res := <-resCh:
-		if res.tag != "" {
-			return res.tag, res.via, nil
-		}
-	default:
-	}
-	var last error
-	for {
-		select {
-		case e := <-errCh:
-			last = e
-			continue
-		default:
-		}
-		break
-	}
-	if last == nil {
-		if ctx.Err() != nil {
-			return "", "", ctx.Err()
-		}
-		last = errors.New("所有来源均不可用")
-	}
-	return "", "", last
-}
-
-// latestLive 先按优先级问 GitHub 直连(上游同款:先 direct),直连不通再并发问内置镜像。
-// 并发只用于镜像之间:若让镜像和直连抢结果,缓存较旧的镜像可能抢先返回旧版本。
+// latestLive 逐个来源按顺序尝试:先 GitHub 直连,不通再按内置镜像的顺序一个一个问(与 462 的 fetchLatestTag
+// 一致,也是 526 的顺序做法)。不并发、不重试:直连不通时不会同时向几个镜像各发一串请求。
 func (c *Checker) latestLive(ctx context.Context, channel string) (string, string, error) {
 	sources, err := c.liveSources(channel)
 	if err != nil {
 		return "", "", err
 	}
-	var mirrors []liveSource
 	var last error
 	for _, src := range sources {
-		if src.base != "" {
-			mirrors = append(mirrors, src)
-			continue
-		}
 		tag, err := c.latestFromSource(ctx, src)
 		if err == nil {
 			return tag, src.via, nil
 		}
 		last = err
-	}
-	if len(mirrors) > 0 {
-		tag, via, err := c.raceLatest(ctx, mirrors)
-		if err == nil {
-			return tag, via, nil
-		}
-		if last == nil {
-			last = err
-		}
 	}
 	if last == nil {
 		if ctx.Err() != nil {

@@ -72,6 +72,7 @@ type Client struct {
 	sem     chan struct{}
 	run     runner
 	env     []string
+	memo    *callMemo // WithMemo 打开后非空:纯方法的结果缓存
 }
 
 // Option 调整 Client。
@@ -147,17 +148,32 @@ func (c *Client) Call(ctx context.Context, method string, args []any, opts ...Ca
 	if in.Len() > MaxInputBytes {
 		return nil, ErrInputTooLarge
 	}
+	raw := in.Bytes()
+	if c.memo != nil && len(opts) == 0 && memoMethods[method] {
+		return c.memo.do(ctx, memoKey(raw), func(ctx context.Context) (json.RawMessage, error) {
+			return c.serialized(ctx, method, raw)
+		})
+	}
+	return c.serialized(ctx, method, raw)
+}
 
+// serialized 先拿并发名额(路由器内存小,同时最多 DefaultMaxConcurrent 个核心进程)再起进程。
+func (c *Client) serialized(ctx context.Context, method string, in []byte) (json.RawMessage, error) {
 	select {
 	case c.sem <- struct{}{}:
 		defer func() { <-c.sem }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	return c.runRaw(ctx, method, in)
+}
+
+// runRaw 真正起一次 openbox-core 进程并把请求喂进去。
+func (c *Client) runRaw(ctx context.Context, method string, in []byte) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
-	out, err := c.run(ctx, in.Bytes())
+	out, err := c.run(ctx, in)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, fmt.Errorf("core: 调用 %s 超时(%s)", method, c.timeout)

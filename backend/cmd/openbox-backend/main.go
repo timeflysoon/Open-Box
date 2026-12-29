@@ -257,6 +257,9 @@ func run(args []string) int {
 	if len(args) >= 1 && args[0] == "sweep-iprules" {
 		return runSweepIPRules()
 	}
+	// serve(以及不带子命令的服务循环)入口:与 526 的 runServe 一样,先按本机内存设好自适应
+	// GOMEMLIMIT 与 GOGC(见 memlimit.go),再读配置、装配服务。
+	applyAdaptiveMemoryLimit()
 	cfg, err := system.LoadConfig(args, os.Getenv, os.Stderr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "参数错误:", err)
@@ -513,6 +516,8 @@ func runSweepIPRules() int {
 //   - stdout 最后一行打印一个 JSON 对象(openwrt/bin/open-box 从里面抠 message / warning);
 //   - 其余日志照旧走 stderr,不污染最后一行。
 func runDeploy(getenv func(string) string, rest []string) int {
+	// 与 526 的 runDeploy 一样在入口设自适应 GOMEMLIMIT / GOGC(部署进程同样是 Go 程序,内存更紧)。
+	applyAdaptiveMemoryLimit()
 	// 允许内核名在前面(deploy mihomo),其余(理论上不会有)交给参数解析
 	target := ""
 	if len(rest) >= 1 {
@@ -847,13 +852,20 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 图标库(igoutu / iconify 搜索、下载到本地、本地图标增删查):对齐上游 v0.1.509
 	iconsapi.Register(srv.Mux(), iconsapi.Deps{Store: st, Log: log})
 
+	// 全进程共用一个 core 客户端:并发名额是全进程共享的(最多 DefaultMaxConcurrent 个核心进程),
+	// 同时打开纯方法结果缓存——同一份入参的 routingFingerprint / normalizeRouting / builtinTags /
+	// forwardPlan 等只起一次进程(状态轮询的待重启判断、部署前后的 DNS 计划、翻面闸都会反复问同样的问题)。
+	// 526 是进程内调用,没有这些进程开销;分进程的架构下这是把重复调用合并掉的代价最小的做法。
+	var coreClient *core.Client
+	if core.Available(cfg.Core) {
+		coreClient = core.New(cfg.Core, core.WithMemo())
+	}
 	// 核心不可用时档案接口照常工作,只是旧版分流迁移和默认节点组不可用
 	var coreAPI profile.Core
 	var groupsCore nodegroups.Core
-	if core.Available(cfg.Core) {
-		cc := core.New(cfg.Core)
-		coreAPI = profile.CoreAdapter{C: cc}
-		groupsCore = nodegroups.CoreAdapter{C: cc}
+	if coreClient != nil {
+		coreAPI = profile.CoreAdapter{C: coreClient}
+		groupsCore = nodegroups.CoreAdapter{C: coreClient}
 	}
 	profileSvc := profile.New(st, coreAPI, log)
 	subsSvc := subs.New(st, nil)
@@ -907,9 +919,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 	backupapi.Register(srv.Mux(), backupapi.Deps{Exporter: backupSvc, Importer: backupSvc})
 	var genCore singbox.Caller
-	var coreClient *core.Client
-	if core.Available(cfg.Core) {
-		coreClient = core.New(cfg.Core)
+	if coreClient != nil {
 		genCore = coreClient
 	}
 	if coreClient != nil && cfg.SingBox != "" {
@@ -1869,10 +1879,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 
 	// 双内核切换(第 4、5 步):预检 + 目标内核配置的生成与自检。生成层与切换共用同一套依赖。
 	var mihomoCall mihomo.Call
-	if core.Available(cfg.Core) {
-		mc := core.New(cfg.Core)
+	if coreClient != nil {
 		mihomoCall = func(ctx context.Context, method string, args ...any) (json.RawMessage, error) {
-			return mc.Call(ctx, method, args)
+			return coreClient.Call(ctx, method, args)
 		}
 	}
 	var mihomoCompiler *mihomo.Compiler
@@ -2014,6 +2023,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		RuleSetPath: mihomo.RuleSetPathFunc(cfg.GeoDir, rulesDirForPlan),
 		Decompile:   dnsplan.SingBoxDecompiler(cfg.SingBox),
 	}
+	// 展开结果按「计划 + 规则集文件状态」记一份:部署里 BeforeRestart 与 AfterKernelStart 各算一次
+	// DNS 计划,输入没变就不再重复起 `sing-box rule-set decompile`。
+	expandMemoised := &expandMemo{inner: dnsForwardExpander}
 	// deployedPolicyMembers 取兜底 selector 的成员:sing-box 读 config.json 的 outbounds,mihomo 读
 	// mihomo.yaml 的 proxy-groups(上游 system/deploy.mjs:fallbackSelector.outbounds)。
 	deployedPolicyMembers := func(fallback string) ([]string, error) {
@@ -2147,7 +2159,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			plan = dnsplan.Filter(prof, plan)
 			// 元数据要分开记「计划阶段」与「展开之后」两种形态(上游 dnsForwardMeta 的 dnsPlanned / dnsForward)
 			out.Planned = plan
-			expanded := dnsForwardExpander.Expand(ctx, plan)
+			expanded := expandMemoised.Expand(ctx, plan)
 			out.Input.Forward = &expanded
 			out.Input.RewriteSources = rwSources
 			return out, nil
@@ -2305,8 +2317,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 
 	// 域名穿透:站点集命中哪些域名 / IP。核心不可用时接口返回 503,其它接口不受影响
 	var peCore policyentries.Core
-	if core.Available(cfg.Core) {
-		peCore = policyentries.CoreAdapter{C: core.New(cfg.Core)}
+	if coreClient != nil {
+		peCore = policyentries.CoreAdapter{C: coreClient}
 	}
 	peSvc := policyentries.New(profileSvc, peCore, lists).WithGeo(geoLib)
 	policiesapi.Register(srv.Mux(), policiesapi.Deps{Entries: peSvc})

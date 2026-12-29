@@ -1577,3 +1577,5 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 验证与恢复：本地 core/backend 单测、panel type-check/build 通过；`.6` 临时部署与 `.5` 逐项 UI/API/sing-box/mihomo 配置对照通过后，两机均从测前备份恢复基线（`.5` sing-box，`.6` v1.1.570 mihomo，pending=false）。既有 mihomo 基线差异 `timeout:5000`（以及例外 C 的 `business_preference:null`）非本轮引入，已在 RECONCILE 记录；未改例外 F。
 
 - 发布与验证（v1.1.573，tag → `0aa73876…`）：Release 30 资产齐全，`.sha256`/`SHA256SUMS` 校验 OK，`update.sh`/`install.sh`/`uninstall.sh` 与 tag 树字节一致；`.6` 用 Release x64 apk 安装后 update check `current=latest=v1.1.573`，添加分组四项/顺序/默认 300 与 `.5` 526 逐项一致，动态 lane PUT→mihomo `__fo:tmp-rel573-dyn:l1`（18 代理 url-test 300s）+父 select+REJECT，还原后基线相等、`pending=false`；`.5` 未改；docs 提交 `8cba5777` 的 Backend CI run `52429882305` 全 success。
+
+- 资源占用对齐 526（2026-12-29，`RECONCILE-526-RESOURCE-STATIC.md`）：`internal/core.WithMemo()` 纯方法结果缓存 + 同参单飞，`main` 共享一个带缓存的 core 客户端（合并启动/轮询里同参的 routingFingerprint、normalizeRouting、builtinTags、forwardPlan）；`cmd/openbox-backend/memlimit.go` 照 526 补 serve/deploy 入口自适应 GOMEMLIMIT/GOGC；`expandmemo.go` 复用未变的 DNS 转发展开；检查更新改回逐源顺序 HEAD `releases/latest`（+同源 releases.atom 兜底），去掉并发 race 与重试。
