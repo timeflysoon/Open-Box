@@ -1581,3 +1581,10 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - 资源占用对齐 526（2026-12-29，`RECONCILE-526-RESOURCE-STATIC.md`）：`internal/core.WithMemo()` 纯方法结果缓存 + 同参单飞，`main` 共享一个带缓存的 core 客户端（合并启动/轮询里同参的 routingFingerprint、normalizeRouting、builtinTags、forwardPlan）；`cmd/openbox-backend/memlimit.go` 照 526 补 serve/deploy 入口自适应 GOMEMLIMIT/GOGC；`expandmemo.go` 复用未变的 DNS 转发展开；检查更新改回逐源顺序 HEAD `releases/latest`（+同源 releases.atom 兜底），去掉并发 race 与重试。
 
 - 进程内 core + 更新检查过滤/镜像顺序（2026-12-29 续）：`core/engine` 提供 `Invoke`/`Serve`，backend 以 `replace ../core` 进程内调用（`internal/core.WithInProcess`，`main.go` 全进程一个客户端，`checkCore`/`CoreHello` 进程内 hello），一次启动 0 个 openbox-core 子进程；`internal/update` 加 526 的 `isRouterRelease`（`update.sh.sha256` 64 位 hex 校验）与「没有找到包含升级脚本的路由器正式版」，镜像顺序改为 ghfast → gh-proxy → gh.llkk；仓库仍为 timeflysoon/Open-Box。
+
+
+## 2026-12-29 DNS 上游弹窗「DoH/DoT 解析 DNS」显示口径（追加，对齐 526）
+
+- 差异：`panel/src/components/dns/DnsUpstreamCard.vue` 的本地 `needsBootstrap` 对 DoH 恒真（地址为空或 IP 也显示「DoH/DoT 解析 DNS」、校验要求并随保存带 `bootstrap`）；526 DnsPage 分块调用 `dohAddress` 的 `needsDnsBootstrap` 帮助函数，只在 DoH/DoT 的地址主机是域名（非空且非 IP）时为真。`.5` 实测：`https` 空/IP 隐藏、域名/完整 URL 显示；`tls` 空/IP 隐藏、域名/`tls://` 显示；`udp/tcp` 隐藏。
+- 对齐：删除本地 `dotHostOf`/旧 `needsBootstrap`，直接复用同文件已引入的 `@/helper/dohAddress` 的 `needsDnsBootstrap(u.protocol, u.server, u.port, u.dohPath)`（与 `DnsDomainUpstreamCard` 同口径）；仅改前端该文件，后端/三语/端口链路不变。A~H 未动（指定域名 DNS 弹窗的 `customDnsAdd` 属例外 G 保持不做；例外 E 卡片保留）。
+- 验证：`vue-tsc`/`vite build`（635 `.gz`）通过；新 dist 部署 `.6` 后 `.5`/`.6` 10 组协议+地址输入弹窗 DOM/输入框/select 全等，DNS 上游弹窗 4 协议 tour `diff=0`；DNS 页 6 板块逐项真机对照（sing-box/mihomo、三语）见 `backend/docs/RECONCILE-526-DNS-STATIC.md` 第 3 节；`.5` 临时状态已恢复基线，`.6` 保留新 dist。

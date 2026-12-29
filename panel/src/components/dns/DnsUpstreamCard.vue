@@ -413,6 +413,7 @@ import { isDnsHost } from '@/helper/dnsProtocol'
 import {
   dohHost,
   dohUrl,
+  needsDnsBootstrap,
   parseDohInput,
   parseDohUrl,
   parseDotInput,
@@ -484,18 +485,8 @@ const onProtocolChange = (d: Upstream, e: Event) => {
   if (d.port === DEFAULT_PORTS[d.protocol]) d.port = DEFAULT_PORTS[next]
   d.protocol = next
 }
-// DoT 框里的主机:完整的 tls:// 地址取其中的主机,否则去掉 [] 的原文
-const dotHostOf = (server: string) => {
-  const text = server.trim()
-  return /^tls:\/\//i.test(text) ? (parseTlsUrl(text)?.server ?? '') : stripBrackets(text)
-}
-// 要不要解析 DNS(引导 DNS):DoH,和地址是域名(不是 IP)的 DoT
-const needsBootstrap = (u: Upstream) => {
-  if (u.protocol === 'https') return true
-  if (u.protocol !== 'tls') return false
-  const host = dotHostOf(u.server)
-  return !!host && host !== WAN && isDnsHost(host) && !isIp(host)
-}
+// 要不要解析 DNS(引导 DNS):DoH / DoT 的地址是域名(不是 IP)时才要,和 526 的 needsDnsBootstrap 同一口径
+const needsBootstrap = (u: Upstream) => needsDnsBootstrap(u.protocol, u.server, u.port, u.dohPath)
 const defaultBootstrap = (b?: Partial<Bootstrap> | null): Bootstrap => ({
   server: b?.server ?? WAN,
   protocol: b?.protocol === 'tcp' ? 'tcp' : 'udp',

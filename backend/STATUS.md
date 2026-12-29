@@ -1071,3 +1071,10 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 检查更新:`internal/update/check.go` 新增 `isRouterRelease`(取 `<repo>/releases/download/<tag>/update.sh.sha256` ≤1KiB,2xx 且首段 64 位小写 hex),HEAD 与 atom 候选都要过这一关,全不合格报「没有找到包含升级脚本的路由器正式版」;`builtinUpdateMirrors` 改为 ghfast.top → gh-proxy.com → gh.llkk.cc(462/上游 526 update.sh 顺序)。`DefaultRepo` 保持 timeflysoon/Open-Box 不动;nut-bridge GC 不适用。
 - 测试:core `go vet ./...`/`go test ./...` 通过;backend `go test ./internal/core ./internal/update ./cmd/openbox-backend -count=1` 通过、Linux arm64 静态交叉编译通过、`gofmt`/`go vet` 通过。预检与说明追加在 `backend/docs/RECONCILE-526-RESOURCE-STATIC.md` 第 4 节。
 - 推送:`0851fd23` 的 Backend CI run `52470721291`(Test / Build (amd64) / Build (arm64))全 success。
+
+
+## 2026-12-29 DNS 页签逐项对齐 526：DNS 上游弹窗 DoH 引导 DNS 显示口径
+
+- 预检与逐项结论：新增 `backend/docs/RECONCILE-526-DNS-STATIC.md`（18 行预检表 + 真机对照）。DNS 页 6 个板块（劫持/上游/指定域名 DNS/重写/域名过滤/域名解析查询）按 462 明文、main 源码、526 `.5` 运行态与 526 分块核对：三语键除例外 G 的 `customDnsAdd` 外无差异；`DnsPage` 520→526 非混淆字面量一致；除例外 E（fakeIpFilter）与 G（指定域名 DNS 多上游/备用 DNS）外，真机 UI/弹窗/校验/上游测试/四接口及两内核一致。
+- 修复：`panel/src/components/dns/DnsUpstreamCard.vue` 的 `needsBootstrap` 改为调用 `@/helper/dohAddress.needsDnsBootstrap(protocol, server, port, dohPath)`（删除本地 `dotHostOf`/旧判断）；526 的 DoH 仅在地址为域名时显示「DoH/DoT 解析 DNS」，地址为空或 IP 不显示，main 改前 DoH 恒显示并保存 bootstrap。仅前端改动；未动 A~H。
+- 验证：`npm run type-check`、`npm run build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n` 通过；新 dist 部署 `.6` 后 `.5`/`.6` 10 组输入弹窗 DOM 全等、上游弹窗 4 协议 tour `diff=0`；真机逐项对照两内核与三语，临时修改均恢复（sing-box/dnsmasq/fakeIpForProxy=true/pending=false）。`.6` 保留新 dist，`.5` 无持久改动。
