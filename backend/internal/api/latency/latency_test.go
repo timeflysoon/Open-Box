@@ -398,11 +398,15 @@ func TestPreviewOccurrencesAndTestURL(t *testing.T) {
 	if len(res) != 4 {
 		t.Fatalf("结果数不对: %+v", res)
 	}
-	if res[0].OK || !res[1].OK || !res[3].OK || hits() == 0 {
+	if res[0].OK || !res[1].OK || hits() == 0 {
 		t.Fatalf("同名节点应按 occurrences 分别取第 2 / 第 1 个: %+v hits=%d", res, hits())
 	}
+	// 5 越界;字符串 "0" 不是数字,回退到该标签本次请求里的第 4 次出现(下标 3),同样越界。
 	if res[2].OK || res[2].Reason != "not-found" || res[2].Error != "not found" {
 		t.Fatalf("越界 occurrence 应 not-found + not found: %+v", res[2])
+	}
+	if res[3].OK || res[3].Reason != "not-found" || res[3].Error != "not found" {
+		t.Fatalf("非数字 occurrence 按同名出现次序回退后应越界 not-found: %+v", res[3])
 	}
 	// 改名后预览表给的是原名(originalTag),测速仍应按原名找到改名后的节点。
 	if w := e.post(t, "/api/openbox/nodes/latency", map[string]any{
