@@ -1216,6 +1216,11 @@ export interface OpenboxBandwidthStatus {
   nodes: number
   // 按测速周期估算的每日下载量上限(字节)
   dailyBytes: number
+  // v0.1.526:按「每日最坏情况」估算的每日下载量上限(按天周期单节点当日最多尝试 3 次)
+  maxDailyBytesWithRetries: number
+  // 今日(本地日历日)累计已下载字节 / 测速尝试次数
+  todayDownloadedBytes: number
+  todayAttemptCount: number
   running: boolean
   lastError: string
   updatedAt: number

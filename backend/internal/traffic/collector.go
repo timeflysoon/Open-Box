@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
+	"github.com/timeflysoon/Open-Box/backend/internal/taskmetrics"
 )
 
 const (
@@ -245,12 +246,18 @@ func (c *Collector) Run(ctx context.Context, interval time.Duration) {
 			report(c.Store.Flush())
 			return
 		case <-tick.C:
-			report(c.Tick(ctx))
+			start := time.Now()
+			err := c.Tick(ctx)
+			report(err)
+			taskmetrics.Observe("traffic.poll", time.Since(start), err)
 		case <-flushTick.C:
-			report(c.Store.Flush())
+			start := time.Now()
+			err := c.Store.Flush()
+			report(err)
 			now := c.now()
 			c.pruneIfDue(now)
 			c.collapseOne()
+			taskmetrics.Observe("traffic.flush", time.Since(start), err)
 		}
 	}
 }

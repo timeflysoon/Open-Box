@@ -1080,3 +1080,13 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 验证：`npm run type-check`、`npm run build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n` 通过；新 dist 部署 `.6` 后 `.5`/`.6` 10 组输入弹窗 DOM 全等、上游弹窗 4 协议 tour `diff=0`；真机逐项对照两内核与三语，临时修改均恢复（sing-box/dnsmasq/fakeIpForProxy=true/pending=false）。`.6` 保留新 dist，`.5` 无持久改动。
 
 - 推送:`87e7210c` 的 Backend CI run `52483919680`(Test / Build (amd64) / Build (arm64))全 success。
+
+
+## 2026-12-29 「后端设置」页签逐项对齐 526（带宽按天文案/今日已测、解锁检测分段高亮、导出诊断包）
+
+- 预检与逐项对照：`backend/docs/RECONCILE-526-KERNEL-STATIC.md`（15 项拆成 18 行预检表 + 第 2 节真机对照/修复）。三语（zh-CN/zh-TW/en-US）整页卡片文本+控件抓取与 sing-box/mihomo 两内核下 `.5` 对照：除版本号、例外 A `使用教程`、例外 C `业务优选`、设备动态值外其余卡片一致；发现并修了三处：带宽测试按天文案+今日已测、解锁检测周期 `v-segmented` 高亮层、诊断包 526 新增段。
+- 带宽测试：`panel/src/components/kernel/BandwidthSettingsCard.vue` 按 526 增加 `bandwidthDailyWithRetry`（`days/retries=2/maxTimes=3`，`scheduledSize/maxSize`）和 `bandwidthTodayUsed`（`prettyBytesHelper` 十进制），`panel/src/api/openbox.ts` 的 `OpenboxBandwidthStatus` 补 `maxDailyBytesWithRetries/todayDownloadedBytes/todayAttemptCount`。真机临时按天档案 `.5/.6` 文本逐字一致；mock `todayDownloadedBytes=1536000` 两侧都追加「今日已测下载 1.54 MB。」；测后两机 profile `bandwidth` 恢复原样（无 intervalUnit/startHour）。
+- 解锁检测：`panel/src/components/kernel/UnlockScheduleCard.vue` 检测周期 tablist 加 `v-segmented="{ content: false }"`，`.6` 三语文本与 `.5` 一致（高亮复制层三档出现两遍）。
+- 导出诊断包：新增 `backend/internal/taskmetrics`（9 个任务、启动登记、16 个最近样本）并在 bandwidth/latencyhistory/latencyprobe/nodequality/traffic/nodeunlock/kernelwatchdog/store 循环埋点；新增 `backend/internal/diagnostics/runtime_metrics.go`，`upstream.go` 输出 `apiKeys/goRuntime/taskMetrics/logs.kernelCrash` 并去 `kernel.status` 尾换行；`main.go` 注入 TaskMetrics、settings `autoRestart/unlockSchedule`、measurements `bandwidth` 三字段+`degraded`、`unlock` 快照；`nodequality` 节点补回 `freshMs/lastProbeOK/sampleAgeMs`。`.6` 新二进制与 `.5` 诊断包对照：顶层/各段键一致（仅 H 的 `wanExits`、C 的 `businessPreference/business_pref.poll`、main 档案未显式写入的可选默认子键、设备内核配置内容不同）。
+- 本地：`go build ./...`、`go vet ./...`、相关包 `go test` 通过（`go test ./...` 仅既有 Windows `internal/mihomo`/`internal/nsprobe` 失败）；新增 `taskmetrics/taskmetrics_test.go`、`diagnostics/runtime_metrics_test.go` 并扩充 `diagnostics/upstream_test.go`；panel `npm run type-check`/`npm run build`（635 `.gz`）/`verify-i18n.py --upstream E:/tmp/up526-i18n` 通过。
+- 设备：`.6` 部署新 backend+dist；两机最终均 sing-box 运行中、`pendingRestart=false`；`.5` 临时档案已恢复，`.6` profile `bandwidth` 已恢复测前原样。

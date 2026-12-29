@@ -30,6 +30,7 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/scoreweights"
 	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
+	"github.com/timeflysoon/Open-Box/backend/internal/taskmetrics"
 )
 
 const (
@@ -512,7 +513,9 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		case <-tick.C:
 			cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			start := time.Now()
 			_ = s.Tick(cctx) // 内核没起来读不到时不报错、不记
+			taskmetrics.Observe("quality.tick", time.Since(start), nil)
 			cancel()
 		case <-flush.C:
 			// 每分钟记录一次后台评分快照（526 的定期快照；评分曲线/节点分按修订复用缓存）。

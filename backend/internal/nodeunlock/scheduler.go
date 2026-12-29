@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/egresscoord"
+	"github.com/timeflysoon/Open-Box/backend/internal/taskmetrics"
 	"github.com/timeflysoon/Open-Box/backend/internal/unlockfilter"
 )
 
@@ -824,6 +825,13 @@ func (s *Scheduler) RunNow(ctx context.Context, force bool) (*ScheduleStatus, er
 // Run 执行一轮探测/复测并更新账本。只探测当前启用策略实际需要的平台(netflix:full -> netflix 等),
 // 按节点指纹去重、遵守 429 退避(force 时忽略退避强制刷新)。
 func (s *Scheduler) Run(ctx context.Context, opts RunOptions) (*ScheduleStatus, error) {
+	start := time.Now()
+	st, err := s.run(ctx, opts)
+	taskmetrics.Observe("unlock.run", time.Since(start), err)
+	return st, err
+}
+
+func (s *Scheduler) run(ctx context.Context, opts RunOptions) (*ScheduleStatus, error) {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 

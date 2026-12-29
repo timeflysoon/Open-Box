@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/taskmetrics"
 )
 
 type histFileData struct {
@@ -170,8 +172,10 @@ func (s *Service) Loop(ctx context.Context) {
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
 	for {
+		start := time.Now()
 		_, _ = s.EnqueueDue(ctx)
 		s.RunOnce(ctx)
+		taskmetrics.Observe("bandwidth.cycle", time.Since(start), nil)
 		if s.Tracker != nil && s.HasPendingManual() && s.Tracker.HasActiveClaims() {
 			select {
 			case <-ctx.Done():

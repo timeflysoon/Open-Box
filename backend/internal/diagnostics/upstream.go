@@ -19,6 +19,10 @@ var conflictPlugins = []string{"openclash", "passwall", "passwall2", "nikki", "m
 // KERNEL_PROCESS_SCRIPT 取自上游 diagnostics.mjs:从 /proc 里列出内核进程、RSS 和命令行。
 const KERNEL_PROCESS_SCRIPT = `for f in $(grep -lE "[s]ing-box|[m]ihomo" /proc/[0-9]*/cmdline 2>/dev/null); do p=${f%/cmdline}; echo "${p#/proc/} $(sed -n "s/^VmRSS:[[:space:]]*//p" "$p/status" 2>/dev/null) $(tr "\000" " " < "$f" 2>/dev/null)"; done`
 
+// KERNEL_CRASH_SCRIPT 取自上游 v0.1.526(readKernelCrashLog):从系统日志里捞出崩溃相关行,
+// 每次命中后带 31 行上下文,最后只留最近 120 行。没有命中时输出为空。
+const KERNEL_CRASH_SCRIPT = `command -v logread >/dev/null 2>&1 || exit 127; logread | awk 'BEGIN{pat="panic:|fatal error:|runtime error:|concurrent map|nil pointer|index out of range|sigsegv|sigabrt|sigbus|oom-killer|out of memory|crash loop"; rem=0; n=0} {low=tolower($0); if (low ~ pat) {rem=31} if (rem>0) {buf[n++]=$0; rem--}} END{s=n-120; if(s<0)s=0; for(i=s;i<n;i++) print buf[i]}'`
+
 // CollectUpstream 返回 v0.1.511 形状的诊断包。旧 Collect 保留给已有测试和内部调用;
 // 这个版本把 511 新增的 versions/settings/subscriptions/measurements/lastDeploy 也带上,
 // 这四个节由 main 注入(它们要用到档案、订阅、测速和故障转移服务)。
@@ -43,6 +47,22 @@ func (s *Service) CollectUpstream(ctx context.Context) map[string]any {
 		out["dnsPort53"] = holders
 	} else {
 		out["dnsPort53"] = []system.DNSHolder{}
+	}
+	// v0.1.526 新增的三段:运行时快照、API Key 摘要、后台任务耗时。
+	out["goRuntime"] = ReadGoRuntimeMetrics()
+	if s.APIKeys != nil {
+		if st := s.APIKeys(); st != nil {
+			out["apiKeys"] = st
+		}
+	}
+	if s.TaskMetrics != nil {
+		if m := s.TaskMetrics(); m != nil {
+			out["taskMetrics"] = m
+		} else {
+			out["taskMetrics"] = map[string]any{}
+		}
+	} else {
+		out["taskMetrics"] = map[string]any{}
 	}
 	return out
 }
@@ -182,9 +202,9 @@ func (s *Service) kernelUpstream(ctx context.Context) map[string]any {
 	status := ""
 	if s.ServiceStatus != nil {
 		if info, err := s.ServiceStatus(ctx, s.CoreService); err == nil {
-			status = ScrubString(info.Raw)
+			status = strings.TrimSpace(ScrubString(info.Raw))
 		} else {
-			status = ScrubString(err.Error())
+			status = strings.TrimSpace(ScrubString(err.Error()))
 		}
 	}
 	var config any
@@ -231,7 +251,12 @@ func (s *Service) logsUpstream(ctx context.Context) map[string]any {
 		}
 		return ""
 	}
-	return map[string]any{"kernel": text(s.CoreService), "panel": text(s.PanelService)}
+	// 526:内核崩溃上下文(kernelCrash),没有命中时是空串。
+	crash := ""
+	if res, err := s.run()(ctx, "sh", "-c", KERNEL_CRASH_SCRIPT); err == nil && strings.TrimSpace(res.Stdout) != "" {
+		crash = ScrubString(strings.TrimSpace(res.Stdout))
+	}
+	return map[string]any{"kernel": text(s.CoreService), "panel": text(s.PanelService), "kernelCrash": crash}
 }
 
 var _ = time.Second

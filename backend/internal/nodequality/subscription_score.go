@@ -208,17 +208,26 @@ func (s *Service) buildSubscriptionLocked(q Query, sub Subscription, nowMs, peri
 
 // finishSubscriptionLocked 把节点结果、订阅汇总与历史组装成响应，并按需附带详情图表。
 func (s *Service) finishSubscriptionLocked(q Query, sub Subscription, uniq []NodeInfo, sms []summary, bw map[string][]BWSample, hist []HistSample, nowMs int64, nodeRes []curveNodeCache, ag aggregate, history []scorePoint, scoreAt int64, scoreStale bool, subCond string, union map[int64][]byte, _ bool) SubscriptionQuality {
+	fresh := defaultFreshMs
+	if s.FreshFor > 0 {
+		fresh = s.FreshFor.Milliseconds()
+	}
 	nodes := make([]Node, 0, len(uniq))
 	for i, ni := range uniq {
 		sm := sms[i]
 		nr := nodeRes[i]
 		ev := nr.ev
+		age := int64(0)
+		if sm.LastAt > 0 && nowMs >= sm.LastAt {
+			age = nowMs - sm.LastAt
+		}
 		n := Node{
 			Availability: ev.Availability, Latency: ev.Latency, Jitter: ev.Jitter, Download: ev.Download,
 			State: ev.State, Score: ev.Score, ScoreAt: nr.scoreAt, ScoreStale: nr.scoreStale,
 			Provisional: ev.Provisional, Checks: ev.Checks,
 			FirstAt: sm.FirstAt, LastAt: sm.LastAt, DownloadAt: ev.DownloadAt,
 			LowerBound: ev.LowerBound, DownloadStale: ev.DownloadStale, DownloadFailed: ev.DownloadFailed,
+			FreshMs: fresh, LastProbeOK: sm.LastOK, SampleAgeMs: age,
 			ActiveMs: sm.ActiveMs, Up: sm.Up, Down: sm.Down,
 			Tag: ni.Tag, Protocol: ni.Protocol, Region: ni.Region, Inactive: !sub.Enabled,
 		}

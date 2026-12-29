@@ -24,6 +24,7 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/latencyhistory"
 	"github.com/timeflysoon/Open-Box/backend/internal/mihomo"
 	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
+	"github.com/timeflysoon/Open-Box/backend/internal/taskmetrics"
 )
 
 const (
@@ -120,7 +121,12 @@ func New(o Options) *Scheduler {
 
 // Run 启动后台循环，直到 ctx 结束。启动时立即跑一轮以注册自动组并计算 demand。
 func (s *Scheduler) Run(ctx context.Context) {
-	s.Tick(ctx)
+	tick := func() {
+		start := time.Now()
+		s.Tick(ctx)
+		taskmetrics.Observe("scheduler.tick", time.Since(start), nil)
+	}
+	tick()
 	t := time.NewTicker(s.opts.Tick)
 	defer t.Stop()
 	for {
@@ -128,7 +134,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.Tick(ctx)
+			tick()
 		}
 	}
 }

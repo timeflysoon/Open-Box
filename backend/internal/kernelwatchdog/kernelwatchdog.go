@@ -25,6 +25,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/taskmetrics"
 )
 
 // 默认值(511 实测:约 60 秒一拍、约 60 秒宽限、10 分钟窗口)。
@@ -121,7 +123,9 @@ func (w *Watchdog) Run(ctx context.Context) {
 	t := time.NewTicker(w.opts.Interval)
 	defer t.Stop()
 	for {
+		start := time.Now()
 		w.Check(ctx)
+		taskmetrics.Observe("watchdog.check", time.Since(start), nil)
 		select {
 		case <-ctx.Done():
 			return

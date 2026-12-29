@@ -57,23 +57,27 @@ type Node struct {
 	DownloadAt     *int64   `json:"downloadAt"`
 	DownloadFailed bool     `json:"downloadFailed"`
 	DownloadStale  bool     `json:"downloadStale"`
-	FirstAt        int64    `json:"firstAt"`
-	Inactive       bool     `json:"inactive"`
-	Jitter         *float64 `json:"jitter"`
-	LastAt         int64    `json:"lastAt"`
-	Latency        *float64 `json:"latency"`
-	LowerBound     bool     `json:"lowerBound"`
-	Protocol       string   `json:"protocol"`
-	Provisional    bool     `json:"provisional"`
-	Region         string   `json:"region"`
-	Score          *int     `json:"score"`
-	ScoreAt        int64    `json:"scoreAt"`
-	ScoreStale     bool     `json:"scoreStale"`
-	State          string   `json:"state"`
-	Tag            string   `json:"tag"`
-	Up             int64    `json:"up"`
-	Upload         *float64 `json:"upload"`
-	Charts         *Charts  `json:"charts,omitempty"`
+	// v0.1.526 诊断包/节点质量卡片用这三项判断数据是否新鲜、最近一次探测是否成功(526 运行时带)。
+	FreshMs     int64    `json:"freshMs"`
+	LastProbeOK bool     `json:"lastProbeOK"`
+	SampleAgeMs int64    `json:"sampleAgeMs"`
+	FirstAt     int64    `json:"firstAt"`
+	Inactive    bool     `json:"inactive"`
+	Jitter      *float64 `json:"jitter"`
+	LastAt      int64    `json:"lastAt"`
+	Latency     *float64 `json:"latency"`
+	LowerBound  bool     `json:"lowerBound"`
+	Protocol    string   `json:"protocol"`
+	Provisional bool     `json:"provisional"`
+	Region      string   `json:"region"`
+	Score       *int     `json:"score"`
+	ScoreAt     int64    `json:"scoreAt"`
+	ScoreStale  bool     `json:"scoreStale"`
+	State       string   `json:"state"`
+	Tag         string   `json:"tag"`
+	Up          int64    `json:"up"`
+	Upload      *float64 `json:"upload"`
+	Charts      *Charts  `json:"charts,omitempty"`
 }
 
 // SubscriptionQuality 对应 OpenboxQualitySubscription(字段与上游一致)。

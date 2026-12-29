@@ -143,6 +143,7 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/sysres"
 	"github.com/timeflysoon/Open-Box/backend/internal/system"
 	"github.com/timeflysoon/Open-Box/backend/internal/targetrouting"
+	"github.com/timeflysoon/Open-Box/backend/internal/taskmetrics"
 	"github.com/timeflysoon/Open-Box/backend/internal/timezone"
 	"github.com/timeflysoon/Open-Box/backend/internal/traffic"
 	"github.com/timeflysoon/Open-Box/backend/internal/update"
@@ -3632,8 +3633,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			}
 			return m, nil
 		},
-		DNSHolders: svcCtl.DetectDNSHolders,
-		APIKeys:    apiKeySvc.Stats,
+		DNSHolders:  svcCtl.DetectDNSHolders,
+		APIKeys:     apiKeySvc.Stats,
+		TaskMetrics: taskmetrics.Snapshot,
 		KernelFlip: func(ctx context.Context) map[string]any {
 			raw, err := os.ReadFile(filepath.Join(cfg.ConfigDir, "config.meta.json"))
 			if err != nil {
@@ -3716,8 +3718,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				"bypassPorts": p["bypassPorts"], "bypassPortsWhitelist": p["bypassPortsWhitelist"], "bypassPortsMode": p["bypassPortsMode"],
 				"routing": p["routing"], "clientRoutes": routes, "testUrl": p["testUrl"],
 				"testExpectedStatus": p["testExpectedStatus"], "nodeScoreWeights": p["nodeScoreWeights"],
-				"bandwidth": p["bandwidth"],
-				"groups":    groups, "chainProxies": chains,
+				"bandwidth": p["bandwidth"], "autoRestart": p["autoRestart"], "unlockSchedule": p["unlockSchedule"],
+				"groups": groups, "chainProxies": chains,
 			}
 		},
 		Subscriptions: func() []any {
@@ -3765,7 +3767,11 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				}
 				out["bandwidth"] = map[string]any{
 					"settings": bs.Settings, "nodes": bs.Nodes, "dailyBytes": bs.DailyBytes,
-					"running": bs.Running, "lastError": bs.LastError, "updatedAt": bs.UpdatedAt,
+					"maxDailyBytesWithRetries": bs.MaxDailyBytesWithRetries,
+					"todayDownloadedBytes":     bs.TodayDownloadedBytes,
+					"todayAttemptCount":        bs.TodayAttemptCount,
+					"degraded":                 bs.Nodes == 0,
+					"running":                  bs.Running, "lastError": bs.LastError, "updatedAt": bs.UpdatedAt,
 					"pendingBySubscription": pending,
 				}
 			} else {
@@ -3790,6 +3796,16 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				out["nodeQuality"] = nq
 			} else {
 				out["nodeQuality"] = map[string]any{}
+			}
+			// 526:解锁检测调度快照(不含 main 额外给前端告警用的 hotApply* 字段)。
+			if unlockSched != nil {
+				ust := unlockSched.Status(context.Background())
+				out["unlock"] = map[string]any{
+					"active": ust.Active, "running": ust.Running, "progress": ust.Progress, "schedule": ust.Schedule,
+					"lastRunAt": ust.LastRunAt, "nextRunAt": ust.NextRunAt, "dedupedNodes": ust.DedupedNodes,
+					"dedupedChecks": ust.DedupedChecks, "correlatedHoldPlatforms": ust.CorrelatedHoldPlatforms,
+					"lastError": ust.LastError, "policies": ust.Policies,
+				}
 			}
 			return out
 		},

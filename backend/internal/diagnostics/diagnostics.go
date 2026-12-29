@@ -59,7 +59,9 @@ type Service struct {
 	LastDeploy    func() any
 	// APIKeys 返回 API Key 摘要(activeStreams/enabledCount/groupCount/keyCount);nil = 诊断包不带这一节。
 	APIKeys func() map[string]any
-	Now     func() time.Time
+	// TaskMetrics 返回后台任务耗时汇总(526 的 taskMetrics 段);nil = 输出空对象。
+	TaskMetrics func() map[string]any
+	Now         func() time.Time
 }
 
 func (s *Service) now() time.Time {

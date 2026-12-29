@@ -31,6 +31,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/taskmetrics"
 )
 
 // DBFileName 是库文件名,与上游一致(init 脚本里的 ZASHBOARD_DB_PATH 指向它)。
@@ -337,6 +339,9 @@ func sqlRawList(dir, prefix string) (map[string]string, error) {
 
 // sqlSave 整体替换一行。
 func sqlSave(dir, name string, v any) error {
+	start := time.Now()
+	var err error
+	defer func() { taskmetrics.Observe("sqlite.write_tx", time.Since(start), err) }()
 	b, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("store: 序列化 %s 失败: %w", name, err)
@@ -356,6 +361,9 @@ func sqlSave(dir, name string, v any) error {
 
 // sqlSaveMany 在单个事务里写多行;先全部序列化,再按 names 顺序执行,任一步失败整体回滚。
 func sqlSaveMany(dir string, values map[string]any, names []string) error {
+	start := time.Now()
+	var err error
+	defer func() { taskmetrics.Observe("sqlite.write_tx", time.Since(start), err) }()
 	type item struct {
 		name string
 		key  string
@@ -369,7 +377,7 @@ func sqlSaveMany(dir string, values map[string]any, names []string) error {
 		}
 		items = append(items, item{name: name, key: storageKey(name), raw: string(b)})
 	}
-	err := withDB(dir, func(db *sql.DB) error {
+	err = withDB(dir, func(db *sql.DB) error {
 		ctx := context.Background()
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {

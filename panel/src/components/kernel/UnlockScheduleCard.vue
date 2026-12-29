@@ -20,6 +20,7 @@
       <div class="flex flex-col gap-1">
         <label class="text-xs font-medium">{{ t('unlockScheduleInterval') }}</label>
         <div
+          v-segmented="{ content: false }"
           role="tablist"
           :aria-label="t('unlockScheduleInterval')"
           class="tabs-box tabs tabs-sm w-fit shrink-0"

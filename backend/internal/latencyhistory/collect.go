@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/taskmetrics"
 )
 
 // 定时采集:自动择优(urltest)组由内核自己按 interval 定时测速,内核只留每个节点最近一次的结果;
@@ -36,7 +38,10 @@ func (s *Service) Collect(ctx context.Context, interval time.Duration) {
 		case <-t.C:
 		}
 		cctx, cancel := context.WithTimeout(ctx, collectTimeout)
-		if _, err := s.Sync(cctx); err != nil {
+		start := time.Now()
+		_, err := s.Sync(cctx)
+		taskmetrics.Observe("latency.harvest", time.Since(start), err)
+		if err != nil {
 			slog.Warn("延迟历史定时采集:写入失败", "error", err)
 		}
 		cancel()

@@ -142,7 +142,7 @@
       <p class="text-base-content/60 text-xs leading-relaxed">{{ $t('bandwidthEndpointHint') }}</p>
 
       <p class="text-base-content/70 text-xs leading-relaxed">
-        {{ $t('bandwidthDaily', { count: nodeCount, times: timesPerDay, size: dailyText }) }}
+        {{ dailySummary }}
       </p>
 
       <form
@@ -185,12 +185,14 @@ import {
   fetchBandwidthStatus,
   type OpenboxBandwidthEndpoint,
   type OpenboxBandwidthSettings,
+  type OpenboxBandwidthStatus,
   type OpenboxNodeScoreWeights,
   type OpenboxProfile,
 } from '@/api/openbox'
 import HelpTrigger from '@/components/common/HelpTrigger.vue'
 import NumberStepper from '@/components/common/NumberStepper.vue'
 import { publicHttpsUrl } from '@/helper/bandwidthUrl'
+import { prettyBytesHelper } from '@/helper/utils'
 import { dismissNotification, showNotification } from '@/helper/notification'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -227,7 +229,7 @@ const toDisplay = (hours: number, unit: Unit) =>
   unit === 'days' ? Math.max(1, Math.round(hours / 24)) : hours
 
 // 当前档案里生效的值:档案没写过 bandwidth 时,以后端状态接口报的默认值为准,免得界面和后端各说各的
-const status = ref<{ nodes: number; settings?: OpenboxBandwidthSettings } | null>(null)
+const status = ref<OpenboxBandwidthStatus | null>(null)
 const effective = computed<OpenboxBandwidthSettings>(
   () =>
     props.profile.bandwidth ??
@@ -270,10 +272,33 @@ const hoursNow = () => Math.round(Number(period.value) * (unit.value === 'days' 
 
 // 单个节点一天最多测几次:周期不到一天就是 24 / 周期 向上取整,一天以上最多 1 次;每日下载量上限 = 节点数 × 单次上限 × 次数
 const timesPerDay = computed(() => Math.ceil(24 / Math.max(1, hoursNow() || DEFAULT_HOURS)))
+const maxMB = computed(() => Math.max(MIN_MB, Number(maxDownloadMB.value) || DEFAULT_MB))
 const dailyText = computed(
-  () =>
-    `${((nodeCount.value * Math.max(MIN_MB, Number(maxDownloadMB.value) || DEFAULT_MB) * timesPerDay.value) / 1e3).toFixed(2)} GB`,
+  () => `${((nodeCount.value * maxMB.value * timesPerDay.value) / 1e3).toFixed(2)} GB`,
 )
+// v0.1.526:按天测试时每天一个周期,单节点一天里最多试 3 次(失败重试 2 次);
+// 文案给出「常规排程」与「含重试的最坏情况」两个上限。今日已测下载量 > 0 时追加在句尾。
+const daysCount = computed(() => Math.max(1, Math.round(Number(period.value) || 1)))
+const scheduledSize = computed(() => `${((nodeCount.value * maxMB.value) / 1e3).toFixed(2)} GB`)
+const maxRetrySize = computed(() => `${((nodeCount.value * maxMB.value * 3) / 1e3).toFixed(2)} GB`)
+const todayUsedText = computed(() => {
+  const bytes = status.value?.todayDownloadedBytes ?? 0
+  return bytes > 0 ? prettyBytesHelper(bytes) : ''
+})
+const dailySummary = computed(() => {
+  const base =
+    unit.value === 'days'
+      ? t('bandwidthDailyWithRetry', {
+          count: nodeCount.value,
+          days: daysCount.value,
+          scheduledSize: scheduledSize.value,
+          retries: 2,
+          maxTimes: 3,
+          maxSize: maxRetrySize.value,
+        })
+      : t('bandwidthDaily', { count: nodeCount.value, times: timesPerDay.value, size: dailyText.value })
+  return todayUsedText.value ? `${base} ${t('bandwidthTodayUsed', { used: todayUsedText.value })}` : base
+})
 
 const refreshStatus = () =>
   fetchBandwidthStatus()
