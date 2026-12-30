@@ -103,23 +103,23 @@ func TestRunBuildsDeterministicArchive(t *testing.T) {
 
 	files := readArchive(t, filepath.Join(out1, name))
 	wantNames := []string{
-		"geodata/geodata.json", "geodata/geosite-cn.srs", "geodata/geoip-cn.srs", "geodata/LICENSE",
+		"panel/server/resources/geodata/geodata.json", "panel/server/resources/geodata/geosite-cn.srs", "panel/server/resources/geodata/geoip-cn.srs", "panel/server/resources/geodata/LICENSE",
 	}
 	for _, n := range wantNames {
 		if _, ok := files[n]; !ok {
 			t.Errorf("归档里缺 %s(实际:%v)", n, keys(files))
 		}
 	}
-	for _, n := range []string{"geodata/REF", "geodata/COUNTS", "REF", "COUNTS"} {
+	for _, n := range []string{"panel/server/resources/geodata/REF", "panel/server/resources/geodata/COUNTS", "REF", "COUNTS"} {
 		if _, ok := files[n]; ok {
 			t.Errorf("归档里不该有 %s", n)
 		}
 	}
-	if string(files["geodata/geosite-cn.srs"]) != "SRS\x02geosite" {
-		t.Errorf("geosite-cn.srs 内容变了:%q", files["geodata/geosite-cn.srs"])
+	if string(files["panel/server/resources/geodata/geosite-cn.srs"]) != "SRS\x02geosite" {
+		t.Errorf("geosite-cn.srs 内容变了:%q", files["panel/server/resources/geodata/geosite-cn.srs"])
 	}
 	var g release.GeoData
-	if err := json.Unmarshal(files["geodata/geodata.json"], &g); err != nil {
+	if err := json.Unmarshal(files["panel/server/resources/geodata/geodata.json"], &g); err != nil {
 		t.Fatalf("geodata.json 解析失败:%v", err)
 	}
 	if g.Version != testRef || g.Date != "2026-12-22" || g.Counts.Geosite != 1 || g.Counts.Geoip != 1 {

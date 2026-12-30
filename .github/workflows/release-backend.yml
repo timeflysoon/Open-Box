@@ -335,11 +335,11 @@ jobs:
           # shellcheck source=/dev/null
           . backend/packaging/versions.env
           if [ "$INCLUDE_GEODATA" = 1 ]; then
-            for f in geodata/geosite-cn.srs geodata/geoip-cn.srs; do
+            for f in panel/server/resources/geodata/geosite-cn.srs panel/server/resources/geodata/geoip-cn.srs; do
               has_file "$f" || { echo "包里缺规则库文件 $f(INCLUDE_GEODATA=1)" >&2; exit 1; }
             done
-            n_site=$(grep -cE '(^|/)geodata/geosite-[^/]+\.srs$' /tmp/files.txt || true)
-            n_ip=$(grep -cE '(^|/)geodata/geoip-[^/]+\.srs$' /tmp/files.txt || true)
+            n_site=$(grep -cE '(^|/)panel/server/resources/geodata/geosite-[^/]+\.srs$' /tmp/files.txt || true)
+            n_ip=$(grep -cE '(^|/)panel/server/resources/geodata/geoip-[^/]+\.srs$' /tmp/files.txt || true)
             [ "$n_site" -ge 1000 ] && [ "$n_ip" -ge 100 ] \
               || { echo "规则库分类太少(geosite=$n_site geoip=$n_ip),可能没编全" >&2; exit 1; }
             echo "规则库已随包:geosite $n_site 份 / geoip $n_ip 份"

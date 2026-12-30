@@ -44,7 +44,7 @@ func seed(t *testing.T) (root, staging, stateDir, journal string) {
 	writeFile(t, filepath.Join(root, "bin", "openbox-backend"), "old-backend")
 	writeFile(t, filepath.Join(root, "bin", "sing-box"), "old-singbox")
 	writeFile(t, filepath.Join(root, "panel", "dist", "index.html"), "old-html")
-	writeFile(t, filepath.Join(root, "geodata", "geosite-cn.srs"), "old-geo")
+	writeFile(t, filepath.Join(root, "panel", "server", "resources", "geodata", "geosite-cn.srs"), "old-geo")
 	writeFile(t, filepath.Join(root, "etc", "profile.json"), `{"keep":"me"}`)
 	writeFile(t, filepath.Join(root, "data", "store.json"), `{"keep":"me too"}`)
 
@@ -56,7 +56,7 @@ func seed(t *testing.T) (root, staging, stateDir, journal string) {
 	writeFile(t, filepath.Join(staging, "bin", "openbox-backend"), "new-backend")
 	writeFile(t, filepath.Join(staging, "bin", "sing-box"), "new-singbox")
 	writeFile(t, filepath.Join(staging, "panel", "dist", "index.html"), "new-html")
-	writeFile(t, filepath.Join(staging, "geodata", "geosite-cn.srs"), "new-geo")
+	writeFile(t, filepath.Join(staging, "panel", "server", "resources", "geodata", "geosite-cn.srs"), "new-geo")
 	writeFile(t, filepath.Join(staging, "openwrt", "bin", "openbox-kernel"), "new-kernel")
 	return root, staging, stateDir, journal
 }
@@ -79,7 +79,7 @@ func TestCommitThenRollback(t *testing.T) {
 	if j.Status != JournalRestarting || len(j.Entries) != 4 {
 		t.Fatalf("%+v", j)
 	}
-	// 换位清单:bin / panel/dist / geodata / openwrt(暂存里有才换)
+	// 换位清单:bin / panel/dist / panel/server/resources/geodata / openwrt(暂存里有才换)
 	var got []string
 	for _, e := range j.Entries {
 		got = append(got, e.Path)
@@ -87,16 +87,16 @@ func TestCommitThenRollback(t *testing.T) {
 			t.Errorf("没标完成: %s", e.Path)
 		}
 	}
-	if strings.Join(got, ",") != "bin,panel/dist,geodata,openwrt" {
+	if strings.Join(got, ",") != "bin,panel/dist,panel/server/resources/geodata,openwrt" {
 		t.Errorf("换位清单: %v", got)
 	}
 	// 新内容到位
 	for name, want := range map[string]string{
-		"bin/openbox-backend":        "new-backend",
-		"bin/sing-box":               "new-singbox",
-		"panel/dist/index.html":      "new-html",
-		"geodata/geosite-cn.srs":     "new-geo",
-		"openwrt/bin/openbox-kernel": "new-kernel",
+		"bin/openbox-backend":   "new-backend",
+		"bin/sing-box":          "new-singbox",
+		"panel/dist/index.html": "new-html",
+		"panel/server/resources/geodata/geosite-cn.srs": "new-geo",
+		"openwrt/bin/openbox-kernel":                    "new-kernel",
 	} {
 		if got := readFile(t, filepath.Join(root, filepath.FromSlash(name))); got != want {
 			t.Errorf("%s = %q, 想要 %q", name, got, want)
@@ -122,10 +122,10 @@ func TestCommitThenRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
-		"bin/openbox-backend":    "old-backend",
-		"bin/sing-box":           "old-singbox",
-		"panel/dist/index.html":  "old-html",
-		"geodata/geosite-cn.srs": "old-geo",
+		"bin/openbox-backend":   "old-backend",
+		"bin/sing-box":          "old-singbox",
+		"panel/dist/index.html": "old-html",
+		"panel/server/resources/geodata/geosite-cn.srs": "old-geo",
 	} {
 		if got := readFile(t, filepath.Join(root, filepath.FromSlash(name))); got != want {
 			t.Errorf("回滚后 %s = %q, 想要 %q", name, got, want)
@@ -136,7 +136,7 @@ func TestCommitThenRollback(t *testing.T) {
 		t.Errorf("回滚应删掉新加的 openwrt: %v", err)
 	}
 	// .old / .new 都清干净
-	for _, p := range []string{"bin.old", "bin.new", "panel/dist.old", "panel/dist.new", "geodata.old"} {
+	for _, p := range []string{"bin.old", "bin.new", "panel/dist.old", "panel/dist.new", "panel/server/resources/geodata.old"} {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); !os.IsNotExist(err) {
 			t.Errorf("回滚后不该留下 %s: %v", p, err)
 		}
@@ -187,17 +187,17 @@ func TestCommitFailureAtEveryStepRollsBack(t *testing.T) {
 		}
 		// 回滚后必须与升级前一模一样
 		for name, want := range map[string]string{
-			"bin/openbox-backend":    "old-backend",
-			"bin/sing-box":           "old-singbox",
-			"panel/dist/index.html":  "old-html",
-			"geodata/geosite-cn.srs": "old-geo",
-			"etc/profile.json":       `{"keep":"me"}`,
+			"bin/openbox-backend":   "old-backend",
+			"bin/sing-box":          "old-singbox",
+			"panel/dist/index.html": "old-html",
+			"panel/server/resources/geodata/geosite-cn.srs": "old-geo",
+			"etc/profile.json": `{"keep":"me"}`,
 		} {
 			if got := readFile(t, filepath.Join(root, filepath.FromSlash(name))); got != want {
 				t.Errorf("第 %d 次改名失败后 %s = %q, 想要 %q", n, name, got, want)
 			}
 		}
-		for _, p := range []string{"bin.old", "bin.new", "panel/dist.old", "panel/dist.new", "geodata.old", "geodata.new"} {
+		for _, p := range []string{"bin.old", "bin.new", "panel/dist.old", "panel/dist.new", "panel/server/resources/geodata.old", "panel/server/resources/geodata.new"} {
 			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); !os.IsNotExist(err) {
 				t.Errorf("第 %d 次:回滚后不该留下 %s", n, p)
 			}
@@ -208,7 +208,7 @@ func TestCommitFailureAtEveryStepRollsBack(t *testing.T) {
 func TestCommitSkipsMissingGeodata(t *testing.T) {
 	root, staging, stateDir, journal := seed(t)
 	// 包里不带规则库:用户自己下的规则集不能被删
-	if err := os.RemoveAll(filepath.Join(staging, "geodata")); err != nil {
+	if err := os.RemoveAll(filepath.Join(staging, "panel", "server", "resources", "geodata")); err != nil {
 		t.Fatal(err)
 	}
 	j, err := Commit(context.Background(), req(root, staging, stateDir, journal), Ops{})
@@ -216,11 +216,11 @@ func TestCommitSkipsMissingGeodata(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range j.Entries {
-		if e.Path == "geodata" {
+		if e.Path == "panel/server/resources/geodata" {
 			t.Error("暂存里没有 geodata 就不该换")
 		}
 	}
-	if got := readFile(t, filepath.Join(root, "geodata", "geosite-cn.srs")); got != "old-geo" {
+	if got := readFile(t, filepath.Join(root, "panel", "server", "resources", "geodata", "geosite-cn.srs")); got != "old-geo" {
 		t.Errorf("规则库被动了: %q", got)
 	}
 }

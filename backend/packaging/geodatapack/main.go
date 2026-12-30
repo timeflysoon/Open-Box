@@ -11,8 +11,8 @@
 //   - counts 由 release.CountGeoFiles 数 *.srs 得到;geodata.json 用 release.WriteGeoData 写。
 //
 // 产物:
-//   - <out>/geodata-<提交号>.tar.gz        顶层目录 geodata/:*.srs + geodata.json + LICENSE(有才带),
-//     与安装包里的 geodata/ 目录同构,解到安装根即落到 geodata/;
+//   - <out>/geodata-<提交号>.tar.gz        顶层目录 panel/server/resources/geodata/:*.srs + geodata.json + LICENSE(有才带),
+//     与安装包里的 panel/server/resources/geodata/ 目录同构,解到安装根即落到那里(与上游 526 的布局一致);
 //   - <out>/geodata-<提交号>.tar.gz.sha256  "<64 位 sha256>  geodata-<提交号>.tar.gz",
 //     与固定 Release 上内核源码包的 .sha256 同一格式。
 //
@@ -39,8 +39,9 @@ import (
 )
 
 const (
-	// topDir 是归档里的顶层目录名:与安装包里的 geodata/ 同名,`tar -xzf … -C <安装根>` 直接落到 geodata/。
-	topDir = "geodata"
+	// topDir 是归档里的顶层目录名:与安装包里的 panel/server/resources/geodata 同路径,
+	// `tar -xzf … -C <安装根>` 直接落到那里。
+	topDir = "panel/server/resources/geodata"
 	// refName 是 build-geodata.sh 写下的上游提交号文件。
 	refName = "REF"
 	// srsMagic 是二进制规则集的文件头(见 sing-box common/srs / build-geodata.sh 的自检)。

@@ -11,7 +11,7 @@
 #   open-box uninstall    卸载(等同于 sh /opt/open-box/uninstall.sh;默认保留 data/,脚本会当场问)
 #   open-box port         打印面板当前端口
 #   open-box port <端口>   改面板端口:先查冲突,过了才写;面板在跑就自动重启(LuCI 页面的「修改端口」调的就是它)
-#   open-box api-key disable-all  紧急停用全部 API Key 并断开活跃长连接
+#   open-box api-key      API Key 应急管理:list 列出全部 Key / disable-all 立即停用全部 Key 并断开活跃连接
 #
 # 装在 /opt/open-box/openwrt/bin/open-box,/usr/bin/open-box 是指向它的软链接:安装 / 升级脚本会建,面板服务每次
 # 启动也补一次(openwrt/initd/openbox-panel)——老版本的升级脚本不认识这个文件,靠后者兜住。
@@ -26,7 +26,7 @@ DB="$ROOT/data/openbox.sqlite"
 META="$ROOT/meta.json"
 REPO="timeflysoon/Open-Box"
 # 与 scripts/update.sh 的 BUILTIN_MIRRORS 保持一致
-MIRRORS="https://gh-proxy.com https://ghfast.top https://gh.llkk.cc"
+MIRRORS="https://ghfast.top https://gh-proxy.com https://gh.llkk.cc"
 
 # ---- openbox-port-check:start ----
 # 这一段在 scripts/install.sh 里有一份**一模一样**的拷贝(安装脚本是单独 curl 下来先跑的,
@@ -143,7 +143,7 @@ _ob_fetch_once() {
   _ofo_px="${3:-}"
   _ofo_np="${4:-}"
   if command -v curl >/dev/null 2>&1; then
-    env http_proxy="$_ofo_px" https_proxy="$_ofo_px" HTTP_PROXY="$_ofo_px" HTTPS_PROXY="$_ofo_px" all_proxy="" ALL_PROXY="" no_proxy="$_ofo_np" curl -fsSL --noproxy "$_ofo_np" --connect-timeout 2 --max-time "$_ofo_to" "$_ofo_url" 2>/dev/null
+    env http_proxy="$_ofo_px" https_proxy="$_ofo_px" HTTP_PROXY="$_ofo_px" HTTPS_PROXY="$_ofo_px" all_proxy="" ALL_PROXY="" no_proxy="$_ofo_np" curl -fsSL --noproxy "$_ofo_np" --connect-timeout 5 --max-time "$_ofo_to" "$_ofo_url" 2>/dev/null
   elif command -v wget >/dev/null 2>&1; then
     env http_proxy="$_ofo_px" https_proxy="$_ofo_px" HTTP_PROXY="$_ofo_px" HTTPS_PROXY="$_ofo_px" all_proxy="" ALL_PROXY="" no_proxy="$_ofo_np" wget -q -O - --timeout="$_ofo_to" "$_ofo_url" 2>/dev/null
   else
@@ -153,23 +153,12 @@ _ob_fetch_once() {
 
 fetch() {
   _ft_to="${2:-10}"
-  # 本机内核 mixed 入站在监听时,所有来源(含内置镜像)都走 127.0.0.1:7891 并最多试 2 次:
-  # 直连 GitHub/镜像在本机常被 TLS reset 或连接超时,单次失败就换源会白等系统直连超时。
-  # 2 次都失败才退回裸连一次。与 scripts/update.sh 的 OPENBOX_FETCH_PROXY 逻辑一致。
-  if _ob_proxy_ready; then
-    _ft_try=0
-    while [ "$_ft_try" -lt 2 ]; do
-      _ft_try=$((_ft_try + 1))
-      _ft_rc=0
-      _ob_fetch_once "$1" "$_ft_to" "http://127.0.0.1:7891" "localhost,127.0.0.1,::1" || _ft_rc=$?
-      [ "$_ft_rc" = "0" ] && return 0
-      [ "$_ft_rc" = "22" ] && return 22
-      [ "$_ft_try" -lt 2 ] && sleep 1
-    done
-    _ob_fetch_once "$1" "$_ft_to" "" "*"
-    return $?
-  fi
   if _ob_is_direct_url "$1"; then
+    if _ob_proxy_ready; then
+      _ob_fetch_once "$1" "$_ft_to" "http://127.0.0.1:7891" "localhost,127.0.0.1,::1" && return 0
+      _ob_fetch_once "$1" "$_ft_to" "" "*"
+      return $?
+    fi
     _ob_fetch_once "$1" "$_ft_to" "${http_proxy:-}" "${no_proxy:-}"
     return $?
   fi
@@ -181,7 +170,7 @@ _ob_head_tag_once() {
   _hto_px="${2:-}"
   _hto_np="${3:-}"
   if command -v curl >/dev/null 2>&1; then
-    env http_proxy="$_hto_px" https_proxy="$_hto_px" HTTP_PROXY="$_hto_px" HTTPS_PROXY="$_hto_px" all_proxy="" ALL_PROXY="" no_proxy="$_hto_np" curl -sI --noproxy "$_hto_np" --connect-timeout 3 --max-time 10 "$_hto_url" 2>/dev/null \
+    env http_proxy="$_hto_px" https_proxy="$_hto_px" HTTP_PROXY="$_hto_px" HTTPS_PROXY="$_hto_px" all_proxy="" ALL_PROXY="" no_proxy="$_hto_np" curl -sI --noproxy "$_hto_np" --connect-timeout 5 --max-time 10 "$_hto_url" 2>/dev/null \
       | sed -n 's/^[Ll]ocation: .*\/releases\/tag\/\(v[0-9][0-9A-Za-z._-]*\).*/\1/p' | head -n 1
   elif command -v wget >/dev/null 2>&1; then
     env http_proxy="$_hto_px" https_proxy="$_hto_px" HTTP_PROXY="$_hto_px" HTTPS_PROXY="$_hto_px" all_proxy="" ALL_PROXY="" no_proxy="$_hto_np" wget -q -O - --timeout=10 "$_hto_url" 2>/dev/null \
@@ -192,18 +181,13 @@ _ob_head_tag_once() {
 }
 
 _ob_head_tag() {
-  if _ob_proxy_ready; then
-    _ht_try=0
-    while [ "$_ht_try" -lt 2 ]; do
-      _ht_try=$((_ht_try + 1))
+  if _ob_is_direct_url "$1"; then
+    if _ob_proxy_ready; then
       _ht_tag=$(_ob_head_tag_once "$1" "http://127.0.0.1:7891" "localhost,127.0.0.1,::1")
       [ -n "$_ht_tag" ] && { printf '%s\n' "$_ht_tag"; return 0; }
-      [ "$_ht_try" -lt 2 ] && sleep 1
-    done
-    _ob_head_tag_once "$1" "" "*"
-    return $?
-  fi
-  if _ob_is_direct_url "$1"; then
+      _ob_head_tag_once "$1" "" "*"
+      return $?
+    fi
     _ob_head_tag_once "$1" "${http_proxy:-}" "${no_proxy:-}"
     return $?
   fi
@@ -219,49 +203,30 @@ _ob_router_release_ok() {
     END { exit !ok }'
 }
 
-# GitHub API 经镜像也常比 /releases/latest 的 302 可靠(gh-proxy 会把 /releases/latest
-# 302 到首页):取 tag_name,失败返回空。
-_ob_api_tag() {
-  _oat_body=$(fetch "$1" 12) || { printf ''; return 0; }
-  printf '%s\n' "$_oat_body" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\(v[0-9][^"]*\)".*/\1/p' | head -n 1
-}
-
-# 最新版本号:有本机代理时内置镜像优先、否则直连优先,API/HEAD/atom 逐级兜底;
-# 拿到有效版本号即返回,避免坏网络下串行重试拖住 LuCI 检查更新。
+# 最新版本号:直连优先,不通或超时自动轮询内置镜像;校验 update.sh.sha256 过滤纯客户端 Release,
+# 镜像返回 <= 当前版本时继续查 releases.atom 与后续源
 latest_version() {
   _cur=$(meta_field version)
   _best_stale=""
-  # 本机有代理时镜像优先(gh-proxy 的 API/资产通常 2~5 秒可达),直连放最后兜底;
-  # 否则直连优先。避免坏网络下直连 302/atom/sha 串行超时拖住 LuCI 检查更新。
-  if _ob_proxy_ready; then
-    _lv_order="$MIRRORS __direct__"
-  else
-    _lv_order="__direct__ $MIRRORS"
-  fi
-  for _prefix in $_lv_order; do
-    [ "$_prefix" = "__direct__" ] && _prefix=""
+  for _prefix in "" $MIRRORS; do
     if [ -n "$_prefix" ]; then
       _base="${_prefix%/}/https://github.com/$REPO"
     else
       _base="https://github.com/$REPO"
     fi
     _cand=""
-    if [ -n "$_prefix" ]; then
-      _api="$_prefix/https://api.github.com/repos/$REPO/releases/latest"
-    else
-      _api="https://api.github.com/repos/$REPO/releases/latest"
+    _latest=$(_ob_head_tag "$_base/releases/latest")
+    if [ -n "$_latest" ] && _ob_router_release_ok "$_base" "$_latest"; then
+      _cand="$_latest"
     fi
-    _latest=$(_ob_api_tag "$_api")
-    [ -n "$_latest" ] || _latest=$(_ob_head_tag "$_base/releases/latest")
-    # 只做格式/版本比较,不再逐个源拉 update.sh.sha256 校验:本机代理下资产 CDN
-    # 经常 TLS reset,会把已拿到的版本号白白丢掉,LuCI 检查更新一等等一分钟。
-    printf '%s\n' "$_latest" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' && _cand="$_latest"
     _need_atom=0
     if [ -z "$_cand" ]; then
       _need_atom=1
+    elif [ -n "$_cur" ] && ! version_less_than "$_cur" "$_cand"; then
+      _need_atom=1
     fi
     if [ "$_need_atom" = "1" ]; then
-      _feed=$(fetch "$_base/releases.atom" 10) || _feed=""
+      _feed=$(fetch "$_base/releases.atom" 12) || _feed=""
       if [ -n "$_feed" ]; then
         _tags=$(printf '%s\n' "$_feed" | tr '"' '\n' \
           | sed -n 's|.*/releases/tag/\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' \
@@ -273,8 +238,10 @@ latest_version() {
           if [ -n "$_cand" ] && ! version_less_than "$_cand" "$_tag"; then
             break
           fi
-          _cand="$_tag"
-          break
+          if _ob_router_release_ok "$_base" "$_tag"; then
+            _cand="$_tag"
+            break
+          fi
         done
       fi
     fi
@@ -283,10 +250,9 @@ latest_version() {
         printf '%s\n' "$_cand"
         return 0
       fi
-      # 已拿到不旧于当前版本的明确最新号(通常是 gh-proxy 的 API),直接返回,
-      # 不再为了确认有没有更新去串行探测后面几个源和 atom。
-      printf '%s\n' "$_cand"
-      return 0
+      if [ -z "$_best_stale" ] || version_less_than "$_best_stale" "$_cand"; then
+        _best_stale="$_cand"
+      fi
     fi
   done
   [ -n "$_best_stale" ] || return 1
@@ -302,6 +268,28 @@ cmd_password() {
   _pw=$(read_password); _rc=$?
   if [ "$_rc" = 0 ]; then printf '%s\n' "$_pw"; return 0; fi
   return "$_rc"
+}
+
+cmd_api_key() {
+  if [ ! -x "$PANEL_BIN" ]; then
+    echo "找不到面板二进制:$PANEL_BIN" >&2
+    return 1
+  fi
+  case "${1:-}" in
+    list|disable-all)
+      _sub="$1"
+      shift
+      if [ "$#" -gt 0 ] || [ -n "${ZASHBOARD_DB_PATH:-}" ] || [ -n "${OPENBOX_DATA_DIR:-}" ]; then
+        "$PANEL_BIN" api-key "$_sub" "$@"
+      else
+        "$PANEL_BIN" api-key "$_sub" "$DB"
+      fi
+      ;;
+    *)
+      echo "用法: open-box api-key <list|disable-all> [dbPath]" >&2
+      return 2
+      ;;
+  esac
 }
 
 cmd_check() {
@@ -579,14 +567,14 @@ menu() {
 case "${1:-}" in
   '') menu ;;
   password) cmd_password ;;
+  api-key) shift; cmd_api_key "$@" ;;
   restart) cmd_restart ;;
   start) shift; cmd_start "$@" ;;
   kernel-info) cmd_kernel_info ;;
   port) shift; cmd_port "$@" ;;
-  api-key) shift; OPENBOX_ROOT="$ROOT" exec "$PANEL_BIN" api-key "$@" ;;
   check) cmd_check ;;
   update) shift; cmd_update "$@" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
-  -h|--help|help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) echo "未知命令:$1(open-box --help 看用法)" >&2; exit 2 ;;
 esac

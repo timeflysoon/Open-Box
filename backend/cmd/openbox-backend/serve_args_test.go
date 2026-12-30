@@ -66,7 +66,7 @@ func TestServeArgsDerivesFromRoot(t *testing.T) {
 		"/opt/open-box/etc",
 		"/opt/open-box/data",
 		"/opt/open-box/panel/dist",
-		"/opt/open-box/geodata",
+		"/opt/open-box/panel/server/resources/geodata",
 		"/opt/open-box/bin/sing-box",
 		"/opt/open-box/bin/mihomo",
 		"/opt/open-box/bin/openbox-core",

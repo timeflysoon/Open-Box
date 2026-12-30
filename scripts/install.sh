@@ -1624,7 +1624,7 @@ if [ -n "$LOCAL_PACKAGE" ]; then
   fi
   _pkg_list=$(tar -tzf "$LOCAL_PACKAGE" 2>/dev/null || { command -v busybox >/dev/null 2>&1 && busybox tar -tzf "$LOCAL_PACKAGE" 2>/dev/null; } || true)
   if ! printf '%s\n' "$_pkg_list" | grep -Eq '^(\./)?bin/sing-box$' || \
-     ! printf '%s\n' "$_pkg_list" | grep -Eq '^(\./)?(panel/server/resources/)?geodata/'; then
+     ! printf '%s\n' "$_pkg_list" | grep -Eq '^(\./)?panel/server/resources/geodata/'; then
     die "本地安装包不完整（缺少内核 bin/sing-box 或 Geo 数据，可能是差异更新组件包 -app/-kernel/-geo.tar.gz）。请使用完整安装包 open-box-<版本>-linux-${ARCH}.tar.gz。"
   fi
   PACKAGE_PATH="$LOCAL_PACKAGE"
@@ -1670,12 +1670,18 @@ fi
 
 # ---------- 铺装(校验通过后才允许写 /opt) ----------
 mkdir -p "$INSTALL_ROOT" || die "无法创建 $INSTALL_ROOT(权限不足?)。"
-# 从这里到「完成」之间失败或被 Ctrl+C/TERM 中断,cleanup_partial_install 会把本次铺下的东西撤掉(data/ 保留)。
-# 必须在解包之前置位:解包到一半被打断时,残留的半成品目录也要清掉,否则下次安装会被当成已安装而拒绝。
-INSTALL_PARTIAL=1
 if ! extract_tgz "$PACKAGE_PATH" "$INSTALL_ROOT"; then
+  # 解包失败:清理刚解出来的半成品,但保留可能存在的 data/(见 check_existing_install)。
+  for entry in "$INSTALL_ROOT"/*; do
+    [ -e "$entry" ] || continue
+    base=$(basename -- "$entry")
+    [ "$base" = "data" ] && continue
+    safe_rm_rf "$entry"
+  done
   die "解包失败,已清理残留文件。请重新运行安装脚本。"
 fi
+# 从这里到「完成」之间失败,die 会把这次铺下的东西撤掉(cleanup_partial_install)
+INSTALL_PARTIAL=1
 
 # 发布产物在 CI runner 上打包,tar 里的属主 uid/gid 是 runner 的,不是这台路由器的
 # root(0);统一改回 0:0,避免残留一个陌生 uid(P6 终审 Minor)。

@@ -34,7 +34,7 @@ const (
 
 // replaceList 是升级要换位的东西,相对安装根。etc / data 永远不碰(配置与用户数据)。
 // 每一项都是目录:整个目录换掉比逐个文件换简单,也不会留下新旧混着的半套文件。
-var replaceList = []string{"bin", "panel/dist", "geodata", "openwrt", "debian"}
+var replaceList = []string{"bin", "panel/dist", "panel/server/resources/geodata", "openwrt", "debian"}
 
 // replaceFiles 是随包一起换的单个文件。meta.json 记「这台装的是哪一版」,后端启动时读它
 // (见 release.ReadMeta),不换的话升级完成后版本号还会停在装之前那一版。
@@ -152,6 +152,11 @@ func Commit(ctx context.Context, req CommitRequest, ops Ops) (*Journal, error) {
 		dst := filepath.Join(req.Root, filepath.FromSlash(p)) + ".new"
 		if err := ctx.Err(); err != nil {
 			return j, err
+		}
+		// 换位清单里有嵌套目录(panel/dist、panel/server/resources/geodata):
+		// 老安装里可能还没有这些父目录(规则库旧版在根 geodata/),先建出来再改名。
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return j, fmt.Errorf("建 %s 的父目录失败:%w", p, err)
 		}
 		if err := ops.RemoveAll(dst); err != nil {
 			return j, fmt.Errorf("清理上次残留的 %s.new 失败:%w", p, err)

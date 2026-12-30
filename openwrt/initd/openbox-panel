@@ -43,12 +43,6 @@ start_service() {
 			echo "openbox-panel: failed to install Lua LuCI compatibility entry" >&2
 		fi
 	fi
-	# OpenWrt 25.12 stock package-manager-call 不传 --allow-untrusted，LuCI 上传未签名本地 .apk 会被 apk 拒绝；
-	# 给上游脚本套一个只拦截本地文件安装的薄包装（保留原脚本备份，卸载 cleanup 时还原）。
-	if [ -f "$OPENBOX_ROOT/openwrt/bin/luci-apk-compat.sh" ]; then
-		. "$OPENBOX_ROOT/openwrt/bin/luci-apk-compat.sh"
-		openbox_luci_apk_compat_install "$OPENBOX_ROOT" || echo "openbox-panel: failed to install LuCI local APK upload compatibility" >&2
-	fi
 
 	# 面板端口:装的时候可以选(install.sh),之后能在 LuCI 页面或 open-box port 改。
 	# 文件跟着 data/ 走 —— 升级不动它,卸载保留数据时也留着。没有这个文件的是老版本装的机器,继续用 2026。

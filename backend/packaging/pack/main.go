@@ -91,7 +91,7 @@ func run(args []string) error {
 	}
 	// 随包规则库:先写 geodata.json,再写清单(它要进 files 列表,后端的 /update/status 从这里取版本与条数)
 	if *geodataVersion != "" {
-		geoDir := filepath.Join(*root, "geodata")
+		geoDir := filepath.Join(*root, "panel", "server", "resources", "geodata")
 		counts, err := release.CountGeoFiles(geoDir)
 		if err != nil {
 			return fmt.Errorf("读规则库目录失败:%w", err)

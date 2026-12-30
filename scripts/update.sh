@@ -2796,9 +2796,6 @@ prepare_go_component_update() {
   STATUS_ITEM="manifest"
   write_status probing "" "" "正在读取组件版本清单"
   if ! fetch_to_file_trusted "$_manifest_base/$_manifest_name" "$TMP_DL/components.json" json; then
-    # 组件清单是可选的:这一步失败不代表直连不可用,不能把 TRUSTED_DIRECT_BROKEN 留在 1,
-    # 否则后续 .sha256/完整包在 auto 模式下会跳过直连、只轮询镜像,易报「下载校验文件失败」。
-    TRUSTED_DIRECT_BROKEN=0
     warn "未取到组件清单,改用完整安装包升级。"
     return 1
   fi
@@ -2816,12 +2813,11 @@ prepare_go_component_update() {
   check_cancel_and_abort
   # 老版 schema:1 清单(仅在 --rollback 到旧版 Node Release 时出现)退回完整安装包流程
   if grep -q '"schema"[[:space:]]*:[[:space:]]*1\b' "$TMP_DL/components.json" 2>/dev/null; then
-    TRUSTED_DIRECT_BROKEN=0
     info "目标版本为旧版组件结构,改用完整安装包处理。"
     return 1
   fi
   "$_go_panel" component-update plan "$TMP_DL/components.json" "$INSTALL_ROOT" "$ARCH" "$EXPECT_VERSION" \
-    > "$TMP_DL/components.plan" || { TRUSTED_DIRECT_BROKEN=0; return 1; }
+    > "$TMP_DL/components.plan" || return 1
   _cm_ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$TMP_DL/components.json" | head -n 1)
   [ -n "$_cm_ver" ] || return 1
   _cm_base="https://github.com/$REPO/releases/download/$_cm_ver"
@@ -3102,14 +3098,6 @@ POST_SWAP=1
 # 以前是换一个删一个 .old,第三个失败时前两个的旧版本已经没了,装置卡成半新半旧,
 # 只能手工修或重装。
 COMPONENTS="${UPDATE_COMPONENTS:-node panel bin openwrt debian}"
-# 自研 Go 包把随包 Geo 放在根 geodata/(上游 Node 包放在 panel/server/resources/geodata/)。
-# 完整安装包带根 geodata/ 时一并纳入两阶段替换与回退;没有该目录的上游包保持原组件清单。
-if [ -e "$STAGE_DIR/geodata" ]; then
-  case " $COMPONENTS " in
-    *" geodata "*) ;;
-    *) COMPONENTS="$COMPONENTS geodata" ;;
-  esac
-fi
 # init 脚本(OpenWrt)/ systemd 单元(Debian)铺到哪、叫什么:回退和铺装两处都按这两个变量走
 if [ "$PLATFORM" = "systemd" ]; then
   INITD_DIR="${OPENBOX_INITD_DIR:-/etc/systemd/system}"

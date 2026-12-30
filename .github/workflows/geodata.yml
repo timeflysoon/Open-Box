@@ -8,9 +8,9 @@ name: Geodata
 #     GEODATA_UPSTREAM_REPO / GEODATA_UPSTREAM_BRANCH);
 #   - 编译调 backend/packaging/build-geodata.sh:取 sing 分支源码,用本次现编的 sing-box
 #     把 geo/geosite/*.json、geo/geoip/*.json 全部编成 .srs;
-#   - 清单/份数/日期与整包里的 geodata/ 一致:version=提交号、date=UTC 日期、counts 数 *.srs,
+#   - 清单/份数/日期与整包里的 panel/server/resources/geodata/ 一致:version=提交号、date=UTC 日期、counts 数 *.srs,
 #     由 backend/packaging/geodatapack 复用 internal/release 写 geodata.json 并打成
-#     geodata-<提交号>.tar.gz(顶层目录 geodata/)与 geodata-<提交号>.tar.gz.sha256。
+#     geodata-<提交号>.tar.gz(顶层目录 panel/server/resources/geodata/)与 geodata-<提交号>.tar.gz.sha256。
 #
 # 资产放到固定 pre-release Release `mihomo_sing-box`,同时发两个仓库:
 #   - 主目的地:当前仓库(如 timeflysoon/Open-Box),用 GITHUB_TOKEN 上传;
@@ -320,4 +320,4 @@ jobs:
           }
           upload_one "$PRIMARY_REPO" "$PRIMARY_TOKEN" primary
           upload_one "$MIRROR_REPO" "$MIRROR_TOKEN" mirror
-          echo "- 解压到安装根即得到 \`geodata/\`:\`tar -xzf $tar -C /opt/open-box\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 解压到安装根即得到 \`panel/server/resources/geodata/\`:\`tar -xzf $tar -C /opt/open-box\`" >> "$GITHUB_STEP_SUMMARY"

@@ -152,9 +152,9 @@ fi
 if [ -n "$GEODATA_DIR" ]; then
   [ -d "$GEODATA_DIR" ] || die "找不到规则库目录 $GEODATA_DIR"
   info "放规则库"
-  mkdir -p "$STAGE/geodata"
-  cp "$GEODATA_DIR"/*.srs "$STAGE/geodata/" 2>/dev/null || die "规则库目录里没有 .srs"
-  if [ -f "$GEODATA_DIR/LICENSE" ]; then cp "$GEODATA_DIR/LICENSE" "$STAGE/geodata/LICENSE"; fi
+  mkdir -p "$STAGE/panel/server/resources/geodata"
+  cp "$GEODATA_DIR"/*.srs "$STAGE/panel/server/resources/geodata/" 2>/dev/null || die "规则库目录里没有 .srs"
+  if [ -f "$GEODATA_DIR/LICENSE" ]; then cp "$GEODATA_DIR/LICENSE" "$STAGE/panel/server/resources/geodata/LICENSE"; fi
 elif [ "$INCLUDE_GEODATA" = 1 ]; then
   # 版本表说要带,构建又没给:这是配置错误,发出去就是「装完缺功能」,当场停下
   die "versions.env 里 INCLUDE_GEODATA=1,但这次打包没编也没传规则库。

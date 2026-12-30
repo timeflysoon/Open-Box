@@ -178,7 +178,7 @@ func TestRealPackageThroughService(t *testing.T) {
 	if string(back) == "OLD-BACKEND" {
 		t.Fatal("bin/openbox-backend 还是旧的,提交没生效")
 	}
-	// 提交是**按目录整块换位**的(替换清单只含 bin / panel/dist / geodata / openwrt / debian),
+	// 提交是**按目录整块换位**的(替换清单只含 bin / panel/dist / panel/server/resources/geodata / openwrt / debian),
 	// manifest.json 不在其中、不会被搬进安装根。所以这里核对「装上去的东西确实来自包」:
 	// bin 目录里应当出现包里那几个文件,而且不再是旧内容。
 	for _, rel := range []string{"bin/openbox-backend", "bin/openbox-core"} {
