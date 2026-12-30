@@ -1130,3 +1130,10 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 真机：`.6` 部署新 dist（`ConnectionsPage-ClkpU6zN.js`，面板 v1.1.579），`.5`/`.6` × sing-box/mihomo × zh-CN/zh-TW/en-US 共 12 组通过；排序/隐藏/暂停/删除、日志级别 8/5 项、设置/布局/接收等级、下载序号、暂停冻结与恢复跳号、清空后 0 条且新序号从 1 开始均一致（12 组全过）；两机最终 sing-box running、pending=false，`.5` 无持久改动，`.6` 设置恢复基线并删除临时 dist 备份。
 - 校验：`npm run type-check`、`npm run build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n`（2793/2793/2793）、`git diff --check` 通过；正则正反例 Node 校验通过。连接设置弹窗初始焦点沿用 main 通用 `DialogWrapper` 焦点管理（526 留在 body），属既有通用弹窗差异，未改。
 - 推送：`b2481626` 的 Backend CI run `52647458473`（Test / Build (amd64) / Build (arm64)）全 success。
+
+## 2026-12-30 代理页签（策略/节点/订阅）控件对齐 526（前端）
+
+- 预检与结果：新增 `backend/docs/RECONCILE-526-PROXY-CONTROLS-STATIC.md`（13 行预检表 + 改动 + 真机证据）。三页签节点端口（例外 E）、策略设置、展开/折叠（所有卡片）、测速与订阅刷新图标逐项静态/真机对照；修复 3 处行为 + 1 处静态细节：`ProxiesCtrl.tsx` 订阅刷新后 `fetchProxies({force:true})`、全局折叠按钮订阅空态 `disabled`、订阅页节点端口移至刷新图标前（宽/窄屏）、`PolicyDisplayOrder.vue` 保存失败通知显式 key `policy-display-order-save`。
+- 真机：`.6` 部署新 dist（`ProxiesPage-tZJObiCK.js`），`.5/.6` × sing-box/mihomo × 三语共 12 组 + 空态 4 组通过；顶栏/设置/折叠/测速/刷新/节点端口抽屉均与 526 对齐（仅自研节点端口按 E 保留），见文档。
+- 校验：`npm run type-check`、`npm run build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n`（2793/2793/2793）、`git diff --check` / `check-eol.sh` 通过；两机恢复 sing-box running、pending=false，存储与基线 diff=0，`.6` 临时 dist 备份已清理。
+- 推送：待提交后补记 CI run。

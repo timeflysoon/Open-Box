@@ -179,6 +179,7 @@ const save = async (order: string[]) => {
     rows.value = toRows(effectiveSiteSetOrder.value)
     showNotification({
       content: 'policyDisplayOrderSaveFailed',
+      key: 'policy-display-order-save',
       type: 'alert-error',
       params: { message: error instanceof Error ? error.message : String(error) },
     })

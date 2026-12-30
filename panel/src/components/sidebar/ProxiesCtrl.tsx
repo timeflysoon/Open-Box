@@ -99,7 +99,7 @@ export default defineComponent({
       isUpgrading.value = true
       try {
         await refreshAllOpenboxSubscriptions()
-        await fetchProxies()
+        await fetchProxies({ force: true })
       } finally {
         isUpgrading.value = false
       }
@@ -273,6 +273,10 @@ export default defineComponent({
               proxiesTabShow.value !== PROXY_TAB_TYPE.PROVIDER &&
               'max-sm:hidden',
           ]}
+          disabled={
+            proxiesTabShow.value === PROXY_TAB_TYPE.PROVIDER &&
+            !openboxSubscriptionsEnabled.value.length
+          }
           onClick={handlerClickToggleCollapse}
         >
           {hasExpandedTargets.value ? (
@@ -404,8 +408,8 @@ export default defineComponent({
           <div class="flex w-full gap-2">
             {searchSection}
             <div class="ml-auto flex shrink-0 items-center gap-2">
-              {moveRefreshToSecondRow && upgradeAllIcon}
               {nodePortButton}
+              {moveRefreshToSecondRow && upgradeAllIcon}
               {settingsModal}
               {toggleCollapseAll}
               {latencyTestAll}
@@ -416,8 +420,8 @@ export default defineComponent({
         <div class="app-card-padding flex gap-2">
           {tabs}
           {searchSection}
-          {upgradeAllIcon}
           {nodePortButton}
+          {upgradeAllIcon}
           {settingsModal}
           {toggleCollapseAll}
           {latencyTestAll}

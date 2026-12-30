@@ -1624,3 +1624,8 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 
 - 预检与结果：新增 `backend/docs/RECONCILE-526-CONNECTIONS-LOGS-STATIC.md`（15 行预检表 + 改动 + 真机证据）。连接与日志清单其余项与 526 一致；修复 `store/logs.ts` 清空日志（取消耗时批次、清缓冲、序号归 1）、`initLogs` 取消旧节流/重置、Classical provider 提示过滤（不入库不占序号）；`LogsCtrl.tsx` 清空改用 `clearLogs`、卸载取消搜索防抖。
 - 验证：`.5/.6` × sing-box/mihomo × 三语 12 组真机对照通过（排序/隐藏/暂停/删除、日志级别 8/5 项、设置/布局/接收等级、下载、暂停冻结/恢复、清空后序号 1）；本地 type-check/build/verify-i18n 通过；两机恢复 sing-box running、pending=false，`.6` dist 基线清理。
+
+## 2026-12-30 代理页签（策略/节点/订阅）控件对齐 526（追加）
+
+- 预检与结果：新增 `backend/docs/RECONCILE-526-PROXY-CONTROLS-STATIC.md`（13 行预检表 + 改动 + 真机证据）。节点端口（例外 E）、策略设置、展开/折叠、测速、订阅刷新逐项核对；修复订阅刷新 `force:true`、折叠按钮订阅空态 `disabled`、节点端口移到刷新图标前、`PolicyDisplayOrder` 通知 key。
+- 验证：`.5/.6` × sing-box/mihomo × 三语 12 组 + 空态 4 组通过；本地 type-check/build/verify-i18n 通过；两机 sing-box running、pending=false，存储与基线一致。
