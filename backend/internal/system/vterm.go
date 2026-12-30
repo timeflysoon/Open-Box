@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,18 +19,14 @@ import (
 // 虚拟终端的网络部分(terminal-test 的第一步):一个独立的网络命名空间,里面放 veth 的一头,
 // 另一头接到 LAN 网桥上,让这个命名空间像一台普通的 LAN 设备。本文件只管「建出来」和「拆干净」,
 // 不取 IP(DHCP)、不发探测、不取证,那些在后面的步骤里做。
-// 自己的设计,依据前端 OpenboxTerminalTest.source 的字段和 iproute2 公开的手册(ip-netns、ip-link),没有参照上游。
 //
-// 会改系统,所以按 DESIGN 第四节来:
-//   - 不确定就不动:LAN 口不是网桥(读不出来也算)、名字已被占用而状态文件里没记是我们建的,都直接报错,
-//     不去接管别人的网卡或命名空间;
-//   - 先记账再动手:动第一个手之前,先把「我们要用这三个名字」原子写进状态文件(phase=creating),
-//     中途崩溃也知道该清什么;全部建好、MAC 读到后才改成 ready;
-//   - 建的过程任何一步失败,当场按反序拆掉已建的部分,再返回错误;拆不干净就保留状态文件,下次启动或下次建之前再拆;
-//   - 拆只动自己的名字:状态文件里的名字必须和本程序配置的完全一致才拆,否则一个字都不动
-//     (防止状态文件被改成 br-lan 之类让我们去删用户的网卡);
-//   - 拆是幂等的、可重复执行:不存在算已拆;拆完要回头确认两个名字确实没了才删状态文件;
-//   - Recover 给进程启动和退出时用:清掉上次异常退出遗留的命名空间和 veth。
+// 与上游 526 面板的行为一致(真机核对过):
+//   - 名字固定:命名空间 openbox-probe,veth 两头 obprobe0 / obprobe1,命名空间里那半根固定 MAC;
+//   - 状态只在内存里,没有落盘记账:进程重启后内存里什么都没有,所以启动时按固定名字扫一遍,
+//     把上次留下的命名空间 / veth / 取址回调脚本拆掉(见 Sweep);
+//   - 先拆后建:要建的时候先把同名残留拆干净再建;本进程建好的还在就沿用;
+//   - 空闲拆除由调用方(terminaltest 的 IdleAfter,10 分钟)计时后调 Teardown;
+//   - 进程退出时不拆(上游没有退出钩子):残留留给下次启动的 Sweep 或下次 Ensure 先拆后建。
 
 // 默认名字,与上游 lan-probe.mjs 的 PROBE_NETNS / PROBE_VETH_HOST / PROBE_VETH_NS 一致:
 // 命名空间叫 openbox-probe,veth 两头是 obprobe0 / obprobe1。接口名最长 15 个字符。
@@ -48,11 +44,6 @@ const VTermMAC = "02:4f:42:00:00:01"
 // 与上游 PROBE_HOSTNAME 一致(上游 PROBE_HOSTNAME = PROBE_NETNS = "openbox-probe")。
 const VTermProbeName = "openbox-probe"
 
-const (
-	vtermPhaseCreating = "creating"
-	vtermPhaseReady    = "ready"
-)
-
 var vtermNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$`)
 
 var macRe = regexp.MustCompile(`link/ether ([0-9a-f]{2}(?::[0-9a-f]{2}){5})`)
@@ -67,38 +58,15 @@ type VirtualTerminal struct {
 	Reused    bool // 这次是沿用本进程之前建好的
 }
 
-// VTermStore 是记账用的最小存储接口(*store.Store 满足)。
-type VTermStore interface {
-	Load(name string, v any) (bool, error)
-	Save(name string, v any) error
-	Delete(name string) error
-}
-
-type vtermState struct {
-	Namespace string `json:"namespace"`
-	HostIf    string `json:"hostIf"`
-	PeerIf    string `json:"peerIf"`
-	LANDevice string `json:"lanDevice"`
-	Phase     string `json:"phase"`
-	CreatedAt int64  `json:"createdAt"`
-}
-
-// VTermNet 管虚拟终端的命名空间和 veth。零值的函数字段用真实实现补上(见 normalize)。
+// VTermNet 管虚拟终端的命名空间和 veth。零值的函数字段用真实实现补上。
 type VTermNet struct {
-	Run Runner
-	// StateFile 是记账的 key。留空表示不落盘。
-	// 名字是历史包袱:现在存在 SQLite 的 app_storage 里(见 vtermState 的读写),
-	// 不再是一个磁盘文件。
-	StateFile string
-	// Store 是记账的落盘位置(SQLite 的 app_storage)。为 nil 时不留记账。
-	Store     VTermStore
+	Run       Runner
 	Namespace string // 为空用 VTermDefaultNamespace
 	HostIf    string
 	PeerIf    string
 
 	// IsBridge 判断一块网卡是不是网桥;默认看 /sys/class/net/<名字>/bridge 在不在。
 	IsBridge  func(dev string) bool
-	ReadFile  func(path string) ([]byte, error)
 	WriteFile func(path string, data []byte, perm os.FileMode) error // 默认 store.WriteFileAtomic
 	Remove    func(path string) error
 	// Kill 给命名空间里残留的进程发信号;默认 os.Process.Signal。
@@ -131,13 +99,6 @@ func (n *VTermNet) names() (ns, host, peer string) {
 	return
 }
 
-func (n *VTermNet) readFile(p string) ([]byte, error) {
-	if n.ReadFile != nil {
-		return n.ReadFile(p)
-	}
-	return os.ReadFile(p)
-}
-
 func (n *VTermNet) writeFile(p string, b []byte, perm os.FileMode) error {
 	if n.WriteFile != nil {
 		return n.WriteFile(p, b, perm)
@@ -150,14 +111,6 @@ func (n *VTermNet) remove(p string) error {
 		return n.Remove(p)
 	}
 	return os.Remove(p)
-}
-
-// removeState 删掉记账(不再需要清理命名空间时)。
-func (n *VTermNet) removeState() error {
-	if n.Store == nil || n.StateFile == "" {
-		return nil
-	}
-	return n.Store.Delete(n.StateFile)
 }
 
 func (n *VTermNet) isBridge(dev string) bool {
@@ -277,90 +230,13 @@ func (n *VTermNet) linkExists(ctx context.Context, dev string) (bool, error) {
 	return false, fmt.Errorf("ip link show dev %s 失败(退出码 %d):%s", dev, r.Code, strings.TrimSpace(r.Stderr))
 }
 
-// linkExistsInNS 查命名空间里有没有这块网卡(`ip -n <ns> -o link show dev <名>`)。
-func (n *VTermNet) linkExistsInNS(ctx context.Context, ns, dev string) (bool, error) {
-	r, err := n.run(ctx, "ip", "-n", ns, "-o", "link", "show", "dev", dev)
-	if err != nil {
-		return false, fmt.Errorf("运行 ip -n %s link show dev %s 失败:%w", ns, dev, err)
-	}
-	if r.Code == 0 {
-		return true, nil
-	}
-	if notFoundOutput(r.Stderr) {
-		return false, nil
-	}
-	return false, fmt.Errorf("ip -n %s link show dev %s 失败(退出码 %d):%s", ns, dev, r.Code, strings.TrimSpace(r.Stderr))
-}
-
-// isVethLink 判断这块网卡是不是 veth(`ip -d link show` 的详情里带 veth 的就是)。
-// 只用来确认「记账丢了的同名网卡确实是我们的那一对」,别的类型不碰。
-func (n *VTermNet) isVethLink(ctx context.Context, dev string) (bool, error) {
-	r, err := n.run(ctx, "ip", "-d", "link", "show", "dev", dev)
-	if err != nil {
-		return false, fmt.Errorf("运行 ip -d link show dev %s 失败:%w", dev, err)
-	}
-	if r.Code != 0 {
-		if notFoundOutput(r.Stderr) {
-			return false, nil
-		}
-		return false, fmt.Errorf("ip -d link show dev %s 失败(退出码 %d):%s", dev, r.Code, strings.TrimSpace(r.Stderr))
-	}
-	return strings.Contains(r.Stdout, "veth"), nil
-}
-
-// ownsNamespace 判断一个「记账里没有」的命名空间是不是本程序建的。
-//
-// 依据只认我们自己的名字:命名空间里有配置里的对端网卡(peer,默认 obprobe1),或者主命名空间里那半个
-// veth(host,默认 obprobe0)还在——这两个名字来自本程序配置,别人不会用。都没有就说明不是我们建的,
-// 交给调用方保持「不确定就不动」。命令失败照样报错(不猜)。
-func (n *VTermNet) ownsNamespace(ctx context.Context, ns, host, peer string) (bool, error) {
-	if ok, err := n.linkExistsInNS(ctx, ns, peer); err != nil {
-		return false, err
-	} else if ok {
-		return true, nil
-	}
-	if ok, err := n.linkExists(ctx, host); err != nil {
-		return false, err
-	} else if ok {
-		return true, nil
-	}
-	return false, nil
-}
-
-// readState:没有记录返回 (nil, nil);读不了或内容坏了报错(不猜、不覆盖)。
-func (n *VTermNet) readState() (*vtermState, error) {
-	if n.Store == nil || n.StateFile == "" {
-		return nil, nil
-	}
-	var st vtermState
-	ok, err := n.Store.Load(n.StateFile, &st)
-	if err != nil {
-		// 读不出来或内容坏了:报错,不猜、不覆盖。要人工确认命名空间和 veth 已清掉。
-		return nil, fmt.Errorf("虚拟终端记账 %s 读取失败或内容已损坏:%w", n.StateFile, err)
-	}
-	if !ok {
-		return nil, nil
-	}
-	return &st, nil
-}
-
-func (n *VTermNet) writeState(st vtermState) error {
-	if n.Store == nil || n.StateFile == "" {
-		return nil
-	}
-	return n.Store.Save(n.StateFile, st)
-}
-
 // Ensure 保证有一个可用的虚拟终端并返回它:本进程已经建好且还在就沿用(Reused=true);
-// 否则先拆掉遗留的,再重新建。lanDevice 必须是网桥(veth 要接上去)。
+// 否则先按固定名字拆掉遗留的,再重新建。lanDevice 必须是网桥(veth 要接上去)。
 func (n *VTermNet) Ensure(ctx context.Context, lanDevice string) (VirtualTerminal, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err := n.checkNames(); err != nil {
 		return VirtualTerminal{}, err
-	}
-	if n.StateFile == "" {
-		return VirtualTerminal{}, errors.New("没有配置虚拟终端的状态文件路径")
 	}
 	if !vtermNameRe.MatchString(lanDevice) {
 		return VirtualTerminal{}, fmt.Errorf("LAN 口名字 %q 不合法", lanDevice)
@@ -382,61 +258,14 @@ func (n *VTermNet) Ensure(ctx context.Context, lanDevice string) (VirtualTermina
 	}
 	n.lease = nil
 
-	// 先拆遗留(上次异常退出、或上面判断不能沿用的)。拆不干净就不继续建。
-	if err := n.teardownLocked(ctx); err != nil {
-		return VirtualTerminal{}, fmt.Errorf("拆除遗留的虚拟终端失败,没有新建:%w", err)
-	}
-
-	// 不确定就不动。
+	// 不确定就不动:LAN 口不是网桥就不拆也不建(veth 接不上去)。
 	if !n.isBridge(lanDevice) {
 		return VirtualTerminal{}, fmt.Errorf("LAN 口 %s 不是网桥,虚拟终端接不上去", lanDevice)
 	}
-	// 名字被占、记账里却没有:可能是我们自己的残留。记账存在 SQLite 里,重置数据库、换数据目录、
-	// 或者在 /tmp 下另起一个隔离实例验完之后,记账会跟着没了,而命名空间和 veth 还留在系统里
-	// (命名空间名是全局的,两个实例会撞同一个 openbox-probe)。真机 2026-12-04 就是这样卡住的:
-	// 隔离实例删了 /tmp 目录,openbox-probe 还在,正式实例此后一直报「已被占用,且不是本程序建的」。
-	//
-	// 能确认是我们的才拆(依据见 ownsNamespace);确认不了保持原来的做法:一个字都不动。
-	if ok, err := n.netnsExists(ctx, ns); err != nil {
-		return VirtualTerminal{}, err
-	} else if ok {
-		ours, err := n.ownsNamespace(ctx, ns, host, peer)
-		if err != nil {
-			return VirtualTerminal{}, err
-		}
-		if !ours {
-			return VirtualTerminal{}, fmt.Errorf("命名空间名 %s 已被占用,且不是本程序建的,没有动它", ns)
-		}
-		if err := n.teardownNames(ctx, ns, host); err != nil {
-			return VirtualTerminal{}, fmt.Errorf("拆掉上次残留的虚拟终端失败,没有新建:%w", err)
-		}
-	}
-	for _, d := range []string{host, peer} {
-		ok, err := n.linkExists(ctx, d)
-		if err != nil {
-			return VirtualTerminal{}, err
-		}
-		if !ok {
-			continue
-		}
-		// 同上:名字在、记账没了。只有确认它是 veth(我们那对里的一半)才拆;
-		// 别的类型的同名网卡不是我们建的,不碰。
-		veth, err := n.isVethLink(ctx, d)
-		if err != nil {
-			return VirtualTerminal{}, err
-		}
-		if !veth {
-			return VirtualTerminal{}, fmt.Errorf("网卡名 %s 已被占用,且不是本程序建的,没有动它", d)
-		}
-		if _, err := n.ip(ctx, "link", "del", "dev", d); err != nil {
-			return VirtualTerminal{}, fmt.Errorf("拆掉残留的网卡 %s 失败,没有新建:%w", d, err)
-		}
-	}
-
-	// 先记账,再动手。
-	st := vtermState{Namespace: ns, HostIf: host, PeerIf: peer, LANDevice: lanDevice, Phase: vtermPhaseCreating, CreatedAt: n.now().Unix()}
-	if err := n.writeState(st); err != nil {
-		return VirtualTerminal{}, fmt.Errorf("写虚拟终端状态文件失败,没有新建:%w", err)
+	// 先拆后建:不管上次留下的是什么(进程崩了、被杀了、空闲没拆成),先按固定名字拆干净。
+	// 这几个名字是本程序专用的,不判断「是不是自己建的」(上游 526 同样直接按名字拆)。
+	if err := n.teardownNames(ctx, ns, host); err != nil {
+		return VirtualTerminal{}, fmt.Errorf("拆除遗留的虚拟终端失败,没有新建:%w", err)
 	}
 
 	steps := [][]string{
@@ -456,141 +285,69 @@ func (n *VTermNet) Ensure(ctx context.Context, lanDevice string) (VirtualTermina
 			return VirtualTerminal{}, n.rollbackLocked(ctx, err)
 		}
 	}
-
-	st.Phase = vtermPhaseReady
-	if err := n.writeState(st); err != nil {
-		return VirtualTerminal{}, n.rollbackLocked(ctx, fmt.Errorf("写虚拟终端状态文件失败:%w", err))
-	}
 	t := VirtualTerminal{Namespace: ns, HostIf: host, PeerIf: peer, LANDevice: lanDevice, MAC: VTermMAC}
 	n.cur = &t
 	n.lease = nil
 	return t, nil
 }
 
-// rollbackLocked:建到一半失败,拆掉已建的部分。返回的错误带着原因;拆不干净会一并说明(状态文件保留,之后再拆)。
+// rollbackLocked:建到一半失败,按固定名字拆掉已建的部分。返回的错误带着原因;拆不干净会一并说明。
 func (n *VTermNet) rollbackLocked(ctx context.Context, cause error) error {
 	// 外面的 ctx 可能已经被取消,回滚不能因此放弃:另起一个有时限的。
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	if err := n.teardownLocked(rctx); err != nil {
-		return fmt.Errorf("%w;回滚也没拆干净(状态文件已保留,下次会再拆):%v", cause, err)
+	ns, host, _ := n.names()
+	if err := n.teardownNames(rctx, ns, host); err != nil {
+		return fmt.Errorf("%w;回滚也没拆干净:%v", cause, err)
 	}
 	return cause
 }
 
-// Teardown 拆掉虚拟终端。可重复执行;没有遗留什么也不做。
+// Teardown 拆掉虚拟终端(空闲到点、或建之前先拆)。可重复执行;没有遗留什么也不做。
 func (n *VTermNet) Teardown(ctx context.Context) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.cur = nil
 	n.lease = nil
-	return n.teardownLocked(ctx)
+	if err := n.checkNames(); err != nil {
+		return err
+	}
+	ns, host, _ := n.names()
+	return n.teardownNames(ctx, ns, host)
 }
 
-// Recover 给进程启动和退出时用:状态文件还在就说明有遗留,拆掉。返回是否真的拆了东西。
-func (n *VTermNet) Recover(ctx context.Context) (bool, error) {
+// Sweep 给进程启动时用:按固定名字清掉上一个进程留下的虚拟终端(命名空间、veth、取址回调脚本)。
+// 没有落盘记账,也不判断是谁建的 —— 这几个名字是本程序专用的(上游 526 同样按名字清)。
+// 返回是否真的拆了东西。
+func (n *VTermNet) Sweep(ctx context.Context) (bool, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.StateFile == "" {
-		return false, nil
+	if err := n.checkNames(); err != nil {
+		return false, err
 	}
-	st, err := n.readState()
+	ns, host, _ := n.names()
+	okNS, err := n.netnsExists(ctx, ns)
 	if err != nil {
 		return false, err
 	}
-	if st == nil {
+	okLink, err := n.linkExists(ctx, host)
+	if err != nil {
+		return false, err
+	}
+	if !okNS && !okLink {
 		return false, nil
 	}
 	n.cur = nil
 	n.lease = nil
-	return true, n.teardownLocked(ctx)
-}
-
-// 启动清理和退出拆除各自的时限。命令本身有单条超时(CmdTimeout),这里是兜底,防止卡住进程的启动或退出。
-const (
-	vtermStartupTimeout  = 30 * time.Second
-	vtermShutdownTimeout = 60 * time.Second
-)
-
-// Guard 把虚拟终端的清理接到进程的生命周期上:
-//   - 返回之前先同步做一次 Recover,清掉上次异常退出遗留的命名空间和 veth。同步做是为了让它一定排在任何
-//     Ensure 之前(服务还没开始接请求),不会出现「刚建好的被启动清理拆掉」。没有记账时不跑任何命令,
-//     正常情况下不拖慢启动;有遗留才会多花几秒;
-//   - ctx 结束(进程要退出)后再 Teardown 一次,拆掉本进程建的。拆除用不受 ctx 取消影响的新 ctx 加时限;
-//   - 清理失败只记日志、不挡启动和退出:记账会保留,下次 Ensure 或下次启动再拆(见 teardownLocked)。
-//
-// 返回的 wait 等退出拆除做完。log 为空时不记日志。
-func (n *VTermNet) Guard(ctx context.Context, log *slog.Logger) (wait func()) {
-	if log == nil {
-		log = slog.New(slog.DiscardHandler)
-	}
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), vtermStartupTimeout)
-	did, err := n.Recover(sctx)
-	cancel()
-	switch {
-	case err != nil:
-		log.Warn("清理上次遗留的虚拟终端失败,记账已保留,之后会再试", "err", err)
-	case did:
-		log.Info("已清理上次异常退出遗留的虚拟终端")
-	}
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		<-ctx.Done()
-		tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), vtermShutdownTimeout)
-		defer cancel()
-		if err := n.Teardown(tctx); err != nil {
-			log.Warn("退出时拆除虚拟终端失败,记账已保留,下次启动会再拆", "err", err)
-		}
-	}()
-	return func() { <-done }
-}
-
-func (n *VTermNet) teardownLocked(ctx context.Context) error {
-	if err := n.checkNames(); err != nil {
-		return err
-	}
-	if n.StateFile == "" {
-		return nil
-	}
-	st, err := n.readState()
-	if err != nil {
-		return err
-	}
-	if st == nil {
-		return nil // 没有记账 = 没有我们建的东西,不动
-	}
-	ns, host, peer := n.names()
-	if st.Namespace != ns || st.HostIf != host || st.PeerIf != peer {
-		return fmt.Errorf("状态文件里的名字(%s / %s / %s)和本程序用的(%s / %s / %s)不一致,没有动任何东西", st.Namespace, st.HostIf, st.PeerIf, ns, host, peer)
-	}
-
-	// 按反序拆:杀命名空间里的进程 → 删 veth → 删命名空间(步骤见 teardownNames)。
 	if err := n.teardownNames(ctx, ns, host); err != nil {
-		return err
+		return false, err
 	}
-
-	// 回头确认,确实没了才删记账。
-	if ok, err := n.netnsExists(ctx, ns); err != nil {
-		return err
-	} else if ok {
-		return fmt.Errorf("命名空间 %s 删完还在", ns)
-	}
-	if ok, err := n.linkExists(ctx, host); err != nil {
-		return err
-	} else if ok {
-		return fmt.Errorf("网卡 %s 删完还在", host)
-	}
-	if err := n.removeState(); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("删虚拟终端记账失败:%w", err)
-	}
-	return nil
+	return true, nil
 }
 
 // teardownNames 按反序拆掉「命名空间 + 接网桥的一头」:先杀命名空间里的进程(后面的步骤会在里面跑
-// DHCP 客户端和探测,命名空间删了进程也会留着),再删 veth(里头那头跟着一起没),最后删命名空间。
-// 只按传进来的名字动手,不判断「这是不是我们的」——调用方必须先确认过(见 teardownLocked / Ensure)。
+// DHCP 客户端和探测,命名空间删了进程也会留着),再删 veth(里头那头跟着一起没),最后删命名空间,
+// 并把取址回调脚本删掉。拆是幂等的:不存在就算已经拆了。
 func (n *VTermNet) teardownNames(ctx context.Context, ns, host string) error {
 	if ok, err := n.netnsExists(ctx, ns); err != nil {
 		return err
@@ -613,7 +370,18 @@ func (n *VTermNet) teardownNames(ctx context.Context, ns, host string) error {
 			return err
 		}
 	}
+	n.removeScript()
 	return nil
+}
+
+// removeScript 删掉取址回调脚本(<ScriptDir>/openbox-probe-dhcp.sh,默认 /tmp 下)。
+// 脚本和虚拟终端同生命周期:取址时写,拆虚拟终端时删(上游 526 真机上也是这样)。
+func (n *VTermNet) removeScript() {
+	dir := n.ScriptDir
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	_ = n.remove(path.Join(dir, vtermScriptName))
 }
 
 func (n *VTermNet) nsPids(ctx context.Context, ns string) ([]int, error) {

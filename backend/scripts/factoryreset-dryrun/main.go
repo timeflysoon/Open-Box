@@ -21,9 +21,9 @@ import (
 	"strings"
 )
 
-// keepInStore 与 main.go 里 st.Clear("auth", "dns-takeover", "terminal-net") 的保留名单一致。
+// keepInStore 与 main.go 里 st.Clear("auth", "dns-takeover") 的保留名单一致。
 // auth 也在这里:状态清除那一步不删它,访问密码由最后的 Final 步(authMgr.Reset)单独清。
-var keepInStore = map[string]bool{"auth": true, "dns-takeover": true, "terminal-net": true}
+var keepInStore = map[string]bool{"auth": true, "dns-takeover": true}
 
 type verdict struct {
 	path   string

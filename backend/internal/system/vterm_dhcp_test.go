@@ -50,10 +50,9 @@ type scriptRec struct {
 
 func newDHCPNet(t *testing.T) (*VTermNet, *dhcpFake, *scriptRec) {
 	t.Helper()
-	n, f, _ := newVTerm(t)
+	n, f := newVTerm(t)
 	d := &dhcpFake{fakeIP: f, execOut: goodLease}
 	rec := &scriptRec{written: map[string]os.FileMode{}}
-	state := n.StateFile
 	n.Run = d.run
 	n.LookPath = func(file string) (string, error) {
 		if file == "udhcpc" {
@@ -63,9 +62,6 @@ func newDHCPNet(t *testing.T) (*VTermNet, *dhcpFake, *scriptRec) {
 	}
 	n.ScriptDir = "/run/obtest"
 	n.WriteFile = func(p string, b []byte, perm os.FileMode) error {
-		if p == state { // 记账文件照常写
-			return os.WriteFile(p, b, perm)
-		}
 		if rec.failW {
 			return errors.New("read-only file system")
 		}
@@ -73,9 +69,6 @@ func newDHCPNet(t *testing.T) (*VTermNet, *dhcpFake, *scriptRec) {
 		return nil
 	}
 	n.Remove = func(p string) error {
-		if p == state {
-			return os.Remove(p)
-		}
 		rec.removed = append(rec.removed, p)
 		return nil
 	}
@@ -84,12 +77,13 @@ func newDHCPNet(t *testing.T) (*VTermNet, *dhcpFake, *scriptRec) {
 
 func TestVTermAcquireDHCP(t *testing.T) {
 	ctx := context.Background()
-	t.Run("取到地址:清旧的 → 跑客户端 → 配地址和默认路由,脚本用完就删", func(t *testing.T) {
+	t.Run("取到地址:清旧的 → 跑客户端 → 配地址和默认路由,脚本留着(拆虚拟终端时一起删)", func(t *testing.T) {
 		n, d, rec := newDHCPNet(t)
 		v, err := n.Ensure(ctx, "br-lan")
 		if err != nil {
 			t.Fatal(err)
 		}
+		rec.removed = nil // Ensure 先拆后建时删过一次残留脚本,下面只看取址这一步
 		l, err := n.AcquireDHCP(ctx, v)
 		if err != nil {
 			t.Fatal(err)
@@ -111,8 +105,15 @@ func TestVTermAcquireDHCP(t *testing.T) {
 		if perm, ok := rec.written["/run/obtest/openbox-probe-dhcp.sh"]; !ok || perm != 0o700 {
 			t.Fatalf("脚本没写或权限不对:%v", rec.written)
 		}
+		if len(rec.removed) != 0 {
+			t.Fatalf("取址完脚本不该删(和虚拟终端同生命周期,拆除时才删):%v", rec.removed)
+		}
+		// 拆掉虚拟终端:脚本一起删。
+		if err := n.Teardown(ctx); err != nil {
+			t.Fatal(err)
+		}
 		if len(rec.removed) != 1 || rec.removed[0] != "/run/obtest/openbox-probe-dhcp.sh" {
-			t.Fatalf("脚本该删:%v", rec.removed)
+			t.Fatalf("拆虚拟终端时该删脚本:%v", rec.removed)
 		}
 	})
 	t.Run("服务器没给网关:不加默认路由", func(t *testing.T) {
@@ -181,6 +182,7 @@ func TestVTermAcquireDHCP(t *testing.T) {
 		}
 		d.execOut = "reason='TEST'\ninterface='obprobe1'\nnew_ip_address='192.168.1.77'\nnew_subnet_cidr='24'\nnew_subnet_mask='255.255.255.0'\nnew_routers='192.168.1.1'\nnew_domain_name_servers='192.168.1.1 8.8.4.4'\nnew_dhcp_server_identifier='192.168.1.1'\nnew_dhcp_lease_time='7200'\n"
 		v, _ := n.Ensure(ctx, "br-lan")
+		rec.removed = nil // Ensure 先拆后建时删过一次残留脚本
 		l, err := n.AcquireDHCP(ctx, v)
 		if err != nil {
 			t.Fatal(err)
@@ -234,6 +236,7 @@ func TestVTermAcquireDHCP(t *testing.T) {
 		d.execOut = "OB ip 10.9.8.7\nOB subnet 255.255.255.0\nOB router 10.9.8.1\nOB dns 10.9.8.1\nOB serverid 10.9.8.1\nOB lease 3600\n"
 		d.execCode = -1
 		v, _ := n.Ensure(ctx, "br-lan")
+		rec.removed = nil // Ensure 先拆后建时删过一次残留脚本
 		l, err := n.AcquireDHCP(ctx, v)
 		if err != nil {
 			t.Fatal(err)
@@ -254,8 +257,8 @@ func TestVTermAcquireDHCP(t *testing.T) {
 		if perm, ok := rec.written["/run/obtest/openbox-probe-dhcp.sh"]; !ok || perm != 0o700 {
 			t.Fatalf("脚本没写或权限不对:%v", rec.written)
 		}
-		if len(rec.removed) != 3 {
-			t.Fatalf("脚本、pid、租约文件都该删:%v", rec.removed)
+		if len(rec.removed) != 2 {
+			t.Fatalf("pid、租约文件该删,脚本留着(拆虚拟终端时才删):%v", rec.removed)
 		}
 	})
 	t.Run("dhclient:没拿到租约且退出码非 0:如实报错,不配东西,临时文件照删", func(t *testing.T) {
@@ -268,6 +271,7 @@ func TestVTermAcquireDHCP(t *testing.T) {
 		}
 		d.execOut, d.execCode, d.execStderr = "", 2, "No DHCPOFFERS received.\nNo working leases in persistent database - sleeping.\n"
 		v, _ := n.Ensure(ctx, "br-lan")
+		rec.removed = nil // Ensure 先拆后建时删过一次残留脚本
 		_, err := n.AcquireDHCP(ctx, v)
 		if err == nil || !strings.Contains(err.Error(), "退出码 2") || !strings.Contains(err.Error(), "sleeping") {
 			t.Fatalf("err=%v", err)
@@ -277,8 +281,8 @@ func TestVTermAcquireDHCP(t *testing.T) {
 				t.Fatalf("不该配:%s", c)
 			}
 		}
-		if len(rec.removed) != 3 {
-			t.Fatalf("临时文件该删:%v", rec.removed)
+		if len(rec.removed) != 2 {
+			t.Fatalf("pid、租约文件该删:%v", rec.removed)
 		}
 	})
 	t.Run("dhclient 回调脚本:只在父进程是 dhclient 时才结束它", func(t *testing.T) {
@@ -293,6 +297,7 @@ func TestVTermAcquireDHCP(t *testing.T) {
 		n, d, rec := newDHCPNet(t)
 		d.execOut, d.execCode, d.execStderr = "", 1, "udhcpc: started\nudhcpc: no lease, failing\n"
 		v, _ := n.Ensure(ctx, "br-lan")
+		rec.removed = nil // Ensure 先拆后建时删过一次残留脚本
 		_, err := n.AcquireDHCP(ctx, v)
 		if err == nil || !strings.Contains(err.Error(), "no lease, failing") || !strings.Contains(err.Error(), "退出码 1") {
 			t.Fatalf("err=%v", err)
@@ -302,8 +307,8 @@ func TestVTermAcquireDHCP(t *testing.T) {
 				t.Fatalf("不该配:%s", c)
 			}
 		}
-		if len(rec.removed) != 1 {
-			t.Fatalf("脚本该删:%v", rec.removed)
+		if len(rec.removed) != 0 {
+			t.Fatalf("脚本不该删(拆除时才删):%v", rec.removed)
 		}
 	})
 	t.Run("客户端起不来 / 超时", func(t *testing.T) {
@@ -535,8 +540,7 @@ func realDHCPCase(t *testing.T, kind string) {
 	t.Cleanup(func() { _ = srv.Process.Kill(); _ = srv.Wait() })
 	time.Sleep(500 * time.Millisecond)
 
-	state := filepath.Join(dir, "terminal-net.json")
-	n := &VTermNet{Run: ExecRunner, StateFile: state, Namespace: "obtd-ns", HostIf: "obtd-h", PeerIf: "obtd-p",
+	n := &VTermNet{Run: ExecRunner, Namespace: "obtd-ns", HostIf: "obtd-h", PeerIf: "obtd-p",
 		LookPath: func(f string) (string, error) {
 			if f != kind {
 				return "", errors.New("nf")
@@ -547,7 +551,7 @@ func realDHCPCase(t *testing.T, kind string) {
 			return real, nil
 		},
 		ScriptDir: dir, Kill: func(int, syscall.Signal) error { return nil }}
-	t.Cleanup(func() { _, _ = n.Recover(context.Background()) })
+	t.Cleanup(func() { _, _ = n.Sweep(context.Background()) })
 	ctx := context.Background()
 	v, err := n.Ensure(ctx, br)
 	if err != nil {

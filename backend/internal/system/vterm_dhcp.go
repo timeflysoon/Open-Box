@@ -177,8 +177,9 @@ func (n *VTermNet) PointGatewayAt(ctx context.Context, v VirtualTerminal, gatewa
 	return err
 }
 
-// runDHCPClient 在命名空间里跑一次 kind 种类的客户端并解析出租约;临时文件(回调脚本、dhclient 的
-// pid / 租约文件)用完就删,不论成败。
+// runDHCPClient 在命名空间里跑一次 kind 种类的客户端并解析出租约。dhclient 的 pid / 租约文件用完就删;
+// 取址回调脚本 openbox-probe-dhcp.sh 留在 <ScriptDir>(默认 /tmp)不删,和虚拟终端同生命周期,
+// 拆虚拟终端时由 removeScript 删掉(上游 526 真机上 /tmp/openbox-probe-dhcp.sh 也一直在,直到拆除)。
 func (n *VTermNet) runDHCPClient(ctx context.Context, ns, peer, client, kind string) (DHCPLease, error) {
 	base := path.Base(client)
 	dir := n.ScriptDir
@@ -227,7 +228,6 @@ func (n *VTermNet) runDHCPClient(ctx context.Context, ns, peer, client, kind str
 		pid := path.Join(dir, "openbox-probe-dhclient.pid")
 		lf := path.Join(dir, "openbox-probe-dhclient.leases")
 		defer func() {
-			_ = n.remove(script)
 			_ = n.remove(pid)
 			_ = n.remove(lf)
 		}()
@@ -252,7 +252,6 @@ func (n *VTermNet) runDHCPClient(ctx context.Context, ns, peer, client, kind str
 	if err != nil {
 		return DHCPLease{}, err
 	}
-	defer func() { _ = n.remove(script) }()
 	// -x hostname:DHCP 请求里带上主机名(上游 udhcpc 也是这么发的):路由器 / 旁路由的租约表里
 	// 这台虚拟终端显示成 openbox-probe,而不是一串 MAC 或别人的默认名。
 	r, err := runIn("-i", peer, "-n", "-q", "-f", "-t", "3", "-T", "2", "-x", "hostname:"+VTermProbeName, "-s", script)

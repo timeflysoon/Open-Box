@@ -75,7 +75,6 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/autorestart"
 	"github.com/timeflysoon/Open-Box/backend/internal/backup"
 	"github.com/timeflysoon/Open-Box/backend/internal/bandwidth"
-	"github.com/timeflysoon/Open-Box/backend/internal/cleanup"
 	"github.com/timeflysoon/Open-Box/backend/internal/clientapp"
 	"github.com/timeflysoon/Open-Box/backend/internal/clientbuild"
 	"github.com/timeflysoon/Open-Box/backend/internal/conntrack"
@@ -199,12 +198,6 @@ func run(args []string) int {
 	// 它不读配置、不碰数据目录,只发一次探测、打一份 JSON。
 	if len(args) >= 1 && args[0] == "ns-probe" {
 		return nsprobe.Main(args[1:], os.Stdout, os.Stderr)
-	}
-	// 隐藏子命令:卸载脚本先调它把后端对系统的改动收干净(撤销 DNS 接管、停内核、拆虚拟终端),
-	// 退出码非 0 就不继续删文件。不建目录、不读档案、不开端口——这时候这些东西可能正在被删。
-	// 有意例外(ALIGNMENT.md 的例外 F):上游没有虚拟终端网络,netns/veth 只能靠这一步拆。
-	if len(args) >= 1 && args[0] == "cleanup" {
-		return runCleanup(args[1:])
 	}
 	// CLI 紧急控制:停用全部 API Key(上游 `open-box api-key disable-all` 同一契约)。
 	if len(args) >= 2 && args[0] == "api-key" && args[1] == "disable-all" {
@@ -427,16 +420,6 @@ func recoverUpdate(ctx context.Context, cfg system.Config, ln net.Listener, log 
 	if err != nil {
 		log.Error("升级恢复失败", "err", err)
 	}
-}
-
-// dnsReverter 把 system.DNSTakeover 接到 cleanup 的接口上,错误文案与停内核那条路一致。
-type dnsReverter struct{ t *system.DNSTakeover }
-
-func (r dnsReverter) BeforeKernelStop(ctx context.Context) error {
-	if err := r.t.Revert(ctx); err != nil {
-		return fmt.Errorf("撤销 DNS 接管失败: %w", err)
-	}
-	return nil
 }
 
 // runDeployOnce 执行一次完整部署然后返回:给 `openbox-panel deploy` 用。
@@ -688,55 +671,22 @@ func runAPIKeyDisableAll(args []string) int {
 	return 0
 }
 
-// runCleanup 是 `openbox-panel cleanup` 的实现。成功时往 stdout 打一行结果,失败时原因在 stderr 与日志里。
-//
-// ctx 跟着 SIGTERM / SIGINT 取消:卸载脚本是 `timeout 90`,面板退出时 procd 也发 SIGTERM。
-// 取消只用来让前几步(撤 DNS、等内核)别再干等;拆虚拟终端在 cleanup.Run 里另有一笔
-// 不受取消影响的预算,否则收到信号那一刻正好什么都不拆,卸载后再没人知道那两个网卡。
-func runCleanup(args []string) int {
-	cfg, err := system.LoadConfig(args, os.Getenv, os.Stderr)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "参数错误:", err)
-		return 2
-	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
-	initKind := system.DetectInitHere()
-	svcCtl := &system.Services{Kind: initKind, Run: system.ExecRunner, RunLog: system.ExecRunnerCap(1 << 20), ProcUptime: system.ReadProcUptime}
-	// 接管与虚拟终端的记账现在在库里:cleanup 要读它才知道上次改过什么
-	st, err := store.Open(cfg.DataDir)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "打开数据目录失败:", err)
-		return 1
-	}
-	defer st.Close()
-	takeover := &system.DNSTakeover{
-		StateFile: "dns-takeover",
-		Store:     st,
-		Exec:      svcCtl.Run,
-		Kind:      initKind,
-		DataDir:   cfg.DataDir,
-		QueryLog:  cfg.DNSQueryLog,
-	}
-	vterm := &system.VTermNet{Run: system.ExecRunner, StateFile: "terminal-net", Store: st}
+// vtermSweepTimeout 是启动时清虚拟终端残留的时限(单条 ip 命令另有 10 秒超时)。
+const vtermSweepTimeout = 30 * time.Second
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	res, err := (&cleanup.Service{
-		Services:    svcCtl,
-		CoreService: cfg.CoreService,
-		DNS:         dnsReverter{takeover},
-		VTerm:       vterm,
-		Log:         log,
-	}).Run(ctx)
-	if err != nil {
-		log.Error("卸载前清理失败", "err", err)
-		fmt.Fprintln(os.Stderr, "清理失败:", err)
-		return 1
+// sweepVTerm 在面板启动时(服务开始接请求之前)按固定名字清掉上次留下的虚拟终端:
+// 命名空间 openbox-probe、veth obprobe0、取址回调脚本 /tmp/openbox-probe-dhcp.sh。
+// 虚拟终端没有落盘记账(与上游 526 一致),只看名字;清不掉只记日志,不挡启动。
+func sweepVTerm(vterm *system.VTermNet, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), vtermSweepTimeout)
+	defer cancel()
+	did, err := vterm.Sweep(ctx)
+	switch {
+	case err != nil:
+		log.Warn("清理上次遗留的虚拟终端失败", "err", err)
+	case did:
+		log.Info("已清理上次遗留的虚拟终端")
 	}
-	fmt.Printf("清理完成:撤销 DNS 接管 %v,内核 %v,虚拟终端 %v(服务管理器:%v)\n",
-		res.DNSReverted, res.KernelStopped, res.TerminalRemoved, res.Managed)
-	return 0
 }
 
 // deployHolder 让「服务接口的启动/重启走部署」这件事能跨过声明顺序:
@@ -3030,7 +2980,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		return out
 	}
 	// 虚拟终端的实例(sysres 要按它的 MAC 把测试用的假终端排掉,terminal-test 也用它)
-	vterm := &system.VTermNet{Run: system.ExecRunner, StateFile: "terminal-net", Store: st}
+	vterm := &system.VTermNet{Run: system.ExecRunner}
 
 	// 口径照上游的采集器:后台每秒采一次,请求拿缓存(CPU 使用率的窗口就是这 1 秒;按请求现算时窗口会变成
 	// 前端 2 秒的轮询间隔,尖峰被摊平一倍)。ConfigFile 让「Open-Box 常驻内存」只算真的在跑本配置的那个内核进程,
@@ -3191,8 +3141,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	routetestapi.Register(srv.Mux(), routetestapi.Deps{Service: routeSvc})
 
 	// 模拟 LAN 终端的真实路由测试:POST 现在做到「建虚拟终端 + DHCP 取址」(命名空间 + veth,探测还没做);
-	// 清理接在下面的 Guard——启动清上次遗留、退出拆掉,另有空闲 5 分钟自动拆(terminaltest.Deps.IdleAfter)。
-	// 记账文件 terminal-net.json 是撤销用的,恢复出厂设置不删(见 factoryWipes)
+	// 状态只在内存里(没有落盘记账):启动时由 sweepVTerm 按固定名字清残留,空闲 10 分钟自动拆
+	// (terminaltest.Deps.IdleAfter),退出时不拆——与上游 526 真机行为一致。
 	// 当前内核:推算类接口(terminal-test 的 firstLayer、penetration)按它选已部署的配置文件
 	terminalProbe := system.RealTerminalProbe()
 	// 部署元数据里记的 DNS 转发判定(上游 terminal-test / penetration 读 config.meta.json 的 firstLayer):
@@ -3843,10 +3793,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		// 与上游 v0.1.511 实测一致：rulesets 与 geo-cache 保留，只清过滤名单和内容过滤文本。
 		factoryreset.ClearDirs("过滤名单和内容过滤文本", filepath.Join(cfg.DataDir, "dns-filter"), filepath.Join(cfg.DataDir, "content-filter")),
 		factoryreset.RemoveFiles("内核缓存", filepath.Join(cfg.DataDir, "cache.db")),
-		// 订阅、节点、节点组、档案、面板设置、背景图、各种状态……全部 .json;访问密码留到最后,DNS 接管和虚拟终端的记录是撤销用的、不删
+		// 订阅、节点、节点组、档案、面板设置、背景图、各种状态……全部 .json;访问密码留到最后,DNS 接管的记录是撤销用的、不删
 		// 延迟历史现在有内存缓存,清库后同步丢弃缓存与未落盘脏数据,避免旧历史复活或被定时器写回。
 		factoryreset.Step{Name: "已保存的数据", Run: func(context.Context) error {
-			if _, err := st.Clear("auth", "dns-takeover", "terminal-net"); err != nil {
+			if _, err := st.Clear("auth", "dns-takeover"); err != nil {
 				return err
 			}
 			nodeHistory.Reset()
@@ -4103,16 +4053,16 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		return func() { wait(); <-done }
 	}
 
-	// 再加一项:虚拟终端的清理。Guard 返回前同步清掉上次异常退出遗留的命名空间和 veth(没有记账就不跑任何命令),
-	// 排在服务开始接请求之前;ctx 结束(要退出)后拆掉本进程建的,退出时等它拆完
+	// 再加一项:虚拟终端。启动时(服务开始接请求之前)按固定名字清掉上次进程留下的命名空间、veth 与取址脚本。
+	// 没有落盘记账,退出时也不拆(与上游 526 真机行为一致:面板 stop 之后残留还在,下次启动的这一步清掉)。
 	withVTerm := background
 	background = func(ctx context.Context) func() {
 		wait := func() {}
 		if withVTerm != nil {
 			wait = withVTerm(ctx)
 		}
-		guard := vterm.Guard(ctx, log)
-		return func() { wait(); guard() }
+		sweepVTerm(vterm, log)
+		return wait
 	}
 
 	// 再加一项:故障转移检测循环,每秒让管理器看一遍各组(到时间的就开一轮检测);退出时等进行中的检测收尾

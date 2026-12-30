@@ -107,7 +107,7 @@ type Deps struct {
 	DNSForward func(ctx context.Context, domain string) *dnsforward.Result
 	// FirstLayer 返回「进内核之前」那一层的情况(NewFirstLayer 接出来的),拿不准返回 nil;为空 = 不填 firstLayer。
 	FirstLayer func(ctx context.Context) *FirstLayer
-	// IdleAfter 是最后一次测试之后过多久自动拆掉虚拟终端,默认 5 分钟。
+	// IdleAfter 是最后一次测试之后过多久自动拆掉虚拟终端,默认 10 分钟(上游 526 真机:最后一次测试后约 600 秒拆)。
 	IdleAfter time.Duration
 	// Log 可为空。
 	Log *slog.Logger
@@ -115,7 +115,7 @@ type Deps struct {
 
 const (
 	maxBody          = 4 << 10
-	defaultIdleAfter = 5 * time.Minute
+	defaultIdleAfter = 10 * time.Minute
 	idleTeardownTime = 60 * time.Second
 )
 
@@ -570,7 +570,7 @@ func (h *handlers) armIdle() {
 }
 
 // idleTeardown 在空闲到点时拆掉虚拟终端。拿不到 sem(有测试正在跑)就什么都不做:那次测试结束时会重新计时。
-// 拆失败只记日志,记账保留,下次测试或下次启动会再拆(见 system.VTermNet)。
+// 拆失败只记日志:虚拟终端没有落盘记账,下次测试或下次启动的清理(见 system.VTermNet.Sweep)会再拆。
 func (h *handlers) idleTeardown() {
 	select {
 	case h.sem <- struct{}{}:
@@ -582,7 +582,7 @@ func (h *handlers) idleTeardown() {
 	ctx, cancel := context.WithTimeout(context.Background(), idleTeardownTime)
 	defer cancel()
 	if err := h.d.Terminal.Teardown(ctx); err != nil {
-		h.d.Log.Warn("空闲后拆除虚拟终端失败,记账已保留,之后会再试", "err", err)
+		h.d.Log.Warn("空闲后拆除虚拟终端失败,之后会再试", "err", err)
 		return
 	}
 	h.d.Log.Info("虚拟终端空闲,已拆除")
