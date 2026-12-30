@@ -1157,3 +1157,13 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 校验：`go build ./...`、`go vet ./...`、`go test ./internal/system ./internal/api/terminaltest ./cmd/openbox-backend ./internal/update ./packaging/... ./internal/kerneldns` 通过；gofmt（go1.26.0）干净；`sh -n` 脚本通过。
 - 已知差异（未改）：`/tmp/openbox-probe-dhcp.sh` 正文与权限是 main 自研（226B/700），526 为 293B/755（与 462 明文 DHCP_SCRIPT 一致）；update.sh 组件升级会调 `component-update verify`，main 的 componentupdate 只有 plan（此前就有，不是本轮引入）；geodata 发布仍是散 .srs + geodata.json，不是 526 的 geodata.tar.gz + manifest.json。
 - 推送：`59f09f85` 的 Backend CI run `52753165127` 在 gofmt 失败（commit_test 对齐）→ `147c565f` 修，run `52756056378`（Test / Build (amd64) / Build (arm64)）全 success。
+
+## 2026-12-30 遗留 4 项：component-update verify、dhcp 脚本、旧根 geodata 清理、geodata 格式预检
+
+- 预检表（4 项）先交后做。代码一个提交 `a9ba3e36`。
+- component-update verify（按 526 真机实测自构）：契约 `component-update <plan|verify> <manifest.json> <root> [arch] [expected]`，成功静默 rc0、失败 stderr+rc1。校验：清单解析/字段合法（组件名、资产名 `open-box-…-linux-<arch>-<kind>.tar.gz`、sha256 64hex、size≥0、files 哈希与路径、app 版本=清单版本、geo 40hex+两哈希）、arch/expected、`meta.json`（version/arch/geoVersion）、mihomo 预检（缺/无执行位/非 ELF → 安装包缺少可执行的 mihomo 内核）、逐组件（app/kernel/kernel-mihomo 按 files 比 sha256、bin/ 执行位与 ELF 头；geo 比 geodata/manifest.json 与 geodata.tar.gz）。plan 对齐 526：app 恒 download（原 main 文件一致时会回 reuse → update.sh `*) die "无法复用程序组件:app"`）、geo 按哈希 reuse、顺序 app/kernel/kernel-mihomo/geo、制表符。真机（.6，用 main 新二进制 `/tmp/cuv1/panel-main` 与 526 二进制对同一批 fixture）：17 个清单 + 15 个暂存目录变异逐条同输出同退出码；真 526 清单对 /opt/open-box 双方 rc0；plan 输出 `cmp` 相同。单测覆盖 正常/缺文件/哈希不符/架构不符/期望不符/meta 各字段/geo/ELF/执行位/清单不合法/plan 顺序/用法，并断言 verify 失败不改暂存目录。
+- dhcp 脚本：`vtermDHCPScript` 换成 462 `DHCP_SCRIPT` / 526 真机同款 293 字节脚本，udhcpc 写 0755；脚本自己 `ip addr flush/add` + `ip route replace default`，Go 解析 `LEASE ip=… mask=… router=… dns=…`（`parseUdhcpcLease`），udhcpc 路径不再由 Go 重配（dhcpcd/dhclient 不变）。真机：.5/.6 的 `/tmp/openbox-probe-dhcp.sh` sha256 都是 `e733d942…9e4e`、293B、`-rwxr-xr-x`；.5 在 sing-box 与 mihomo 下各做一次 fresh DHCP 都成功（reused:false，192.168.2.160/24，默认路由经 192.168.2.5，exit.ok=true；sing-box kernelDns seen=true）。
+- 旧根 geodata 清理：`geomigrate.go` 在启动时（sweepVTerm 之后）处理 `<root>/geodata`：版本 ≥ v1.1.583 才删（v1.1.582 的 `--rollback` 目标是旧布局 v1.1.581，526 update.sh 的 COMPONENTS 不含根 geodata，回滚后旧面板只能靠旧目录；v1.1.583 起 --rollback 目标 v1.1.582 已是新布局）；新目录须 geodata.json 可读且 .srs 数 ≥ counts 之和；旧目录 date 更新时先拷进新目录再删。真机 .5：meta v1.1.581 时放回旧目录重启 → 不删无日志；临时改 meta v1.1.583 重启 → 删除并记日志「已清理旧版残留的规则库目录」；已恢复 meta。
+- geodata 发布格式：只预检（见汇报），未改。
+- 校验：`go build ./...`、`go vet ./...`、`go test ./cmd/openbox-backend ./internal/system ./internal/api/terminaltest` 通过；gofmt(go1.26) 干净。
+- 推送：待 CI。
