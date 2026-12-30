@@ -1167,3 +1167,13 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - geodata 发布格式：只预检（见汇报），未改。
 - 校验：`go build ./...`、`go vet ./...`、`go test ./cmd/openbox-backend ./internal/system ./internal/api/terminaltest` 通过；gofmt(go1.26) 干净。
 - 推送：`5102a36c` 的 Backend CI run `52769974726`（Test / Build (amd64) / Build (arm64)）全 success。
+
+## 2026-12-31 geodata 发布/安装/缓存格式对齐 526（geodata.tar.gz + manifest.json）
+
+- 新增 `internal/geodata`：`Store`（OpenStore，按需解包到 `data/geo-cache`，逐成员 sha256 校验，临时目录+原子改名，`.version` 变化时把现有分类+本次要的一起重解，锁串行）；`BuildFromDir/BuildLayout` 产 526 布局（tar.gz 成员在根、排序、0644、uid/gid 0、mtime 0；gzip mtime 0）；`VerifyDir`；`SourceText`（`https://github.com/MetaCubeX/meta-rules-dat/tree/<ver>/geo`）。
+- 启动自愈（旧布局迁移兼容，不新增例外字母）：`georepair.go` 在 `cfg.Paths.Ensure()` 之后、`newApp` 之前；候选=暂存 `data/update/<ver>/panel/server/resources/geodata` 与旧根 `<root>/geodata`，按 date 取新（相同取暂存），临时目录→校验→改名，两源皆无则报错照常启动。`geomigrate.go` 删旧根要求版本 ≥ v1.1.583 + `VerifyDir` 通过 + journal healthy（`waitJournalThenRetireLegacyGeo` 最多等 90s）。
+- 读取点全部改走 Store：singbox rulefiles、mihomo rulesets/shape、kernelgen、kernelswitch、egresscountry、clientapp、clientbuild、update service（geo 读 manifest）。
+- 打包：`geodatapack` 产 526 布局；`build-package.sh`、`pack`（不再写 geodata.json，改 VerifyDir + 核 geodata-version）、`bundle-geodata.py`、`check-geodata.py`、`release-backend.yml`（逐成员核 sha256 + counts ≥1000/100）。
+- 真机 .5 实测：路径 1（v1.1.581 面板内更新 v1.1.583，from=staging，旧根已清）；路径 2（只有旧根，from=oldroot，`init.d start`→health 2s，VmHWM 44MB，旧根已清）。
+- 文档：ALIGNMENT.md 新增「非例外但属 main 独有的项」（mihomo 内核拆分、geodata 来源、旧布局自愈、待补差距 components.json / status.stage）。
+- 推送：`b5442767`（geodata 对齐）、`e81ddc59e`（修 release-backend.yml heredoc 缩进）。

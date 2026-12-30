@@ -94,6 +94,17 @@ A~E、G、H 均为「与上游对齐」的例外,**优先于对齐规则**:同�
 - 核对:`grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 应无多 WAN 管理实现;已有 `mwan3` 兼容帮助文案除外。
 - 原因:没有多 WAN / mwan3 真机可验证;WAN 切换与策略路由由 OpenWrt mwan3 / 系统网络层负责,不属于代理面板核心能力。
 
+### 非例外但属 main 独有的项（汇总，免得以后搞错）
+
+以下不属于例外字母，但确实是 main 与 526 不同的地方，统一记在这里，改代码/同步上游时对照：
+
+1. **mihomo 内核拆分**：main 自己拆的 mihomo 内核（把例外不需要的从内核里去掉），不照搬 526 的二进制。sing-box 内核是 main 自己从源头编译，行为对齐 526，不算偏离。
+2. **geodata 内容来源**：main 自己从 MetaCubeX 源码编译（version/date 与 526 不同）；发布/安装/缓存格式已对齐 526（geodata.tar.gz + manifest.json、data/geo-cache 按需解包 + .version、geoDate 为 RFC3339）。`geodata.Store` 按需解包是 526 自己的行为，不算独有。
+3. **旧布局启动自愈（一次性迁移兼容）**：`backend/cmd/openbox-backend/georepair.go`、`geomigrate.go`，526 没有。只为 main 自己的历史（v1.1.501–581 根 `geodata/` 布局）在旧版面板自更新后把 Geo 迁到 `panel/server/resources/geodata`：只在新布局缺失且旧根存在时触发；暂存与旧根按 date 取新（相同取暂存）；逐成员核 sha256 后原子改名；校验通过且 journal healthy 才删旧根；两源皆无时照常启动并报错。等旧版本升级窗口过去后可删。
+4. **尚未补齐的差距（不是例外，要补）**：
+   - components.json 发布：526 有、main 还没发（发版冻结中）。方案 A（不改 update.sh）真机证明旧版静默回退整包并升级成功后解冻，在发布流水线补上 components.json 与组件资产。
+   - status.stage：526 空闲是 `"idle"`，main 是 `""`；待预检后改齐。
+
 ## 4. 跟进上游的流程
 
 1. 在 `catch-up-upstream` 拉取上游最新 release;从 `panel/dist` 提取键集与引用。
