@@ -4,6 +4,7 @@ import { logSeverityLabel } from '@/helper/logSeverity'
 import { useTooltip } from '@/helper/tooltip'
 import { isMiddleScreen } from '@/helper/utils'
 import {
+  clearLogs,
   initLogs,
   isPaused,
   logFilter,
@@ -25,7 +26,7 @@ import {
 import dayjs from 'dayjs'
 import { debounce } from 'lodash'
 import { useMediaQuery } from '@vueuse/core'
-import { computed, defineComponent, watch } from 'vue'
+import { computed, defineComponent, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import TextInput from '../common/TextInput.vue'
 import LogTabs from '../logs/LogTabs.vue'
@@ -129,7 +130,7 @@ export const LogActionButtons = defineComponent({
             class="btn btn-circle btn-sm hover:text-error"
             aria-label={t('logClear')}
             onMouseenter={(e) => showTip(e, t('logClear'))}
-            onClick={() => (logs.value = [])}
+            onClick={clearLogs}
           >
             <TrashIcon class="h-4 w-4" />
           </button>
@@ -162,6 +163,7 @@ export default defineComponent({
     }, 1500)
 
     watch(logFilter, insertLogSearchHistory)
+    onBeforeUnmount(() => insertLogSearchHistory.cancel())
 
     // 筛选项:内核支持的级别(不含静默) + 已收到日志里出现过的级别
     const logFilterLevels = computed(() => {

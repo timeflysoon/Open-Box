@@ -1123,3 +1123,9 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 真机：`.6` md5 `34faf604f0f3fe0b5a4d8559623dea6b` + 新 dist，与 `.5` 快速轮点（zh-CN，sing-box/mihomo 各 8 连点）均只发 1 次 penetration + 1 次 capability + 1 次 terminal-test，最终「已推算/访问成功」、无残留 loading/toast；三语/双内核 DOM 属性一致；空载 VmRSS `.6` 34.5MB / `.5` 59.7MB。具体数字与切内核后首次规则查询冷缓存说明见文档。
 - 校验：`npm run type-check`、`npm run build`、`verify-i18n.py` 通过；后端相关包 `go test`、`go vet`、`gofmt` 通过（本机 nsprobe 既有 Windows 文本断言用 `-skip TestRunFailures`）；两机最终 sing-box running、pending=false，`.5` 无持久改动。
 - 推送：`efc77c9d` 的 Backend CI run `52592903410`（Test / Build (amd64) / Build (arm64)）全 success。
+
+## 2026-12-30 连接与日志页签控件对齐 526（前端）
+
+- 预检与结果：新增 `backend/docs/RECONCILE-526-CONNECTIONS-LOGS-STATIC.md`（15 行 462/main/526 预检表 + 改动 + 真机证据）。连接页签（不分组/按终端/按目标、7 项排序、格式化查询、连接设置、隐藏连接、暂停/删除图标）与日志页签（分组、等级筛选、格式化查询、日志设置、下载、暂停）静态与真机均与 526 一致；修复日志清空：`store/logs.ts` 新增 `clearLogs`（取消 `sliceLogs` 节流、清空缓冲并把序号归 1）、`initLogs` 取消旧节流并重置；`LogsCtrl.tsx` 清空按钮改调 `clearLogs` 并在卸载时取消搜索防抖；`store/logs.ts` 补 526 同款 Classical provider 提示过滤（不入库、不占序号）。
+- 真机：`.6` 部署新 dist（`ConnectionsPage-ClkpU6zN.js`，面板 v1.1.579），`.5`/`.6` × sing-box/mihomo × zh-CN/zh-TW/en-US 共 12 组通过；排序/隐藏/暂停/删除、日志级别 8/5 项、设置/布局/接收等级、下载序号、暂停冻结与恢复跳号、清空后 0 条且新序号从 1 开始均一致（12 组全过）；两机最终 sing-box running、pending=false，`.5` 无持久改动，`.6` 设置恢复基线并删除临时 dist 备份。
+- 校验：`npm run type-check`、`npm run build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n`（2793/2793/2793）、`git diff --check` 通过；正则正反例 Node 校验通过。连接设置弹窗初始焦点沿用 main 通用 `DialogWrapper` 焦点管理（526 留在 body），属既有通用弹窗差异，未改。

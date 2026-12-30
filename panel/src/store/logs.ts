@@ -40,6 +40,13 @@ const PROBE_LOG_LIMIT = 200
 
 let cancel: () => void
 let logsTemp: LogWithSeq[] = []
+let logSeq = 1
+
+// 526:sing-box 的这条提示只是规则写法相关的重复说明,不当作日志展示,也不占序号。
+const suppressedLogPattern =
+  /^.+ provider is Classical, only matching (?:domain rules in fake-ip-filter|it contain domain rule)$/
+const isSuppressedLog = (payload: unknown) =>
+  typeof payload === 'string' && suppressedLogPattern.test(payload.trim())
 
 const sliceLogs = throttle(() => {
   let probeCount = 0
@@ -50,6 +57,14 @@ const sliceLogs = throttle(() => {
     .slice(0, LOG_RETENTION_LIMIT)
   logsTemp = []
 }, 500)
+
+// 清空日志:同时取消尚未落盘的节流批次、清掉缓冲并把序号归 1(对齐 526 的 clearLogs)。
+export const clearLogs = () => {
+  sliceLogs.cancel()
+  logsTemp = []
+  logs.value = []
+  logSeq = 1
+}
 
 // 日志里的 `IP:端口` 换成 `IP (名字) :端口`,名字走终端命名(MAC / IP 标签、邻居表主机名)
 const ipPortPattern = /(\[[0-9a-fA-F:.]+\]|\b\d{1,3}(?:\.\d{1,3}){3}):(?=\d)/g
@@ -62,19 +77,21 @@ const labelLogIPs = (payload: string) =>
 
 export const initLogs = () => {
   cancel?.()
+  sliceLogs.cancel()
   logs.value = []
   logsTemp = []
+  logSeq = 1
 
-  let idx = 1
   const ws = fetchLogsAPI<Log>({
     level: logLevel.value,
   })
 
   const unwatch = watch(ws.data, (data) => {
     if (!data) return
+    if (isSuppressedLog(data.payload)) return
 
     if (isPaused.value) {
-      idx++
+      logSeq++
       return
     }
 
@@ -84,7 +101,7 @@ export const initLogs = () => {
       rawPayload: data.payload,
       payload: labelLogIPs(data.payload),
       time: dayjs().format('HH:mm:ss'),
-      seq: idx++,
+      seq: logSeq++,
     })
 
     sliceLogs()

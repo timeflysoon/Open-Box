@@ -1619,3 +1619,8 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 ## 2026-12-30 连接 → 路由快捷站点与快速切换对齐 526（追加）
 
 - 预检与结果：新增 `backend/docs/RECONCILE-526-ROUTE-SITES-STATIC.md`（9 行预检表 + 改动 + 真机证据）。前端 `RouteComparison.vue` watcher 取消防抖/旧响应并按 target/port/mode/method 快照校验，模式切换保留旧数据，三语 `aria-description`/`aria-label`/`v-tip` 对齐；`api/openbox.ts`、`penetration.go`、`dnsdiag.go` 补规则查询端口参数。后端终测 `connected` 事件并行取证、去掉响应体读取与固定等待、`lookupKernel` 提前命中/旁路早退、vterm 复用租约缓存、sing-box 配置摘要缓存；真机 `.5/.6` 快速轮点请求数与耗时、三语/双内核 DOM、内存占用均通过，详见文档。
+
+## 2026-12-30 连接与日志页签控件对齐 526（追加）
+
+- 预检与结果：新增 `backend/docs/RECONCILE-526-CONNECTIONS-LOGS-STATIC.md`（15 行预检表 + 改动 + 真机证据）。连接与日志清单其余项与 526 一致；修复 `store/logs.ts` 清空日志（取消耗时批次、清缓冲、序号归 1）、`initLogs` 取消旧节流/重置、Classical provider 提示过滤（不入库不占序号）；`LogsCtrl.tsx` 清空改用 `clearLogs`、卸载取消搜索防抖。
+- 验证：`.5/.6` × sing-box/mihomo × 三语 12 组真机对照通过（排序/隐藏/暂停/删除、日志级别 8/5 项、设置/布局/接收等级、下载、暂停冻结/恢复、清空后序号 1）；本地 type-check/build/verify-i18n 通过；两机恢复 sing-box running、pending=false，`.6` dist 基线清理。
