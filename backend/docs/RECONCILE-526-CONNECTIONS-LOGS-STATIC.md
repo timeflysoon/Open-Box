@@ -49,3 +49,4 @@
 - 本地校验：`npm run type-check` 通过；`npm run build` 通过（635 `.gz`）；`python scripts/verify-i18n.py --upstream E:/tmp/up526-i18n` 通过（2793/2793/2793，上游 2876）；`git diff --check` 通过。
 - 设备恢复：`.5`、`.6` 最终均切回 sing-box 运行、`pendingRestart=false`；`.6` 临时 dist 备份已删除；测试改动的持久化设置已恢复（`config/language=zh-CN`、`config/connection-sort-type=downloadSpeed`、`config/log-layout-pc=table`、`config/quick-filter-enabled=false`，删除测试写入的 `config/log-search-history`）。`.5` 除内核临时切换已还原外无持久改动。
 - 既有差异说明：main 的通用 `DialogWrapper` 带焦点管理，连接设置弹窗打开后焦点落在首个下拉；526 连接设置保持在 body（526 日志设置与日志详情则显式聚焦首项）。属之前已有的通用弹窗可访问性实现，不是本轮清单控件差异，未改动。
+- CI：`b2481626` 的 Backend CI run `52647458473`（Test / Build (amd64) / Build (arm64)）全 success。
