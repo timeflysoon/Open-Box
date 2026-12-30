@@ -1629,3 +1629,8 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 
 - 预检与结果：新增 `backend/docs/RECONCILE-526-PROXY-CONTROLS-STATIC.md`（13 行预检表 + 改动 + 真机证据）。节点端口（例外 E）、策略设置、展开/折叠、测速、订阅刷新逐项核对；修复订阅刷新 `force:true`、折叠按钮订阅空态 `disabled`、节点端口移到刷新图标前、`PolicyDisplayOrder` 通知 key。
 - 验证：`.5/.6` × sing-box/mihomo × 三语 12 组 + 空态 4 组通过；本地 type-check/build/verify-i18n 通过；两机 sing-box running、pending=false，存储与基线一致。
+
+## 2026-12-30 概览页五项对齐 526（追加）
+
+- 预检与结果：新增 `backend/docs/RECONCILE-526-OVERVIEW-STATIC.md`。硬件负载与网络状态静态/真机（三语、双内核）一致；流量洞察对齐 526：三页签前 10 条＋其它折叠、行 key 前缀、月容器内容轻推、钻取按维度缓存/过期响应丢弃；节点评分共享强刷改为并发且只采纳最后响应（`loadNodeScores(true)`）。月视图后端对齐 526：整月每个自然日（无数据/未来补零），`avgDays` 截至今天当月天数（过去整月/未来 0），日均两位小数浮点。
+- 验证：`.6` 部署新 dist+backend，`.5/.6` × sing-box/mihomo × 三语 12 组、真实/模拟流量明细、月视图边界、评分展开与强刷均通过；两机恢复 sing-box、zh-CN、存储基线。本地 type-check/build/verify-i18n、Go 定向测试/vet 通过。

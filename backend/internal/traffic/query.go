@@ -3,10 +3,13 @@ package traffic
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"math"
 	"net/netip"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Row 对应前端 OpenboxTrafficRow(Name、Self 由接口层补)。
@@ -54,13 +57,19 @@ type DaySummary struct {
 	Conns int64  `json:"conns"`
 }
 
+// Average 是月视图日均（上游 v0.1.526 返回两位小数的浮点值）。
+type Average struct {
+	Down float64 `json:"down"`
+	Up   float64 `json:"up"`
+}
+
 // MonthResult 对应前端 OpenboxTrafficMonth。
 type MonthResult struct {
 	Month   string       `json:"month"`
 	Today   string       `json:"today"`
 	Days    []DaySummary `json:"days"`
 	Total   Total        `json:"total"`
-	Avg     Sum          `json:"avg"`
+	Avg     Average      `json:"avg"`
 	AvgDays int          `json:"avgDays"`
 	Direct  DirectInfo   `json:"direct"`
 }
@@ -133,7 +142,10 @@ const (
 
 var _ = sql.ErrNoRows
 
-// Month 返回一个月里每天的合计。month 为空是本月;没有数据的日子不列。
+// Month 返回一个月里每天的合计。month 为空是本月。
+// 对齐上游 v0.1.526：days 固定列出该月每一个自然日（无数据/未来日期补零），
+// 日均分母 avgDays 只算截至今天的当月天数（过去月份为整月天数，未来月份为 0），
+// avg = total / avgDays 并四舍五入到两位小数。
 func (s *Store) Month(month string, countDirect bool) (MonthResult, error) {
 	now := s.now()
 	if month == "" {
@@ -142,14 +154,17 @@ func (s *Store) Month(month string, countDirect bool) (MonthResult, error) {
 	if !monthRe.MatchString(month) {
 		return MonthResult{}, &InputError{"month 要写成 YYYY-MM"}
 	}
+	first, _ := time.ParseInLocation("2006-01", month, now.Location())
+	daysInMonth := time.Date(first.Year(), first.Month()+1, 0, 0, 0, 0, 0, now.Location()).Day()
 	res := MonthResult{
-		Month: month, Today: now.Format(dayLayout), Days: []DaySummary{},
+		Month: month, Today: now.Format(dayLayout), Days: make([]DaySummary, 0, daysInMonth),
 		Direct: DirectInfo{Excluded: !countDirect, Tag: s.directTag()},
 	}
 	days, err := s.daysOf(month)
 	if err != nil {
 		return MonthResult{}, err
 	}
+	byDay := make(map[string]Counter, len(days))
 	for _, d := range days {
 		c, err := s.totalOf(d)
 		if err != nil {
@@ -165,20 +180,28 @@ func (s *Store) Month(month string, countDirect bool) (MonthResult, error) {
 			c.Down -= sub.Down
 			c.Conns -= sub.Conns
 		}
-		if c.Up == 0 && c.Down == 0 && c.Conns == 0 {
-			continue
-		}
+		byDay[d] = c
+	}
+	for day := 1; day <= daysInMonth; day++ {
+		d := fmt.Sprintf("%s-%02d", month, day)
+		c := byDay[d]
 		res.Days = append(res.Days, DaySummary{Day: d, Up: c.Up, Down: c.Down, Conns: c.Conns})
+		res.Total.Up += c.Up
+		res.Total.Down += c.Down
+		res.Total.Conns += c.Conns
 	}
-	sort.Slice(res.Days, func(i, j int) bool { return res.Days[i].Day < res.Days[j].Day })
-	for _, d := range res.Days {
-		res.Total.Up += d.Up
-		res.Total.Down += d.Down
-		res.Total.Conns += d.Conns
+	current := now.Format("2006-01")
+	switch {
+	case month < current:
+		res.AvgDays = daysInMonth
+	case month == current:
+		res.AvgDays = now.Day()
 	}
-	res.AvgDays = len(res.Days)
 	if res.AvgDays > 0 {
-		res.Avg = Sum{Up: res.Total.Up / int64(res.AvgDays), Down: res.Total.Down / int64(res.AvgDays)}
+		res.Avg = Average{
+			Up:   math.Round(float64(res.Total.Up)/float64(res.AvgDays)*100) / 100,
+			Down: math.Round(float64(res.Total.Down)/float64(res.AvgDays)*100) / 100,
+		}
 	}
 	return res, nil
 }

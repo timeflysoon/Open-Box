@@ -52,8 +52,11 @@ func TestEndpoints(t *testing.T) {
 	}
 
 	m := decode(get(d, "GET", "/api/openbox/traffic/month"))
-	if m["month"] != "2026-10" || m["today"] != "2026-10-28" || m["avgDays"] != float64(1) || len(m["days"].([]any)) != 1 {
+	if m["month"] != "2026-10" || m["today"] != "2026-10-28" || m["avgDays"] != float64(28) || len(m["days"].([]any)) != 31 {
 		t.Errorf("month: %v", m)
+	}
+	if avg := m["avg"].(map[string]any); avg["up"] != float64(0.54) {
+		t.Errorf("month avg: %v", avg)
 	}
 	if tot := m["total"].(map[string]any); tot["up"] != float64(15) {
 		t.Errorf("month total: %v", tot)

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/system"
 )
@@ -94,9 +95,15 @@ func TestAppWiring(t *testing.T) {
 		t.Fatalf("dns/flush-cache GET: %d", code)
 	}
 
-	// 每日流量已装配:没有数据时月视图是空列表、占用是 0 天;后台采集器随 background 启动,没有内核时只是采样失败,不影响接口
-	if code, body := get(c, ts.URL+"/api/openbox/traffic/month"); code != 200 || !strings.Contains(body, `"days":[]`) || !strings.Contains(body, `"avgDays":0`) {
-		t.Fatalf("traffic/month: %d %s", code, body)
+	// 每日流量已装配:526 没有数据时也列出当月全部自然日,日均分母是截至今天的当月天数;后台采集器随 background 启动,没有内核时只是采样失败,不影响接口
+	mcode, mbody := get(c, ts.URL+"/api/openbox/traffic/month")
+	var monthResp struct {
+		Days    []struct{ Day string } `json:"days"`
+		AvgDays int                    `json:"avgDays"`
+	}
+	now := time.Now()
+	if err := json.Unmarshal([]byte(mbody), &monthResp); mcode != 200 || err != nil || len(monthResp.Days) != time.Date(now.Year(), now.Month()+1, 0, 0, 0, 0, 0, now.Location()).Day() || monthResp.AvgDays != now.Day() {
+		t.Fatalf("traffic/month: %d %s", mcode, mbody)
 	}
 	if code, body := get(c, ts.URL+"/api/openbox/traffic/usage"); code != 200 || !strings.Contains(body, `"days":0`) {
 		t.Fatalf("traffic/usage: %d %s", code, body)

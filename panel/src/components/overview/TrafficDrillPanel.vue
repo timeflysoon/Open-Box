@@ -252,15 +252,26 @@ const load = async () => {
   if (cache.value[dim] || loadingBy.value[dim]) return
   const mine = ++seq
   loadSeq[dim] = mine
+  const day = props.day
+  const kind = props.kind
+  const itemKey = props.itemKey
+  const hour = props.hour ?? null
   const direct = trafficCountDirect.value
+  const stale = () =>
+    loadSeq[dim] !== mine ||
+    props.day !== day ||
+    props.kind !== kind ||
+    props.itemKey !== itemKey ||
+    (props.hour ?? null) !== hour ||
+    trafficCountDirect.value !== direct
   loadingBy.value = { ...loadingBy.value, [dim]: true }
   try {
-    const res = await fetchTrafficDrill(props.day, props.kind, props.itemKey, dim, 200, props.hour ?? null, direct)
-    if (loadSeq[dim] !== mine || props.by !== dim || trafficCountDirect.value !== direct) return
+    const res = await fetchTrafficDrill(day, kind, itemKey, dim, 200, hour, direct)
+    if (stale()) return
     cache.value[dim] = res
     reportCounts()
   } catch (e) {
-    if (loadSeq[dim] !== mine) return
+    if (stale()) return
     showNotification({
       content: 'trafficLoadError',
       params: { message: e instanceof Error ? e.message : String(e) },

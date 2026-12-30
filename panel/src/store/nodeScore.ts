@@ -95,14 +95,18 @@ export const applySubscriptionScores = (subs: OpenboxQualitySubscription[], opti
   subsLoadedAt.value = Date.now()
 }
 
-// 拉一次全部节点的评分(1 次请求)。force=true 时忽略 TTL
+// 拉一次全部节点的评分(1 次请求)。force=true 时忽略 TTL 和进行中的普通请求,
+// 再发一次并只采纳最后一次响应(对齐上游 v0.1.526 的 refreshNodeScores({force:true}))。
+let nodesRequestSeq = 0
 export const loadNodeScores = async (force = false) => {
-  if (nodesLoading.value) return
+  if (!force && nodesLoading.value) return
   const now = Date.now()
   if (!force && nodesLoadedAt.value && now - nodesLoadedAt.value < TTL) return
+  const mine = ++nodesRequestSeq
   nodesLoading.value = true
   try {
     const res = await fetchNodeQualityScores()
+    if (mine !== nodesRequestSeq) return
     const next: Record<string, ScoreEntry> = {}
     for (const [tag, item] of Object.entries(res.scores ?? {})) {
       next[tag] = { score: typeof item.score === 'number' ? item.score : null, stale: item.scoreStale === true, provisional: item.provisional === true, downloadFailed: item.downloadFailed === true, state: item.state }
@@ -112,7 +116,7 @@ export const loadNodeScores = async (force = false) => {
   } catch {
     // 同上:拿不到就保持原样,卡片上不显示评分那一段
   } finally {
-    nodesLoading.value = false
+    if (mine === nodesRequestSeq) nodesLoading.value = false
   }
 }
 

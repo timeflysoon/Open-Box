@@ -84,6 +84,7 @@
 
     <div
       ref="monthBodyRef"
+      v-tab-content="month"
       class="card-body app-card-gap"
     >
       <!-- 柱状图:每天一根,下段入口(primary)、上段出口(secondary);虚线是日均 -->
@@ -179,7 +180,6 @@
       <!-- 选中那天的明细 -->
       <div
         v-if="selectedDay && detail"
-        v-tab-content="tab"
         class="flex flex-col app-card-gap"
       >
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm font-semibold">
@@ -292,7 +292,7 @@
               <!-- 每一行点开看构成;访问目标 / 终端设备的前 10 条之外合并成「其他」,行尾展开/收起 -->
               <template
                 v-for="e in entries"
-                :key="e.type === 'row' ? e.row.key : 'rest'"
+                :key="e.type === 'row' ? `row:${e.row.key}` : 'rest'"
               >
                 <TrafficDetailRow
                   v-if="e.type === 'row'"
@@ -741,8 +741,8 @@ watch([tab, selectedDay, selectedHour, filter], () => {
   restExpanded.value = false
   expandedKey.value = null
 })
-const visibleRows = computed(() => (tab.value === 'nodes' ? rows.value : rows.value.slice(0, TOP_N)))
-const restRows = computed(() => (tab.value === 'nodes' ? [] : rows.value.slice(TOP_N)))
+const visibleRows = computed(() => rows.value.slice(0, TOP_N))
+const restRows = computed(() => rows.value.slice(TOP_N))
 type Entry = { type: 'row'; row: OpenboxTrafficRow } | { type: 'rest' }
 const entries = computed<Entry[]>(() => {
   const list: Entry[] = visibleRows.value.map((row) => ({ type: 'row', row }))

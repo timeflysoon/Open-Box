@@ -1138,3 +1138,10 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 校验：`npm run type-check`、`npm run build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n`（2793/2793/2793）、`git diff --check` / `check-eol.sh` 通过；两机恢复 sing-box running、pending=false，存储与基线 diff=0，`.6` 临时 dist 备份已清理。
 - 推送：待提交后补记 CI run。
 - 推送：`df259304` 的 Backend CI run `52671890993`（Test / Build (amd64) / Build (arm64)）全 success。
+
+## 2026-12-30 概览页五项对齐 526（前端+后端）
+
+- 预检与结果：新增 `backend/docs/RECONCILE-526-OVERVIEW-STATIC.md`（10 行预检表 + 改动 + 真机证据）。硬件负载、网络状态、终端设备/出站节点/访问目标计数静态与真机均与 526 一致；修复前端 3 文件：`DailyTrafficCard.vue` 三页签统一前 10 条＋可展开“其它（N 条）”、行 key 加 `row:` 前缀、`v-tab-content` 改绑月份容器；`TrafficDrillPanel.vue` 请求快照统一 `stale()` 并按维度保留响应缓存；`store/nodeScore.ts` 的 `loadNodeScores(true)` 支持并发强刷、按请求序号只采纳最后一次。真机另发现 `traffic/month` 与 526 不一致：`days` 未列整月零值日、日均分母与两位小数缺失；`internal/traffic/query.go` 改为列整月每个自然日，`avgDays` 为截至今天的当月天数（过去整月/未来 0），`avg` 四舍五入两位小数，并更新三处后端测试。
+- 真机：`.6` 部署自构建 dist（`OverviewPage-kSzkWpd8.js`）与新后端二进制（md5 `4bdcdb554bed842985c6075d714e9918`），`.5/.6` × sing-box/mihomo × zh-CN/zh-TW/en-US 12 组结构一致（仅例外 B/C 与动态数据）；硬件/网络控件、流量真实>10 行折叠、模拟 2/3/9 与 12 节点 key=`rest`、钻取延迟切维缓存、月视图 31 柱与跨月边界、节点评分 18 行七列与并发强刷均通过。两机最终 sing-box running、pending=false、zh-CN，`/api/storage` 与基线 diff=0，`.6` 临时备份清理。
+- 校验：`npm run type-check`、`npm run build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n`（2793/2793/2793）、`go test ./cmd/openbox-backend ./internal/traffic ./internal/api/traffic`、`go vet ./...`、`git diff --check` 通过；改动文件 LF。全量 `go test ./...` 仅既有 Windows 平台相关 `internal/mihomo`、`internal/nsprobe` 失败。
+- 推送：待提交后补记 CI run。

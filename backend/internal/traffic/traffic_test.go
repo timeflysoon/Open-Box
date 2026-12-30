@@ -194,16 +194,22 @@ func TestMonthAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Month != "2026-10" || m.Today != "2026-10-28" || len(m.Days) != 2 || m.Days[0].Day != "2026-10-27" || m.Days[1].Up != 160 || m.AvgDays != 2 ||
-		m.Total != (Total{Up: 161, Down: 1312, Conns: 7}) || m.Avg != (Sum{Up: 80, Down: 656}) {
+	// 526:整月每个自然日都列出(10 月 31 天)，日均分母是截至今天的当月天数 28。
+	if m.Month != "2026-10" || m.Today != "2026-10-28" || len(m.Days) != 31 || m.Days[26].Day != "2026-10-27" || m.Days[27].Up != 160 || m.AvgDays != 28 ||
+		m.Total != (Total{Up: 161, Down: 1312, Conns: 7}) || m.Avg != (Average{Up: 5.75, Down: 46.86}) {
 		t.Errorf("月视图: %+v", m)
 	}
 	m, _ = s.Month("2026-10", false) // 扣直连:28 日少 5 / 20 / 1
-	if m.Days[1].Up != 155 || m.Direct.Excluded != true {
+	if m.Days[27].Up != 155 || m.Direct.Excluded != true {
 		t.Errorf("月视图扣直连: %+v", m)
 	}
-	if m, _ = s.Month("2026-09", true); len(m.Days) != 0 || m.AvgDays != 0 || m.Avg != (Sum{}) || m.Days == nil {
-		t.Errorf("没有数据的月份: %+v", m)
+	// 过去月份整月为分母；没有数据也保留整月零值日。
+	if m, _ = s.Month("2026-09", true); len(m.Days) != 30 || m.AvgDays != 30 || m.Avg != (Average{}) || m.Days == nil || m.Days[0].Day != "2026-09-01" {
+		t.Errorf("没有数据的过去月份: %+v", m)
+	}
+	// 未来月份仍列出整月零值日，但日均分母为 0。
+	if m, _ = s.Month("2026-11", true); len(m.Days) != 30 || m.AvgDays != 0 || m.Avg != (Average{}) || m.Days[29].Day != "2026-11-30" {
+		t.Errorf("未来月份: %+v", m)
 	}
 
 	// 落盘后重开,数据一样;文件权限 0600
@@ -223,7 +229,7 @@ func TestMonthAndPersistence(t *testing.T) {
 	if hv, _ := s2.DayView("2026-10-28", 0, &h, true); hv.Total.Up != 130 || len(hv.Hosts) != 3 {
 		t.Errorf("小时明细没落盘: %+v", hv)
 	}
-	if m2, _ := s2.Month("2026-10", true); len(m2.Days) != 2 {
+	if m2, _ := s2.Month("2026-10", true); len(m2.Days) != 31 || m2.Days[27].Up != 160 {
 		t.Errorf("索引没落盘: %+v", m2)
 	}
 	// 重开后接着记当天(不覆盖已有的)
