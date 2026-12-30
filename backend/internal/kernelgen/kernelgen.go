@@ -26,6 +26,8 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
 	"github.com/timeflysoon/Open-Box/backend/internal/sub"
 	"github.com/timeflysoon/Open-Box/backend/internal/subs"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 )
 
 // Profiles / Groups / Catalog 与 singbox.Generator 用的是同一组接口(实现直接复用现有服务)。
@@ -58,7 +60,7 @@ type Deps struct {
 
 	Platform string // openwrt / systemd / linux,给 Mihomo 装配判断 dnsmasq
 	DataDir  string
-	GeoDir   string // 随包规则库目录
+	Geo      *geodata.Store // 随包规则库(526 布局:geodata.tar.gz + manifest.json,按需解到 <data>/geo-cache)
 	// RulesetDir 是 .srs 目录(<DataDir>/rules),sing-box 与 Mihomo 共用。
 	RulesetDir string
 	SingBox    string
@@ -126,7 +128,7 @@ func New(d Deps) *Generator {
 	g := &Generator{d: d}
 	if d.Compiler != nil && d.DataDir != "" {
 		mihomoDir := filepath.Join(d.DataDir, "mihomo")
-		srs := mihomo.RuleSetPathFunc(d.GeoDir, d.RulesetDir)
+		srs := mihomo.RuleSetPathFunc(d.Geo, d.RulesetDir)
 		g.converter = &mihomo.Converter{
 			FS:        d.FS,
 			RulesDir:  filepath.Join(mihomoDir, "rules"),
@@ -136,11 +138,11 @@ func New(d Deps) *Generator {
 		}
 		g.deployed = mihomo.NewDeployedReader(d.FS, mihomoDir)
 		g.shapes = &mihomo.ShapeReader{
-			FS:        d.FS,
-			GeoDir:    d.GeoDir,
-			TmpDir:    filepath.Join(d.DataDir, "tmp"),
-			SrsPath:   srs,
-			Decompile: mihomo.SingBoxDecompiler(d.SingBox),
+			FS:          d.FS,
+			GeoCacheDir: d.Geo.CacheDir(),
+			TmpDir:      filepath.Join(d.DataDir, "tmp"),
+			SrsPath:     srs,
+			Decompile:   mihomo.SingBoxDecompiler(d.SingBox),
 		}
 		g.entryCache = mihomo.NewEntryDirectCache(16)
 	}
@@ -529,7 +531,7 @@ func (g *Generator) mihomoBuild(ctx context.Context, profilePatch map[string]any
 		Bypass: mihomo.EntryBypassDeps{
 			Shape:     g.shapes.Shape,
 			UserLists: func() (map[string]mihomo.UserList, error) { return userLists(ruleLists), nil },
-			SrsPath:   mihomo.RuleSetPathFunc(g.d.GeoDir, g.d.RulesetDir),
+			SrsPath:   mihomo.RuleSetPathFunc(g.d.Geo, g.d.RulesetDir),
 			FS:        g.d.FS,
 		},
 	}

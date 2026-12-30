@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""Freeze all MetaCubeX Geo SRS files at one commit; never fetch on the router."""
+"""Freeze all MetaCubeX Geo SRS files at one commit into the 526 layout; never fetch on the router.
+
+Output directory (same shape as 526's panel/server/resources/geodata/):
+  LICENSE
+  SOURCE.txt
+  geodata.tar.gz   all <tag>.srs at archive root, sorted, mode 0644, mtime 0
+  manifest.json    schema 1: source/version/date/counts/files
+"""
 import argparse
 import base64
-import io
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -34,17 +42,22 @@ def verify(directory):
     directory = Path(directory)
     manifest = json.loads((directory / 'manifest.json').read_text())
     assert manifest['schema'] == 1 and manifest['source'] == REPO
-    assert (directory / 'LICENSE').is_file() and (directory / 'sources.tar.gz').is_file()
+    assert (directory / 'LICENSE').is_file() and (directory / 'SOURCE.txt').is_file()
     assert re.fullmatch('[a-f0-9]{40}', manifest['version'])
     files = manifest['files']
     assert files and all(SAFE.fullmatch(name) and '..' not in name for name in files)
-    assert set(files) == {p.name for p in directory.glob('*.srs')}, 'incomplete Geo snapshot'
-    for name, sha in files.items():
-        path = directory / name
-        assert not path.is_symlink(), f'symlink: {name}'
-        data = path.read_bytes()
-        assert data[:3] == b'SRS' and len(data) > 4, f'invalid SRS: {name}'
-        assert hashlib.sha256(data).hexdigest() == sha, f'hash mismatch: {name}'
+    # 目录里只该有这 4 个文件(526 布局:没有散 .srs,也没有 sources.tar.gz)
+    assert sorted(p.name for p in directory.iterdir()) == ['LICENSE', 'SOURCE.txt', 'geodata.tar.gz', 'manifest.json'], \
+        'unexpected files in geodata dir'
+    seen = {}
+    with tarfile.open(directory / 'geodata.tar.gz', 'r:gz') as archive:
+        for member in archive:
+            assert member.isfile() and member.name in files, f'unexpected member: {member.name}'
+            data = archive.extractfile(member).read()
+            assert data[:3] == b'SRS' and len(data) > 4, f'invalid SRS: {member.name}'
+            assert hashlib.sha256(data).hexdigest() == files[member.name], f'hash mismatch: {member.name}'
+            seen[member.name] = True
+    assert set(seen) == set(files), 'incomplete Geo snapshot'
     for kind in ('geoip', 'geosite'):
         assert manifest['counts'][kind] == sum(n.startswith(kind + '-') for n in files) > 0
     return manifest
@@ -65,14 +78,12 @@ def build(destination, ref='sing'):
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.geodata-', dir=destination.parent) as temp:
         stage = Path(temp)
+        srcdir = stage / 'srs'
+        srcdir.mkdir()
         files = {}
         source_count = 0
         license_data = base64.b64decode(get_json(f'{API}/license')['content'])
         (stage / 'LICENSE').write_bytes(license_data)
-        sources = tarfile.open(stage / 'sources.tar.gz', 'w:gz')
-        license_entry = tarfile.TarInfo('LICENSE')
-        license_entry.size = len(license_data)
-        sources.addfile(license_entry, io.BytesIO(license_data))
         # Stream the archive; only selected regular files are written, never extract upstream paths.
         with request(f'https://codeload.github.com/{REPO}/tar.gz/{version}') as response:
             with tarfile.open(fileobj=response, mode='r|gz') as archive:
@@ -89,16 +100,12 @@ def build(destination, ref='sing'):
                     git_hash = hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest()
                     assert git_hash == expected['sha'], f'upstream hash mismatch: {relative}'
                     if relative.endswith('.json'):
-                        src = tarfile.TarInfo(relative)
-                        src.size = len(data)
-                        sources.addfile(src, io.BytesIO(data))
                         source_count += 1
                         continue
                     name = relative.replace('/', '-')
                     assert SAFE.fullmatch(name) and '..' not in name and name not in files
-                    (stage / name).write_bytes(data)
+                    (srcdir / name).write_bytes(data)
                     files[name] = hashlib.sha256(data).hexdigest()
-        sources.close()
         assert len(files) == source_count and len(files) + source_count == len(blobs), 'archive missing Geo files'
         manifest = {
             'schema': 1, 'source': REPO, 'version': version,
@@ -109,7 +116,23 @@ def build(destination, ref='sing'):
         (stage / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         (stage / 'SOURCE.txt').write_text(f'https://github.com/{REPO}/tree/{version}/geo\n'
                                          'Compiled rule sets distributed unchanged from MetaCubeX.\n'
-                                         'Corresponding JSON sources are included in sources.tar.gz; see LICENSE.\n')
+                                         'See LICENSE.\n')
+        # 526 的 geodata.tar.gz:成员在归档根、按名排序、mode 0644、uid/gid 0、uname root、mtime 0。
+        with open(stage / 'geodata.tar.gz', 'wb') as raw:
+            with gzip.GzipFile(filename='', mode='wb', fileobj=raw, compresslevel=9, mtime=0) as gz:
+                with tarfile.open(fileobj=gz, mode='w', format=tarfile.GNU_FORMAT) as tar:
+                    for name in sorted(files):
+                        data = (srcdir / name).read_bytes()
+                        info = tarfile.TarInfo(name)
+                        info.size = len(data)
+                        info.mode = 0o644
+                        info.uid = 0
+                        info.gid = 0
+                        info.uname = 'root'
+                        info.gname = 'root'
+                        info.mtime = 0
+                        tar.addfile(info, io.BytesIO(data))
+        shutil.rmtree(srcdir)
         verify(stage)
         if destination.exists():
             shutil.rmtree(destination)

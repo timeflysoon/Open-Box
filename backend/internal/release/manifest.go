@@ -39,7 +39,6 @@ const (
 	ManifestVersion = 1
 	ManifestName    = "manifest.json"
 	SumsName        = "SHA256SUMS"
-	GeoDataName     = "geodata.json"
 
 	// maxManifest 是 manifest.json 的读取上限。真实的一份几十 KB(文件清单),1 MiB 足够。
 	maxManifest = 1 << 20
@@ -424,37 +423,4 @@ func (s Sums) Check(name, got string) error {
 		return fmt.Errorf("%q 的 sha256 是 %s,SHA256SUMS 写的是 %s", name, got, want)
 	}
 	return nil
-}
-
-// GeoData 是随包规则库的清单(geodata/geodata.json),对应 GET /update/status 的
-// geoVersion / geoDate / geoCounts(M6 第三节)。
-type GeoData struct {
-	Version string    `json:"version"`
-	Date    string    `json:"date"`
-	Counts  GeoCounts `json:"counts"`
-}
-
-// GeoCounts 是规则库的分类文件个数。
-type GeoCounts struct {
-	Geosite int `json:"geosite"`
-	Geoip   int `json:"geoip"`
-}
-
-// ParseGeoData 读一份 geodata.json。date 给空也算合法(没随包规则库时 counts 都是 0)。
-func ParseGeoData(r io.Reader) (GeoData, error) {
-	dec := json.NewDecoder(io.LimitReader(r, maxManifest))
-	dec.DisallowUnknownFields()
-	var g GeoData
-	if err := dec.Decode(&g); err != nil {
-		return GeoData{}, fmt.Errorf("geodata.json 解析失败:%w", err)
-	}
-	if g.Date != "" {
-		if _, err := time.Parse("2006-01-02", g.Date); err != nil {
-			return GeoData{}, fmt.Errorf("geodata.json 的 date 不是 YYYY-MM-DD:%q", g.Date)
-		}
-	}
-	if g.Counts.Geosite < 0 || g.Counts.Geoip < 0 {
-		return GeoData{}, errors.New("geodata.json 的 counts 不能是负数")
-	}
-	return g, nil
 }

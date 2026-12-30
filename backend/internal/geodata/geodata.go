@@ -108,9 +108,10 @@ type cacheItem struct {
 	res *Result
 }
 
-// Library 是一个规则库目录加用来解码的 sing-box。
+// Library 是一个规则库(发布目录里的归档 + 缓存,或一个散 .srs 的目录)加用来解码的 sing-box。
 type Library struct {
-	Dir     string // 规则库目录(只读)
+	Dir     string // 散 .srs 的规则库目录(只读);Store 非空时不用它
+	Store   *Store // 526 布局(geodata.tar.gz + manifest.json)加运行期缓存;nil = 用 Dir
 	SingBox string // sing-box 可执行文件(可以只写名字,从 PATH 找)
 	TmpDir  string // 解码临时目录;空则用系统临时目录
 
@@ -119,15 +120,23 @@ type Library struct {
 	cache []cacheItem // 最近用到的在末尾
 }
 
-// New 创建 Library。
+// New 创建目录模式的 Library(散 .srs 目录)。
 func New(dir, singBox, tmpDir string) *Library {
 	return &Library{Dir: dir, SingBox: singBox, TmpDir: tmpDir, sem: make(chan struct{}, 1)}
 }
 
-// Has 报告规则库里是否有这个分类(只看文件在不在,不解码)。
+// NewStore 创建走 Store 的 Library:分类按需从 geodata.tar.gz 解到缓存目录再解码。
+func NewStore(st *Store, singBox, tmpDir string) *Library {
+	return &Library{Store: st, SingBox: singBox, TmpDir: tmpDir, sem: make(chan struct{}, 1)}
+}
+
+// Has 报告规则库里是否有这个分类(只看有没有,不解码)。
 func (l *Library) Has(tag string) bool {
 	if !ValidTag(tag) {
 		return false
+	}
+	if l.Store != nil {
+		return l.Store.Has(tag)
 	}
 	fi, err := os.Stat(filepath.Join(l.Dir, tag+".srs"))
 	return err == nil && fi.Mode().IsRegular()
@@ -141,10 +150,25 @@ func (l *Library) Entries(ctx context.Context, tag string) (*Result, error) {
 	if !ValidTag(tag) {
 		return nil, ErrInvalidTag
 	}
-	if fi, err := os.Stat(l.Dir); err != nil || !fi.IsDir() {
-		return nil, ErrNoLibrary
+	var path string
+	if l.Store != nil {
+		if l.Store.Manifest() == nil {
+			return nil, ErrNoLibrary
+		}
+		p, err := l.Store.Path(tag)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return nil, ErrNotFound
+			}
+			return nil, decodeErr("解出规则库文件 %s.srs 失败: %v", tag, err)
+		}
+		path = p
+	} else {
+		if fi, err := os.Stat(l.Dir); err != nil || !fi.IsDir() {
+			return nil, ErrNoLibrary
+		}
+		path = filepath.Join(l.Dir, tag+".srs")
 	}
-	path := filepath.Join(l.Dir, tag+".srs")
 	fi, err := os.Stat(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

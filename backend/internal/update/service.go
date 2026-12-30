@@ -3,12 +3,11 @@ package update
 import (
 	"context"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
-	"github.com/timeflysoon/Open-Box/backend/internal/release"
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 )
 
 // Channel 是安装通道:direct = GitHub 直连,mirror = 镜像加速(Prefix 是镜像前缀)。
@@ -164,39 +163,17 @@ func (s *Service) recoveredProgress() *Progress {
 	return nil
 }
 
-// geo 读随包规则库的清单。没有 geodata.json 时退回数目录里的 .srs 文件(版本与日期就给不出来)。
+// geo 读随包规则库的清单(526 布局:geodata/manifest.json)。没有清单时不给这三个字段。
 func (s *Service) geo() (version, date string, counts *GeoCounts) {
 	if s.GeoDir == "" {
 		return "", "", nil
 	}
-	if f, err := os.Open(filepath.Join(s.GeoDir, release.GeoDataName)); err == nil {
-		defer f.Close()
-		if g, err := release.ParseGeoData(f); err == nil {
-			c := GeoCounts{Geosite: g.Counts.Geosite, Geoip: g.Counts.Geoip}
-			return g.Version, g.Date, &c
-		}
-	}
-	// 数文件兜底:规则库是 <分类名>.srs,前缀决定它算 geosite 还是 geoip
-	entries, err := os.ReadDir(s.GeoDir)
+	mf, err := geodata.ReadManifest(s.GeoDir)
 	if err != nil {
 		return "", "", nil
 	}
-	var c GeoCounts
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".srs") {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(e.Name(), "geosite-"):
-			c.Geosite++
-		case strings.HasPrefix(e.Name(), "geoip-"):
-			c.Geoip++
-		}
-	}
-	if c.Geosite == 0 && c.Geoip == 0 {
-		return "", "", nil
-	}
-	return "", "", &c
+	c := GeoCounts{Geosite: mf.Counts.Geosite, Geoip: mf.Counts.Geoip}
+	return mf.Version, mf.Date, &c
 }
 
 // Check 联网看有没有新版。

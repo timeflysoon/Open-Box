@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/contentfilter"
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
 
@@ -129,9 +130,10 @@ type Service struct {
 	// ContentFilterBuilt 取合并文档(含 Body),给 token 子资源 .../content-filter/:hash;nil 时从 ContentFilter 重编码文档字段。
 	ContentFilterBuilt func(ctx context.Context) (*contentfilter.Built, error)
 
-	// GeoDir 是随包规则库目录(<分类名>.srs);RulesetDir 是用户规则集链接编出的本地规则集目录(list-<hash>.srs)。
+	// Geo 是随包规则库(526 布局:geodata.tar.gz + manifest.json,按需解到 <data>/geo-cache);
+	// RulesetDir 是用户规则集链接编出的本地规则集目录(list-<hash>.srs)。
 	// App 经 config/:token/rule-set/:tag 取规则集文件时按这两处找;空 = 对应的一类回 404。
-	GeoDir     string
+	Geo        *geodata.Store
 	RulesetDir string
 	// BuildClient 生成客户端那一份内核配置(config / flags / ruleFiles / directTag / failover / source / view),
 	// 由 internal/clientbuild 实现。nil = 导出与 App 按 token 取配置回 503(纯前端联调、单元测试)。

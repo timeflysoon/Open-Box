@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/entrybypass"
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 )
 
 // obflip-byp-<geoip> 是 tun 的 route_exclude_address_set,决定「直连目标不进内核」。
@@ -34,7 +35,7 @@ func TestFlipBypassFilledFromGeoLibrary(t *testing.T) {
 	cfg := cfgWith(local("obflip-byp-geoip-testfx", "binary", path))
 
 	// 旁路结论点头:整份放行 → 原集合的拷贝
-	files := Files{SingBox: bin, GeoDir: geo, Bypass: &entrybypass.EntryBypass{
+	files := Files{SingBox: bin, Geo: geodata.OpenDirStore(geo), Bypass: &entrybypass.EntryBypass{
 		Enabled: true, Sets: []string{"geoip-testfx"}, Trimmed: map[string]entrybypass.TrimmedSet{},
 	}}
 	rep, err := files.WriteLocalSetsFlip(context.Background(), cfg, nil, nil)
@@ -73,7 +74,7 @@ func TestFlipBypassNotApprovedResetsToPlaceholder(t *testing.T) {
 	cfg := cfgWith(local("obflip-byp-geoip-testfx", "binary", path))
 
 	// 第一次:点头,放满
-	files := Files{SingBox: bin, GeoDir: geo, Bypass: &entrybypass.EntryBypass{
+	files := Files{SingBox: bin, Geo: geodata.OpenDirStore(geo), Bypass: &entrybypass.EntryBypass{
 		Enabled: true, Sets: []string{"geoip-testfx"}, Trimmed: map[string]entrybypass.TrimmedSet{},
 	}}
 	if _, err := files.WriteLocalSetsFlip(context.Background(), cfg, nil, nil); err != nil {
@@ -108,7 +109,7 @@ func TestFlipBypassTrimmedUsesPlanCidrs(t *testing.T) {
 	path := filepath.Join(dir, "flip", "obflip-byp-geoip-testfx.srs")
 	cfg := cfgWith(local("obflip-byp-geoip-testfx", "binary", path))
 
-	files := Files{SingBox: bin, GeoDir: t.TempDir(), Bypass: &entrybypass.EntryBypass{
+	files := Files{SingBox: bin, Geo: geodata.OpenDirStore(t.TempDir()), Bypass: &entrybypass.EntryBypass{
 		Enabled: true, Sets: []string{"geoip-testfx"},
 		Trimmed: map[string]entrybypass.TrimmedSet{"geoip-testfx": {CIDRs: []string{"1.2.3.0/24"}}},
 	}}
@@ -132,7 +133,7 @@ func TestFlipBypassMissingTagFallsBackToPlaceholder(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "flip", "x.srs")
 	cfg := cfgWith(local("obflip-byp-geoip-nothere", "binary", path))
-	rep, err := (Files{SingBox: bin, GeoDir: t.TempDir()}).WriteLocalSetsFlip(context.Background(), cfg, nil, nil)
+	rep, err := (Files{SingBox: bin, Geo: geodata.OpenDirStore(t.TempDir())}).WriteLocalSetsFlip(context.Background(), cfg, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +169,7 @@ func TestFlipBypassNeverCarriesFakeIPPool(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "flip", "obflip-byp-geoip-private.srs")
 	cfg := cfgWith(local("obflip-byp-geoip-private", "binary", path))
-	files := Files{SingBox: bin, GeoDir: t.TempDir(), Bypass: &res}
+	files := Files{SingBox: bin, Geo: geodata.OpenDirStore(t.TempDir()), Bypass: &res}
 	if _, err := files.WriteLocalSetsFlip(context.Background(), cfg, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +197,7 @@ func TestResolveBypassDeductsPoolFromGeoLibrary(t *testing.T) {
 	if out, err := exec.Command(bin, "rule-set", "compile", "--output", filepath.Join(geo, "geoip-fx.srs"), src).CombinedOutput(); err != nil {
 		t.Fatalf("compile: %v %s", err, out)
 	}
-	files := Files{SingBox: bin, GeoDir: geo}
+	files := Files{SingBox: bin, Geo: geodata.OpenDirStore(geo)}
 	plan := map[string]any{"enabled": true, "sets": []any{"geoip-fx"}, "pending": []any{}, "fakeIp": true, "reason": ""}
 	res, err := files.ResolveBypass(context.Background(), plan, []string{"198.19.0.0/16", "2001:2::/49"})
 	if err != nil {

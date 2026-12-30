@@ -321,29 +321,6 @@ func TestParseSumsErrors(t *testing.T) {
 	}
 }
 
-func TestParseGeoData(t *testing.T) {
-	g, err := ParseGeoData(strings.NewReader(`{"version":"2026-11-20","date":"2026-11-20","counts":{"geosite":12,"geoip":3}}`))
-	if err != nil {
-		t.Fatalf("ParseGeoData 失败:%v", err)
-	}
-	if g.Counts.Geosite != 12 || g.Counts.Geoip != 3 || g.Date != "2026-11-20" {
-		t.Fatalf("解析结果不对:%+v", g)
-	}
-	// 没随包规则库:counts 都是 0、date 空
-	if g, err := ParseGeoData(strings.NewReader(`{"version":"","date":"","counts":{"geosite":0,"geoip":0}}`)); err != nil || g.Counts.Geosite != 0 {
-		t.Fatalf("空规则库应该合法:%+v %v", g, err)
-	}
-	if _, err := ParseGeoData(strings.NewReader(`{"date":"2026/11/20","counts":{}}`)); err == nil {
-		t.Fatal("date 格式不对应该报错")
-	}
-	if _, err := ParseGeoData(strings.NewReader(`{"counts":{"geosite":-1}}`)); err == nil {
-		t.Fatal("负数应该报错")
-	}
-	if _, err := ParseGeoData(strings.NewReader(`{"counts":{},"extra":1}`)); err == nil {
-		t.Fatal("未知字段应该报错")
-	}
-}
-
 // 生成脚本与解析器对同一份 JSON 的理解必须一致:这里把 Manifest 重新序列化再解析一遍。
 func TestRoundTrip(t *testing.T) {
 	m := mustParse(t, sampleJSON())

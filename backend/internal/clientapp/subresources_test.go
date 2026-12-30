@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,7 +90,7 @@ func TestAuthDeviceOrder(t *testing.T) {
 func TestRuleSetPath(t *testing.T) {
 	s := fileSvc(t)
 	geo, lists := t.TempDir(), t.TempDir()
-	s.GeoDir, s.RulesetDir = geo, lists
+	s.Geo, s.RulesetDir = geodata.OpenDirStore(geo), lists
 	for dir, name := range map[string]string{geo: "geosite-cn.srs", lists: "list-0123abcd.srs"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("SRS"), 0o600); err != nil {
 			t.Fatal(err)
@@ -129,7 +130,7 @@ func TestRuleSetPath(t *testing.T) {
 		}
 	}
 	// 目录没配:对应的一类找不到
-	s.GeoDir = ""
+	s.Geo = nil
 	if _, err := s.RuleSetPath(ctx, rid, tok, "geosite-cn"); !errors.Is(err, ErrTokenNotFound) {
 		t.Errorf("GeoDir 为空: %v", err)
 	}

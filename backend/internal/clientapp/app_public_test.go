@@ -3,6 +3,7 @@ package clientapp
 import (
 	"context"
 	"errors"
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,7 +39,7 @@ func TestPublicGeoAndBackground(t *testing.T) {
 	ctx := context.Background()
 	is, _ := s.ClientConfig(ctx)
 	dir := t.TempDir()
-	s.GeoDir = dir
+	s.Geo = geodata.OpenDirStore(dir)
 	path := filepath.Join(dir, "geosite-cn.srs")
 	if err := os.WriteFile(path, []byte("srs"), 0o600); err != nil {
 		t.Fatal(err)

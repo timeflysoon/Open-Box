@@ -61,19 +61,25 @@ func (s *Service) PublicGeoPath(ctx context.Context, routerID, tag string) (stri
 		return "", err
 	}
 	tag = strings.TrimSuffix(tag, ".srs")
-	var dir string
+	var path string
 	switch {
 	case geodata.ValidTag(tag):
-		dir = s.GeoDir
+		if s.Geo == nil || s.Geo.Manifest() == nil {
+			return "", ErrTokenNotFound
+		}
+		p, err := s.Geo.Path(tag)
+		if err != nil {
+			return "", ErrTokenNotFound
+		}
+		path = p
 	case listTagRe.MatchString(tag):
-		dir = s.RulesetDir
+		if s.RulesetDir == "" {
+			return "", ErrTokenNotFound
+		}
+		path = filepath.Join(s.RulesetDir, tag+".srs")
 	default:
 		return "", ErrTokenNotFound
 	}
-	if dir == "" {
-		return "", ErrTokenNotFound
-	}
-	path := filepath.Join(dir, tag+".srs")
 	fi, err := os.Stat(path)
 	if err != nil || !fi.Mode().IsRegular() {
 		return "", ErrTokenNotFound

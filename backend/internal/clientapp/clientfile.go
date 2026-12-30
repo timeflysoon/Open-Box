@@ -294,14 +294,23 @@ func (s *Service) ruleSets(built *ClientBuilt, withData bool) ([]RuleSet, error)
 			continue
 		}
 		seen[tag] = true
-		dir := s.RulesetDir
+		var data []byte
+		var err error
 		if geodata.ValidTag(tag) {
-			dir = s.GeoDir
+			if s.Geo == nil || s.Geo.Manifest() == nil {
+				return nil, fmt.Errorf("规则集 %s 还没准备好,先在路由器上启动一次内核再试", tag)
+			}
+			p, perr := s.Geo.Path(tag)
+			if perr != nil {
+				return nil, fmt.Errorf("规则集 %s 还没准备好,先在路由器上启动一次内核再试", tag)
+			}
+			data, err = os.ReadFile(p)
+		} else {
+			if s.RulesetDir == "" {
+				return nil, fmt.Errorf("规则集 %s 还没准备好,先在路由器上启动一次内核再试", tag)
+			}
+			data, err = os.ReadFile(filepath.Join(s.RulesetDir, tag+".srs"))
 		}
-		if dir == "" {
-			return nil, fmt.Errorf("规则集 %s 还没准备好,先在路由器上启动一次内核再试", tag)
-		}
-		data, err := os.ReadFile(filepath.Join(dir, tag+".srs"))
 		if err != nil {
 			return nil, fmt.Errorf("规则集 %s 还没准备好,先在路由器上启动一次内核再试", tag)
 		}

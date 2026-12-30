@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 	"github.com/timeflysoon/Open-Box/backend/internal/release"
 )
 
@@ -42,7 +43,7 @@ func run(args []string) error {
 	singboxVersion := fs.String("singbox-version", "", "sing-box 的版本串,如 1.14.4-openbox-60")
 	panelVersion := fs.String("panel-version", "", "面板版本串,默认取 -version")
 	geodataVersion := fs.String("geodata-version", "", "随包规则库的提交,不随包时留空")
-	geodataDate := fs.String("geodata-date", "", "随包规则库的日期 YYYY-MM-DD")
+	geodataDate := fs.String("geodata-date", "", "随包规则库的日期(写进 release manifest 的 components.geodata.date)")
 	modesFile := fs.String("modes", "", "权限表(每行「<八进制权限> <路径>」),不给就按内置规则")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -89,21 +90,18 @@ func run(args []string) error {
 			Geodata: release.Component{Version: *geodataVersion, Date: *geodataDate},
 		},
 	}
-	// 随包规则库:先写 geodata.json,再写清单(它要进 files 列表,后端的 /update/status 从这里取版本与条数)
+	// 随包规则库:526 布局(panel/server/resources/geodata/{manifest.json,geodata.tar.gz,…})由
+	// geodatapack -layout 摆好;这里只逐成员核对一遍(sha256)并确认版本号与 -geodata-version 一致。
 	if *geodataVersion != "" {
 		geoDir := filepath.Join(*root, "panel", "server", "resources", "geodata")
-		counts, err := release.CountGeoFiles(geoDir)
+		mf, err := geodata.VerifyDir(geoDir)
 		if err != nil {
-			return fmt.Errorf("读规则库目录失败:%w", err)
+			return fmt.Errorf("规则库(%s)校验没通过:%w", geoDir, err)
 		}
-		if counts.Geosite == 0 && counts.Geoip == 0 {
-			return fmt.Errorf("%s 里没有 .srs,不该带 -geodata-version", geoDir)
+		if mf.Version != *geodataVersion {
+			return fmt.Errorf("规则库清单的 version 是 %s,与 -geodata-version %s 不一致", mf.Version, *geodataVersion)
 		}
-		g := release.GeoData{Version: *geodataVersion, Date: *geodataDate, Counts: counts}
-		if err := release.WriteGeoData(geoDir, g); err != nil {
-			return fmt.Errorf("写 %s 失败:%w", release.GeoDataName, err)
-		}
-		fmt.Printf("规则库:%s(%d 个 geosite / %d 个 geoip)\n", g.Version, counts.Geosite, counts.Geoip)
+		fmt.Printf("规则库:%s(%d 个 geosite / %d 个 geoip,date %s)\n", mf.Version, mf.Counts.Geosite, mf.Counts.Geoip, mf.Date)
 	}
 
 	modeOf := releaseMode

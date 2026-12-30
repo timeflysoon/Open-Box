@@ -23,7 +23,7 @@ func (g *Generator) fillSingboxFirstLayer(ctx context.Context, built *singbox.Bu
 	profile := built.Profile
 	// 与部署时同一份旁路结论(随包规则库解码);部署流程复用 built.Bypass,不重复算。
 	if built.Bypass == nil {
-		files := singbox.Files{SingBox: g.d.SingBox, GeoDir: g.d.GeoDir}
+		files := singbox.Files{SingBox: g.d.SingBox, Geo: g.d.Geo}
 		bypass, err := files.ResolveBypass(ctx, built.BypassPlan, built.FakeIPPools)
 		if err != nil {
 			return err

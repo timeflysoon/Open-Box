@@ -266,6 +266,11 @@ func run(args []string) int {
 		log.Error("初始化目录失败", "err", err)
 		return 1
 	}
+	// 旧版面板自更新(v1.1.501–581 的 replaceList 不带 panel/server/resources/geodata)之后,
+	// 新二进制这里按新旧选源把规则库补成 526 布局(见 georepair.go);两个源都不可用时只记日志,面板照常起。
+	if av, _ := installedVersion(cfg.InstallRoot); true {
+		repairGeoLayout(cfg.InstallRoot, cfg.GeoDir, cfg.DataDir, av, log)
+	}
 
 	srv, background, err := newApp(cfg, log)
 	if err != nil {
@@ -724,6 +729,13 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 这台设备上装的是哪一版:优先读安装根的 meta.json,读不到才用编译时注入的版本(见 installedVersion)。
 	// 面板顶栏、后端设置的标识行、组件更新页、检查更新都用这一个来源,不能各读各的。
 	appVersion, appBuiltAt := installedVersion(cfg.InstallRoot)
+	// 随包规则库(526 布局:panel/server/resources/geodata/{geodata.tar.gz,manifest.json})加运行期缓存
+	// <data>/geo-cache。缺了 / 坏了只记一条日志,面板照常起(和以前没有规则库目录时一样)。
+	geoStore, geoErr := geodata.OpenStore(cfg.GeoDir, filepath.Join(cfg.DataDir, "geo-cache"))
+	if geoErr != nil {
+		log.Warn("随包规则库不可用", "dir", cfg.GeoDir, "err", geoErr)
+		geoStore = nil
+	}
 	// 当前内核与按内核选控制接口的读取器:连接快照 / 代理列表 / 清 DNS 缓存 / 内核日志都经它,
 	// 不再写死读 sing-box 的 config.json(mihomo 下那份是过期的)
 	kernelOf := func() (string, error) { return system.ReadRouterKernel(cfg.RouterKernelFile()) }
@@ -941,7 +953,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				return err == nil
 			},
 			EntryNft:      mihomo.BuildEntryNftFromProfile,
-			ResolveBypass: (singbox.Files{SingBox: cfg.SingBox, GeoDir: cfg.GeoDir}).ResolveBypass,
+			ResolveBypass: (singbox.Files{SingBox: cfg.SingBox, Geo: geoStore}).ResolveBypass,
 			RoutingFingerprint: func(ctx context.Context, routing any) (string, error) {
 				if genCore == nil {
 					return "", nil
@@ -1125,7 +1137,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				return store.WriteFileAtomic(filepath.Join(cfg.ConfigDir, "config.json"), data, 0o600)
 			},
 			WriteNodeDirect: func(ctx context.Context, c map[string]any, direct any) ([]string, error) {
-				return (singbox.Files{SingBox: cfg.SingBox, GeoDir: cfg.GeoDir}).WriteNodeDirectSets(ctx, c, direct)
+				return (singbox.Files{SingBox: cfg.SingBox, Geo: geoStore}).WriteNodeDirectSets(ctx, c, direct)
 			},
 			Controller: func() (string, string, error) {
 				return singbox.ControllerFromFile(filepath.Join(cfg.ConfigDir, "config.json"))
@@ -1389,7 +1401,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	unlockscheduleapi.Register(srv.Mux(), unlockscheduleapi.Deps{Scheduler: unlockSched})
 	// 随包规则库(只读):按分类名查条目时交给 sing-box 解码;临时文件放在上面建好的 tmp 里。
 	// 出口 IP 的国家判定(egresscountry)也用这一份,所以先建好
-	geoLib := geodata.New(cfg.GeoDir, cfg.SingBox, probeDir)
+	geoLib := geodata.NewStore(geoStore, cfg.SingBox, probeDir)
 
 	// 档案里的 DNS 地区;读不到按 cn(与前端一致)
 	dnsRegion := func(ctx context.Context) string {
@@ -1445,7 +1457,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 	egressDetector := &egresscountry.Detector{
 		Fetcher:   &egresscountry.Fetcher{Bin: cfg.SingBox, Dir: probeDir, DNS: directDNS},
-		Countries: &egresscountry.Countries{Dir: cfg.GeoDir, Lib: geoLib},
+		Countries: &egresscountry.Countries{Store: geoStore, Lib: geoLib},
 		First:     shareCountries,
 	}
 
@@ -1527,7 +1539,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Config: func() (map[string]any, error) {
 			return routetest.ReadConfig(filepath.Join(cfg.ConfigDir, "config.json"))
 		},
-		Files: singbox.Files{SingBox: cfg.SingBox, GeoDir: cfg.GeoDir},
+		Files: singbox.Files{SingBox: cfg.SingBox, Geo: geoStore},
 		Active: func() bool {
 			k, err := kernelOf()
 			return err == nil && (k == "" || k == "sing-box")
@@ -1972,7 +1984,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	dnsForwardExpander := &dnsplan.Expander{
 		SingBox:     cfg.SingBox,
 		DataDir:     cfg.DataDir,
-		RuleSetPath: mihomo.RuleSetPathFunc(cfg.GeoDir, rulesDirForPlan),
+		RuleSetPath: mihomo.RuleSetPathFunc(geoStore, rulesDirForPlan),
 		Decompile:   dnsplan.SingBoxDecompiler(cfg.SingBox),
 	}
 	// 展开结果按「计划 + 规则集文件状态」记一份:部署里 BeforeRestart 与 AfterKernelStart 各算一次
@@ -2148,7 +2160,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		Profiles: profileSvc, Groups: groupsSvc, Catalog: subsSvc, Lists: lists,
 		Secret:   gen.ClashSecret,
 		Compiler: mihomoCompiler,
-		Platform: platformName(initKind), DataDir: cfg.DataDir, GeoDir: cfg.GeoDir,
+		Platform: platformName(initKind), DataDir: cfg.DataDir, Geo: geoStore,
 		RulesetDir: filepath.Join(cfg.DataDir, "rulesets"), SingBox: cfg.SingBox, Mihomo: cfg.Mihomo, ConfigDir: cfg.ConfigDir,
 		SystemDNS:    func() []string { return system.ReadWANDNS(system.WANResolverFiles) },
 		LANIfaces:    func() ([]string, error) { return system.LANDeviceNames(), nil },
@@ -2233,7 +2245,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			EntryBypass: cfg.MihomoEntryBypassFile(), RouterKernel: cfg.RouterKernelFile(),
 			DNSMasq: cfg.MihomoDnsmasqFile(),
 		},
-		Platform: platformName(initKind), GeoDir: cfg.GeoDir,
+		Platform: platformName(initKind), Geo: geoStore,
 		SnapshotSelections: snapshotSelections,
 		CommitSelections:   commitSelections,
 	}
@@ -2422,7 +2434,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			return nil
 		},
 		Rebuild: sbBuild.BuildPatch,
-		Files:   singbox.Files{SingBox: cfg.SingBox, GeoDir: cfg.GeoDir},
+		Files:   singbox.Files{SingBox: cfg.SingBox, Geo: geoStore},
 		SingBox: cfg.SingBox, ConfigDir: cfg.ConfigDir,
 		EntryFile: cfg.EntryBypassFile(),
 		Service:   svcCtl, ServiceName: cfg.CoreService,
@@ -2493,7 +2505,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		if json.Unmarshal(raw, &deployed) != nil {
 			return false
 		}
-		written, err := (singbox.Files{SingBox: cfg.SingBox, GeoDir: cfg.GeoDir}).WriteNodeDirectSets(ctx, deployed, built.DirectHosts)
+		written, err := (singbox.Files{SingBox: cfg.SingBox, Geo: geoStore}).WriteNodeDirectSets(ctx, deployed, built.DirectHosts)
 		return err == nil && len(written) > 0
 	}
 	// mihomo 的在线更新:只在差异限于 proxies / proxy-groups(只有节点变了)时重载,别的段落一变就
@@ -3886,7 +3898,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	contentFilterSvc := &contentfilter.Service{Store: st, Dir: filepath.Join(cfg.DataDir, "content-filter")}
 	backupSvc.ContentFilter = contentFilterSvc
 	clientAppSvc := &clientapp.Service{
-		Store: st, GeoDir: cfg.GeoDir, RulesetDir: filepath.Join(cfg.DataDir, "rulesets"), Profile: profileSvc.Get, LAN: system.LAN, PanelPort: clientapp.PortOf(cfg.Listen),
+		Store: st, Geo: geoStore, RulesetDir: filepath.Join(cfg.DataDir, "rulesets"), Profile: profileSvc.Get, LAN: system.LAN, PanelPort: clientapp.PortOf(cfg.Listen),
 		ContentFilter:      func(ctx context.Context) (contentfilter.Snapshot, error) { return contentFilterSvc.Snapshot(ctx, 0) },
 		ContentFilterBuilt: func(ctx context.Context) (*contentfilter.Built, error) { return contentFilterSvc.BuiltSnapshot(ctx, 0) },
 		// 客户端那一份内核配置(config / flags / ruleFiles / directTag / failover / source / view):
@@ -3932,7 +3944,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 					return out, nil
 				},
 				Kernel:     func(ctx context.Context) string { return singbox.ReadKernelVersion(ctx, cfg.SingBox).Version },
-				GeoDir:     cfg.GeoDir,
+				Geo:        geoStore,
 				RulesetDir: filepath.Join(cfg.DataDir, "rulesets"),
 				SingBox:    cfg.SingBox,
 				TmpDir:     os.TempDir(),
@@ -4063,7 +4075,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		}
 		sweepVTerm(vterm, log)
 		// 旧布局(v1.1.581 及以前)留在 <root>/geodata 的规则库目录:一次性清理(见 geomigrate.go)。
-		migrateLegacyGeoDir(cfg.InstallRoot, cfg.GeoDir, appVersion, log)
+		// 要等新规则库逐成员校验通过、且本次升级的 journal 已是 healthy(旧版面板自更新的自检是并发的)。
+		go waitJournalThenRetireLegacyGeo(ctx, cfg, appVersion, log)
 		return wait
 	}
 

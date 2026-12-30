@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 	"reflect"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ func TestBuildEntryBypassMatchesUpstream(t *testing.T) {
 		}
 		deps := EntryBypassDeps{
 			Shape:   shapeTable(c.Shapes),
-			SrsPath: RuleSetPathFunc("/geo", "/user"),
+			SrsPath: RuleSetPathFunc(geodata.OpenDirStore("/geo"), "/user"),
 			FS:      fs,
 			UserLists: func() (map[string]UserList, error) {
 				if string(c.UserLists) == "null" {
@@ -82,7 +83,7 @@ func TestBuildEntryBypassHandPicked(t *testing.T) {
 	shapes := map[string]shapeVal{
 		"geoip-cn": {RuleShape: RuleShape{CIDRs: []string{"1.0.0.0/8", "198.18.0.0/15", "224.0.0.0/3"}}},
 	}
-	deps := EntryBypassDeps{Shape: shapeTable(shapes), SrsPath: RuleSetPathFunc("/geo", "/user"), FS: newMemFS()}
+	deps := EntryBypassDeps{Shape: shapeTable(shapes), SrsPath: RuleSetPathFunc(geodata.OpenDirStore("/geo"), "/user"), FS: newMemFS()}
 
 	// FakeIP 池和地址空间最后一个地址都要扣掉;列表里原有的网段不变样地保留。
 	got := BuildEntryBypass(ctx, &BypassPlan{Enabled: true, Sets: []string{"geoip-cn"}, FakeIP: true}, deps)

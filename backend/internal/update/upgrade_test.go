@@ -570,37 +570,31 @@ func TestStatusGeo(t *testing.T) {
 	if _, _, c := s.geo(); c != nil {
 		t.Errorf("空目录不该给 counts: %+v", c)
 	}
-	// 没有 geodata.json 时数文件
-	for _, n := range []string{"geosite-cn.srs", "geosite-geolocation-!cn.srs", "geoip-cn.srs", "readme.txt"} {
-		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	// 526 布局:geodata/manifest.json 的 version / date(RFC3339 原文)/ counts 原样给出去
+	sum := strings.Repeat("a", 64)
+	mf := `{"schema":1,"source":"MetaCubeX/meta-rules-dat","version":"0683769f25b4b938e7242632837e846df546de38",` +
+		`"date":"2026-12-22T03:27:09Z","counts":{"geoip":1,"geosite":2},` +
+		`"files":{"geoip-cn.srs":"` + sum + `","geosite-cn.srs":"` + sum + `","geosite-geolocation-!cn.srs":"` + sum + `"}}`
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(mf), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	v, d, c := s.geo()
-	if v != "" || d != "" || c == nil || c.Geosite != 2 || c.Geoip != 1 {
-		t.Errorf("数文件: %q %q %+v", v, d, c)
-	}
-	// 有 geodata.json 时以它为准
-	gj := `{"version":"825dc1aa","date":"2026-11-25","counts":{"geosite":7,"geoip":3}}`
-	if err := os.WriteFile(filepath.Join(dir, release.GeoDataName), []byte(gj), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	v, d, c = s.geo()
-	if v != "825dc1aa" || d != "2026-11-25" || c.Geosite != 7 || c.Geoip != 3 {
+	if v != "0683769f25b4b938e7242632837e846df546de38" || d != "2026-12-22T03:27:09Z" || c == nil || c.Geosite != 2 || c.Geoip != 1 {
 		t.Errorf("按清单: %q %q %+v", v, d, c)
 	}
-	// 坏清单退回数文件,不报错
-	if err := os.WriteFile(filepath.Join(dir, release.GeoDataName), []byte("{"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, c := s.geo(); c == nil || c.Geosite != 2 {
-		t.Errorf("坏清单要退回数文件: %+v", c)
-	}
-	// Status 把它带出去,没值时不出现这些字段
+	// Status 把它带出去
 	st := s.Status(context.Background())
-	if st.GeoCounts == nil || st.GeoCounts.Geosite != 2 {
+	if st.GeoCounts == nil || st.GeoCounts.Geosite != 2 || st.GeoDate != "2026-12-22T03:27:09Z" {
 		t.Errorf("%+v", st)
 	}
+	// 坏清单:不给这三个字段,也不报错
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, c := s.geo(); c != nil {
+		t.Errorf("坏清单不该给 counts: %+v", c)
+	}
+	// 没值时不出现这些字段
 	empty, _ := json.Marshal((&Service{Checker: &Checker{}}).Status(context.Background()))
 	if strings.Contains(string(empty), "geoCounts") {
 		t.Errorf("没有规则库时不该出现 geoCounts: %s", empty)

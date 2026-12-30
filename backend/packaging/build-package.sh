@@ -149,12 +149,13 @@ if [ "$GEODATA_BUILD" = 1 ] && [ -z "$GEODATA_DIR" ]; then
   sh "$HERE/build-geodata.sh" "$ARCH" "$GEODATA_DIR" "$STAGE/bin" >&2 || die "编规则库失败"
 fi
 
+# 规则库清单里的 date(RFC3339,取构建当天 UTC 零点);manifest.json 与 release manifest 共用这一个值。
+GEO_DATE="${GEODATA_DATE:-$(date -u +%Y-%m-%d)}"
 if [ -n "$GEODATA_DIR" ]; then
   [ -d "$GEODATA_DIR" ] || die "找不到规则库目录 $GEODATA_DIR"
-  info "放规则库"
-  mkdir -p "$STAGE/panel/server/resources/geodata"
-  cp "$GEODATA_DIR"/*.srs "$STAGE/panel/server/resources/geodata/" 2>/dev/null || die "规则库目录里没有 .srs"
-  if [ -f "$GEODATA_DIR/LICENSE" ]; then cp "$GEODATA_DIR/LICENSE" "$STAGE/panel/server/resources/geodata/LICENSE"; fi
+  info "放规则库(526 布局:geodata.tar.gz + manifest.json)"
+  # 不再散着拷 .srs:geodatapack 现数 sha256、造 manifest.json、打 geodata.tar.gz 并带 SOURCE.txt / LICENSE。
+  ( cd "$REPO/backend" && go run ./packaging/geodatapack -dir "$GEODATA_DIR"       -layout "$STAGE/panel/server/resources/geodata" -date "$GEO_DATE" ) || die "规则库打包失败"
 elif [ "$INCLUDE_GEODATA" = 1 ]; then
   # 版本表说要带,构建又没给:这是配置错误,发出去就是「装完缺功能」,当场停下
   die "versions.env 里 INCLUDE_GEODATA=1,但这次打包没编也没传规则库。
@@ -245,7 +246,7 @@ if [ -n "$GEODATA_DIR" ]; then
       -root "$STAGE" -version "$VERSION" -arch "$ARCH" \
       -upstream "$OPENBOX_UPSTREAM" -out "$OUT" -built-at "$BUILT_AT" -modes "$MODES" \
       -singbox-version "$SINGBOX_BUILD_VERSION" \
-      -geodata-version "$GEO_REF" -geodata-date "$(date -u +%Y-%m-%d)" ) || die "打包失败"
+      -geodata-version "$GEO_REF" -geodata-date "$GEO_DATE" ) || die "打包失败"
 else
   ( cd "$REPO/backend" && go run ./packaging/pack \
       -root "$STAGE" -version "$VERSION" -arch "$ARCH" \

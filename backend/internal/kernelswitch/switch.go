@@ -15,6 +15,8 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/mihomo"
 	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
 	"github.com/timeflysoon/Open-Box/backend/internal/system"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 )
 
 // SwitchDeps 是切换内核要用的依赖(预检之外的部分)。
@@ -35,7 +37,7 @@ type SwitchDeps struct {
 	MihomoPaths   mihomo.ArtifactPaths
 	FS            mihomo.FS
 	Platform      string
-	GeoDir        string
+	Geo           *geodata.Store // 随包规则库(526 布局,按需解到 <data>/geo-cache)
 	// SaveSelections 在切到 Mihomo 成功之后存下这次装配出的选中项(旧接口,CommitSelections 为空时用)。
 	SaveSelections func(map[string]any) error
 	// SnapshotSelections / CommitSelections 是选择快照的事务提交(推荐):
@@ -91,7 +93,7 @@ func (d SwitchDeps) Switch(ctx context.Context, kernel string) Result {
 	// 而预检不过就永远走不到 stage() 里那段写文件的代码 —— 死锁,真机上切 sing-box 因此不可能成功
 	// (2026-11-26 真机:预检报 geosite-cn / geoip-cn 不可用,而 data/rules 整个目录都不存在)。
 	// 写产物这一步是幂等的,而且此时还没停旧内核、没动 router-kernel,失败就直接返回、不影响现状。
-	if kernel == system.KernelSingBox && d.GeoDir != "" {
+	if kernel == system.KernelSingBox && d.Geo != nil && d.Geo.Manifest() != nil {
 		pre, err := d.Gen.SingboxBuild(ctx, d.Sbx)
 		if err != nil {
 			return Result{Code: 1, Stderr: "生成 sing-box 配置失败: " + err.Error()}
@@ -500,7 +502,7 @@ func nestedString(m map[string]any, keys ...string) (string, bool) {
 // singboxFiles 准备落盘规则集要用的 Files,并先把入口旁路计划核对成结论(FakeIP 池、前面规则重叠的段都扣掉)。
 // 两条路径(预检前写产物、真正切换时写配置)都要用同一份结论,否则 obflip-byp-* 的内容会跟着流程不同。
 func singboxFiles(ctx context.Context, d SwitchDeps, built *singbox.Built) (singbox.Files, error) {
-	files := singbox.Files{SingBox: d.SbxBin, GeoDir: d.GeoDir}
+	files := singbox.Files{SingBox: d.SbxBin, Geo: d.Geo}
 	bypass, err := files.ResolveBypass(ctx, built.BypassPlan, built.FakeIPPools)
 	if err != nil {
 		return files, err

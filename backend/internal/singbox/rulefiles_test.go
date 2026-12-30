@@ -3,6 +3,7 @@ package singbox
 import (
 	"context"
 	"encoding/json"
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -361,7 +362,7 @@ func TestWriteLocalSetsCopiesGeoFromLibrary(t *testing.T) {
 		local("geosite-cn", "binary", filepath.Join(dst, "geosite-cn.srs")),
 		local("geoip-cn", "binary", filepath.Join(dst, "geoip-cn.srs")),
 	)
-	f := Files{GeoDir: geo}
+	f := Files{Geo: geodata.OpenDirStore(geo)}
 	rep, err := f.WriteLocalSets(context.Background(), cfg, nil)
 	if err != nil || !rep.OK() || len(rep.Written) != 2 || len(rep.Kept) != 0 {
 		t.Fatalf("rep=%+v err=%v", rep, err)
@@ -409,7 +410,7 @@ func TestWriteLocalSetsGeoMissingAndInvalid(t *testing.T) {
 		local("geosite-ok", "source", filepath.Join(rules, "geosite-ok.srs")), // 格式不对
 		local("list-0123abcd", "binary", filepath.Join(rules, "list-0123abcd.srs")),
 	)
-	rep, err := Files{GeoDir: geo}.WriteLocalSets(context.Background(), cfg, nil)
+	rep, err := Files{Geo: geodata.OpenDirStore(geo)}.WriteLocalSets(context.Background(), cfg, nil)
 	// 规则库里没有的分类(geosite-nope)与上游一致:算「没准备好」,不占位、不降级,切换会被拦下。
 	if err != nil || len(rep.Written) != 0 || len(rep.Missing) != 4 {
 		t.Fatalf("rep=%+v err=%v", rep, err)
@@ -443,7 +444,7 @@ func TestWriteLocalSetsGeoSameFile(t *testing.T) {
 	dir := t.TempDir()
 	writeGeo(t, dir, "geosite-cn", fakeSRS("v1"))
 	cfg := cfgWith(local("geosite-cn", "binary", filepath.Join(dir, "geosite-cn.srs")))
-	rep, _ := Files{GeoDir: dir}.WriteLocalSets(context.Background(), cfg, nil)
+	rep, _ := Files{Geo: geodata.OpenDirStore(dir)}.WriteLocalSets(context.Background(), cfg, nil)
 	if !rep.OK() || len(rep.Written) != 0 || len(rep.Kept) != 1 {
 		t.Fatalf("rep=%+v", rep)
 	}
@@ -456,7 +457,7 @@ func TestWriteLocalSetsGeoTraversalRejected(t *testing.T) {
 	geo := filepath.Join(root, "geo")
 	os.MkdirAll(geo, 0o755)
 	cfg := cfgWith(local("geosite-../secret", "binary", filepath.Join(root, "out.srs")))
-	rep, _ := Files{GeoDir: geo}.WriteLocalSets(context.Background(), cfg, nil)
+	rep, _ := Files{Geo: geodata.OpenDirStore(geo)}.WriteLocalSets(context.Background(), cfg, nil)
 	if len(rep.Written) != 0 || len(rep.Missing) != 1 {
 		t.Fatalf("rep=%+v", rep)
 	}
@@ -481,7 +482,7 @@ func TestWriteLocalSetsGeoRealSingBoxRoundTrip(t *testing.T) {
 	}
 	dst := filepath.Join(root, "rules", "geosite-cn.srs")
 	cfg := cfgWith(local("geosite-cn", "binary", dst))
-	rep, err := Files{SingBox: bin, GeoDir: geo}.WriteLocalSets(context.Background(), cfg, nil)
+	rep, err := Files{SingBox: bin, Geo: geodata.OpenDirStore(geo)}.WriteLocalSets(context.Background(), cfg, nil)
 	if err != nil || !rep.OK() || len(rep.Written) != 1 {
 		t.Fatalf("rep=%+v err=%v", rep, err)
 	}
@@ -505,7 +506,7 @@ func TestMissingGeoClassIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(dir, "rules", "geosite-cn.srs")
-	_, err := Files{GeoDir: geo}.copyGeo("geosite-cn", dst)
+	_, err := Files{Geo: geodata.OpenDirStore(geo)}.copyGeo("geosite-cn", dst)
 	if err == nil || !strings.Contains(err.Error(), "规则库里没有分类 geosite-cn") {
 		t.Fatalf("缺分类应如实报错: %v", err)
 	}

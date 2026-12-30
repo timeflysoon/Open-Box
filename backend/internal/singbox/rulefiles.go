@@ -149,8 +149,8 @@ func (r *FilesReport) OK() bool { return len(r.Missing) == 0 }
 
 // Files 把配置引用的本地规则集落盘。
 type Files struct {
-	SingBox string // sing-box 可执行文件,编译占位 .srs 用;空 = "sing-box"
-	GeoDir  string // 随包规则库目录(只读,<分类名>.srs);空 = 没有规则库,geoip-* / geosite-* 如实报缺
+	SingBox string         // sing-box 可执行文件,编译占位 .srs 用;空 = "sing-box"
+	Geo     *geodata.Store // 随包规则库(geodata.tar.gz + manifest.json,按需解到 <data>/geo-cache);nil = 没有规则库,geoip-* / geosite-* 如实报缺
 	// Bypass 是这次部署的入口旁路结论(Files.ResolveBypass 算出来)。nil = 没有结论,obflip-byp-* 一律写占位。
 	Bypass *entrybypass.EntryBypass
 }
@@ -179,7 +179,7 @@ func (f Files) ResolveBypass(ctx context.Context, plan any, pools []string) (*en
 	if err := json.Unmarshal(b, &p); err != nil {
 		return nil, fmt.Errorf("入口旁路计划读不出来: %w", err)
 	}
-	if f.GeoDir == "" {
+	if f.Geo == nil || f.Geo.Manifest() == nil {
 		// 没有规则库就没法解码集合:不给结论(全部写占位),不因此卡住部署。这时旁路不生效,
 		// 直连目标照样进内核、按规则走直连——方向是安全的。
 		return nil, nil
@@ -193,7 +193,7 @@ func (f Files) ResolveBypass(ctx context.Context, plan any, pools []string) (*en
 
 // newGeoLib 建一个规则库读取器(每次部署一个,内部自带解码缓存)。
 func newGeoLib(f Files) *geodata.Library {
-	return geodata.New(f.GeoDir, f.SingBox, os.TempDir())
+	return geodata.NewStore(f.Geo, f.SingBox, os.TempDir())
 }
 
 // geoShape 用随包规则库给出规则集形状。规则库解码时只认得名单里的条目:
@@ -284,8 +284,8 @@ func (f Files) WriteLocalSetsFlip(ctx context.Context, cfg map[string]any, direc
 	domains, cidrs := directHostLists(direct)
 	// 规则库只建一次:同一份 .srs 里可能有多个 geoip 候选,重复建库会反复启动 sing-box 导出。
 	var lib *geodata.Library
-	if f.GeoDir != "" {
-		lib = geodata.New(f.GeoDir, f.SingBox, os.TempDir())
+	if f.Geo != nil && f.Geo.Manifest() != nil {
+		lib = geodata.NewStore(f.Geo, f.SingBox, os.TempDir())
 	}
 	for _, s := range LocalSets(cfg) {
 		if err := ctx.Err(); err != nil {
@@ -681,10 +681,14 @@ func compileSRS(ctx context.Context, singBox, path string, src []byte, label str
 // 软链断了内核会起不来)。dst 已存在且内容完全相同则不动,返回 changed=false。
 // 只做文件头检查("SRS"),不解码:解码是 sing-box check 的事,出错会在校验阶段暴露。
 func (f Files) copyGeo(tag, dst string) (changed bool, err error) {
-	if f.GeoDir == "" {
+	if f.Geo == nil {
 		return false, errors.New("没有配置规则库目录(-geo-dir),没法放入 " + tag)
 	}
-	src := filepath.Join(f.GeoDir, tag+".srs")
+	// 按需从 geodata.tar.gz 解到 <data>/geo-cache/<tag>.srs(校验 sha256);配置里的规则集路径就是它。
+	src, perr := f.Geo.Path(tag)
+	if perr != nil {
+		return false, errors.New("规则库里没有分类 " + tag)
+	}
 	fi, err := os.Stat(src)
 	if err != nil || !fi.Mode().IsRegular() {
 		return false, errors.New("规则库里没有分类 " + tag)

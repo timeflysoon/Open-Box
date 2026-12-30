@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 	"github.com/timeflysoon/Open-Box/backend/internal/mihomo"
 	"github.com/timeflysoon/Open-Box/backend/internal/rulelist"
 	"github.com/timeflysoon/Open-Box/backend/internal/sub"
@@ -126,7 +127,7 @@ func minimalDeps(t *testing.T, fs *memFS, lists ListLoader) Deps {
 
 		Platform:   "linux",
 		DataDir:    "/d",
-		GeoDir:     "/geo",
+		Geo:        geodata.OpenDirStore("/geo"),
 		RulesetDir: "/d/rules",
 		ConfigDir:  "/etc",
 		FS:         fs,
@@ -238,7 +239,7 @@ func TestListTagMatchesCore(t *testing.T) {
 		t.Fatalf("tag = %q", tag)
 	}
 	// 规则集目录与规则库目录分开:geo 名走规则库,其余走 rules。
-	p := mihomo.RuleSetPathFunc(filepath.Join(dir, "geo"), filepath.Join(dir, "rules"))
+	p := mihomo.RuleSetPathFunc(geodata.OpenDirStore(filepath.Join(dir, "geo")), filepath.Join(dir, "rules"))
 	a, err := p("geosite-cn")
 	if err != nil || !strings.HasPrefix(a, filepath.Join(dir, "geo")) {
 		t.Fatalf("geo 路径 = %s, err=%v", a, err)

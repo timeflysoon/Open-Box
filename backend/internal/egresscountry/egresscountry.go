@@ -262,8 +262,9 @@ type Entries interface {
 
 // Countries 按随包 geoip 规则库判断某个 IP 在哪个国家。
 type Countries struct {
-	Dir string // 规则库目录(只读,里面是 geoip-<cc>.srs)
-	Lib Entries
+	Dir   string         // 规则库目录(只读,里面是 geoip-<cc>.srs;Store 非空时不用)
+	Store *geodata.Store // 526 布局(geodata.tar.gz + manifest.json);非空时从清单列国家
+	Lib   Entries
 }
 
 // Common 是常查的一批国家(上游 COMMON_COUNTRIES):常见的和地区分流里出现的先查、命中就停。
@@ -273,10 +274,22 @@ var Common = []string{
 	"ru", "in", "my", "th", "vn", "ph", "id", "ae", "tr", "it", "es",
 }
 
-var countryFileRe = regexp.MustCompile(`^geoip-([a-z]{2})\.srs$`)
+var (
+	countryFileRe = regexp.MustCompile(`^geoip-([a-z]{2})\.srs$`)
+	countryTagRe  = regexp.MustCompile(`^geoip-([a-z]{2})$`)
+)
 
-// available 列出规则库目录里有哪些国家(读目录,不解码)。
+// available 列出规则库目录里有哪些国家(读目录或清单,不解码)。
 func (c *Countries) available() []string {
+	if c.Store != nil {
+		var out []string
+		for _, tag := range c.Store.Tags() {
+			if m := countryTagRe.FindStringSubmatch(tag); m != nil {
+				out = append(out, m[1])
+			}
+		}
+		return out
+	}
 	items, err := os.ReadDir(c.Dir)
 	if err != nil {
 		return nil

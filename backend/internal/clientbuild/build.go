@@ -73,8 +73,8 @@ type Builder struct {
 	RuleLists func(ctx context.Context) (map[string]singbox.ListShape, error)
 	// Kernel 取正在运行的内核版本;nil = 空串。
 	Kernel func(ctx context.Context) string
-	// GeoDir 是随包规则库目录,RulesetDir 是用户规则集目录。
-	GeoDir     string
+	// Geo 是随包规则库(526 布局,按需解到 <data>/geo-cache),RulesetDir 是用户规则集目录。
+	Geo        *geodata.Store
 	RulesetDir string
 	// SingBox 是 sing-box 可执行文件路径(解码 .srs 规则集给路由判定用);空 = 从 PATH 找。
 	SingBox string
@@ -340,16 +340,15 @@ func (b *Builder) drillRulesets(p Policy) []any {
 	return out
 }
 
-// hasRuleset 报告本地有没有这份 .srs。
+// hasRuleset 报告本地有没有这份 .srs(随包分类看 manifest.json,用户规则集看磁盘)。
 func (b *Builder) hasRuleset(tag string) bool {
-	dir := b.RulesetDir
 	if geodata.ValidTag(tag) {
-		dir = b.GeoDir
+		return b.Geo.Has(tag)
 	}
-	if dir == "" {
+	if b.RulesetDir == "" {
 		return false
 	}
-	fi, err := os.Stat(filepath.Join(dir, tag+".srs"))
+	fi, err := os.Stat(filepath.Join(b.RulesetDir, tag+".srs"))
 	return err == nil && fi.Mode().IsRegular()
 }
 

@@ -4,14 +4,24 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 )
 
-func writeGeo(t *testing.T, dir, version, date string, srs map[string]string) {
+// writeLegacyGeo 写一份旧布局(v1.1.581 及以前)的规则库目录:geodata.json + 散 .srs。
+func writeLegacyGeo(t *testing.T, dir, version, date string, srs map[string]string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"version":"` + version + `","date":"` + date + `","counts":{"geosite":` + itoa(len(srs)) + `,"geoip":0}}` + "\n"
+	geosite := 0
+	for name := range srs {
+		if len(name) >= 6 && name[:6] == "geoip-" {
+			continue
+		}
+		geosite++
+	}
+	body := `{"version":"` + version + `","date":"` + date + `","counts":{"geosite":` + itoa(geosite) + `,"geoip":` + itoa(len(srs)-geosite) + `}}` + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "geodata.json"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -19,6 +29,16 @@ func writeGeo(t *testing.T, dir, version, date string, srs map[string]string) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// writeNewGeo 写一份 526 布局(geodata.tar.gz + manifest.json)的规则库目录。
+func writeNewGeo(t *testing.T, dir, version, date string, srs map[string]string) {
+	t.Helper()
+	src := t.TempDir()
+	writeLegacyGeo(t, src, version, date, srs)
+	if _, err := geodata.BuildFromDir(src, dir); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -36,11 +56,12 @@ func itoa(n int) string {
 
 func TestMigrateLegacyGeoDir(t *testing.T) {
 	newSrs := map[string]string{"geosite-cn.srs": "new-cn", "geosite-geo.srs": "new-geo"}
+	const ver = "0683769f25b4b938e7242632837e846df546de38"
 	setup := func(t *testing.T) (root, geoDir string) {
 		t.Helper()
 		root = t.TempDir()
 		geoDir = filepath.Join(root, "panel", "server", "resources", "geodata")
-		writeGeo(t, geoDir, "0683769f25b4b938e7242632837e846df546de38", "2026-12-30", newSrs)
+		writeNewGeo(t, geoDir, ver, "2026-12-30T00:00:00Z", newSrs)
 		return root, geoDir
 	}
 	exists := func(p string) bool {
@@ -51,8 +72,8 @@ func TestMigrateLegacyGeoDir(t *testing.T) {
 	t.Run("v1.1.582 还不删(--rollback 目标 v1.1.581 是旧布局,要靠旧目录)", func(t *testing.T) {
 		root, geoDir := setup(t)
 		old := filepath.Join(root, "geodata")
-		writeGeo(t, old, "0683769f25b4b938e7242632837e846df546de38", "2026-12-30", newSrs)
-		if migrateLegacyGeoDir(root, geoDir, "v1.1.582", nil) {
+		writeLegacyGeo(t, old, ver, "2026-12-30", newSrs)
+		if migrateLegacyGeoDir(root, geoDir, "v1.1.582", true, nil) {
 			t.Fatal("v1.1.582 不该删旧目录")
 		}
 		if !exists(old) {
@@ -60,96 +81,101 @@ func TestMigrateLegacyGeoDir(t *testing.T) {
 		}
 	})
 
-	t.Run("v1.1.583 起删掉旧目录", func(t *testing.T) {
+	t.Run("v1.1.583 起、新规则库校验通过、journal healthy 才删", func(t *testing.T) {
 		root, geoDir := setup(t)
 		old := filepath.Join(root, "geodata")
-		writeGeo(t, old, "0683769f25b4b938e7242632837e846df546de38", "2026-12-30", newSrs)
-		if !migrateLegacyGeoDir(root, geoDir, "v1.1.583", nil) {
+		writeLegacyGeo(t, old, ver, "2026-12-30", newSrs)
+		if migrateLegacyGeoDir(root, geoDir, "v1.1.583", true, nil) != true {
 			t.Fatal("v1.1.583 应删旧目录")
 		}
 		if exists(old) {
 			t.Fatal("旧目录应已删除")
 		}
-		if b, err := os.ReadFile(filepath.Join(geoDir, "geosite-cn.srs")); err != nil || string(b) != "new-cn" {
-			t.Fatalf("新目录不该被动:%q %v", b, err)
+		if _, err := geodata.VerifyDir(geoDir); err != nil {
+			t.Fatalf("新目录不该被动:%v", err)
 		}
 	})
 
-	t.Run("新目录不完整就不删", func(t *testing.T) {
+	t.Run("journal 不是 healthy 不删", func(t *testing.T) {
 		root, geoDir := setup(t)
 		old := filepath.Join(root, "geodata")
-		writeGeo(t, old, "0683769f25b4b938e7242632837e846df546de38", "2026-12-30", newSrs)
-		// 删掉一个新目录的 .srs → counts 说 2 个,实际只剩 1 个
-		if err := os.Remove(filepath.Join(geoDir, "geosite-geo.srs")); err != nil {
-			t.Fatal(err)
-		}
-		if migrateLegacyGeoDir(root, geoDir, "v1.1.583", nil) {
-			t.Fatal("新目录不完整时不该删")
+		writeLegacyGeo(t, old, ver, "2026-12-30", newSrs)
+		if migrateLegacyGeoDir(root, geoDir, "v1.1.583", false, nil) {
+			t.Fatal("journal 没到 healthy 不该删")
 		}
 		if !exists(old) {
 			t.Fatal("旧目录应保留")
 		}
-		// geodata.json 都没有 → 也不删
-		if err := os.Remove(filepath.Join(geoDir, "geodata.json")); err != nil {
+	})
+
+	t.Run("新规则库校验不通过(哈希不符 / 缺归档)不删", func(t *testing.T) {
+		root, geoDir := setup(t)
+		old := filepath.Join(root, "geodata")
+		writeLegacyGeo(t, old, ver, "2026-12-30", newSrs)
+		// 改坏 manifest 里一个哈希 → 逐成员核对不通过
+		raw, err := os.ReadFile(filepath.Join(geoDir, "manifest.json"))
+		if err != nil {
 			t.Fatal(err)
 		}
-		if migrateLegacyGeoDir(root, geoDir, "v1.1.583", nil) || !exists(old) {
-			t.Fatal("新目录没有 geodata.json 时不该删")
-		}
-	})
-
-	t.Run("旧目录的 Geo 比随包新:先搬进新目录再删", func(t *testing.T) {
-		root, geoDir := setup(t)
-		old := filepath.Join(root, "geodata")
-		writeGeo(t, old, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "2027-01-05", map[string]string{
-			"geosite-cn.srs": "user-updated-cn", "geosite-geo.srs": "user-updated-geo",
-		})
-		if !migrateLegacyGeoDir(root, geoDir, "v1.1.583", nil) {
-			t.Fatal("旧目录更新时也该搬完再删")
-		}
-		if exists(old) {
-			t.Fatal("旧目录应已删除")
-		}
-		for name, want := range map[string]string{"geosite-cn.srs": "user-updated-cn", "geosite-geo.srs": "user-updated-geo"} {
-			if b, err := os.ReadFile(filepath.Join(geoDir, name)); err != nil || string(b) != want {
-				t.Fatalf("新目录没拿到更新版 %s:%q %v", name, b, err)
+		bad := []byte(string(raw))
+		for i, c := range bad {
+			if c == 'a' && i > 0 {
+				bad[i] = 'b'
+				break
 			}
 		}
-		if b, _ := os.ReadFile(filepath.Join(geoDir, "geodata.json")); !contains(string(b), "aaaaaaaa") {
-			t.Fatalf("geodata.json 应换成旧目录那份:%s", b)
+		if err := os.WriteFile(filepath.Join(geoDir, "manifest.json"), bad, 0o644); err != nil {
+			t.Fatal(err)
 		}
-	})
-
-	t.Run("旧目录更旧:直接删,不动新目录", func(t *testing.T) {
-		root, geoDir := setup(t)
-		old := filepath.Join(root, "geodata")
-		writeGeo(t, old, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "2026-01-01", map[string]string{"geosite-cn.srs": "ancient"})
-		if !migrateLegacyGeoDir(root, geoDir, "v1.1.583", nil) {
-			t.Fatal("应删")
+		if migrateLegacyGeoDir(root, geoDir, "v1.1.583", true, nil) {
+			t.Fatal("新规则库哈希不符时不该删")
 		}
-		if b, _ := os.ReadFile(filepath.Join(geoDir, "geosite-cn.srs")); string(b) != "new-cn" {
-			t.Fatalf("新目录不该被旧数据覆盖:%q", b)
+		if !exists(old) {
+			t.Fatal("旧目录应保留")
+		}
+		if err := os.Remove(filepath.Join(geoDir, "manifest.json")); err != nil {
+			t.Fatal(err)
+		}
+		if migrateLegacyGeoDir(root, geoDir, "v1.1.583", true, nil) || !exists(old) {
+			t.Fatal("新目录没有 manifest.json 时不该删")
 		}
 	})
 
 	t.Run("没有旧目录 / geoDir 就是旧目录", func(t *testing.T) {
 		root, geoDir := setup(t)
-		if migrateLegacyGeoDir(root, geoDir, "v1.1.583", nil) {
+		if migrateLegacyGeoDir(root, geoDir, "v1.1.583", true, nil) {
 			t.Fatal("没有旧目录时什么都不做")
 		}
-		if migrateLegacyGeoDir(root, filepath.Join(root, "geodata"), "v1.1.583", nil) {
+		if migrateLegacyGeoDir(root, filepath.Join(root, "geodata"), "v1.1.583", true, nil) {
 			t.Fatal("geoDir 与旧目录相同时不该删")
 		}
 	})
 }
 
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
+func TestJournalAllowsGeoRetire(t *testing.T) {
+	dir := t.TempDir()
+	j := filepath.Join(dir, "journal.json")
+	if !journalAllowsGeoRetire(j) {
+		t.Error("没有 journal(update.sh 升级路径)应视为通过")
 	}
-	return false
+	if err := os.WriteFile(j, []byte(`{"status":"restarting"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if journalAllowsGeoRetire(j) {
+		t.Error("restarting 不该通过")
+	}
+	if err := os.WriteFile(j, []byte(`{"status":"healthy"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !journalAllowsGeoRetire(j) {
+		t.Error("healthy 应通过")
+	}
+	if err := os.WriteFile(j, []byte(`{"status":"rolled-back"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if journalAllowsGeoRetire(j) {
+		t.Error("rolled-back 不该通过")
+	}
 }
 
 func TestVersionAtLeast(t *testing.T) {

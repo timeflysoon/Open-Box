@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -166,8 +167,8 @@ type readerEnv struct {
 func newReaderEnv() *readerEnv {
 	e := &readerEnv{fs: &revFS{memFS: newMemFS(), revs: map[string]string{}}, docs: map[string]string{}}
 	e.r = &ShapeReader{
-		FS: e.fs, GeoDir: "/geo", TmpDir: "/data/tmp",
-		SrsPath: RuleSetPathFunc("/geo", "/user"),
+		FS: e.fs, GeoCacheDir: "/geo", TmpDir: "/data/tmp",
+		SrsPath: RuleSetPathFunc(geodata.OpenDirStore("/geo"), "/user"),
 		Decompile: func(_ context.Context, srs, out string) error {
 			e.decoded++
 			if e.failWith != nil {

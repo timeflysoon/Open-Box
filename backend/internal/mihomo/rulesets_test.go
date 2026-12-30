@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 	"net"
 	"net/http"
 	"os"
@@ -44,7 +45,7 @@ func TestRuleSetKind(t *testing.T) {
 }
 
 func TestRuleSetPathFunc(t *testing.T) {
-	f := RuleSetPathFunc("/geo", "/data/rules")
+	f := RuleSetPathFunc(geodata.OpenDirStore("/geo"), "/data/rules")
 	for tag, want := range map[string]string{
 		"geoip-cn":      "/geo/geoip-cn.srs",
 		"geosite-cn":    "/geo/geosite-cn.srs",
@@ -66,7 +67,7 @@ func newConverter(fs *memFS, sources map[string]string, calls *[]string) *Conver
 	return &Converter{
 		FS:       fs,
 		RulesDir: "/d/mihomo/rules",
-		SrsPath:  RuleSetPathFunc("/geo", "/d/rules"),
+		SrsPath:  RuleSetPathFunc(geodata.OpenDirStore("/geo"), "/d/rules"),
 		Decompile: func(_ context.Context, srs, out string) error {
 			*calls = append(*calls, srs)
 			body, ok := sources[srs]
@@ -252,7 +253,7 @@ func TestConverterWithRealSingBox(t *testing.T) {
 	if out, err := exec.Command(sb, "rule-set", "compile", "--output", filepath.Join(dir, "geosite-test.srs"), srcJSON).CombinedOutput(); err != nil {
 		t.Skipf("sing-box 编译规则集失败(版本不支持?): %v %s", err, out)
 	}
-	c := &Converter{FS: OSFS{}, RulesDir: filepath.Join(dir, "mihomo", "rules"), SrsPath: RuleSetPathFunc(dir, dir), Decompile: SingBoxDecompiler(sb)}
+	c := &Converter{FS: OSFS{}, RulesDir: filepath.Join(dir, "mihomo", "rules"), SrsPath: RuleSetPathFunc(geodata.OpenDirStore(dir), dir), Decompile: SingBoxDecompiler(sb)}
 	res, err := c.Convert(context.Background(), []string{"geosite-test"})
 	if err != nil {
 		t.Fatal(err)

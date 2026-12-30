@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 )
 
 // 规则集转 Mihomo provider(双内核 3e-3;对应上游 v0.1.462 Node 的 PE 和 ze / ar)。
@@ -59,17 +61,25 @@ func RuleSetKind(tag string) (kind string, ok bool) {
 	return "", false
 }
 
-// RuleSetPathFunc 对应上游 ze:随包规则库(geoip-* / geosite-*)在 geoDir,用户规则集在 rulesetDir,文件名 <tag>.srs。
-func RuleSetPathFunc(geoDir, rulesetDir string) func(tag string) (string, error) {
+// RuleSetPathFunc 对应上游 ze:随包规则库(geoip-* / geosite-*)在 geo(526 布局:geodata.tar.gz + manifest.json,
+// 按需解到 <data>/geo-cache),用户规则集在 rulesetDir,文件名 <tag>.srs。
+func RuleSetPathFunc(geo *geodata.Store, rulesetDir string) func(tag string) (string, error) {
 	return func(tag string) (string, error) {
 		if !ValidRuleSetName(tag) {
 			return "", fmt.Errorf("不合法的规则集名 %s", tag)
 		}
-		dir := rulesetDir
 		if geoKind(tag) != "" {
-			dir = geoDir
+			if geo == nil || geo.Manifest() == nil {
+				return "", fmt.Errorf("规则库里没有分类 %s", tag)
+			}
+			if p, err := geo.Path(tag); err == nil {
+				return p, nil
+			}
+			// 不在清单里 / 解不出来:仍回缓存目录下的路径,让调用方按「文件不在」报原来的错
+			// (与改造前 filepath.Join(geoDir, tag+".srs") 的语义一致)。
+			return filepath.Join(geo.CacheDir(), tag+".srs"), nil
 		}
-		return filepath.Join(dir, tag+".srs"), nil
+		return filepath.Join(rulesetDir, tag+".srs"), nil
 	}
 }
 

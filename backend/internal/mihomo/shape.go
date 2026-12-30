@@ -302,15 +302,15 @@ type shapeEntry struct {
 }
 
 // ShapeReader 对应上游 Ru(含 Pm):取一个规则集的形状。
-// 只有随包规则库(GeoDir 下)的文件、且 FS 能给出修订号时才缓存:缓存项带修订号,文件换了就作废;
+// 只有随包规则库(GeoCacheDir 下,即 <data>/geo-cache 里按需解出的那些)的文件、且 FS 能给出修订号时才缓存:缓存项带修订号,文件换了就作废;
 // 网段为 0 或超过 32768 的不缓存,所有缓存项的网段合计不超过 32768、最多 32 份,超了先丢最早放进去的。
 // 返回的形状是副本,调用方可以随便改。
 type ShapeReader struct {
-	FS        FS
-	GeoDir    string                                           // 随包规则库目录
-	TmpDir    string                                           // 还原用的临时 JSON 放这里(<DataDir>/tmp)
-	SrsPath   func(tag string) (string, error)                 // RuleSetPathFunc
-	Decompile func(ctx context.Context, srs, out string) error // SingBoxDecompiler
+	FS          FS
+	GeoCacheDir string                                           // 随包规则库的运行期缓存目录(<data>/geo-cache)
+	TmpDir      string                                           // 还原用的临时 JSON 放这里(<DataDir>/tmp)
+	SrsPath     func(tag string) (string, error)                 // RuleSetPathFunc
+	Decompile   func(ctx context.Context, srs, out string) error // SingBoxDecompiler
 
 	mu    sync.Mutex
 	order []string
@@ -363,7 +363,7 @@ func (r *ShapeReader) Shape(ctx context.Context, tag string) (RuleShape, error) 
 }
 
 func (r *ShapeReader) revision(srs string) string {
-	if filepath.Dir(srs) != filepath.Clean(r.GeoDir) {
+	if r.GeoCacheDir == "" || filepath.Dir(srs) != filepath.Clean(r.GeoCacheDir) {
 		return ""
 	}
 	rv, ok := r.FS.(Revisioner)
