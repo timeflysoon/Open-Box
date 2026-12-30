@@ -1166,4 +1166,4 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 旧根 geodata 清理：`geomigrate.go` 在启动时（sweepVTerm 之后）处理 `<root>/geodata`：版本 ≥ v1.1.583 才删（v1.1.582 的 `--rollback` 目标是旧布局 v1.1.581，526 update.sh 的 COMPONENTS 不含根 geodata，回滚后旧面板只能靠旧目录；v1.1.583 起 --rollback 目标 v1.1.582 已是新布局）；新目录须 geodata.json 可读且 .srs 数 ≥ counts 之和；旧目录 date 更新时先拷进新目录再删。真机 .5：meta v1.1.581 时放回旧目录重启 → 不删无日志；临时改 meta v1.1.583 重启 → 删除并记日志「已清理旧版残留的规则库目录」；已恢复 meta。
 - geodata 发布格式：只预检（见汇报），未改。
 - 校验：`go build ./...`、`go vet ./...`、`go test ./cmd/openbox-backend ./internal/system ./internal/api/terminaltest` 通过；gofmt(go1.26) 干净。
-- 推送：待 CI。
+- 推送：`5102a36c` 的 Backend CI run `52769974726`（Test / Build (amd64) / Build (arm64)）全 success。
