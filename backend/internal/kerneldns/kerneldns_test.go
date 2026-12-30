@@ -170,6 +170,10 @@ func TestAnalyzeCachedFailedFakeipActionFinal(t *testing.T) {
 		if m["result"] != "action" || m["action"] != "reject" || m["ruleIndex"] != 3 || m["server"] != nil {
 			t.Fatalf("%v", m)
 		}
+		// 没有解析器时 chain 是空数组(不是 null):526 真机对规则直接应答的域名回 chain:[]。
+		if c, ok := m["chain"].([]string); !ok || c == nil || len(c) != 0 {
+			t.Fatalf("chain 应为空数组:%#v", m["chain"])
+		}
 		m = Analyze(ents(
 			"debug|[3932801698 0ms] dns: exchange pre.test. IN A",
 			"debug|[3932801698 0ms] dns: match[2] domain=pre.test => predefined(NXDOMAIN)",

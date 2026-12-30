@@ -92,9 +92,9 @@ func TestCommitThenRollback(t *testing.T) {
 	}
 	// 新内容到位
 	for name, want := range map[string]string{
-		"bin/openbox-backend":   "new-backend",
-		"bin/sing-box":          "new-singbox",
-		"panel/dist/index.html": "new-html",
+		"bin/openbox-backend":                           "new-backend",
+		"bin/sing-box":                                  "new-singbox",
+		"panel/dist/index.html":                         "new-html",
 		"panel/server/resources/geodata/geosite-cn.srs": "new-geo",
 		"openwrt/bin/openbox-kernel":                    "new-kernel",
 	} {
@@ -122,9 +122,9 @@ func TestCommitThenRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
-		"bin/openbox-backend":   "old-backend",
-		"bin/sing-box":          "old-singbox",
-		"panel/dist/index.html": "old-html",
+		"bin/openbox-backend":                           "old-backend",
+		"bin/sing-box":                                  "old-singbox",
+		"panel/dist/index.html":                         "old-html",
 		"panel/server/resources/geodata/geosite-cn.srs": "old-geo",
 	} {
 		if got := readFile(t, filepath.Join(root, filepath.FromSlash(name))); got != want {
@@ -187,11 +187,11 @@ func TestCommitFailureAtEveryStepRollsBack(t *testing.T) {
 		}
 		// 回滚后必须与升级前一模一样
 		for name, want := range map[string]string{
-			"bin/openbox-backend":   "old-backend",
-			"bin/sing-box":          "old-singbox",
-			"panel/dist/index.html": "old-html",
+			"bin/openbox-backend":                           "old-backend",
+			"bin/sing-box":                                  "old-singbox",
+			"panel/dist/index.html":                         "old-html",
 			"panel/server/resources/geodata/geosite-cn.srs": "old-geo",
-			"etc/profile.json": `{"keep":"me"}`,
+			"etc/profile.json":                              `{"keep":"me"}`,
 		} {
 			if got := readFile(t, filepath.Join(root, filepath.FromSlash(name))); got != want {
 				t.Errorf("第 %d 次改名失败后 %s = %q, 想要 %q", n, name, got, want)

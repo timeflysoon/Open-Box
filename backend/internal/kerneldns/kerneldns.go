@@ -386,7 +386,9 @@ func (r Result) Map() map[string]any {
 	// 代理侧解析器按 tag 认(上游 kernelDnsFromTap 的 viaProxy 就是 isProxyResolverTag(server.tag)):
 	// FakeIP 的解析器被目标分流到直连时没有 detour,按「有没有 detour / detour 是不是直连」判会把它说成直连 DNS
 	via := q.Server != nil && dnsdecide.IsProxyResolverTag(q.Server.Tag)
-	var chain []string
+	// 没有解析器(规则直接应答 / reject / predefined)时 chain 也给空数组:526 真机这么回(chain:[]),
+	// 前端类型也是 string[];给 nil 会序列化成 null。
+	chain := []string{}
 	if q.Server != nil {
 		chain = r.cfg.ChainDialed(q.Server.Detour, q.Outbound)
 	}
