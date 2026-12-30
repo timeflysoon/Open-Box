@@ -109,7 +109,7 @@ openbox-core 交接笔记(第 7 版,只管 core;后端另见 backend/HANDOFF.md)
 
 产品边界(与对齐无关)
 - 不加激活机制;授权三个方法固定返回「未限制」。
-- 有意不与上游一致、同步时不要改回、也不要补回的(2026-11-23 维护者给出的完整清单;除 A~H 外,main 里没有别的自有键,也没有别的有意缺失的键):
+- 有意不与上游一致、同步时不要改回、也不要补回的(2026-11-23 维护者给出的完整清单;除 A~E、G、H 外,main 里没有别的自有键,也没有别的有意缺失的键):
   A. 键保留,main 有意不引用:
     - 激活码类、comingSoon 的键;
     - 教程类的键:后端设置页顶部的「使用教程」按钮(YouTube 图标,tutorialButton / tutorialHint / tutorialChecking / tutorialCheckFailed)。main 不放这个按钮,也不做教程视频列表相关的面板与后端;
@@ -132,8 +132,6 @@ openbox-core 交接笔记(第 7 版,只管 core;后端另见 backend/HANDOFF.md)
   E. main 自有功能(上游没有;同步上游时不要当成「多出来的偏差」删掉、覆盖或破坏):
     - 「不进 FakeIP 的域名」(档案 `dns.fakeIpFilter`)与「节点端口」(档案 `nodePorts`)是 main 后加的模块,
       上游 dist 里没有对应界面;同步面板、后端、core 时都要完整保留,具体落点见 backend/HANDOFF.md 的 D 段。
-  F. 虚拟终端卸载清理(uninstall.sh 多一步 `openbox-panel cleanup`):见 `backend/docs/ALIGNMENT.md` 第 3 节 F。
-    正本只有那一处,这里不再抄一份(抄本已经漂过一次)。
   G. 整体不做添加自定义 DNS / 备用 DNS:见 `backend/docs/ALIGNMENT.md` 第 3 节 G。
     `customDnsAdd` 不补、按前缀从「缺失」中剔除;面板不做「添加 DNS」按钮,一声不吭地维持单条(nodeDns 仍是每订阅一台解析器)。
   H. 整体不做多 WAN 出口管理(不新增接口/面板/字段/三语键,上游 `wanExits*` 字段导入时忽略剥离):见 `backend/docs/ALIGNMENT.md` 第 3 节 H。

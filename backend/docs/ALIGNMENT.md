@@ -15,15 +15,15 @@
 
 ## 2. 对齐口径
 
-- 除 A~H 外,其余部分均须与上游对齐;main 没有其他自有键,也没有其他有意缺失的键。
+- 除 A~E、G、H 外,其余部分均须与上游对齐;main 没有其他自有键,也没有其他有意缺失的键。
 - 涉及前后端依赖的,前、后端分别对齐上游,确保依赖完整、兼容、协同运行正常。
-- A~H 优先于对齐规则:同步上游时不改回、不补回;核对键集和引用时不当作缺失、多余或错误。
+- A~E、G、H 优先于对齐规则:同步上游时不改回、不补回;核对键集和引用时不当作缺失、多余或错误。
 - 拿不准的地方不要停:按「对齐最新上游」定结论;反推不出就换方法继续反推(看 dist 的键与结构、跑上游基准面板观察实际行为、真机核对)。只有触碰红线才停。
 - 对账方法:`panel/scripts/cmp-upstream-i18n.py`(键集)、`panel/scripts/cmp-upstream-refs.py`(引用)。注意「main 引用、上游未引用」这个方向**不可采信**:dist 压缩后键名走短名映射,字面量 grep 不到。
 
 ### 2.1 逐项对齐的三条规则（硬规则）
 
-1. 除 A~H 外，所有项都先对齐 462 明文。
+1. 除 A~E、G、H 外，所有项都先对齐 462 明文。
 2. 462 与 511 不一致的，按 511 行为做增量调整，验收只认 511。
 3. 462 没有、511 才有的功能，直接看 511 行为，做等效自构。
 
@@ -42,9 +42,9 @@
 - 真机测试每个场景都要附包装脚本的命中记录（调用次数和入参）；零命中的场景无效，需重做。
 - 改动先出 `.patch` 放 `E:\Projects`，维护者验证后才推送；不自行 commit / push。
 
-## 3. 有意例外 A~H
+## 3. 有意例外 A~E、G、H
 
-A~H 均为「与上游对齐」的例外,**优先于对齐规则**:同步上游时不要改回,也不要补回;核对键集时不得当作缺失、多余或错误。
+A~E、G、H 均为「与上游对齐」的例外,**优先于对齐规则**:同步上游时不要改回,也不要补回;核对键集时不得当作缺失、多余或错误。
 
 ### A. 键保留,main 有意不引用
 - 激活码类、comingSoon 的键。
@@ -78,23 +78,6 @@ A~H 均为「与上游对齐」的例外,**优先于对齐规则**:同步上游�
 - 回归测试落点:节点端口 sing-box = `core/internal/config/nodeport_e2e_test.go`,mihomo = `backend/internal/mihomo/buildconfig_test.go`;fakeIpFilter = `core/internal/config/fakeipfilter_singbox_test.go`(sing-box 产物里一条都不出现)与 `fakeipfilter_test.go`(mihomo)。
 - 三语里另有一批自研键(`dnsFakeIpFilter*`、节点端口相关等),上游没有,保留。
 
-### F. 虚拟终端卸载清理:`uninstall.sh` 多一步 `openbox-panel cleanup`
-- **必须一起交**:这段只调 `openbox-panel cleanup`,所以 `cleanup` 子命令(`backend/cmd/openbox-backend/main.go` 的 `runCleanup`)和 `backend/internal/cleanup` 包必须同时存在。两者曾在 `32f445c` 被当死代码删掉,随后恢复;只改 `uninstall.sh` 不留实现,会每次都报「没跑成」。
-- 位置:停面板之后、停内核之前,即在 `if [ -x "$CORE_SVC" ]` 这一段之前插入下面这段。cleanup 依次撤 DNS 接管、停内核、拆 netns `openbox-probe` / veth `obprobe0`、`obprobe1`;前三步各有子超时(读服务状态 5s、撤 DNS 30s、停内核 30s,连同拆终端 15s 合计小于脚本的 90s),收到 SIGTERM 时 ctx 取消,未完成的步骤不再等、直接进拆终端;**拆终端无论前几步成败、无论是否被 timeout 杀掉都要执行**——它排在最容易失败的 DNS 之后,跳过它就正好留下这条例外要消灭的东西。上方注释写明这是有意例外及原因。
-- 没有 `timeout` 命令时不限时(cleanup 内部有自己的预算);失败只 warn,不中止卸载。
-```sh
-if [ -x "$INSTALL_ROOT/bin/openbox-panel" ]; then
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 90 "$INSTALL_ROOT/bin/openbox-panel" cleanup -data-dir "$INSTALL_ROOT/data" -install-root "$INSTALL_ROOT" || warn "openbox-panel cleanup 没跑成(退出码 $?),继续卸载"
-  else
-    "$INSTALL_ROOT/bin/openbox-panel" cleanup -data-dir "$INSTALL_ROOT/data" -install-root "$INSTALL_ROOT" || warn "openbox-panel cleanup 没跑成(退出码 $?),继续卸载"
-  fi
-fi
-```
-- 保留:`cleanup` 子命令、`internal/cleanup` 包、vterm 的落盘记账(`terminal-net`)与 `Recover` / `Guard`(运行时链,不属 cleanup),不得当死代码删。
-- 原因:面板 init 没设 `term_timeout`,procd 5 秒就 SIGKILL,后端退出时来不及拆,会留下 netns `openbox-probe` 和 veth `obprobe0`(重启前一直在)。账存在 SQLite,`--purge` 删库后账也没了,`Guard` 无从清。
-- 口径:`uninstall.sh` 与上游「只差这一处」,不算多余;其余仍须一致。同步上游时取上游版本,再把这一段加回去;核对脚本差异时,该段的命中视为预期。
-
 ### G. 整体不做:添加自定义 DNS(备用 DNS)
 - `customDnsAdd` 键及三语文案 main 不补;面板不做「添加 DNS」按钮,不支持给同一处再加备用 DNS(上游存为 `fallbacks`,上限 4 条),也不改 DNS 相关后端;节点自定义 DNS 维持现有单条行为。
 - 核对键集和引用时,`customDnsAdd` 从「缺失」中剔除(`verify-i18n.py` 的 `MISSING_PREFIXES` 已含);上游以后新增同类的备用 DNS 键也不补,发现新的就加进那份前缀表。
@@ -106,6 +89,7 @@ fi
 - 范围:上游 v0.1.512 起新增的多 WAN 出口管理整体不做。后端不实现候选 WAN 探测、mwan3/ubus/uci 读取、策略路由表/nftables 标记/Netlink 监听、WAN 出口绑定与自动故障切换、WAN 出口状态/摘要/事件、内核出口映射、备份导入后下发 WAN 出口映射;不新增 `/api/openbox/wan-exits*` 等接口或响应字段。
 - 前端与三语:不做多 WAN 管理页面、卡片、候选 WAN 选择、WAN 状态/摘要、WAN 专属提示与三语键 (`multiWan*` / `wanExit*` / `wanExits*` / `preferredWan*` 等);上游以后新增同类键也不补,按缺失项剔除(已加入 `panel/scripts/verify-i18n.py` 的 `MISSING_PREFIXES`)。API Key 权限模块说明 `apiKeysModules.subscriptions.desc` 去掉「多 WAN 出口配置」(三语同步,已列入 `VALUE_DIFF_OK` 例外 H)。
 - 档案/备份兼容:上游 profile 或备份带 `wanExits`、`wanExitsConfig`、`preferredWan` 等多 WAN 字段时忽略并剥离,不校验报错、不落库、不导出;现有备份导入不因它们失败。
+- 脚本里的无状态多 WAN 清理(`openbox_clear_wan_rules`):照抄上游 526。它只删 Open-Box 受管的策略路由、nft 表并还原 sysctl,没有多 WAN 时什么也不做,不算实现多 WAN 管理。`openwrt/initd/openbox`、`debian/bin/openbox-ctl`、`scripts/uninstall.sh`、`scripts/update.sh` 四处必须逐字一致,并保留等价的一致性校验(自研后端是 `backend/internal/system/scriptparity_test.go`)。H 的 grep 核对范围(`panel/src backend core`)不包含脚本,不受影响。
 - 不算多 WAN、仍照做:v0.1.512 订阅代理出口与「无出口」提示胶囊;v0.1.513 通用并发手动测速排队与状态反馈(多 WAN 定时计划/切网除外);v0.1.516 通用连接采集边界修复(多 WAN 出口摘要除外);v0.1.521 其余性能项(多 WAN Netlink/Reconcile 除外);现有 i18n 里关于 mwan3 的兼容说明(bypass 端口/终端分流)保留,不代表实现多 WAN 管理。
 - 核对:`grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 应无多 WAN 管理实现;已有 `mwan3` 兼容帮助文案除外。
 - 原因:没有多 WAN / mwan3 真机可验证;WAN 切换与策略路由由 OpenWrt mwan3 / 系统网络层负责,不属于代理面板核心能力。
@@ -113,9 +97,9 @@ fi
 ## 4. 跟进上游的流程
 
 1. 在 `catch-up-upstream` 拉取上游最新 release;从 `panel/dist` 提取键集与引用。
-2. 与 main 对比,先按 A~H 剔除例外,再处理差异。
+2. 与 main 对比,先按 A~E、G、H 剔除例外,再处理差异。
 3. 前、后端分别对齐;改动以 patch 交付,基于最新 `origin/main`。
-4. 合并后复核:A~H 没被改回(D 的 grep 为空;E 两项功能在,fake-ip-filter 在 sing-box 下仍置灰且没生成规则;F 那一段在 `uninstall.sh` 里;G 的 `customDnsAdd` 三语里没有、`grep -rn "customDnsAdd" panel/src backend core` 为空,别拿 `customDns`(单条 DNS 的 helper,`helper/customDns.ts`)或 `fallbacks`(评分长文案里就有这个词)当关键字;H 的 `grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 为空)。
+4. 合并后复核:A~E、G、H 没被改回(D 的 grep 为空;E 两项功能在,fake-ip-filter 在 sing-box 下仍置灰且没生成规则;G 的 `customDnsAdd` 三语里没有、`grep -rn "customDnsAdd" panel/src backend core` 为空,别拿 `customDns`(单条 DNS 的 helper,`helper/customDns.ts`)或 `fallbacks`(评分长文案里就有这个词)当关键字;H 的 `grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 为空)。
 5. **三语取值**:简体、繁中、English 都取同一最新版本 `panel/dist` 里的对应语言包,三者互不相同(v0.1.511:`zh` md5 `1253d4ea`(简体)、`zh-tw` `b0c4e520`(繁体)、`en` `ca559c6c`)。解压时按 `zh-tw-` 优先匹配;用 `${f%%-*}` 这类截断会把 `zh-tw-*.js` 写成 `zh.js` 并覆盖简中,曾因此误判「511 的简中被繁体覆盖」,不要再用那种写法。
 6. **改完 i18n 必须跑闸门**:`python panel/scripts/verify-i18n.py --upstream <解压后的目录>`,退出码 0 才算对齐。它查三语键集一致、占位符逐语言对照上游、空值/重复键、繁简特征反串,并把「已知缺键」放在 `panel/scripts/i18n-pending.txt`——补完一个删一行,清空即完全对齐。
    比对上游之前它先验上游那三份本身:zh 若命中繁体特征字、或 zh 与 zh-tw 解析结果完全相同,直接报错——喂错包会把两千多条文案误判成「不一致」,先挡住比事后排查省事。

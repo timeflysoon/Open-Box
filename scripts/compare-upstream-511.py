@@ -61,7 +61,6 @@ def main():
   p=ROOT/f
   if not p.exists(): fstat[f]='缺失'
   elif b==p.read_bytes(): fstat[f]='一致'
-  elif f=='scripts/uninstall.sh': fstat[f]='例外F'
   elif f=='scripts/native-arm64/openbox-core': fstat[f]='红线不依赖'
   else: fstat[f]='不一致'
   rows.append(('script',f,fstat[f],f'{REF}:{f}'))
