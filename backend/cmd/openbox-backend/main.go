@@ -209,8 +209,8 @@ func run(args []string) int {
 	if len(args) >= 1 && args[0] == "serve" {
 		args = serveArgs(os.Getenv)
 	}
-	// component-update plan:与上游面板同一个契约(scripts/update.sh:2612 用它决定
-	// 跨代升级时 mihomo 组件是沿用本机还是从新包下载)。只读、不联网。
+	// component-update plan / verify:与上游 526 面板同一个契约(scripts/update.sh 的组件升级
+	// 路径用它决定每个组件沿用本机还是下载,并在替换前核对暂存目录)。只读、不联网。
 	if len(args) >= 1 && args[0] == "component-update" {
 		return runComponentUpdate(args[1:])
 	}
@@ -4062,6 +4062,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			wait = withVTerm(ctx)
 		}
 		sweepVTerm(vterm, log)
+		// 旧布局(v1.1.581 及以前)留在 <root>/geodata 的规则库目录:一次性清理(见 geomigrate.go)。
+		migrateLegacyGeoDir(cfg.InstallRoot, cfg.GeoDir, appVersion, log)
 		return wait
 	}
 
