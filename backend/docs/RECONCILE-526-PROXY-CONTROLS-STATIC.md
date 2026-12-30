@@ -49,3 +49,4 @@
 - 空态与三语：空订阅态两内核两机均通过（见上）。
 - 本地校验：`npm run type-check`、`npm run build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n`（2793/2793/2793，上游 2876）、`git diff --check`、`scripts/check-eol.sh` 通过。
 - 设备恢复：两机最终均 sing-box running、pending=false；`/api/storage` 的 `config/cache` 与测试前基线逐项 diff=0（含 `config/collapse-group-map`、`config/language=zh-CN`、排序基线值）；`.5` 无 dist 变更；`.6` 保留新 dist、删除 `dist.baseline-proxy` 与 `/tmp/dist-proxy.tar.gz`。订阅刷新带来的 `updatedAt` 与 `usage` 流量统计更新属正常刷新结果，节点列表仍 18 个未改。无凭据写入产物。
+- CI：`df259304` 的 Backend CI run `52671890993`（Test / Build (amd64) / Build (arm64)）全 success。

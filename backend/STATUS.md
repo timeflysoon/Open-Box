@@ -1137,3 +1137,4 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 真机：`.6` 部署新 dist（`ProxiesPage-tZJObiCK.js`），`.5/.6` × sing-box/mihomo × 三语共 12 组 + 空态 4 组通过；顶栏/设置/折叠/测速/刷新/节点端口抽屉均与 526 对齐（仅自研节点端口按 E 保留），见文档。
 - 校验：`npm run type-check`、`npm run build`（635 `.gz`）、`verify-i18n.py --upstream E:/tmp/up526-i18n`（2793/2793/2793）、`git diff --check` / `check-eol.sh` 通过；两机恢复 sing-box running、pending=false，存储与基线 diff=0，`.6` 临时 dist 备份已清理。
 - 推送：待提交后补记 CI run。
+- 推送：`df259304` 的 Backend CI run `52671890993`（Test / Build (amd64) / Build (arm64)）全 success。
