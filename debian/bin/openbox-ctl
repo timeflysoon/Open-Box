@@ -496,6 +496,10 @@ post_stop() {
 }
 
 case "$1" in
+	start|stop|restart|pre-start|post-stop) openbox_clear_stale_dns_transition ;;
+esac
+
+case "$1" in
 	pre-start) pre_start ;;
 	post-stop) post_stop ;;
 	# 连续崩溃触发 systemd 的启动限流后,单位处于 failed,不先 reset-failed 的话 start 会被拒(start request repeated too quickly)

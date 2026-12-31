@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "defaultId": "bg-seed-06",
+  "items": [
+    {
+      "id": "bg-seed-01",
+      "file": "bg-seed-01.jpg",
+      "name": "starlight.jpg",
+      "mime": "image/jpeg"
+    },
+    {
+      "id": "bg-seed-02",
+      "file": "bg-seed-02.jpg",
+      "name": "misty-hills.jpg",
+      "mime": "image/jpeg"
+    },
+    {
+      "id": "bg-seed-03",
+      "file": "bg-seed-03.png",
+      "name": "hexagons.png",
+      "mime": "image/png"
+    },
+    {
+      "id": "bg-seed-04",
+      "file": "bg-seed-04.jpg",
+      "name": "cobalt-rings.jpg",
+      "mime": "image/jpeg"
+    },
+    {
+      "id": "bg-seed-05",
+      "file": "bg-seed-05.jpg",
+      "name": "sunset-ridge.jpg",
+      "mime": "image/jpeg"
+    },
+    {
+      "id": "bg-seed-06",
+      "file": "bg-seed-06.jpg",
+      "name": "amber-stripes.jpg",
+      "mime": "image/jpeg"
+    },
+    {
+      "id": "bg-seed-07",
+      "file": "bg-seed-07.jpg",
+      "name": "desert-dunes.jpg",
+      "mime": "image/jpeg"
+    },
+    {
+      "id": "bg-seed-08",
+      "file": "bg-seed-08.png",
+      "name": "prism-heart.png",
+      "mime": "image/png"
+    },
+    {
+      "id": "bg-seed-09",
+      "file": "bg-seed-09.jpg",
+      "name": "dawn-redwoods.jpg",
+      "mime": "image/jpeg"
+    },
+    {
+      "id": "bg-seed-10",
+      "file": "bg-seed-10.jpg",
+      "name": "dark-wood.jpg",
+      "mime": "image/jpeg"
+    },
+    {
+      "id": "bg-seed-11",
+      "file": "bg-seed-11.jpg",
+      "name": "aurora-fluid.jpg",
+      "mime": "image/jpeg"
+    },
+    {
+      "id": "bg-seed-12",
+      "file": "bg-seed-12.png",
+      "name": "soft-glow.png",
+      "mime": "image/png"
+    }
+  ]
+}

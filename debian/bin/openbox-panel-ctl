@@ -8,6 +8,21 @@ case "$1" in
 	enable|disable) exec systemctl -q "$1" "$UNIT" ;;
 	enabled) exec systemctl -q is-enabled "$UNIT" ;;
 	running) exec systemctl -q is-active "$UNIT" ;;
+	set-timezone)
+		# 供受 ProtectSystem 保护的面板在 timedatectl 不可用时经 systemd-run 调用。
+		zone=${2:-}
+		case "$zone" in ''|/*|*..*|*[!A-Za-z0-9/+_-]*) exit 2 ;; esac
+		[ -f "/usr/share/zoneinfo/$zone" ] && [ ! -d /etc/localtime ] && [ ! -d /etc/timezone ] || exit 1
+		stage=$(mktemp -d /etc/.openbox-timezone.XXXXXX) || exit 1
+		trap 'rm -f "$stage/localtime" "$stage/timezone"; rmdir "$stage"' EXIT
+		trap 'exit 1' INT TERM HUP
+		ln -s "/usr/share/zoneinfo/$zone" "$stage/localtime" &&
+			printf '%s\n' "$zone" > "$stage/timezone" &&
+			chmod 644 "$stage/timezone" &&
+			mv -f "$stage/localtime" /etc/localtime &&
+			mv -f "$stage/timezone" /etc/timezone
+		exit $?
+		;;
 	status)
 		if systemctl -q is-active "$UNIT"; then
 			echo "running"
@@ -17,7 +32,7 @@ case "$1" in
 		exit 3
 		;;
 	*)
-		echo "Usage: $0 {start|stop|restart|reload|enable|disable|enabled|running|status}" >&2
+		echo "Usage: $0 {start|stop|restart|reload|enable|disable|enabled|running|status|set-timezone <zone>}" >&2
 		exit 1
 		;;
 esac

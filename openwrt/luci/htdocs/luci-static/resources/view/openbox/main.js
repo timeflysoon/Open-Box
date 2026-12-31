@@ -16,14 +16,14 @@ var I18N = {
 	'zh-Hans': {
 		'Full management lives in the Open-Box panel:':
 			'完整管理请到 Open-Box 面板:',
-		'Password:': '密码:',
-		'View password': '查看密码',
+		'Password is set. To reset it, sign in as root over SSH and run': '密码已设置。重置时，请以 root 登录 SSH 并运行',
+		'Password status': '密码状态',
 		'Panel password': '面板密码',
 		'Reading...': '正在读取…',
 		'Panel address: %s': '面板地址:%s',
 		'No password yet. Open %s in a browser and set one on first visit.': '还没有设置密码。用浏览器打开 %s,首次打开时设置。',
-		'Could not read the password (the panel database is missing, or the Node runtime is unavailable).':
-			'读不到密码(面板数据库不在,或 Node 运行时不可用)。',
+		'Could not read password status. Check the panel database and program.':
+			'无法读取密码状态，请检查面板数据库和程序。',
 		'Core': '内核',
 		'%s core': '%s 内核',
 		'Select core': '选择内核',
@@ -140,14 +140,14 @@ var I18N = {
 	'zh-Hant': {
 		'Full management lives in the Open-Box panel:':
 			'完整管理請到 Open-Box 面板:',
-		'Password:': '密碼:',
-		'View password': '檢視密碼',
+		'Password is set. To reset it, sign in as root over SSH and run': '密碼已設定。重設時，請以 root 登入 SSH 並執行',
+		'Password status': '密碼狀態',
 		'Panel password': '面板密碼',
 		'Reading...': '正在讀取…',
 		'Panel address: %s': '面板位址:%s',
 		'No password yet. Open %s in a browser and set one on first visit.': '還沒有設定密碼。用瀏覽器開啟 %s,首次開啟時設定。',
-		'Could not read the password (the panel database is missing, or the Node runtime is unavailable).':
-			'讀不到密碼(面板資料庫不在,或 Node 執行環境不可用)。',
+		'Could not read password status. Check the panel database and program.':
+			'無法讀取密碼狀態，請檢查面板資料庫和程式。',
 		'Core': '核心',
 		'%s core': '%s 核心',
 		'Select core': '選擇核心',
@@ -532,14 +532,10 @@ function checkLatestInBrowser() {
 
 var CLI_PATH = '/opt/open-box/openwrt/bin/open-box';
 
-// 面板密码:忘了密码的人打开这个页面就能看到(SSH 下敲 open-box 也能看)。面板密码本来就明文存在这台路由器上,
-// 能登进 LuCI 的人(root)早已能控制整台机器,这里不多泄露什么。走 fs.exec 调随包的命令行 `open-box password`
-// (只读打开面板数据库),需要 ACL 里对该路径的 exec 授权——这条授权是和本功能一起加的,升级时 rpcd 会因
-// 权限文件变化而重启、LuCI 要重新登录一次;万一还是旧会话(被拒绝)或命令不在,读不到就不显示,不影响页面其它部分。
-// 退出码:0 = stdout 是密码;3 = 还没设置过(首次打开面板时设置);其它 = 读不了。
+// 只读取退出码。旧版命令可能在 stdout 返回明文，始终忽略。
 function readPanelPassword() {
 	return fs.exec(CLI_PATH, [ 'password' ]).then(function (res) {
-		if (res && res.code === 0) return { state: 'set', password: String(res.stdout || '').replace(/\r?\n$/, '') };
+		if (res && res.code === 0) return { state: 'set' };
 		if (res && res.code === 3) return { state: 'unset' };
 		return { state: 'unknown' };
 	}).catch(function () { return { state: 'unknown' }; });
@@ -1286,21 +1282,19 @@ return view.extend({
 			input.select();
 		}
 
-		// 「查看密码」:点了才去读(readPanelPassword 走 open-box password)。
-		// 三种结果各有各的说法:读到了就显示;还没设置就告诉他去面板首次设置;读不到就说明原因。
 		function showPasswordDialog() {
 			ui.showModal(tr('Panel password'), [ E('p', { 'class': 'spinning' }, tr('Reading...')) ]);
 			return readPanelPassword().then(function (pw) {
 				var body;
 				if (pw.state === 'set') {
 					body = [
-						E('p', { 'class': 'ob-pw-modal' }, [ tr('Password:'), E('code', {}, pw.password) ]),
+						E('p', { 'class': 'ob-pw-modal' }, [ tr('Password is set. To reset it, sign in as root over SSH and run'), E('code', {}, 'open-box password --reset') ]),
 						E('p', { 'style': 'opacity:.75;font-size:90%' }, fmt('Panel address: %s', panelUrl)),
 					];
 				} else if (pw.state === 'unset') {
 					body = [ E('p', {}, fmt('No password yet. Open %s in a browser and set one on first visit.', panelUrl)) ];
 				} else {
-					body = [ E('p', {}, tr('Could not read the password (the panel database is missing, or the Node runtime is unavailable).')) ];
+					body = [ E('p', {}, tr('Could not read password status. Check the panel database and program.')) ];
 				}
 				body.push(E('div', { 'class': 'right', 'style': BTNROW }, [
 					E('button', { 'class': 'cbi-button', 'click': function () { ui.hideModal(); } }, tr('Close'))
@@ -1838,7 +1832,7 @@ return view.extend({
 					E('button', {
 						'class': 'cbi-button cbi-button-neutral ob-pw-btn',
 						'click': ui.createHandlerFn(self, showPasswordDialog)
-					}, tr('View password')),
+					}, tr('Password status')),
 					E('button', { 'class': 'cbi-button cbi-button-negative',
 						'click': ui.createHandlerFn(self, function () { return showUninstallDialog(); }) },
 						tr('Uninstall Open-Box'))
