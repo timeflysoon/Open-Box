@@ -57,6 +57,13 @@ def main():
             if m.name.endswith(".srs"):
                 geodata += m.size
                 geo_names.add(os.path.basename(m.name)[: -len(".srs")])
+            elif os.path.basename(m.name) == "geodata.tar.gz":
+                # 526 布局:随包规则库打成 geodata.tar.gz,解压体积与分类要进里面数
+                with tarfile.open(fileobj=tar.extractfile(m), mode="r:gz") as inner:
+                    for im in inner:
+                        if im.isfile() and im.name.endswith(".srs"):
+                            geodata += im.size
+                            geo_names.add(os.path.basename(im.name)[: -len(".srs")])
             if m.name.endswith(".BUILD-INFO.json"):
                 info_files[os.path.basename(m.name)[: -len(".BUILD-INFO.json")]] = m
             if os.path.basename(m.name) == "BUILD-INFO.json":
