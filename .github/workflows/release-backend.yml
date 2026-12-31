@@ -340,30 +340,7 @@ jobs:
               has_file "$f" || { echo "包里缺规则库文件 $f(INCLUDE_GEODATA=1)" >&2; exit 1; }
             done
             # 526 布局:manifest.json + geodata.tar.gz。逐成员核对 sha256 与份数(不能只看文件在)。
-            python3 - <<'PY'
-            import glob, hashlib, io, json, tarfile
-            arc = sorted(glob.glob('pkg/*.tar.gz'))[0]
-            with tarfile.open(arc, 'r:gz') as t:
-                names = {m.name: m for m in t.getmembers() if m.isfile()}
-                def pick(suffix):
-                    return next(v for k, v in names.items() if k == suffix or k.endswith('/' + suffix))
-                mf = json.loads(t.extractfile(pick('panel/server/resources/geodata/manifest.json')).read())
-                raw = t.extractfile(pick('panel/server/resources/geodata/geodata.tar.gz')).read()
-            with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as g:
-                files = {}
-                for m in g:
-                    if not m.isfile():
-                        continue
-                    data = g.extractfile(m).read()
-                    files[m.name] = hashlib.sha256(data).hexdigest()
-            assert set(files) == set(mf['files']), 'geodata.tar.gz 成员与 manifest.json 对不上'
-            assert all(files[n] == mf['files'][n] for n in files), 'geodata 成员哈希与 manifest.json 对不上'
-            site = sum(1 for n in files if n.startswith('geosite-'))
-            ip = sum(1 for n in files if n.startswith('geoip-'))
-            assert site == mf['counts']['geosite'] and ip == mf['counts']['geoip'], 'counts 对不上'
-            assert site >= 1000 and ip >= 100, f'规则库分类太少(geosite={site} geoip={ip})'
-            print(f'规则库已随包:geosite {site} 份 / geoip {ip} 份')
-            PY
+            python3 backend/packaging/verify_geodata_bundle.py
           fi
           echo "文件数:$(wc -l < /tmp/files.txt)"
 
