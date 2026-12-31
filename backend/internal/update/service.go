@@ -16,7 +16,7 @@ type Channel struct {
 	Prefix string `json:"prefix"`
 }
 
-// Progress 对应前端 OpenboxUpdateProgress。没有在升级时 stage 为 "idle"、running 为 false。
+// Progress 对应前端 OpenboxUpdateProgress。没有在升级时 stage 为空串(与上游 526 一致)、running 为 false。
 type Progress struct {
 	Stage       string   `json:"stage"`
 	Pid         string   `json:"pid"`
@@ -101,7 +101,7 @@ func (s *Service) channel() Channel {
 
 // Status 返回当前状态。只读本进程已知的东西,不联网。
 func (s *Service) Status(ctx context.Context) Status {
-	st := Status{Version: s.Version, BuiltAt: s.BuiltAt, Channel: s.channel(), Status: Progress{Stage: "idle"}}
+	st := Status{Version: s.Version, BuiltAt: s.BuiltAt, Channel: s.channel(), Status: Progress{}}
 	if s.KernelVersion != nil {
 		st.SingboxVersion = s.KernelVersion(ctx)
 	}

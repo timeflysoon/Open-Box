@@ -266,12 +266,6 @@ func run(args []string) int {
 		log.Error("初始化目录失败", "err", err)
 		return 1
 	}
-	// 旧版面板自更新(v1.1.501–581 的 replaceList 不带 panel/server/resources/geodata)之后,
-	// 新二进制这里按新旧选源把规则库补成 526 布局(见 georepair.go);两个源都不可用时只记日志,面板照常起。
-	if av, _ := installedVersion(cfg.InstallRoot); true {
-		repairGeoLayout(cfg.InstallRoot, cfg.GeoDir, cfg.DataDir, av, log)
-	}
-
 	srv, background, err := newApp(cfg, log)
 	if err != nil {
 		log.Error("初始化失败", "err", err)
@@ -4074,9 +4068,6 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			wait = withVTerm(ctx)
 		}
 		sweepVTerm(vterm, log)
-		// 旧布局(v1.1.581 及以前)留在 <root>/geodata 的规则库目录:一次性清理(见 geomigrate.go)。
-		// 要等新规则库逐成员校验通过、且本次升级的 journal 已是 healthy(旧版面板自更新的自检是并发的)。
-		go waitJournalThenRetireLegacyGeo(ctx, cfg, appVersion, log)
 		return wait
 	}
 

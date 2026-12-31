@@ -1177,3 +1177,8 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - 真机 .5 实测：路径 1（v1.1.581 面板内更新 v1.1.583，from=staging，旧根已清）；路径 2（只有旧根，from=oldroot，`init.d start`→health 2s，VmHWM 44MB，旧根已清）。
 - 文档：ALIGNMENT.md 新增「非例外但属 main 独有的项」（mihomo 内核拆分、geodata 来源、旧布局自愈、待补差距 components.json / status.stage）。
 - 推送：`b5442767`（geodata 对齐）、`e81ddc59e`（修 release-backend.yml heredoc 缩进）。
+
+## 2026-12-31 v1.1.582 发布后：删旧布局启动自愈、status.stage 对齐 526
+
+- 删除 `cmd/openbox-backend/georepair.go`、`geomigrate.go` 及测试，`main.go` 去掉启动时的 `repairGeoLayout` 与后台 `waitJournalThenRetireLegacyGeo`（v1.1.582 已发布，仓库只留最新一个 release，旧版 v1.1.581 不再可升，临时兼容到期）。ALIGNMENT 的「临时兼容」段删除。
+- `internal/update/service.go`：空闲时 `status.stage` 由 `"idle"` 改为空串 `""`，与 526 真机 `update/status` 一致（对照 .6：`"stage":""`；main v1.1.582 是 `"idle"`）。测试同步。

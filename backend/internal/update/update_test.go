@@ -233,7 +233,7 @@ func TestServiceStatusRecoversJournalAfterRestart(t *testing.T) {
 	}
 	// 别的版本留下的旧日志不能当成当前升级结果。
 	write(&Journal{Status: JournalHealthy, From: "v1.1.557", To: "v1.1.560", Message: "已升级到 v1.1.560"})
-	if got := s.Status(context.Background()).Status; got.Stage != "idle" {
+	if got := s.Status(context.Background()).Status; got.Stage != "" {
 		t.Fatalf("旧版本 healthy 不应覆盖当前状态, got=%+v", got)
 	}
 	// 回滚/失败也属于终态,重启后应继续给前端失败结论。
@@ -283,7 +283,7 @@ func TestServiceStatusRunCancel(t *testing.T) {
 		KernelVersion: func(context.Context) string { return "1.14.4" },
 		MihomoVersion: func(context.Context) string { return "1.19.0" }}
 	st := s.Status(context.Background())
-	if st.Version != "v0.1.382-main.1" || st.SingboxVersion != "1.14.4" || st.MihomoVersion != "1.19.0" || st.BuiltAt == "" || st.Channel != (Channel{"direct", ""}) || st.Status.Running || st.Status.Stage != "idle" {
+	if st.Version != "v0.1.382-main.1" || st.SingboxVersion != "1.14.4" || st.MihomoVersion != "1.19.0" || st.BuiltAt == "" || st.Channel != (Channel{"direct", ""}) || st.Status.Running || st.Status.Stage != "" {
 		t.Errorf("%+v", st)
 	}
 	if st.Status.Pid != "" || st.Status.Attempts != "" || st.Status.Item != "" || st.Status.Source != "" || st.Status.SourceLabel != "" || st.Status.SpeedBps != nil {
