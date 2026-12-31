@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,11 +17,13 @@ import (
 func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 func TestHealthAndNotFound(t *testing.T) {
-	s := New(Options{Logger: quietLogger(), Version: "t1", DBPath: "/opt/open-box/data/openbox.sqlite"})
+	s := New(Options{Logger: quietLogger(), Version: "t1"})
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/api/health", nil))
-	// 与上游 v0.1.509 逐键一致:{dbPath, ok},不再带 version
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"dbPath":"/opt/open-box/data/openbox.sqlite"`) || strings.Contains(rec.Body.String(), `"version"`) {
+	// 与上游 v0.1.530 逐键一致:{ok, pid, version},不再带 dbPath
+	var health map[string]any
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &health) != nil || len(health) != 3 ||
+		health["ok"] != true || health["version"] != "t1" || health["pid"] != float64(os.Getpid()) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 

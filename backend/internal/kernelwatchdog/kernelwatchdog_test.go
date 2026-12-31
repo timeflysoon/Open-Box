@@ -16,6 +16,8 @@ type fakeKernel struct {
 	running   bool
 	autostart bool
 	busy      bool
+	// deployStageRunning 持久化部署状态为 running(530 的 isDeployStageRunning)。
+	deployStageRunning bool
 	// restartErr 非空:拉起内核这一步直接失败。
 	restartErr error
 	// stayDown:拉起之后内核仍然没在跑(模拟拉起失败)。
@@ -82,6 +84,12 @@ func (f *fakeKernel) Busy() bool {
 	return f.busy
 }
 
+func (f *fakeKernel) DeployStageRunning() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.deployStageRunning
+}
+
 func (f *fakeKernel) PanelRestartedAt() time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -109,6 +117,37 @@ func newWD(k *fakeKernel, now func() time.Time) *Watchdog {
 	})
 }
 
+func TestWatchdogWaitsOneIntervalBeforeFirstCheck(t *testing.T) {
+	k := &fakeKernel{running: false, autostart: true}
+	w := New(k, Options{
+		Interval: 80 * time.Millisecond, Grace: time.Minute, Window: 10 * time.Minute,
+		VerifyAfter: time.Millisecond, VerifyWait: 2 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { w.Run(ctx); close(done) }()
+	time.Sleep(20 * time.Millisecond)
+	if r, _, _ := k.snapshot(); r != 0 {
+		cancel()
+		<-done
+		t.Fatalf("启动后的第一个间隔内不应检查/拉起内核: restarted=%d", r)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		if r, _, _ := k.snapshot(); r == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("等待一个间隔后应执行首次检查并拉起内核")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+}
+
 func TestWatchdogIgnoresHealthyAndGuardedStates(t *testing.T) {
 	now := time.Now()
 	cases := []struct {
@@ -118,6 +157,7 @@ func TestWatchdogIgnoresHealthyAndGuardedStates(t *testing.T) {
 		{"内核在跑", &fakeKernel{running: true, autostart: true}},
 		{"自启关着(用户手动停的 / 回滚关掉的)", &fakeKernel{running: false, autostart: false}},
 		{"部署正在进行", &fakeKernel{running: false, autostart: true, busy: true}},
+		{"持久化部署状态 running", &fakeKernel{running: false, autostart: true, deployStageRunning: true}},
 		{"读不到状态", &fakeKernel{running: false, autostart: true, runErr: errors.New("ubus 挂了")}},
 		{"面板刚重启过内核(宽限内)", &fakeKernel{running: false, autostart: true, panelReset: now.Add(-10 * time.Second)}},
 	}

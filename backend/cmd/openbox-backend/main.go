@@ -782,7 +782,6 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	srv := server.New(server.Options{
 		Logger:     log,
 		Version:    appVersion,
-		DBPath:     filepath.Join(cfg.DataDir, "openbox.sqlite"),
 		Middleware: []server.Middleware{apikeys.Require(apiKeySvc), authapi.Require(authMgr)},
 	})
 	authapi.Register(srv.Mux(), authapi.Deps{Auth: authMgr, Log: log, DisableAPIKeys: func() (int, int, error) {
@@ -2862,6 +2861,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		name: cfg.CoreService,
 		comm: func() string { k, _ := kernelOf(); return k },
 		busy: deploySvc.Busy,
+		deployStageRunning: func() bool {
+			st, err := deploySvc.State()
+			return err == nil && st.Stage == "running"
+		},
 		fuse: func(ctx context.Context) error {
 			rollbackToDirect.Run(ctx)
 			if _, err := svcCtl.Do(ctx, cfg.CoreService, "disable"); err != nil {

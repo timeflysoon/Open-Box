@@ -55,6 +55,8 @@ type Kernel interface {
 	Fuse(ctx context.Context) error
 	// Busy 此刻有没有部署在跑。
 	Busy() bool
+	// DeployStageRunning 持久化的最近一次部署状态是否是 running(530 的 isDeployStageRunning)。
+	DeployStageRunning() bool
 	// PanelRestartedAt 面板最近一次重启内核的时刻;零值 = 没有。
 	PanelRestartedAt() time.Time
 	// Record 把结论写回最近一次部署状态(熔断时用)。
@@ -122,15 +124,17 @@ func (w *Watchdog) Run(ctx context.Context) {
 	}
 	t := time.NewTicker(w.opts.Interval)
 	defer t.Stop()
+	// 530 的 Start 先在 timer 上等一个间隔再 CheckOnce，不在刚启动时立刻检查：
+	// 升级脚本刚拉起新面板后马上会自己跑 deploy，此前的立即检查会抢先把内核拉起、和更新流程抢 dnsmasq。
 	for {
-		start := time.Now()
-		w.Check(ctx)
-		taskmetrics.Observe("watchdog.check", time.Since(start), nil)
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
+		start := time.Now()
+		w.Check(ctx)
+		taskmetrics.Observe("watchdog.check", time.Since(start), nil)
 	}
 }
 
@@ -140,6 +144,9 @@ func (w *Watchdog) Check(ctx context.Context) {
 		return
 	}
 	if w.k.Busy() {
+		return
+	}
+	if w.k.DeployStageRunning() {
 		return
 	}
 	if at := w.k.PanelRestartedAt(); !at.IsZero() && w.opts.Now().Sub(at) < w.opts.Grace {

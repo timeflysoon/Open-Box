@@ -21,6 +21,8 @@ type kernelWatchdogAdapter struct {
 	comm func() string
 	// busy 有部署在跑时不动作。
 	busy func() bool
+	// deployStageRunning 持久化部署状态是不是 running(530 的 isDeployStageRunning)。
+	deployStageRunning func() bool
 	// fuse 熔断:停内核 → 还原 DNS → 撤代理侧防火墙 → 关开机自启。
 	fuse func(ctx context.Context) error
 	// record 把熔断结论写回最近一次部署状态。
@@ -98,6 +100,10 @@ func (a kernelWatchdogAdapter) CrashSummary(ctx context.Context) string {
 func (a kernelWatchdogAdapter) Fuse(ctx context.Context) error { return a.fuse(ctx) }
 
 func (a kernelWatchdogAdapter) Busy() bool { return a.busy != nil && a.busy() }
+
+func (a kernelWatchdogAdapter) DeployStageRunning() bool {
+	return a.deployStageRunning != nil && a.deployStageRunning()
+}
 
 func (a kernelWatchdogAdapter) PanelRestartedAt() time.Time { return kernelrestart.Last() }
 
