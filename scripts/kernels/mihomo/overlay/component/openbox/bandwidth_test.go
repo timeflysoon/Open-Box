@@ -182,60 +182,6 @@ func TestOpenBoxBandwidthAliasesShareLoad(t *testing.T) {
 		t.Fatal("released reservations retained")
 	}
 }
-func TestOpenBoxBandwidthBusinessPreferenceSharesAtomicOccupancy(t *testing.T) {
-	s := NewBandwidthState()
-	s.SetAliases(map[string]string{"a": "physical-a", "alias-a": "physical-a", "b": "physical-b", "c": "physical-c"})
-	tags := []string{"a", "b", "c"}
-	weights := map[string]float64{"a": 1.9, "b": 1.4, "c": 1}
-	preferC := func(baseline int, eligible []int) int {
-		for _, i := range eligible {
-			if tags[i] == "c" {
-				return i
-			}
-		}
-		return baseline
-	}
-	if got := s.PickWithPreference(tags, weights, "one", preferC); got != 2 {
-		t.Fatal("idle C not selectable", got)
-	}
-	if got := s.PickWithPreference(tags, weights, "two", preferC); got == 2 {
-		t.Fatal("busy C won over idle candidates")
-	}
-	s.Release("c", []string{"one"})
-	// The callback cannot forge an out-of-tier choice.
-	s.Reserve("alias-a", []string{"external"})
-	if got := s.PickWithPreference(tags, weights, "three", func(int, []int) int { return 0 }); got == 0 {
-		t.Fatal("preference escaped alias occupancy guard")
-	}
-}
-func TestOpenBoxBandwidthBusinessConcurrentReservationsStayBalanced(t *testing.T) {
-	s := NewBandwidthState()
-	tags := []string{"a", "b", "c"}
-	weights := map[string]float64{"a": 1, "b": 1, "c": 1}
-	var wg sync.WaitGroup
-	for i := 0; i < 90; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			s.PickWithPreference(tags, weights, "group", func(baseline int, eligible []int) int {
-				for _, i := range eligible {
-					if i == 2 {
-						return i
-					}
-				}
-				return baseline
-			})
-		}()
-	}
-	wg.Wait()
-	s.access.Lock()
-	defer s.access.Unlock()
-	for _, tag := range tags {
-		if s.active[tag] != 30 {
-			t.Fatalf("unbalanced atomic preference: %v", s.active)
-		}
-	}
-}
 func TestOpenBoxBandwidthFailedProbeCannotBorrowMedianAndWeightedTierPreference(t *testing.T) {
 	s := NewBandwidthState()
 	now := time.Now()
@@ -266,7 +212,7 @@ func TestOpenBoxBandwidthFailedProbeCannotBorrowMedianAndWeightedTierPreference(
 
 	// Weighted occupancy tier: when high-weight A has 4 active connections and
 	// peer-tier B has 3 active connections (lower weighted load ratio 3/wB < 5/wA),
-	// PickWithPreference must expose B in eligible so businessPreference keeps working.
+	// PickWithPreference must expose B in eligible for the weighted occupancy tier.
 	ws := NewBandwidthState()
 	tags := []string{"a", "b"}
 	weights := LoadBalanceWeightsFromScores(map[string]float64{"a": 95, "b": 82})
@@ -285,7 +231,7 @@ func TestOpenBoxBandwidthFailedProbeCannotBorrowMedianAndWeightedTierPreference(
 		return baseline
 	})
 	if picked != 1 {
-		t.Fatalf("weighted steady-state blocked lower-ratio peer B from businessPreference tier: picked=%d weights=%v", picked, weights)
+		t.Fatalf("weighted steady-state blocked lower-ratio peer B from preference tier: picked=%d weights=%v", picked, weights)
 	}
 }
 func TestOpenBoxBandwidthThreeTierHierarchyAndFallbacks(t *testing.T) {
@@ -792,7 +738,7 @@ func BenchmarkOpenBoxBandwidthScoring(b *testing.B) {
 				}
 			}
 		})
-		b.Run(tc.name+"Business", func(b *testing.B) {
+		b.Run(tc.name+"Scored", func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				_, weights, all, _ := s.SelectionScores(probes, tc.tried, now, nil, true)

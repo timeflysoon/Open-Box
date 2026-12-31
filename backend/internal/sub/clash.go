@@ -949,7 +949,121 @@ func clashWireguard(m map[string]any) map[string]any {
 	if n, ok := positiveInt(m["mtu"]); ok {
 		f["mtu"] = n
 	}
+	if n, ok := positiveInt(m["workers"]); ok && n <= 65535 {
+		f["workers"] = n
+	}
+	for _, key := range []string{"persistent-keepalive", "persistent_keepalive"} {
+		if n, ok := positiveInt(m[key]); ok && n <= 65535 {
+			f["persistent_keepalive_interval"] = n
+			break
+		}
+	}
+	if reserved := clashWireguardReserved(m["reserved"]); len(reserved) == 3 {
+		f["reserved"] = reserved
+	}
+	if allowed := clashStringList(m["allowed-ips"], m["allowed_ips"]); len(allowed) > 0 {
+		f["allowed_ips"] = allowed
+	}
+	if amnezia := clashAmneziaOptions(m); len(amnezia) > 0 {
+		f["amnezia"] = amnezia
+	}
 	return f
+}
+
+func clashWireguardReserved(v any) []int {
+	var out []int
+	switch x := v.(type) {
+	case []any:
+		for _, item := range x {
+			n, ok := positiveIntOrZero(item)
+			if !ok || n > 255 {
+				return nil
+			}
+			out = append(out, n)
+		}
+	case string:
+		for _, part := range strings.Split(x, ",") {
+			n, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil || n < 0 || n > 255 {
+				return nil
+			}
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func positiveIntOrZero(v any) (int, bool) {
+	if n, ok := positiveInt(v); ok {
+		return n, true
+	}
+	if f, ok := v.(float64); ok && f == 0 {
+		return 0, true
+	}
+	if s, ok := v.(string); ok && strings.TrimSpace(s) == "0" {
+		return 0, true
+	}
+	return 0, false
+}
+
+func clashStringList(values ...any) []any {
+	for _, v := range values {
+		switch x := v.(type) {
+		case []any:
+			out := make([]any, 0, len(x))
+			for _, item := range x {
+				if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+					out = append(out, s)
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+		case string:
+			out := []any{}
+			for _, part := range strings.Split(x, ",") {
+				if s := strings.TrimSpace(part); s != "" {
+					out = append(out, s)
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+		}
+	}
+	return nil
+}
+
+func clashAmneziaOptions(m map[string]any) map[string]any {
+	source, _ := m["amnezia-wg-option"].(map[string]any)
+	if source == nil {
+		source, _ = m["amnezia_wg_option"].(map[string]any)
+	}
+	if source == nil {
+		// 部分 Clash 订阅把 AmneziaWG 参数平铺在节点上。
+		source = m
+	}
+	keys := []string{"jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4"}
+	out := map[string]any{}
+	for _, k := range keys {
+		if v, ok := source[k]; ok {
+			if n, ok := positiveInt(v); ok {
+				out[k] = n
+			}
+		}
+	}
+	for _, k := range []string{"i1", "i2", "i3", "i4", "i5"} {
+		if v, ok := source[k].(string); ok && strings.TrimSpace(v) != "" {
+			out[k] = strings.TrimSpace(v)
+		}
+	}
+	// jmin/jmax 必须满足 jmin <= jmax；不合法时整组丢弃，避免生成内核拒绝的配置。
+	if jmin, ok1 := out["jmin"].(int); ok1 {
+		if jmax, ok2 := out["jmax"].(int); ok2 && jmin > jmax {
+			return nil
+		}
+	}
+	return out
 }
 
 func clashTUIC(m map[string]any) (map[string]any, error) {

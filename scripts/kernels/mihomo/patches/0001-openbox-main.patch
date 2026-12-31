@@ -115,7 +115,7 @@ index 422232b..e64b582 100644
  	if t == 0 {
  		// a zero delay means a failed test to callers, so report a test
 diff --git a/adapter/outbound/anytls.go b/adapter/outbound/anytls.go
-index 9978661..c8f47ff 100644
+index 9978661..c5c3b6a 100644
 --- a/adapter/outbound/anytls.go
 +++ b/adapter/outbound/anytls.go
 @@ -3,6 +3,7 @@ package outbound
@@ -188,24 +188,7 @@ index 9978661..c8f47ff 100644
  }
  
  func (t *AnyTLS) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn, err error) {
-@@ -86,6 +91,16 @@ func (t *AnyTLS) ProxyInfo() C.ProxyInfo {
- 	return info
- }
- 
-+// ResetOpenBoxTransport drains idle pooled TLS sessions and prevents pre-reset
-+// active sessions from returning to the idle pool.
-+func (t *AnyTLS) ResetOpenBoxTransport() bool {
-+	if t.client != nil {
-+		t.client.Reset()
-+		return true
-+	}
-+	return false
-+}
-+
- // Close implements C.ProxyAdapter
- func (t *AnyTLS) Close() error {
- 	return t.client.Close()
-@@ -99,6 +114,7 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
+@@ -99,6 +104,7 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
  			Addr:         addr,
  			Type:         C.AnyTLS,
  			ProviderName: option.ProviderName,
@@ -213,7 +196,7 @@ index 9978661..c8f47ff 100644
  			UDP:          option.UDP,
  			TFO:          option.TFO,
  			MPTCP:        option.MPTCP,
-@@ -121,6 +137,21 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
+@@ -121,6 +127,21 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
  		MinIdleSession:           option.MinIdleSession,
  		DisableReuse:             option.DisableReuse,
  	}
@@ -235,7 +218,7 @@ index 9978661..c8f47ff 100644
  	echConfig, err := option.ECHOpts.Parse()
  	if err != nil {
  		return nil, err
-@@ -137,7 +168,17 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
+@@ -137,7 +158,17 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
  	if err != nil {
  		return nil, err
  	}
@@ -254,7 +237,7 @@ index 9978661..c8f47ff 100644
  	if shadowTLSConfig != nil {
  		securityModes = append(securityModes, "ShadowTLS")
  	}
-@@ -147,6 +188,9 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
+@@ -147,6 +178,9 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
  	if jlsConfig != nil {
  		securityModes = append(securityModes, "JLS")
  	}
@@ -264,7 +247,7 @@ index 9978661..c8f47ff 100644
  	if len(securityModes) > 1 {
  		return nil, errors.New("security modes are mutually exclusive: " + strings.Join(securityModes, ", "))
  	}
-@@ -156,12 +200,14 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
+@@ -156,12 +190,14 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
  		NameCertVerify:    option.NameCertVerify,
  		NextProtos:        option.ALPN,
  		FingerPrint:       option.Fingerprint,
@@ -280,7 +263,7 @@ index 9978661..c8f47ff 100644
  	}
  	if tlsConfig.Host == "" {
 diff --git a/adapter/outbound/base.go b/adapter/outbound/base.go
-index d6942ba..3a74948 100644
+index d6942ba..86ba225 100644
 --- a/adapter/outbound/base.go
 +++ b/adapter/outbound/base.go
 @@ -11,6 +11,7 @@ import (
@@ -362,24 +345,17 @@ index d6942ba..3a74948 100644
  	}
  }
  
-@@ -172,6 +176,16 @@ func (b *Base) DialOptions() (opts []dialer.Option) {
+@@ -172,6 +176,9 @@ func (b *Base) DialOptions() (opts []dialer.Option) {
  		opts = append(opts, dialer.WithMPTCP(true))
  	}
  
 +	if b.nodeResolver != nil {
 +		opts = append(opts, dialer.WithResolver(b.nodeResolver))
 +	}
-+	if b.name != "" {
-+		if b.dialer == nil {
-+			opts = append(opts, dialer.WithProxyName(b.name))
-+		} else if _, direct := b.dialer.(dialer.Dialer); direct {
-+			opts = append(opts, dialer.WithProxyName(b.name))
-+		}
-+	}
  	return opts
  }
  
-@@ -201,9 +215,11 @@ type BasicOption struct {
+@@ -201,9 +208,11 @@ type BasicOption struct {
  	//
  	// The following parameters are used internally, assign value by the structure decoder are disallowed
  	//
@@ -394,18 +370,18 @@ index d6942ba..3a74948 100644
  }
  
  func (b *BasicOption) NewDialer(opts []dialer.Option) C.Dialer {
-@@ -211,6 +227,10 @@ func (b *BasicOption) NewDialer(opts []dialer.Option) C.Dialer {
+@@ -211,6 +220,10 @@ func (b *BasicOption) NewDialer(opts []dialer.Option) C.Dialer {
  	if cDialer == nil {
  		if b.DialerProxy != "" {
  			cDialer = proxydialer.NewByName(b.DialerProxy, b.NewTunnel())
 +			if b.NodeResolver != nil {
 +				// Resolve the node endpoint before passing it through its upstream proxy.
-+				cDialer = openboxNodeDetour{Dialer: cDialer, resolver: dialer.NewDialer(dialer.WithOptions(opts...), dialer.WithProxyName(""), dialer.WithNetDialer(cDialer))}
++				cDialer = openboxNodeDetour{Dialer: cDialer, resolver: dialer.NewDialer(dialer.WithOptions(opts...), dialer.WithNetDialer(cDialer))}
 +			}
  		} else {
  			cDialer = dialer.NewDialer(opts...)
  		}
-@@ -222,6 +242,15 @@ func (b *BasicOption) NewTunnel() C.Tunnel {
+@@ -222,6 +235,15 @@ func (b *BasicOption) NewTunnel() C.Tunnel {
  	return b.TunnelForAPI
  }
  
@@ -642,28 +618,8 @@ index b5972c5..6b9ef09 100644
  		option:    &option,
  	}
  	outbound.dialer = option.NewDialer(outbound.DialOptions())
-diff --git a/adapter/outbound/hysteria.go b/adapter/outbound/hysteria.go
-index 2603295..d727ec2 100644
---- a/adapter/outbound/hysteria.go
-+++ b/adapter/outbound/hysteria.go
-@@ -91,6 +91,15 @@ func (h *Hysteria) genHdc(ctx context.Context) hyUtils.PacketDialer {
- 	}
- }
- 
-+// ResetOpenBoxTransport resets the pooled Hysteria v1 QUIC session.
-+func (h *Hysteria) ResetOpenBoxTransport() bool {
-+	if h.client != nil {
-+		h.client.Reset()
-+		return true
-+	}
-+	return false
-+}
-+
- // ProxyInfo implements C.ProxyAdapter
- func (h *Hysteria) ProxyInfo() C.ProxyInfo {
- 	info := h.Base.ProxyInfo()
 diff --git a/adapter/outbound/hysteria2.go b/adapter/outbound/hysteria2.go
-index 4731611..314616e 100644
+index 4731611..dce130b 100644
 --- a/adapter/outbound/hysteria2.go
 +++ b/adapter/outbound/hysteria2.go
 @@ -33,35 +33,37 @@ type Hysteria2 struct {
@@ -738,24 +694,7 @@ index 4731611..314616e 100644
  	if err != nil {
  		return nil, err
  	}
-@@ -111,6 +113,16 @@ func (h *Hysteria2) ListenPacketContext(ctx context.Context, metadata *C.Metadat
- 	return NewPacketConn(N.NewThreadSafePacketConn(pc), h), nil
- }
- 
-+// ResetOpenBoxTransport closes active/pending QUIC sessions so subsequent dials
-+// open fresh UDP sockets with the updated WAN fwmark without poisoning the client.
-+func (h *Hysteria2) ResetOpenBoxTransport() bool {
-+	if h.client != nil {
-+		_ = h.client.CloseWithError(errors.New("openbox wan exit changed"))
-+		return true
-+	}
-+	return false
-+}
-+
- // Close implements C.ProxyAdapter
- func (h *Hysteria2) Close() error {
- 	if h.client != nil {
-@@ -134,6 +146,7 @@ func NewHysteria2(option Hysteria2Option) (*Hysteria2, error) {
+@@ -134,6 +136,7 @@ func NewHysteria2(option Hysteria2Option) (*Hysteria2, error) {
  			Addr:         addr,
  			Type:         C.Hysteria2,
  			ProviderName: option.ProviderName,
@@ -763,7 +702,7 @@ index 4731611..314616e 100644
  			UDP:          true,
  			Interface:    option.Interface,
  			RoutingMark:  option.RoutingMark,
-@@ -173,10 +186,11 @@ func NewHysteria2(option Hysteria2Option) (*Hysteria2, error) {
+@@ -173,10 +176,11 @@ func NewHysteria2(option Hysteria2Option) (*Hysteria2, error) {
  			InsecureSkipVerify: option.SkipCertVerify,
  			MinVersion:         tls.VersionTLS13,
  		},
@@ -779,7 +718,7 @@ index 4731611..314616e 100644
  	})
  	if err != nil {
  		return nil, err
-@@ -260,6 +274,16 @@ func NewHysteria2(option Hysteria2Option) (*Hysteria2, error) {
+@@ -260,6 +264,16 @@ func NewHysteria2(option Hysteria2Option) (*Hysteria2, error) {
  			}
  			clientOptions.HopInterval = time.Duration(start) * time.Second
  			clientOptions.HopIntervalMax = time.Duration(end) * time.Second
@@ -796,7 +735,7 @@ index 4731611..314616e 100644
  			clientOptions.ServerPorts = serverPorts
  		}
  	}
-@@ -311,11 +335,24 @@ func NewHysteria2(option Hysteria2Option) (*Hysteria2, error) {
+@@ -311,11 +325,24 @@ func NewHysteria2(option Hysteria2Option) (*Hysteria2, error) {
  		}
  	}
  
@@ -823,28 +762,10 @@ index 4731611..314616e 100644
 +	return c.Client.DialConn(ctx, M.ParseSocksaddrHostPort(host, port))
 +}
 diff --git a/adapter/outbound/masque.go b/adapter/outbound/masque.go
-index 64b3a5e..0886d17 100644
+index 64b3a5e..e9ae997 100644
 --- a/adapter/outbound/masque.go
 +++ b/adapter/outbound/masque.go
-@@ -12,6 +12,7 @@ import (
- 	"net/netip"
- 	"strconv"
- 	"strings"
-+	"sync"
- 	"time"
- 
- 	"github.com/metacubex/mihomo/common/atomic"
-@@ -44,6 +45,9 @@ type Masque struct {
- 	runCtx    context.Context
- 	runCancel context.CancelFunc
- 	runLock   *semaphore.Weighted
-+
-+	activeCancelMu sync.Mutex
-+	activeCancel   context.CancelFunc
- 	running   atomic.Bool
- 	runDevice atomic.Bool
- 
-@@ -120,6 +124,7 @@ func NewMasque(option MasqueOption) (*Masque, error) {
+@@ -120,6 +120,7 @@ func NewMasque(option MasqueOption) (*Masque, error) {
  			Addr:         net.JoinHostPort(option.Server, strconv.Itoa(option.Port)),
  			Type:         C.Masque,
  			ProviderName: option.ProviderName,
@@ -852,64 +773,6 @@ index 64b3a5e..0886d17 100644
  			UDP:          option.UDP,
  			Interface:    option.Interface,
  			RoutingMark:  option.RoutingMark,
-@@ -365,6 +370,9 @@ func (w *Masque) startLocked(ctx context.Context) error {
- 	w.running.Store(true)
- 
- 	runCtx, runCancel := context.WithCancel(w.runCtx)
-+	w.activeCancelMu.Lock()
-+	w.activeCancel = runCancel
-+	w.activeCancelMu.Unlock()
- 	contextutils.AfterFunc(runCtx, func() {
- 		w.running.Store(false)
- 		_ = ipConn.Close()
-@@ -426,6 +434,31 @@ func (w *Masque) startLocked(ctx context.Context) error {
- 	return nil
- }
- 
-+// ResetOpenBoxTransport tears down the active MASQUE tunnel session, L4 client,
-+// and idle HTTP/2 connections so subsequent dials reconnect with the updated
-+// WAN fwmark without permanently cancelling w.runCtx.
-+func (w *Masque) ResetOpenBoxTransport() bool {
-+	evicted := false
-+	w.activeCancelMu.Lock()
-+	cancel := w.activeCancel
-+	w.activeCancel = nil
-+	w.activeCancelMu.Unlock()
-+	if cancel != nil {
-+		w.running.Store(false)
-+		cancel()
-+		evicted = true
-+	}
-+	if w.l4Client != nil {
-+		_ = w.l4Client.Close()
-+		evicted = true
-+	}
-+	if w.h2Transport != nil {
-+		w.h2Transport.CloseIdleConnections()
-+		evicted = true
-+	}
-+	return evicted
-+}
-+
- // Close implements C.ProxyAdapter
- func (w *Masque) Close() error {
- 	w.runCancel()
-@@ -446,6 +479,7 @@ func (w *Masque) dialContextL4(ctx context.Context, metadata *C.Metadata) (_ C.C
- 			r = w.resolver
- 		}
- 		options := w.DialOptions()
-+		options = append(options, dialer.WithProxyName(""))
- 		options = append(options, dialer.WithResolver(r))
- 		options = append(options, dialer.WithNetDialer(w.l4Client))
- 		conn, err = dialer.NewDialer(options...).DialContext(ctx, "tcp", metadata.RemoteAddress())
-@@ -475,6 +509,7 @@ func (w *Masque) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Con
- 			r = w.resolver
- 		}
- 		options := w.DialOptions()
-+		options = append(options, dialer.WithProxyName(""))
- 		options = append(options, dialer.WithResolver(r))
- 		options = append(options, dialer.WithNetDialer(ipStackNetDialer{stack: w.tunDevice}))
- 		conn, err = dialer.NewDialer(options...).DialContext(ctx, "tcp", metadata.RemoteAddress())
 diff --git a/adapter/outbound/naive.go b/adapter/outbound/naive.go
 index c616f8f..7ad3ec1 100644
 --- a/adapter/outbound/naive.go
@@ -1035,28 +898,8 @@ index 79dd058..e4c8456 100644
  			tp:     C.PassRule,
  			udp:    true,
  			prefer: C.DualStack,
-diff --git a/adapter/outbound/shadowquic.go b/adapter/outbound/shadowquic.go
-index 8fefe36..b959d17 100644
---- a/adapter/outbound/shadowquic.go
-+++ b/adapter/outbound/shadowquic.go
-@@ -70,6 +70,15 @@ func (s *ShadowQuic) ListenPacketContext(ctx context.Context, metadata *C.Metada
- 	return NewPacketConn(pc, s), nil
- }
- 
-+// ResetOpenBoxTransport resets the pooled ShadowQUIC session.
-+func (s *ShadowQuic) ResetOpenBoxTransport() bool {
-+	if s.client != nil {
-+		s.client.Reset()
-+		return true
-+	}
-+	return false
-+}
-+
- func (s *ShadowQuic) Close() error {
- 	if s.client != nil {
- 		return s.client.Close()
 diff --git a/adapter/outbound/shadowsocks.go b/adapter/outbound/shadowsocks.go
-index 9ca0bdc..291d90b 100644
+index 9ca0bdc..6bbab03 100644
 --- a/adapter/outbound/shadowsocks.go
 +++ b/adapter/outbound/shadowsocks.go
 @@ -8,6 +8,7 @@ import (
@@ -1123,24 +966,9 @@ index 9ca0bdc..291d90b 100644
  	if err != nil {
  		return nil, nil, err
  	}
-@@ -291,7 +299,24 @@ func (ss *ShadowSocks) SupportUOT() bool {
- 	return ss.option.UDPOverTCP
+@@ -292,6 +300,9 @@ func (ss *ShadowSocks) SupportUOT() bool {
  }
  
-+// ResetOpenBoxTransport evicts persistent QUIC/kcptun transport pools.
-+func (ss *ShadowSocks) ResetOpenBoxTransport() bool {
-+	evicted := false
-+	if ss.openBoxQUIC != nil {
-+		ss.openBoxQUIC.reset()
-+		evicted = true
-+	}
-+	if ss.kcptunClient != nil {
-+		ss.kcptunClient.Reset()
-+		evicted = true
-+	}
-+	return evicted
-+}
-+
  func (ss *ShadowSocks) Close() error {
 +	if ss.openBoxQUIC != nil {
 +		return ss.openBoxQUIC.close()
@@ -1148,7 +976,7 @@ index 9ca0bdc..291d90b 100644
  	if ss.kcptunClient != nil {
  		return ss.kcptunClient.Close()
  	}
-@@ -318,6 +343,13 @@ func NewShadowSocks(option ShadowSocksOption) (*ShadowSocks, error) {
+@@ -318,6 +329,13 @@ func NewShadowSocks(option ShadowSocksOption) (*ShadowSocks, error) {
  	obfsMode := ""
  
  	decoder := structure.NewDecoder(structure.Option{TagName: "obfs", WeaklyTypedInput: true})
@@ -1162,7 +990,7 @@ index 9ca0bdc..291d90b 100644
  	if option.Plugin == "obfs" {
  		opts := simpleObfsOption{Host: "bing.com"}
  		if err := decoder.Decode(option.PluginOpts, &opts); err != nil {
-@@ -350,6 +382,8 @@ func NewShadowSocks(option ShadowSocksOption) (*ShadowSocks, error) {
+@@ -350,6 +368,8 @@ func NewShadowSocks(option ShadowSocksOption) (*ShadowSocks, error) {
  
  		if opts.TLS {
  			v2rayOption.TLS = true
@@ -1171,7 +999,7 @@ index 9ca0bdc..291d90b 100644
  			v2rayOption.SkipCertVerify = opts.SkipCertVerify
  			v2rayOption.NameCertVerify = opts.NameCertVerify
  			v2rayOption.Fingerprint = opts.Fingerprint
-@@ -502,6 +536,7 @@ func NewShadowSocks(option ShadowSocksOption) (*ShadowSocks, error) {
+@@ -502,6 +522,7 @@ func NewShadowSocks(option ShadowSocksOption) (*ShadowSocks, error) {
  			Addr:         addr,
  			Type:         C.Shadowsocks,
  			ProviderName: option.ProviderName,
@@ -1179,7 +1007,7 @@ index 9ca0bdc..291d90b 100644
  			UDP:          option.UDP,
  			TFO:          option.TFO,
  			MPTCP:        option.MPTCP,
-@@ -522,5 +557,12 @@ func NewShadowSocks(option ShadowSocksOption) (*ShadowSocks, error) {
+@@ -522,5 +543,12 @@ func NewShadowSocks(option ShadowSocksOption) (*ShadowSocks, error) {
  		kcptunClient:    kcptunClient,
  	}
  	outbound.dialer = option.NewDialer(outbound.DialOptions())
@@ -1192,39 +1020,6 @@ index 9ca0bdc..291d90b 100644
 +	}
  	return outbound, nil
  }
-diff --git a/adapter/outbound/singmux.go b/adapter/outbound/singmux.go
-index 57a64c2..b8c285c 100644
---- a/adapter/outbound/singmux.go
-+++ b/adapter/outbound/singmux.go
-@@ -5,6 +5,7 @@ import (
- 
- 	N "github.com/metacubex/mihomo/common/net"
- 	"github.com/metacubex/mihomo/common/utils"
-+	OB "github.com/metacubex/mihomo/component/openbox"
- 	"github.com/metacubex/mihomo/component/proxydialer"
- 	C "github.com/metacubex/mihomo/constant"
- 	"github.com/metacubex/mihomo/log"
-@@ -83,6 +84,20 @@ func (s *SingMux) ProxyInfo() C.ProxyInfo {
- 	return info
- }
- 
-+// ResetOpenBoxTransport closes pooled sing-mux sessions and forwards reset
-+// to the underlying proxy adapter.
-+func (s *SingMux) ResetOpenBoxTransport() bool {
-+	evicted := false
-+	if s.client != nil {
-+		s.client.Reset()
-+		evicted = true
-+	}
-+	if resetter, ok := s.ProxyAdapter.(OB.WanTransportResetter); ok && resetter.ResetOpenBoxTransport() {
-+		evicted = true
-+	}
-+	return evicted
-+}
-+
- // Close implements C.ProxyAdapter
- func (s *SingMux) Close() error {
- 	if s.client != nil {
 diff --git a/adapter/outbound/socks5.go b/adapter/outbound/socks5.go
 index 7f3f111..a7cedc4 100644
 --- a/adapter/outbound/socks5.go
@@ -1371,31 +1166,6 @@ index 7f3f111..a7cedc4 100644
  			UDP:          option.UDP,
  			TFO:          option.TFO,
  			MPTCP:        option.MPTCP,
-diff --git a/adapter/outbound/ssh.go b/adapter/outbound/ssh.go
-index 325e723..0efb018 100644
---- a/adapter/outbound/ssh.go
-+++ b/adapter/outbound/ssh.go
-@@ -121,6 +121,20 @@ func (s *Ssh) ProxyInfo() C.ProxyInfo {
- 	return info
- }
- 
-+// ResetOpenBoxTransport closes the cached SSH client so the next dial
-+// reconnects using the updated WAN fwmark.
-+func (s *Ssh) ResetOpenBoxTransport() bool {
-+	s.cMutex.Lock()
-+	client := s.client
-+	s.client = nil
-+	s.cMutex.Unlock()
-+	if client != nil {
-+		_ = client.Close()
-+		return true
-+	}
-+	return false
-+}
-+
- // Close implements C.ProxyAdapter
- func (s *Ssh) Close() error {
- 	s.cMutex.Lock()
 diff --git a/adapter/outbound/sudoku.go b/adapter/outbound/sudoku.go
 index ef4f274..174c665 100644
 --- a/adapter/outbound/sudoku.go
@@ -1426,7 +1196,7 @@ index ef4f274..174c665 100644
  		option: &option,
  		client: tsudoku.NewClient(hs, conns),
 diff --git a/adapter/outbound/trojan.go b/adapter/outbound/trojan.go
-index d581e80..e71597e 100644
+index d581e80..8bbe9fd 100644
 --- a/adapter/outbound/trojan.go
 +++ b/adapter/outbound/trojan.go
 @@ -31,7 +31,8 @@ type Trojan struct {
@@ -1691,24 +1461,7 @@ index d581e80..e71597e 100644
  	pc := trojan.NewPacketConn(c)
  	return NewPacketConn(pc, t), err
  }
-@@ -269,9 +322,28 @@ func (t *Trojan) ProxyInfo() C.ProxyInfo {
- 	return info
- }
- 
-+// ResetOpenBoxTransport evicts persistent gRPC/QUIC transport pools.
-+func (t *Trojan) ResetOpenBoxTransport() bool {
-+	evicted := false
-+	if t.openBoxQUIC != nil {
-+		t.openBoxQUIC.reset()
-+		evicted = true
-+	}
-+	if t.gunClient != nil {
-+		_ = t.gunClient.Close()
-+		evicted = true
-+	}
-+	return evicted
-+}
-+
+@@ -272,6 +325,11 @@ func (t *Trojan) ProxyInfo() C.ProxyInfo {
  // Close implements C.ProxyAdapter
  func (t *Trojan) Close() error {
  	var errs []error
@@ -1720,7 +1473,7 @@ index d581e80..e71597e 100644
  	if t.gunClient != nil {
  		if err := t.gunClient.Close(); err != nil {
  			errs = append(errs, err)
-@@ -293,6 +365,7 @@ func NewTrojan(option TrojanOption) (*Trojan, error) {
+@@ -293,6 +351,7 @@ func NewTrojan(option TrojanOption) (*Trojan, error) {
  			Addr:         addr,
  			Type:         C.Trojan,
  			ProviderName: option.ProviderName,
@@ -1728,7 +1481,7 @@ index d581e80..e71597e 100644
  			UDP:          option.UDP,
  			TFO:          option.TFO,
  			MPTCP:        option.MPTCP,
-@@ -306,6 +379,22 @@ func NewTrojan(option TrojanOption) (*Trojan, error) {
+@@ -306,6 +365,22 @@ func NewTrojan(option TrojanOption) (*Trojan, error) {
  	t.dialer = option.NewDialer(t.DialOptions())
  
  	var err error
@@ -1751,7 +1504,7 @@ index d581e80..e71597e 100644
  	t.echConfig, err = option.ECHOpts.Parse()
  	if err != nil {
  		return nil, err
-@@ -338,6 +427,12 @@ func NewTrojan(option TrojanOption) (*Trojan, error) {
+@@ -338,6 +413,12 @@ func NewTrojan(option TrojanOption) (*Trojan, error) {
  	}
  	if t.realityConfig != nil {
  		securityModes = append(securityModes, "REALITY")
@@ -1764,7 +1517,7 @@ index d581e80..e71597e 100644
  	}
  	if len(securityModes) > 1 {
  		return nil, errors.New("security modes are mutually exclusive: " + strings.Join(securityModes, ", "))
-@@ -371,6 +466,7 @@ func NewTrojan(option TrojanOption) (*Trojan, error) {
+@@ -371,6 +452,7 @@ func NewTrojan(option TrojanOption) (*Trojan, error) {
  			SkipCertVerify:    option.SkipCertVerify,
  			NameCertVerify:    option.NameCertVerify,
  			FingerPrint:       option.Fingerprint,
@@ -1772,48 +1525,11 @@ index d581e80..e71597e 100644
  			Certificate:       option.Certificate,
  			PrivateKey:        option.PrivateKey,
  			ClientFingerprint: option.ClientFingerprint,
-diff --git a/adapter/outbound/trusttunnel.go b/adapter/outbound/trusttunnel.go
-index 81f784d..acdc41e 100644
---- a/adapter/outbound/trusttunnel.go
-+++ b/adapter/outbound/trusttunnel.go
-@@ -79,6 +79,15 @@ func (t *TrustTunnel) ProxyInfo() C.ProxyInfo {
- 	return info
- }
- 
-+// ResetOpenBoxTransport evicts pooled TrustTunnel HTTP/2 or QUIC clients.
-+func (t *TrustTunnel) ResetOpenBoxTransport() bool {
-+	if t.client != nil {
-+		_ = t.client.Close()
-+		return true
-+	}
-+	return false
-+}
-+
- // Close implements C.ProxyAdapter
- func (t *TrustTunnel) Close() error {
- 	return t.client.Close()
 diff --git a/adapter/outbound/tuic.go b/adapter/outbound/tuic.go
-index d445a11..5ba72b9 100644
+index d445a11..9c00682 100644
 --- a/adapter/outbound/tuic.go
 +++ b/adapter/outbound/tuic.go
-@@ -126,6 +126,16 @@ func (t *Tuic) dial(ctx context.Context) (quicConn *quic.Conn, err error) {
- 	return quicConn, nil
- }
- 
-+// ResetOpenBoxTransport evicts pooled QUIC clients so subsequent dials use the
-+// updated WAN fwmark.
-+func (t *Tuic) ResetOpenBoxTransport() bool {
-+	if t.client != nil {
-+		t.client.Reset()
-+		return true
-+	}
-+	return false
-+}
-+
- // ProxyInfo implements C.ProxyAdapter
- func (t *Tuic) ProxyInfo() C.ProxyInfo {
- 	info := t.Base.ProxyInfo()
-@@ -146,10 +156,11 @@ func NewTuic(option TuicOption) (*Tuic, error) {
+@@ -146,10 +146,11 @@ func NewTuic(option TuicOption) (*Tuic, error) {
  			InsecureSkipVerify: option.SkipCertVerify,
  			MinVersion:         tls.VersionTLS13,
  		},
@@ -1829,7 +1545,7 @@ index d445a11..5ba72b9 100644
  	})
  	if err != nil {
  		return nil, err
-@@ -251,6 +262,7 @@ func NewTuic(option TuicOption) (*Tuic, error) {
+@@ -251,6 +252,7 @@ func NewTuic(option TuicOption) (*Tuic, error) {
  			Addr:         addr,
  			Type:         C.Tuic,
  			ProviderName: option.ProviderName,
@@ -1838,19 +1554,10 @@ index d445a11..5ba72b9 100644
  			TFO:          option.FastOpen,
  			Interface:    option.Interface,
 diff --git a/adapter/outbound/util.go b/adapter/outbound/util.go
-index 41bc305..c856920 100644
+index 41bc305..ffc2cd3 100644
 --- a/adapter/outbound/util.go
 +++ b/adapter/outbound/util.go
-@@ -7,6 +7,8 @@ import (
- 	"net/netip"
- 	"strconv"
- 
-+	"github.com/metacubex/mihomo/component/dialer"
-+	OB "github.com/metacubex/mihomo/component/openbox"
- 	"github.com/metacubex/mihomo/component/resolver"
- 	C "github.com/metacubex/mihomo/constant"
- 	"github.com/metacubex/mihomo/transport/socks5"
-@@ -46,12 +48,34 @@ func resolveIPWithResolver(ctx context.Context, host string, prefer C.DNSPrefer,
+@@ -46,12 +46,27 @@ func resolveIPWithResolver(ctx context.Context, host string, prefer C.DNSPrefer,
  }
  
  func resolveUDPAddr(ctx context.Context, network, address string, prefer C.DNSPrefer) (*net.UDPAddr, error) {
@@ -1858,13 +1565,6 @@ index 41bc305..c856920 100644
 +}
 +
 +func (b *Base) resolveNodeUDP(ctx context.Context, address string, prefer C.DNSPrefer) (*net.UDPAddr, error) {
-+	if b.name != "" {
-+		if _, direct := b.dialer.(dialer.Dialer); direct {
-+			if target, ok := OB.ResolveWanExit(ctx, b.name); ok && target.IPv4Only {
-+				prefer = C.IPv4Only
-+			}
-+		}
-+	}
 +	return resolveUDPAddrWithResolver(ctx, address, prefer, b.nodeHostResolver())
 +}
 +
@@ -1887,7 +1587,7 @@ index 41bc305..c856920 100644
  	if err != nil {
  		return nil, err
 diff --git a/adapter/outbound/vless.go b/adapter/outbound/vless.go
-index 6baddf6..3c5a90b 100644
+index 6baddf6..9ca8b2d 100644
 --- a/adapter/outbound/vless.go
 +++ b/adapter/outbound/vless.go
 @@ -44,7 +44,8 @@ type Vless struct {
@@ -2130,28 +1830,7 @@ index 6baddf6..3c5a90b 100644
  	if v.option.XUDP {
  		var globalID [8]byte
  		if metadata.SourceValid() {
-@@ -417,9 +460,32 @@ func (v *Vless) ProxyInfo() C.ProxyInfo {
- 	return info
- }
- 
-+// ResetOpenBoxTransport evicts persistent gRPC/xhttp/QUIC transport pools.
-+func (v *Vless) ResetOpenBoxTransport() bool {
-+	evicted := false
-+	if v.openBoxQUIC != nil {
-+		v.openBoxQUIC.reset()
-+		evicted = true
-+	}
-+	if v.gunClient != nil {
-+		_ = v.gunClient.Close()
-+		evicted = true
-+	}
-+	if v.xhttpClient != nil {
-+		v.xhttpClient.Reset()
-+		evicted = true
-+	}
-+	return evicted
-+}
-+
+@@ -420,6 +463,11 @@ func (v *Vless) ProxyInfo() C.ProxyInfo {
  // Close implements C.ProxyAdapter
  func (v *Vless) Close() error {
  	var errs []error
@@ -2163,7 +1842,7 @@ index 6baddf6..3c5a90b 100644
  	if v.gunClient != nil {
  		if err := v.gunClient.Close(); err != nil {
  			errs = append(errs, err)
-@@ -497,6 +563,7 @@ func NewVless(option VlessOption) (*Vless, error) {
+@@ -497,6 +545,7 @@ func NewVless(option VlessOption) (*Vless, error) {
  			Addr:         net.JoinHostPort(option.Server, strconv.Itoa(option.Port)),
  			Type:         C.Vless,
  			ProviderName: option.ProviderName,
@@ -2171,7 +1850,7 @@ index 6baddf6..3c5a90b 100644
  			UDP:          option.UDP,
  			XUDP:         option.XUDP,
  			TFO:          option.TFO,
-@@ -510,6 +577,21 @@ func NewVless(option VlessOption) (*Vless, error) {
+@@ -510,6 +559,21 @@ func NewVless(option VlessOption) (*Vless, error) {
  	}
  	v.dialer = option.NewDialer(v.DialOptions())
  
@@ -2193,7 +1872,7 @@ index 6baddf6..3c5a90b 100644
  	v.encryption, err = encryption.NewClient(option.Encryption)
  	if err != nil {
  		return nil, err
-@@ -547,6 +629,12 @@ func NewVless(option VlessOption) (*Vless, error) {
+@@ -547,6 +611,12 @@ func NewVless(option VlessOption) (*Vless, error) {
  	}
  	if v.realityConfig != nil {
  		securityModes = append(securityModes, "REALITY")
@@ -2206,7 +1885,7 @@ index 6baddf6..3c5a90b 100644
  	}
  	if len(securityModes) > 1 {
  		return nil, errors.New("security modes are mutually exclusive: " + strings.Join(securityModes, ", "))
-@@ -555,6 +643,16 @@ func NewVless(option VlessOption) (*Vless, error) {
+@@ -555,6 +625,16 @@ func NewVless(option VlessOption) (*Vless, error) {
  	if len(securityModes) == 1 {
  		securityMode = securityModes[0]
  	}
@@ -2223,7 +1902,7 @@ index 6baddf6..3c5a90b 100644
  	if securityMode != "" && !option.TLS {
  		return nil, fmt.Errorf("%s requires TLS", securityMode)
  	}
-@@ -589,6 +687,7 @@ func NewVless(option VlessOption) (*Vless, error) {
+@@ -589,6 +669,7 @@ func NewVless(option VlessOption) (*Vless, error) {
  				SkipCertVerify:    option.SkipCertVerify,
  				NameCertVerify:    option.NameCertVerify,
  				FingerPrint:       option.Fingerprint,
@@ -2232,7 +1911,7 @@ index 6baddf6..3c5a90b 100644
  				PrivateKey:        option.PrivateKey,
  				ClientFingerprint: option.ClientFingerprint,
 diff --git a/adapter/outbound/vmess.go b/adapter/outbound/vmess.go
-index 04a53af..3615e44 100644
+index 04a53af..689c958 100644
 --- a/adapter/outbound/vmess.go
 +++ b/adapter/outbound/vmess.go
 @@ -41,6 +41,7 @@ type Vmess struct {
@@ -2479,28 +2158,7 @@ index 04a53af..3615e44 100644
  	if pc, ok := c.(net.PacketConn); ok {
  		return NewPacketConn(N.NewThreadSafePacketConn(pc), v), nil
  	}
-@@ -451,9 +494,32 @@ func (v *Vmess) ProxyInfo() C.ProxyInfo {
- 	return info
- }
- 
-+// ResetOpenBoxTransport evicts persistent gRPC/QUIC/Mekya transport pools.
-+func (v *Vmess) ResetOpenBoxTransport() bool {
-+	evicted := false
-+	if v.openBoxQUIC != nil {
-+		v.openBoxQUIC.reset()
-+		evicted = true
-+	}
-+	if v.gunClient != nil {
-+		_ = v.gunClient.Close()
-+		evicted = true
-+	}
-+	if v.mekyaClient != nil {
-+		v.mekyaClient.Reset()
-+		evicted = true
-+	}
-+	return evicted
-+}
-+
+@@ -454,6 +497,11 @@ func (v *Vmess) ProxyInfo() C.ProxyInfo {
  // Close implements C.ProxyAdapter
  func (v *Vmess) Close() error {
  	var errs []error
@@ -2512,7 +2170,7 @@ index 04a53af..3615e44 100644
  	if v.gunClient != nil {
  		if err := v.gunClient.Close(); err != nil {
  			errs = append(errs, err)
-@@ -503,6 +569,7 @@ func NewVmess(option VmessOption) (*Vmess, error) {
+@@ -503,6 +551,7 @@ func NewVmess(option VmessOption) (*Vmess, error) {
  			Addr:         net.JoinHostPort(option.Server, strconv.Itoa(option.Port)),
  			Type:         C.Vmess,
  			ProviderName: option.ProviderName,
@@ -2520,7 +2178,7 @@ index 04a53af..3615e44 100644
  			UDP:          option.UDP,
  			XUDP:         option.XUDP,
  			TFO:          option.TFO,
-@@ -516,6 +583,21 @@ func NewVmess(option VmessOption) (*Vmess, error) {
+@@ -516,6 +565,21 @@ func NewVmess(option VmessOption) (*Vmess, error) {
  	}
  	v.dialer = option.NewDialer(v.DialOptions())
  
@@ -2542,7 +2200,7 @@ index 04a53af..3615e44 100644
  	v.echConfig, err = v.option.ECHOpts.Parse()
  	if err != nil {
  		return nil, err
-@@ -548,10 +630,16 @@ func NewVmess(option VmessOption) (*Vmess, error) {
+@@ -548,10 +612,16 @@ func NewVmess(option VmessOption) (*Vmess, error) {
  	}
  	if v.realityConfig != nil {
  		securityModes = append(securityModes, "REALITY")
@@ -2559,7 +2217,7 @@ index 04a53af..3615e44 100644
  	if len(securityModes) > 1 {
  		return nil, errors.New("security modes are mutually exclusive: " + strings.Join(securityModes, ", "))
  	}
-@@ -559,6 +647,16 @@ func NewVmess(option VmessOption) (*Vmess, error) {
+@@ -559,6 +629,16 @@ func NewVmess(option VmessOption) (*Vmess, error) {
  	if len(securityModes) == 1 {
  		securityMode = securityModes[0]
  	}
@@ -2576,7 +2234,7 @@ index 04a53af..3615e44 100644
  	if securityMode != "" && !option.TLS {
  		return nil, fmt.Errorf("%s requires TLS", securityMode)
  	}
-@@ -622,6 +720,7 @@ func NewVmess(option VmessOption) (*Vmess, error) {
+@@ -622,6 +702,7 @@ func NewVmess(option VmessOption) (*Vmess, error) {
  				SkipCertVerify:    option.SkipCertVerify,
  				NameCertVerify:    option.NameCertVerify,
  				FingerPrint:       option.Fingerprint,
@@ -2585,26 +2243,10 @@ index 04a53af..3615e44 100644
  				PrivateKey:        option.PrivateKey,
  				ClientFingerprint: option.ClientFingerprint,
 diff --git a/adapter/outbound/wireguard.go b/adapter/outbound/wireguard.go
-index 54a671e..90c60b3 100644
+index 54a671e..9e8b396 100644
 --- a/adapter/outbound/wireguard.go
 +++ b/adapter/outbound/wireguard.go
-@@ -45,6 +45,7 @@ const (
- type wireguardGoDevice interface {
- 	Close()
- 	IpcSet(uapiConf string) error
-+	OpenBoxRebindAndHandshake() error
- }
- 
- type WireGuard struct {
-@@ -53,6 +54,7 @@ type WireGuard struct {
- 	device    wireguardGoDevice
- 	tunDevice wireguardDevice
- 	resolver  resolver.Resolver
-+	slowdown  *slowdown.SlowDown
- 
- 	runCtx        context.Context
- 	runCancel     context.CancelFunc
-@@ -72,14 +74,15 @@ type WireGuard struct {
+@@ -72,14 +72,15 @@ type WireGuard struct {
  type WireGuardOption struct {
  	BasicOption
  	WireGuardPeerOption
@@ -2628,7 +2270,7 @@ index 54a671e..90c60b3 100644
  
  	IPStack IPStackOption `proxy:"ip-stack,omitempty"`
  
-@@ -280,6 +283,13 @@ func (d *ipStackWireguardDevice) Close() error {
+@@ -280,6 +281,13 @@ func (d *ipStackWireguardDevice) Close() error {
  	return d.ipStack.Close()
  }
  
@@ -2642,7 +2284,7 @@ index 54a671e..90c60b3 100644
  func newWireguardDevice(stack ipStack) (wireguardDevice, error) {
  	if wgDevice, ok := stack.(wireguardDevice); ok {
  		return wgDevice, nil
-@@ -324,6 +334,20 @@ func (option WireGuardPeerOption) Addr() M.Socksaddr {
+@@ -324,6 +332,20 @@ func (option WireGuardPeerOption) Addr() M.Socksaddr {
  }
  
  func (option WireGuardOption) Prefixes() ([]netip.Prefix, error) {
@@ -2663,7 +2305,7 @@ index 54a671e..90c60b3 100644
  	localPrefixes := make([]netip.Prefix, 0, 2)
  	if len(option.Ip) > 0 {
  		if !strings.Contains(option.Ip, "/") {
-@@ -358,6 +382,7 @@ func NewWireGuard(option WireGuardOption) (*WireGuard, error) {
+@@ -358,6 +380,7 @@ func NewWireGuard(option WireGuardOption) (*WireGuard, error) {
  			Addr:         net.JoinHostPort(option.Server, strconv.Itoa(option.Port)),
  			Type:         C.WireGuard,
  			ProviderName: option.ProviderName,
@@ -2671,17 +2313,7 @@ index 54a671e..90c60b3 100644
  			UDP:          option.UDP,
  			Interface:    option.Interface,
  			RoutingMark:  option.RoutingMark,
-@@ -365,7 +390,8 @@ func NewWireGuard(option WireGuardOption) (*WireGuard, error) {
- 		}),
- 	}
- 	outbound.dialer = option.NewDialer(outbound.DialOptions())
--	singDialer := proxydialer.NewSingDialer(proxydialer.NewSlowDownDialer(outbound.dialer, slowdown.New()))
-+	outbound.slowdown = slowdown.New()
-+	singDialer := proxydialer.NewSingDialer(proxydialer.NewSlowDownDialer(outbound.dialer, outbound.slowdown))
- 
- 	var reserved [3]uint8
- 	if len(option.Reserved) > 0 {
-@@ -499,7 +525,7 @@ func (w *WireGuard) resolve(ctx context.Context, address M.Socksaddr) (netip.Add
+@@ -499,7 +522,7 @@ func (w *WireGuard) resolve(ctx context.Context, address M.Socksaddr) (netip.Add
  	if address.Addr.IsValid() {
  		return address.AddrPort(), nil
  	}
@@ -2690,52 +2322,6 @@ index 54a671e..90c60b3 100644
  	if err != nil {
  		return netip.AddrPort{}, err
  	}
-@@ -802,6 +828,37 @@ func (w *WireGuard) genIpcConf(ctx context.Context, updateOnly bool) (string, er
- 	return ipcConf, nil
- }
- 
-+// ResetOpenBoxTransport rebinds the WireGuard UDP socket, clears cached peer
-+// source addresses (endpoint.ClearSrc), re-resolves domain endpoints under any
-+// updated IPv4Only constraint, and triggers an immediate Noise re-handshake.
-+func (w *WireGuard) ResetOpenBoxTransport() bool {
-+	if w.slowdown != nil {
-+		w.slowdown.Reset()
-+	}
-+	if !w.initOk.Load() {
-+		return false
-+	}
-+	w.deviceMutex.Lock()
-+	wgDevice := w.device
-+	w.deviceMutex.Unlock()
-+	if wgDevice == nil {
-+		return false
-+	}
-+	if w.serverAddrMutex.TryLock() {
-+		resolveCtx, cancel := context.WithTimeout(w.runCtx, 2*time.Second)
-+		ipcConf, err := w.genIpcConf(resolveCtx, true)
-+		cancel()
-+		if err == nil && ipcConf != "" {
-+			if setErr := wgDevice.IpcSet(ipcConf); setErr == nil {
-+				w.serverAddrTime.Store(time.Now())
-+			}
-+		}
-+		w.serverAddrMutex.Unlock()
-+	}
-+	_ = wgDevice.OpenBoxRebindAndHandshake()
-+	return true
-+}
-+
- // Close implements C.ProxyAdapter
- func (w *WireGuard) Close() error {
- 	w.runCancel()
-@@ -825,6 +882,7 @@ func (w *WireGuard) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.
- 			r = w.resolver
- 		}
- 		options := w.DialOptions()
-+		options = append(options, dialer.WithProxyName(""))
- 		options = append(options, dialer.WithResolver(r))
- 		options = append(options, dialer.WithNetDialer(ipStackNetDialer{stack: w.tunDevice}))
- 		conn, err = dialer.NewDialer(options...).DialContext(ctx, "tcp", metadata.RemoteAddress())
 diff --git a/adapter/outboundgroup/groupbase.go b/adapter/outboundgroup/groupbase.go
 index eed45e0..bf6f5fa 100644
 --- a/adapter/outboundgroup/groupbase.go
@@ -3095,187 +2681,6 @@ index 0ee9995..5065626 100644
  		verifier, err := NewFingerprintVerifier(opt.Fingerprint, tlsConfig.Time)
  		if err != nil {
  			return nil, err
-diff --git a/component/dialer/dialer.go b/component/dialer/dialer.go
-index 6a05c8b..59375fb 100644
---- a/component/dialer/dialer.go
-+++ b/component/dialer/dialer.go
-@@ -9,6 +9,7 @@ import (
- 	"os"
- 	"strings"
- 	"sync"
-+	stdAtomic "sync/atomic"
- 	"syscall"
- 	"time"
- 
-@@ -37,8 +38,41 @@ func GetTcpConcurrent() bool {
- 	return tcpConcurrent.Load()
- }
- 
-+// WanExitResolver resolves the active managed WAN fwmark and IPv4-only flag
-+// for a proxy tag without introducing an import cycle with component/openbox.
-+type WanExitResolver func(ctx context.Context, proxyName string) (mark uint32, ipv4Only bool, ok bool)
-+
-+var wanExitResolver stdAtomic.Pointer[WanExitResolver]
-+
-+// SetWanExitResolver installs the runtime WAN exit resolver callback.
-+func SetWanExitResolver(fn WanExitResolver) {
-+	if fn == nil {
-+		wanExitResolver.Store(nil)
-+		return
-+	}
-+	wanExitResolver.Store(&fn)
-+}
-+
-+func applyWanExitOption(ctx context.Context, opt option) option {
-+	if opt.proxyName == "" {
-+		return opt
-+	}
-+	fnPtr := wanExitResolver.Load()
-+	if fnPtr == nil || *fnPtr == nil {
-+		return opt
-+	}
-+	if mark, ipv4Only, ok := (*fnPtr)(ctx, opt.proxyName); ok && mark != 0 {
-+		opt.routingMark = int(mark)
-+		opt.skipDefaultIface = true
-+		if ipv4Only {
-+			opt.network = 4
-+		}
-+	}
-+	return opt
-+}
-+
- func DialContext(ctx context.Context, network, address string, options ...Option) (net.Conn, error) {
--	opt := applyOptions(options...)
-+	opt := applyWanExitOption(ctx, applyOptions(options...))
- 
- 	if opt.network == 4 || opt.network == 6 {
- 		if strings.Contains(network, "tcp") {
-@@ -77,7 +111,12 @@ func DialContext(ctx context.Context, network, address string, options ...Option
- }
- 
- func ListenPacket(ctx context.Context, network, address string, rAddrPort netip.AddrPort, options ...Option) (net.PacketConn, error) {
--	opt := applyOptions(options...)
-+	opt := applyWanExitOption(ctx, applyOptions(options...))
-+	if opt.network == 4 && network == "udp" {
-+		network = "udp4"
-+	} else if opt.network == 6 && network == "udp" {
-+		network = "udp6"
-+	}
- 
- 	lc, address, err := listenConfig(network, address, rAddrPort, opt)
- 	if err != nil {
-@@ -103,12 +142,14 @@ func listenConfig(network, address string, rAddrPort netip.AddrPort, opt option)
- 	if DefaultSocketHook != nil { // ignore interfaceName, routingMark when DefaultSocketHook not null (in CMFA)
- 		socketHookToListenConfig(lc)
- 	} else {
--		if opt.interfaceName == "" {
--			opt.interfaceName = DefaultInterface.Load()
--		}
--		if opt.interfaceName == "" {
--			if finder := DefaultInterfaceFinder.Load(); finder != nil {
--				opt.interfaceName = finder.FindInterfaceName(rAddrPort.Addr().Unmap())
-+		if !opt.skipDefaultIface {
-+			if opt.interfaceName == "" {
-+				opt.interfaceName = DefaultInterface.Load()
-+			}
-+			if opt.interfaceName == "" {
-+				if finder := DefaultInterfaceFinder.Load(); finder != nil {
-+					opt.interfaceName = finder.FindInterfaceName(rAddrPort.Addr().Unmap())
-+				}
- 			}
- 		}
- 		if rAddrPort.Addr().Unmap().IsLoopback() || listenAddressIsLoopback(address) {
-@@ -160,12 +201,14 @@ func dialContext(ctx context.Context, network string, destination netip.Addr, po
- 	if DefaultSocketHook != nil { // ignore interfaceName, routingMark and tfo when DefaultSocketHook not null (in CMFA)
- 		socketHookToToDialer(dialer)
- 	} else {
--		if opt.interfaceName == "" {
--			opt.interfaceName = DefaultInterface.Load()
--		}
--		if opt.interfaceName == "" {
--			if finder := DefaultInterfaceFinder.Load(); finder != nil {
--				opt.interfaceName = finder.FindInterfaceName(destination)
-+		if !opt.skipDefaultIface {
-+			if opt.interfaceName == "" {
-+				opt.interfaceName = DefaultInterface.Load()
-+			}
-+			if opt.interfaceName == "" {
-+				if finder := DefaultInterfaceFinder.Load(); finder != nil {
-+					opt.interfaceName = finder.FindInterfaceName(destination)
-+				}
- 			}
- 		}
- 		if opt.interfaceName != "" {
-diff --git a/component/dialer/mark_linux.go b/component/dialer/mark_linux.go
-index f05e081..ec0bed9 100644
---- a/component/dialer/mark_linux.go
-+++ b/component/dialer/mark_linux.go
-@@ -16,7 +16,18 @@ func bindMarkToDialer(mark int, dialer *net.Dialer, _ string, _ netip.Addr) {
- }
- 
- func bindMarkToListenConfig(mark int, lc *net.ListenConfig, _, _ string) {
--	addControlToListenConfig(lc, bindMarkToControl(mark))
-+	addControlToListenConfig(lc, bindMarkToListenControl(mark))
-+}
-+
-+func bindMarkToListenControl(mark int) controlFn {
-+	return func(ctx context.Context, network, address string, c syscall.RawConn) (err error) {
-+		addrPort, err := netip.ParseAddrPort(address)
-+		if err == nil && addrPort.Addr().Unmap().IsLoopback() {
-+			return
-+		}
-+
-+		return sockopt.RawConnMark(c, mark)
-+	}
- }
- 
- func bindMarkToControl(mark int) controlFn {
-diff --git a/component/dialer/options.go b/component/dialer/options.go
-index c1c622d..30e916e 100644
---- a/component/dialer/options.go
-+++ b/component/dialer/options.go
-@@ -31,16 +31,18 @@ func (f NetDialerFunc) DialContext(ctx context.Context, network, address string)
- }
- 
- type option struct {
--	interfaceName string
--	fallbackBind  bool
--	addrReuse     bool
--	routingMark   int
--	network       int
--	prefer        int
--	tfo           bool
--	mpTcp         bool
--	resolver      resolver.Resolver
--	netDialer     NetDialer
-+	interfaceName    string
-+	fallbackBind     bool
-+	addrReuse        bool
-+	routingMark      int
-+	proxyName        string
-+	skipDefaultIface bool
-+	network          int
-+	prefer           int
-+	tfo              bool
-+	mpTcp            bool
-+	resolver         resolver.Resolver
-+	netDialer        NetDialer
- }
- 
- type Option func(opt *option)
-@@ -69,6 +71,12 @@ func WithRoutingMark(mark int) Option {
- 	}
- }
- 
-+func WithProxyName(name string) Option {
-+	return func(opt *option) {
-+		opt.proxyName = name
-+	}
-+}
-+
- func WithResolver(r resolver.Resolver) Option {
- 	return func(opt *option) {
- 		opt.resolver = r
 diff --git a/component/ech/ech.go b/component/ech/ech.go
 index fa685d2..6029055 100644
 --- a/component/ech/ech.go
@@ -3525,22 +2930,6 @@ index 8b8f115..0721c5a 100644
  var DefaultService Service
  
  type Service interface {
-diff --git a/component/slowdown/slowdown.go b/component/slowdown/slowdown.go
-index eff4915..4951326 100644
---- a/component/slowdown/slowdown.go
-+++ b/component/slowdown/slowdown.go
-@@ -33,6 +33,11 @@ func New() *SlowDown {
- 	}
- }
- 
-+func (s *SlowDown) Reset() {
-+	s.errTimes.Store(0)
-+	s.backoff.Reset()
-+}
-+
- func Do[T any](s *SlowDown, ctx context.Context, fn func() (T, error)) (t T, err error) {
- 	if s.errTimes.Load() > 10 {
- 		err = s.Wait(ctx)
 diff --git a/component/tls/reality.go b/component/tls/reality.go
 index ff6a0a3..50fef0a 100644
 --- a/component/tls/reality.go
@@ -6168,7 +5557,7 @@ index 474d01e..48ed56c 100644
  		isSrc, noResolve := RC.ParseParams(params)
  		parsed, parseErr = RC.NewIPSuffix(payload, target, isSrc, noResolve)
 diff --git a/transport/anytls/client.go b/transport/anytls/client.go
-index fce4d4a..e1daf7c 100644
+index fce4d4a..49df971 100644
 --- a/transport/anytls/client.go
 +++ b/transport/anytls/client.go
 @@ -9,6 +9,7 @@ import (
@@ -6218,19 +5607,6 @@ index fce4d4a..e1daf7c 100644
  	if err != nil {
  		tlsConn.Close()
  		return nil, err
-@@ -98,6 +106,12 @@ func (c *Client) createOutboundTLSConnection(ctx context.Context) (net.Conn, err
- 	return tlsConn, nil
- }
- 
-+func (h *Client) Reset() {
-+	if h.sessionClient != nil {
-+		h.sessionClient.ResetIdleSessions()
-+	}
-+}
-+
- func (h *Client) Close() error {
- 	return h.sessionClient.Close()
- }
 diff --git a/transport/anytls/padding/padding.go b/transport/anytls/padding/padding.go
 index 76b3c0e..7d5a72e 100644
 --- a/transport/anytls/padding/padding.go
@@ -6261,18 +5637,10 @@ index 76b3c0e..7d5a72e 100644
  		RawScheme: rawScheme,
  		Md5:       fmt.Sprintf("%x", md5.Sum(rawScheme)),
 diff --git a/transport/anytls/session/client.go b/transport/anytls/session/client.go
-index e3626bf..8701e44 100644
+index e3626bf..321995f 100644
 --- a/transport/anytls/session/client.go
 +++ b/transport/anytls/session/client.go
-@@ -22,6 +22,7 @@ type Client struct {
- 	dialOut util.DialOutFunc
- 
- 	sessionCounter atomic.Uint64
-+	minReuseSeq    atomic.Uint64
- 
- 	idleSession     *skiplist.SkipList[uint64, *Session]
- 	idleSessionLock sync.Mutex
-@@ -32,9 +33,11 @@ type Client struct {
+@@ -32,9 +32,11 @@ type Client struct {
  	padding *atomic.Pointer[padding.PaddingFactory]
  
  	clientMetadata     string
@@ -6287,7 +5655,7 @@ index e3626bf..8701e44 100644
  }
  
  func NewClient(ctx context.Context, dialOut util.DialOutFunc, _padding *atomic.Pointer[padding.PaddingFactory], clientMetadata string, idleSessionCheckInterval, idleSessionTimeout time.Duration, minIdleSession int, disableReuse bool) *Client {
-@@ -53,11 +56,8 @@ func NewClient(ctx context.Context, dialOut util.DialOutFunc, _padding *atomic.P
+@@ -53,11 +55,8 @@ func NewClient(ctx context.Context, dialOut util.DialOutFunc, _padding *atomic.P
  	if c.idleSessionTimeout <= time.Second*5 {
  		c.idleSessionTimeout = time.Second * 30
  	}
@@ -6300,16 +5668,7 @@ index e3626bf..8701e44 100644
  	return c
  }
  
-@@ -90,7 +90,7 @@ func (c *Client) CreateStream(ctx context.Context) (net.Conn, error) {
- 	stream.dieHook = func() {
- 		// If Session is not closed, put this Stream to pool
- 		if !session.IsClosed() {
--			if c.disableReuse {
-+			if c.disableReuse || session.seq <= c.minReuseSeq.Load() {
- 				session.Close()
- 				return
- 			}
-@@ -101,6 +101,18 @@ func (c *Client) CreateStream(ctx context.Context) (net.Conn, error) {
+@@ -101,6 +100,18 @@ func (c *Client) CreateStream(ctx context.Context) (net.Conn, error) {
  				session.Close()
  			default:
  				c.idleSessionLock.Lock()
@@ -6328,7 +5687,7 @@ index e3626bf..8701e44 100644
  				session.idleSince = time.Now()
  				c.idleSession.Insert(math.MaxUint64-session.seq, session)
  				c.idleSessionLock.Unlock()
-@@ -113,7 +125,7 @@ func (c *Client) CreateStream(ctx context.Context) (net.Conn, error) {
+@@ -113,7 +124,7 @@ func (c *Client) CreateStream(ctx context.Context) (net.Conn, error) {
  
  func (c *Client) getIdleSession() (idle *Session) {
  	c.idleSessionLock.Lock()
@@ -6337,7 +5696,7 @@ index e3626bf..8701e44 100644
  		it := c.idleSession.Iterate()
  		idle = it.Value()
  		c.idleSession.Remove(it.Key())
-@@ -133,7 +145,9 @@ func (c *Client) createSession(ctx context.Context) (*Session, error) {
+@@ -133,7 +144,9 @@ func (c *Client) createSession(ctx context.Context) (*Session, error) {
  	session.dieHook = func() {
  		if !c.disableReuse {
  			c.idleSessionLock.Lock()
@@ -6348,39 +5707,7 @@ index e3626bf..8701e44 100644
  			c.idleSessionLock.Unlock()
  		}
  
-@@ -150,6 +164,31 @@ func (c *Client) createSession(ctx context.Context) (*Session, error) {
- 	return session, nil
- }
- 
-+// ResetIdleSessions closes all pooled idle sessions and prevents active
-+// pre-reset sessions from re-entering the idle pool without permanently
-+// closing the client.
-+func (c *Client) ResetIdleSessions() {
-+	c.minReuseSeq.Store(c.sessionCounter.Load())
-+	c.idleSessionLock.Lock()
-+	if c.idleSession == nil {
-+		c.idleSessionLock.Unlock()
-+		return
-+	}
-+	sessionToClose := make([]*Session, 0, c.idleSession.Len())
-+	it := c.idleSession.Iterate()
-+	for it.IsNotEnd() {
-+		sessionToClose = append(sessionToClose, it.Value())
-+		key := it.Key()
-+		it.MoveToNext()
-+		c.idleSession.Remove(key)
-+	}
-+	c.idleSessionLock.Unlock()
-+
-+	for _, session := range sessionToClose {
-+		session.Close()
-+	}
-+}
-+
- func (c *Client) Close() error {
- 	c.dieCancel()
- 
-@@ -176,6 +215,10 @@ func (c *Client) idleCleanupExpTime(expTime time.Time) {
+@@ -176,6 +189,10 @@ func (c *Client) idleCleanupExpTime(expTime time.Time) {
  	activeCount := 0
  
  	c.idleSessionLock.Lock()
@@ -6520,118 +5847,6 @@ index 39bf21f..5145018 100644
  		return conn, nil
  	}
  
-diff --git a/transport/hysteria/core/client.go b/transport/hysteria/core/client.go
-index 5973e46..9821052 100644
---- a/transport/hysteria/core/client.go
-+++ b/transport/hysteria/core/client.go
-@@ -276,6 +276,15 @@ func (c *Client) DialUDP(dialer utils.PacketDialer) (UDPConn, error) {
- 	return pktConn, nil
- }
- 
-+func (c *Client) Reset() {
-+	c.reconnectMutex.Lock()
-+	defer c.reconnectMutex.Unlock()
-+	if c.quicSession != nil {
-+		_ = c.quicSession.CloseWithError(closeErrorCodeGeneric, "")
-+		c.quicSession = nil
-+	}
-+}
-+
- func (c *Client) Close() error {
- 	c.reconnectMutex.Lock()
- 	defer c.reconnectMutex.Unlock()
-diff --git a/transport/kcptun/client.go b/transport/kcptun/client.go
-index 578b77b..333bf95 100644
---- a/transport/kcptun/client.go
-+++ b/transport/kcptun/client.go
-@@ -47,6 +47,17 @@ func NewClient(config Config) *Client {
- 	}
- }
- 
-+func (c *Client) Reset() {
-+	c.connMu.Lock()
-+	defer c.connMu.Unlock()
-+	for i := range c.muxes {
-+		if c.muxes[i].session != nil {
-+			_ = c.muxes[i].session.Close()
-+			c.muxes[i].session = nil
-+		}
-+	}
-+}
-+
- func (c *Client) Close() error {
- 	c.cancel()
- 	return nil
-diff --git a/transport/mekya/client.go b/transport/mekya/client.go
-index dfe54bc..7b97a66 100644
---- a/transport/mekya/client.go
-+++ b/transport/mekya/client.go
-@@ -70,6 +70,10 @@ func (c *Client) Dial(ctx context.Context) (net.Conn, error) {
- 	return &clientConn{Conn: conn, raw: raw}, nil
- }
- 
-+func (c *Client) Reset() {
-+	httputils.CloseTransport(c.rt)
-+}
-+
- func (c *Client) Close() error {
- 	c.once.Do(func() {
- 		c.cancel()
-diff --git a/transport/shadowquic/client.go b/transport/shadowquic/client.go
-index 8f65616..2a9a232 100644
---- a/transport/shadowquic/client.go
-+++ b/transport/shadowquic/client.go
-@@ -137,6 +137,15 @@ func (c *Client) ListenPacket(ctx context.Context, metadata *C.Metadata) (net.Pa
- 	return newAssociation(state, stream, mode), nil
- }
- 
-+func (c *Client) Reset() {
-+	c.mu.Lock()
-+	defer c.mu.Unlock()
-+	if c.conn != nil {
-+		_ = c.conn.closeWithError(0, "wan exit changed")
-+		c.conn = nil
-+	}
-+}
-+
- func (c *Client) Close() error {
- 	c.mu.Lock()
- 	defer c.mu.Unlock()
-diff --git a/transport/tuic/pool_client.go b/transport/tuic/pool_client.go
-index 82efbfe..eec33c7 100644
---- a/transport/tuic/pool_client.go
-+++ b/transport/tuic/pool_client.go
-@@ -119,6 +119,30 @@ func (t *PoolClient) getClient(udp bool) Client {
- 	}
- }
- 
-+func (t *PoolClient) Reset() {
-+	t.tcpClientsMutex.Lock()
-+	for it := t.tcpClients.Front(); it != nil; {
-+		next := it.Next()
-+		if it.Value != nil {
-+			it.Value.Close()
-+		}
-+		t.tcpClients.Remove(it)
-+		it = next
-+	}
-+	t.tcpClientsMutex.Unlock()
-+
-+	t.udpClientsMutex.Lock()
-+	for it := t.udpClients.Front(); it != nil; {
-+		next := it.Next()
-+		if it.Value != nil {
-+			it.Value.Close()
-+		}
-+		t.udpClients.Remove(it)
-+		it = next
-+	}
-+	t.udpClientsMutex.Unlock()
-+}
-+
- func NewPoolClientV4(clientOption *ClientOptionV4, dialFn DialFunc) *PoolClient {
- 	p := &PoolClient{
- 		dialFn: dialFn,
 diff --git a/transport/v2ray-plugin/websocket.go b/transport/v2ray-plugin/websocket.go
 index be1f222..1b588fc 100644
 --- a/transport/v2ray-plugin/websocket.go
@@ -6886,7 +6101,7 @@ index 3e8c3ee..86bcb0c 100644
  			conn = tlsConn
  		}
 diff --git a/transport/xhttp/client.go b/transport/xhttp/client.go
-index af61662..2e425ca 100644
+index af61662..8647f22 100644
 --- a/transport/xhttp/client.go
 +++ b/transport/xhttp/client.go
 @@ -14,6 +14,7 @@ import (
@@ -6950,22 +6165,6 @@ index af61662..2e425ca 100644
  		},
  		IdleConnTimeout: ConnIdleTimeout,
  		Protocols:       protocols,
-@@ -295,6 +296,15 @@ func NewClient(cfg *Config, makeTransport TransportMaker, makeDownloadTransport
- 	return client, nil
- }
- 
-+func (c *Client) Reset() {
-+	if c.uploadManager != nil {
-+		_ = c.uploadManager.Close()
-+	}
-+	if c.downloadManager != nil {
-+		_ = c.downloadManager.Close()
-+	}
-+}
-+
- func (c *Client) Close() error {
- 	c.cancel()
- 	var errs []error
 diff --git a/tunnel/dns_dialer.go b/tunnel/dns_dialer.go
 index c409a29..cd66d82 100644
 --- a/tunnel/dns_dialer.go

@@ -440,7 +440,7 @@ func (s *BandwidthState) AllQualityScores(probes map[string]ProbeQuality, now ti
 // weighted, enforce a strict three-tier priority:
 //  1. Measured healthy nodes (fresh valid bandwidth sample) — unmeasured and
 //     bandwidth-failed nodes are omitted from scores so they never hijack Now(),
-//     enter the LoadBalance main pool, or pass businessPreference peerQuality.
+//     enter the LoadBalance main pool.
 //  2. Unmeasured healthy nodes (when no healthy measured node exists and some
 //     candidates have fresh bandwidth probe failures) — scored with the fixed
 //     total-weight denominator (0.85x measured non-download estimate for unmeasured
@@ -452,7 +452,7 @@ func (s *BandwidthState) AllQualityScores(probes map[string]ProbeQuality, now ti
 //     conservative 0.85x estimate; failed download counts as 0); only return false
 //     for pure Download=100% with no bandwidth samples and no availability decay.
 func (s *BandwidthState) QualityScores(probes map[string]ProbeQuality, now time.Time, configured *NodeScoreWeights) (map[string]float64, bool) {
-	scores, _, _, _ := s.selectionScores(probes, nil, now, configured, false, false)
+	scores, _, _, _ := s.selectionScores(probes, nil, now, configured, false)
 	return scores, len(scores) > 0
 }
 
@@ -530,19 +530,17 @@ func tierScores(rows []scoreInput, skip map[string]bool, weights NodeScoreWeight
 // from one snapshot. Main and fallback scores are read-only and may share a
 // map. The caller owns the weights and can adjust them for the destination.
 func (s *BandwidthState) SelectionScores(probes map[string]ProbeQuality, tried map[string]bool, now time.Time, configured *NodeScoreWeights, balance bool) (scores, weights, fallback map[string]float64, downloadFail map[string]bool) {
-	return s.selectionScores(probes, tried, now, configured, balance, true)
+	return s.selectionScores(probes, tried, now, configured, balance)
 }
 
-func (s *BandwidthState) selectionScores(probes map[string]ProbeQuality, tried map[string]bool, now time.Time, configured *NodeScoreWeights, balance, business bool) (scores, weights, fallback map[string]float64, downloadFail map[string]bool) {
+func (s *BandwidthState) selectionScores(probes map[string]ProbeQuality, tried map[string]bool, now time.Time, configured *NodeScoreWeights, balance bool) (scores, weights, fallback map[string]float64, downloadFail map[string]bool) {
 	if len(probes) == 0 {
 		return
 	}
 	config := resolveNodeScoreWeights(configured)
 	rows := s.scoreInputs(probes, now, config)
 	defer s.releaseScoreInputs(rows)
-	if business {
-		fallback, downloadFail = allScores(*rows, config, true)
-	}
+	fallback, downloadFail = allScores(*rows, config, true)
 	scores = tierScores(*rows, nil, config, fallback)
 	if len(scores) == 0 {
 		return
@@ -556,9 +554,9 @@ func (s *BandwidthState) selectionScores(probes map[string]ProbeQuality, tried m
 		if len(tried) == 0 {
 			return
 		}
-		// The full tier can be the same map as fallback. Keep the business view
+		// The full tier can be the same map as fallback. Keep the complete view
 		// intact when restricting URL-test retries to untried peers.
-		if business && len(scores) == len(fallback) {
+		if len(scores) == len(fallback) {
 			scores = maps.Clone(scores)
 		}
 		for tag, used := range tried {
@@ -635,7 +633,7 @@ func (s *BandwidthState) LoadBalanceWeights(probes map[string]ProbeQuality, now 
 // untried candidates by strict three-tier priority (measured lower-score >
 // unmeasured > download-failed) and score-graded weights.
 func (s *BandwidthState) LoadBalanceWeightsForUntried(fullProbes map[string]ProbeQuality, tried map[string]bool, now time.Time, configured *NodeScoreWeights) (map[string]float64, map[string]float64, bool) {
-	scores, weights, _, _ := s.selectionScores(fullProbes, tried, now, configured, true, false)
+	scores, weights, _, _ := s.selectionScores(fullProbes, tried, now, configured, true)
 	return scores, weights, len(weights) > 0
 }
 
@@ -644,7 +642,7 @@ func (s *BandwidthState) LoadBalanceWeightsForUntried(fullProbes map[string]Prob
 // when every candidate in the highest available tier has been tried does it
 // descend to the next tier among remaining untried healthy candidates.
 func (s *BandwidthState) QualityScoresForUntried(fullProbes map[string]ProbeQuality, tried map[string]bool, now time.Time, configured *NodeScoreWeights) (map[string]float64, bool) {
-	scores, _, _, _ := s.selectionScores(fullProbes, tried, now, configured, false, false)
+	scores, _, _, _ := s.selectionScores(fullProbes, tried, now, configured, false)
 	return scores, len(scores) > 0
 }
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/httpx"
+	"github.com/timeflysoon/Open-Box/backend/internal/panelseed"
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
 
@@ -43,6 +44,12 @@ func Register(mux *http.ServeMux, d Deps) {
 		http.MethodGet:    h.getImage,
 		http.MethodPut:    h.putImage,
 		http.MethodDelete: h.deleteImage,
+	}))
+	mux.HandleFunc("/api/backgrounds", httpx.Methods(map[string]http.HandlerFunc{
+		http.MethodGet: h.listBackgrounds,
+	}))
+	mux.HandleFunc("/api/backgrounds/", httpx.Methods(map[string]http.HandlerFunc{
+		http.MethodGet: h.getBackground,
 	}))
 }
 
@@ -199,4 +206,39 @@ func (h *handlers) deleteImage(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *handlers) listBackgrounds(w http.ResponseWriter, _ *http.Request) {
+	defaultID, items, err := panelseed.Backgrounds()
+	if err != nil {
+		httpx.Error(w, http.StatusInternalServerError, "读取默认背景图失败: "+err.Error())
+		return
+	}
+	type itemView struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		Mime string `json:"mime"`
+		URL  string `json:"url"`
+	}
+	out := make([]itemView, 0, len(items))
+	for _, item := range items {
+		out = append(out, itemView{ID: item.ID, Name: item.Name, Mime: item.Mime, URL: "/api/backgrounds/" + item.ID})
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"defaultId": defaultID, "items": out})
+}
+
+func (h *handlers) getBackground(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/backgrounds/")
+	if id == "" || strings.Contains(id, "/") {
+		httpx.NotFound(w, r)
+		return
+	}
+	data, mime, ok := panelseed.BackgroundData(id)
+	if !ok {
+		httpx.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	_, _ = w.Write(data)
 }

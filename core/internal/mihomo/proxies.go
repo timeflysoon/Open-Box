@@ -365,7 +365,19 @@ func wireguard(ep map[string]any, node any) map[string]any {
 			if v, ok := peer["allowed_ips"]; ok {
 				p["allowed-ips"] = v
 			}
+			if v, ok := peer["reserved"]; ok {
+				p["reserved"] = v
+			}
+			if v, ok := peer["persistent_keepalive_interval"]; ok {
+				p["persistent-keepalive"] = v
+			}
 		}
+	}
+	if v, ok := ep["workers"]; ok {
+		p["workers"] = v
+	}
+	if v, ok := ep["amnezia"].(map[string]any); ok && len(v) > 0 {
+		p["amnezia-wg-option"] = v
 	}
 	if addrs, ok := ep["address"].([]any); ok {
 		for _, a := range addrs {

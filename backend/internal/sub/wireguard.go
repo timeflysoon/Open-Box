@@ -117,6 +117,17 @@ func parseWireguard(raw string) (*Node, error) {
 			break
 		}
 	}
+	if n, ok := firstPositiveUint16(lower, "workers"); ok {
+		fields["workers"] = n
+	}
+	if n, ok := firstPositiveUint16(lower, "persistent-keepalive", "persistent_keepalive", "keepalive", "persistent_keepalive_interval"); ok {
+		fields["persistent_keepalive_interval"] = n
+	}
+	if vals := firstQueryValue(lower, "reserved"); vals != "" {
+		if reserved, ok := parseWireguardReserved(vals); ok {
+			fields["reserved"] = reserved
+		}
+	}
 
 	tag := fragment
 	if u, err := url.PathUnescape(fragment); err == nil {
@@ -246,4 +257,32 @@ func positiveInt(v any) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+func firstPositiveUint16(q map[string][]string, keys ...string) (int, bool) {
+	for _, k := range keys {
+		for _, raw := range q[k] {
+			n, err := strconv.Atoi(strings.TrimSpace(raw))
+			if err == nil && n > 0 && n <= 65535 {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func parseWireguardReserved(raw string) ([]int, bool) {
+	parts := strings.Split(raw, ",")
+	if len(parts) != 3 {
+		return nil, false
+	}
+	out := make([]int, 0, 3)
+	for _, part := range parts {
+		n, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || n < 0 || n > 255 {
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	return out, true
 }

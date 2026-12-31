@@ -36,25 +36,13 @@ const (
 	openBoxColdAccelWorkers    = 3
 )
 
-type BusinessPreferenceOptions struct {
-	ReliabilityHalfLifeMinutes int `json:"reliability_half_life_minutes"`
-	PerformanceTTLSeconds      int `json:"performance_ttl_seconds"`
-}
 type openBoxGroupOptions struct {
-	SessionAffinity bool                       `json:"session_affinity,omitempty"`
-	Bandwidth       bool                       `json:"bandwidth"`
-	Business        *BusinessPreferenceOptions `json:"business_preference"`
-	Weights         *OB.NodeScoreWeights       `json:"node_score_weights"`
-	ProbeTimeoutMs  int                        `json:"probe_timeout_ms,omitempty"`
+	SessionAffinity bool                 `json:"session_affinity,omitempty"`
+	Bandwidth       bool                 `json:"bandwidth"`
+	Weights         *OB.NodeScoreWeights `json:"node_score_weights"`
+	ProbeTimeoutMs  int                  `json:"probe_timeout_ms,omitempty"`
 }
 type openBoxURLTest = URLTest
-
-// The shared business model only needs the target and reservation mode.
-// Connection metadata and leases stay in the Mihomo adapter.
-type balanceBusinessSelection struct {
-	target                 businessTarget
-	observe, choose, hedge bool
-}
 
 // Scratch belongs to one pick. No data from a previous member set or a previous
 // probe is reused. Bound pooled slices and drop references when the pick ends.
@@ -120,7 +108,7 @@ const maxExitLeases = 256
 const exitLeaseDuration = 5 * time.Minute
 
 func (g *OpenBoxGroup) exitKey(m *C.Metadata) (exitKey, bool) {
-	if !g.options.SessionAffinity || g.balance || g.options.Bandwidth || g.business != nil || m == nil || m.Type == C.INNER || m.NetWork != C.TCP || !m.SrcIP.IsValid() || m.SrcIP.IsUnspecified() || m.DstPort == 0 {
+	if !g.options.SessionAffinity || g.balance || g.options.Bandwidth || m == nil || m.Type == C.INNER || m.NetWork != C.TCP || !m.SrcIP.IsValid() || m.SrcIP.IsUnspecified() || m.DstPort == 0 {
 		return exitKey{}, false
 	}
 	key := exitKey{source: m.SrcIP.Unmap(), port: m.DstPort}
@@ -220,7 +208,6 @@ type OpenBoxGroup struct {
 	sinceTCP      time.Time
 	sinceUDP      time.Time
 	cursor        int
-	business      *businessPreference
 	dialFailedTCP map[string]time.Time
 	dialFailedUDP map[string]time.Time
 	dialProbeAt   map[string]time.Time
@@ -256,9 +243,6 @@ func NewOpenBoxGroup(option GroupCommonOption, tolerance uint16, interval time.D
 	}
 	if g.options.ProbeTimeoutMs >= 1000 && g.options.ProbeTimeoutMs <= 60000 {
 		OB.SetDefaultProbeTimeout(time.Duration(g.options.ProbeTimeoutMs) * time.Millisecond)
-	}
-	if g.options.Business != nil {
-		g.business = newBusinessPreference(g.options.Business, 0)
 	}
 	return g, nil
 }
@@ -310,9 +294,6 @@ func (g *OpenBoxGroup) InspectMemberUsage(proxy C.Proxy, c OB.ProbeCondition) (m
 	}
 	if g.balance {
 		used := OB.Bandwidth.Active(proxy.Name(), g.Name()) > 0
-		if !used && g.business != nil {
-			used = g.business.hasActiveWinner(proxy, time.Now())
-		}
 		return true, used
 	}
 	g.mu.Lock()
@@ -327,9 +308,6 @@ func (g *OpenBoxGroup) InspectMemberUsage(proxy C.Proxy, c OB.ProbeCondition) (m
 		}
 	}
 	g.mu.Unlock()
-	if !used && g.business != nil {
-		used = g.business.hasActiveWinner(proxy, time.Now())
-	}
 	return true, used
 }
 
@@ -475,7 +453,7 @@ func (g *OpenBoxGroup) recordHedgeOutcome(winner string, stalled []C.Proxy) {
 	}
 }
 
-func (g *OpenBoxGroup) candidatesLocked(scratch *selectionScratch, udp bool, tried map[string]bool, touch, mutate bool, now time.Time, window time.Duration, businessExcluded func(C.Proxy) bool) ([]C.Proxy, []C.Proxy, []C.Proxy, bool, C.Proxy, map[string]OB.ProbeResult) {
+func (g *OpenBoxGroup) candidatesLocked(scratch *selectionScratch, udp bool, tried map[string]bool, touch, mutate bool, now time.Time, window time.Duration) ([]C.Proxy, []C.Proxy, []C.Proxy, bool, C.Proxy, map[string]OB.ProbeResult) {
 	proxies := g.GetProxies(touch)
 	scratch.snapshots = OB.SnapshotCandidatesInto(scratch.snapshots, proxies, g.testUrl, g.expectedStatus)
 	if scratch.results == nil {
@@ -515,9 +493,6 @@ func (g *OpenBoxGroup) candidatesLocked(scratch *selectionScratch, udp bool, tri
 	if g.options.Bandwidth && OB.DownloadWeightEnabled(g.options.Weights) && len(unknownUntried) > 0 {
 		maxKnownTier := -1
 		for _, p := range knownUntried {
-			if businessExcluded != nil && businessExcluded(p) {
-				continue
-			}
 			if tier := OB.Bandwidth.BandwidthTier(p.Name(), now, g.options.Weights); tier > maxKnownTier {
 				maxKnownTier = tier
 			}
@@ -525,10 +500,6 @@ func (g *OpenBoxGroup) candidatesLocked(scratch *selectionScratch, udp bool, tri
 		unknownFullTiers := make([]int, len(unknownFull))
 		maxUnknownTier := -1
 		for i, p := range unknownFull {
-			if businessExcluded != nil && businessExcluded(p) {
-				unknownFullTiers[i] = -1
-				continue
-			}
 			tier := OB.Bandwidth.BandwidthTier(p.Name(), now, g.options.Weights)
 			unknownFullTiers[i] = tier
 			if !tried[p.Name()] && tier > maxUnknownTier {
@@ -595,51 +566,6 @@ func (g *OpenBoxGroup) candidatesLocked(scratch *selectionScratch, udp bool, tri
 	return nil, nil, nil, false, nil, probeResults
 }
 
-func (g *OpenBoxGroup) orderBusinessCandidatesLocked(ps []C.Proxy, now time.Time, window time.Duration) []C.Proxy {
-	return g.orderBusinessCandidatesWithResultsLocked(ps, nil, now, window)
-}
-
-func (g *OpenBoxGroup) orderBusinessCandidatesWithResultsLocked(ps []C.Proxy, probeResults map[string]OB.ProbeResult, now time.Time, window time.Duration) []C.Proxy {
-	ordered := append([]C.Proxy(nil), ps...)
-	if len(ordered) < 2 {
-		return ordered
-	}
-	delays := make(map[string]uint16, len(ordered))
-	for _, p := range ordered {
-		name := p.Name()
-		var r OB.ProbeResult
-		if probeResults != nil {
-			var ok bool
-			r, ok = probeResults[name]
-			if !ok {
-				r = OB.ResultFor(p, OB.Condition(name, g.testUrl, g.expectedStatus))
-			}
-		} else {
-			r = OB.ResultFor(p, OB.Condition(name, g.testUrl, g.expectedStatus))
-		}
-		if probeResultHealthy(r, now, window) {
-			delays[name] = r.Delay
-		}
-	}
-	slices.SortStableFunc(ordered, func(a, b C.Proxy) int {
-		da, db := delays[a.Name()], delays[b.Name()]
-		if da == db {
-			return 0
-		}
-		if da == 0 {
-			return 1
-		}
-		if db == 0 {
-			return -1
-		}
-		if da < db {
-			return -1
-		}
-		return 1
-	})
-	return ordered
-}
-
 func (g *OpenBoxGroup) collectProbesLocked(ps []C.Proxy, now time.Time, window time.Duration) map[string]OB.ProbeQuality {
 	expected := OB.Condition("", "", g.expectedStatus).Expected
 	probes := OB.SnapshotProxyQualities(ps, g.testUrl, expected, now, window)
@@ -680,7 +606,7 @@ func (g *OpenBoxGroup) takeRefreshLocked(p C.Proxy, reserve, udp bool, tried map
 	return p
 }
 
-func (g *OpenBoxGroup) baselineLocked(scratch *selectionScratch, fullPs, ps []C.Proxy, tried map[string]bool, udp bool, now time.Time, window time.Duration, applyHold, commitCurrent, coldUnknown, chooseBusiness bool, probeResults map[string]OB.ProbeResult) (C.Proxy, businessScoreContext) {
+func (g *OpenBoxGroup) baselineLocked(scratch *selectionScratch, fullPs, ps []C.Proxy, tried map[string]bool, udp bool, now time.Time, window time.Duration, applyHold, commitCurrent, coldUnknown bool, probeResults map[string]OB.ProbeResult) C.Proxy {
 	current := g.currentTCP
 	since := g.sinceTCP
 	if udp {
@@ -706,16 +632,9 @@ func (g *OpenBoxGroup) baselineLocked(scratch *selectionScratch, fullPs, ps []C.
 	var fullProbes map[string]OB.ProbeQuality
 	var scores map[string]float64
 	var scored bool
-	var scoreCtx businessScoreContext
 	if g.options.Bandwidth {
 		fullProbes = g.collectSelectionProbesLocked(scratch, fullPs, now, window, coldUnknown)
-		if chooseBusiness {
-			scoreCtx.scores, _, scoreCtx.fallback, scoreCtx.downloadFail = OB.Bandwidth.SelectionScores(fullProbes, tried, now, g.options.Weights, false)
-			scores = scoreCtx.scores
-			scored = len(scores) > 0
-		} else {
-			scores, scored = OB.Bandwidth.QualityScoresForUntried(fullProbes, tried, now, g.options.Weights)
-		}
+		scores, scored = OB.Bandwidth.QualityScoresForUntried(fullProbes, tried, now, g.options.Weights)
 	}
 	if scored {
 		bestScore := -1.0
@@ -760,11 +679,11 @@ func (g *OpenBoxGroup) baselineLocked(scratch *selectionScratch, fullPs, ps []C.
 		}
 		// Don't let an old latency win (even via tolerance) over a fresh
 		// candidate. Keep the original fallback if every sample is old.
-		// Scored and business groups retain their ranking and tiers.
+		// Scored groups retain their ranking and tiers.
 		if !udp && !g.balance && g.interval > refreshAge && !coldUnknown &&
 			probeResultHealthy(resultOf(best), now, window) && now.Sub(resultOf(best).Time) > refreshAge {
 			scratch.stale = best
-			if !g.options.Bandwidth && g.business == nil {
+			if !g.options.Bandwidth {
 				var fresh C.Proxy
 				for _, p := range ps {
 					r := resultOf(p)
@@ -793,28 +712,23 @@ func (g *OpenBoxGroup) baselineLocked(scratch *selectionScratch, fullPs, ps []C.
 			}
 		}
 	}
-	return best, scoreCtx
+	return best
 }
 
-func (g *OpenBoxGroup) pick(m *C.Metadata, tried map[string]bool, reserve bool) (C.Proxy, businessTarget, businessChoice, uint64) {
-	chosen, _, key, choice, lease := g.pickInternal(m, tried, reserve, reserve, reserve)
-	return chosen, key, choice, lease
+func (g *OpenBoxGroup) pick(m *C.Metadata, tried map[string]bool, reserve bool) C.Proxy {
+	return g.pickInternal(m, tried, reserve, reserve, reserve)
 }
 
-func (g *OpenBoxGroup) pickWithOptions(m *C.Metadata, tried map[string]bool, reserve, touch bool) (C.Proxy, string, businessTarget, businessChoice, uint64) {
+func (g *OpenBoxGroup) pickWithOptions(m *C.Metadata, tried map[string]bool, reserve, touch bool) C.Proxy {
 	return g.pickInternal(m, tried, reserve, touch, reserve)
 }
 
-func (g *OpenBoxGroup) pickInternal(m *C.Metadata, tried map[string]bool, reserve, touch, commit bool) (C.Proxy, string, businessTarget, businessChoice, uint64) {
+func (g *OpenBoxGroup) pickInternal(m *C.Metadata, tried map[string]bool, reserve, touch, commit bool) C.Proxy {
 	var emergencyToProbe C.Proxy
 	var coldToProbe C.Proxy
 	mutate := reserve || commit
 	g.mu.Lock()
 	udp := m != nil && m.NetWork == C.UDP
-	key, observe := businessDestination(m)
-	observe = observe && g.business != nil && !udp
-	chooseBusiness := observe && reserve && len(tried) == 0
-	hedgeBusiness := observe && reserve && g.balance && len(tried) > 0
 	current := g.currentTCP
 	if udp {
 		current = g.currentUDP
@@ -825,26 +739,13 @@ func (g *OpenBoxGroup) pickInternal(m *C.Metadata, tried map[string]bool, reserv
 		!g.inDialCooldownLocked(current, udp, now, mutate) &&
 		OB.HoldCurrentFor(current, OB.Condition(current.Name(), g.testUrl, g.expectedStatus))
 	preferExit := g.options.SessionAffinity && reserve && !udp && len(tried) == 0 && len(g.exits) != 0
-	if holdCurrent && !chooseBusiness && !preferExit {
-		if !(reserve && observe && len(tried) > 0 && g.business.excluded(key, current, now)) {
-			g.mu.Unlock()
-			return current, current.Name(), key, businessOriginal, 0
-		}
-		holdCurrent = false
-	}
-	var businessExcluded func(C.Proxy) bool
-	var conditions map[C.Proxy]balanceBusinessCondition
-	if reserve && observe && (g.balance || len(tried) > 0) {
-		conditions = g.business.balanceConditions(&balanceBusinessSelection{
-			target: key, observe: observe, choose: chooseBusiness, hedge: hedgeBusiness,
-		}, now)
-		businessExcluded = func(p C.Proxy) bool {
-			return conditions[p] == balanceExcluded
-		}
+	if holdCurrent && !preferExit {
+		g.mu.Unlock()
+		return current
 	}
 	scratch := selectionPool.Get().(*selectionScratch)
 	defer scratch.release()
-	fullPs, ps, emergency, coldUnknown, coldUpgrade, probeResults := g.candidatesLocked(scratch, udp, tried, touch, mutate, now, window, businessExcluded)
+	fullPs, ps, emergency, coldUnknown, coldUpgrade, probeResults := g.candidatesLocked(scratch, udp, tried, touch, mutate, now, window)
 	if len(emergency) > 0 && reserve {
 		if g.dialProbeAt == nil {
 			g.dialProbeAt = map[string]time.Time{}
@@ -857,58 +758,16 @@ func (g *OpenBoxGroup) pickInternal(m *C.Metadata, tried map[string]bool, reserv
 			}
 		}
 	}
-	if holdCurrent && !chooseBusiness {
+	if holdCurrent {
 		chosen := g.consistentExitLocked(m, current, ps, probeResults, now, window)
 		g.mu.Unlock()
-		return chosen, current.Name(), key, businessOriginal, 0
-	}
-	if holdCurrent {
-		if !slices.Contains(ps, current) {
-			ps = append([]C.Proxy{current}, ps...)
-		}
-		var scoreCtx businessScoreContext
-		if g.options.Bandwidth {
-			scoreCtx.scores, _, scoreCtx.fallback, scoreCtx.downloadFail = OB.Bandwidth.SelectionScores(g.collectProbesLocked(ps, now, window), nil, now, g.options.Weights, false)
-		}
-		chosen, choice, lease := g.business.chooseAttemptWithScores(key, current, g.orderBusinessCandidatesWithResultsLocked(ps, probeResults, now, window), scoreCtx, now)
-		g.mu.Unlock()
-		if emergencyToProbe != nil {
-			g.triggerCriticalProbe(emergencyToProbe)
-		}
-		return chosen, current.Name(), key, choice, lease
+		return chosen
 	}
 	if len(ps) == 0 {
 		g.mu.Unlock()
-		return g.EmptyFallback(), "", businessTarget{}, businessOriginal, 0
-	}
-	targetFiltered := false
-	if len(conditions) > 0 {
-		// A target failure is an eligibility decision, before the shared
-		// occupancy tier (or URLTest fallback backup) is chosen. Keep
-		// recoveryDue candidates eligible so bounded real-flow recovery can
-		// rehabilitate previously failed targets.
-		eligibleFull := make([]C.Proxy, 0, len(fullPs))
-		eligibleUntried := make([]C.Proxy, 0, len(ps))
-		for _, p := range fullPs {
-			if !businessExcluded(p) {
-				eligibleFull = append(eligibleFull, p)
-				if !tried[p.Name()] {
-					eligibleUntried = append(eligibleUntried, p)
-				}
-			}
-		}
-		if len(eligibleUntried) > 0 {
-			if len(eligibleFull) < len(fullPs) {
-				targetFiltered = true
-			}
-			fullPs = eligibleFull
-			ps = eligibleUntried
-		}
+		return g.EmptyFallback()
 	}
 	var chosen C.Proxy
-	var baselineName string
-	choice := businessOriginal
-	lease := uint64(0)
 	if g.balance && reserve {
 		offset := g.cursor % len(ps)
 		if offset > 0 {
@@ -935,15 +794,9 @@ func (g *OpenBoxGroup) pickInternal(m *C.Metadata, tried map[string]bool, reserv
 				allFreshDelay = false
 			}
 		}
-		var fullProbes map[string]OB.ProbeQuality
-		var scoreCtx businessScoreContext
 		if g.options.Bandwidth {
-			fullProbes = g.collectSelectionProbesLocked(scratch, fullPs, now, window, coldUnknown)
-			if chooseBusiness || hedgeBusiness {
-				scoreCtx.scores, weights, scoreCtx.fallback, scoreCtx.downloadFail = OB.Bandwidth.SelectionScores(fullProbes, tried, now, g.options.Weights, true)
-			} else {
-				_, weights, _ = OB.Bandwidth.LoadBalanceWeightsForUntried(fullProbes, tried, now, g.options.Weights)
-			}
+			fullProbes := g.collectSelectionProbesLocked(scratch, fullPs, now, window, coldUnknown)
+			_, weights, _ = OB.Bandwidth.LoadBalanceWeightsForUntried(fullProbes, tried, now, g.options.Weights)
 		}
 		usedBandwidthWeights := len(weights) > 0
 		if !usedBandwidthWeights {
@@ -951,7 +804,6 @@ func (g *OpenBoxGroup) pickInternal(m *C.Metadata, tried map[string]bool, reserv
 			for _, tag := range tags {
 				weights[tag] = 1
 			}
-			scoreCtx = businessScoreContext{}
 		}
 		// Match sing-box non-bandwidth load balance: keep load first (weights < 2),
 		// while giving a gentle preference to the low-latency window (20ms or 20%).
@@ -963,105 +815,19 @@ func (g *OpenBoxGroup) pickInternal(m *C.Metadata, tried map[string]bool, reserv
 				}
 			}
 		}
-		var prefer func(int, []int) int
-		if chooseBusiness || hedgeBusiness {
-			origWeights := weights
-			qualifiedBaseline := -1
-			allQualifiedNeedEscape := false
-			if usedBandwidthWeights {
-				allQualifiedNeedEscape = true
-				for idx, p := range ps {
-					if weights[tags[idx]] > 0 {
-						if qualifiedBaseline < 0 || weights[tags[idx]] > weights[tags[qualifiedBaseline]] {
-							qualifiedBaseline = idx
-						}
-						if conditions[p] == 0 {
-							allQualifiedNeedEscape = false
-						}
-					}
-				}
-				if allQualifiedNeedEscape {
-					escapeWeights := make(map[string]float64, len(ps))
-					for k, v := range weights {
-						escapeWeights[k] = v
-					}
-					tiers := make([]int, len(ps))
-					bestFallbackTier := -1
-					for idx, p := range ps {
-						if escapeWeights[tags[idx]] > 0 {
-							tiers[idx] = -1
-							continue
-						}
-						tier := OB.Bandwidth.BandwidthTier(tags[idx], now, g.options.Weights)
-						tiers[idx] = tier
-						if conditions[p] == 0 && tier > bestFallbackTier {
-							bestFallbackTier = tier
-						}
-					}
-					for idx := range ps {
-						if escapeWeights[tags[idx]] > 0 {
-							continue
-						}
-						if bestFallbackTier >= 0 && tiers[idx] < bestFallbackTier {
-							continue
-						}
-						escapeWeights[tags[idx]] = OB.LoadBalanceWeightForScore(scoreCtx.fallback[tags[idx]])
-					}
-					weights = escapeWeights
-				}
-			}
-			prefer = func(index int, eligible []int) int {
-				logicalIdx := index
-				logicalBaseline := ps[index]
-				if allQualifiedNeedEscape && qualifiedBaseline >= 0 && origWeights[tags[index]] <= 0 {
-					logicalIdx = qualifiedBaseline
-					logicalBaseline = ps[qualifiedBaseline]
-				}
-				baselineName = logicalBaseline.Name()
-				if freshDelays[logicalIdx] == 0 {
-					return index
-				}
-				candidates := make([]C.Proxy, 0, len(eligible))
-				for _, i := range eligible {
-					if freshDelays[i] > 0 {
-						candidates = append(candidates, ps[i])
-					}
-				}
-				orderedCandidates := g.orderBusinessCandidatesWithResultsLocked(candidates, probeResults, now, window)
-				var winner C.Proxy
-				winner, choice, lease = g.business.chooseAttemptForBalanceWithScores(key, logicalBaseline, orderedCandidates, scoreCtx, now, hedgeBusiness)
-				for _, i := range eligible {
-					if ps[i] == winner {
-						return i
-					}
-				}
-				if lease != 0 {
-					g.business.finishAttempt(key, winner, lease)
-					choice, lease = businessOriginal, 0
-				}
-				return index
-			}
-		}
-		i := OB.Bandwidth.PickWithPreference(tags, weights, g.Name(), prefer)
+		i := OB.Bandwidth.PickWithPreference(tags, weights, g.Name(), nil)
 		if i >= 0 {
 			chosen = ps[i]
 		} else {
 			chosen = ps[0]
 		}
-		if baselineName == "" {
-			baselineName = chosen.Name()
-		}
 	} else {
-		applyHold := !g.balance && len(tried) == 0 && !targetFiltered
+		applyHold := !g.balance && len(tried) == 0
 		commitCurrent := commit && applyHold
-		baseline, scoreCtx := g.baselineLocked(scratch, fullPs, ps, tried, udp, now, window, applyHold, commitCurrent, coldUnknown, chooseBusiness, probeResults)
-		baselineName = baseline.Name()
+		baseline := g.baselineLocked(scratch, fullPs, ps, tried, udp, now, window, applyHold, commitCurrent, coldUnknown, probeResults)
 		chosen = baseline
 		if preferExit {
 			chosen = g.consistentExitLocked(m, baseline, ps, probeResults, now, window)
-		}
-		if chooseBusiness {
-			chosen, choice, lease = g.business.chooseAttemptWithScores(key, baseline, g.orderBusinessCandidatesWithResultsLocked(ps, probeResults, now, window), scoreCtx, now)
 		}
 	}
 	var coldCandidate C.Proxy
@@ -1096,7 +862,7 @@ func (g *OpenBoxGroup) pickInternal(m *C.Metadata, tried map[string]bool, reserv
 		// A newer shared probe may have finished between pick and launch.
 		g.triggerProbe(refresh, true, now.Add(-refreshAge))
 	}
-	return chosen, baselineName, key, choice, lease
+	return chosen
 }
 
 // Retire the dialing timer once DialContext returns so long-lived or lazily
@@ -1199,7 +965,7 @@ type groupConn struct {
 
 // Explicitly select the observing stream over the embedded original stream.
 // Unwrapping delegates to c.stream so N.UnwrapReader/N.UnwrapWriter stops at
-// businessConn while first-byte observation is pending and otherwise unwraps
+// observing stream while first-byte observation is pending and otherwise unwraps
 // through releaseConn/dialAttemptConn to the underlying syscall.Conn for
 // zero-copy/splice. Close always runs on groupConn -> c.stream -> releaseConn,
 // preserving occupancy release semantics.
@@ -1246,7 +1012,7 @@ func (g *OpenBoxGroup) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, 
 			}
 			return nil, context.DeadlineExceeded
 		}
-		p, baselineName, key, choice, lease := g.pickWithOptions(m, tried, true, true)
+		p := g.pickWithOptions(m, tried, true, true)
 		if p == g.EmptyFallback() {
 			break
 		}
@@ -1270,37 +1036,19 @@ func (g *OpenBoxGroup) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, 
 		if err != nil {
 			last = err
 			if ctx.Err() != nil || OB.IsLocalResourceError(err) {
-				if _, valid := businessDestination(m); g.business != nil && valid {
-					g.business.finishAttempt(key, p, lease)
-				}
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
 				return nil, err
 			}
 			g.recordDialFailure(p, false)
-			if _, valid := businessDestination(m); g.business != nil && valid {
-				if budget >= time.Second && businessDialFailure(err) {
-					g.business.record(key, p, time.Now(), 0)
-				}
-				g.business.finishAttempt(key, p, lease)
-			}
 			continue
 		}
 		if g.options.SessionAffinity {
 			g.rememberExit(m, p, started)
 		}
-		var stream net.Conn = conn
-		if g.business != nil {
-			if _, ok := businessDestination(m); ok {
-				chosenProxy := p
-				stream = g.business.wrapConnWithFailure(ctx, stream, key, chosenProxy, choice, baselineName, started, lease, func() {
-					g.recordDialFailure(chosenProxy, false)
-				})
-			}
-		}
 		conn.AppendToChains(g)
-		return &groupConn{Conn: conn, stream: N.NewExtendedConn(stream)}, nil
+		return &groupConn{Conn: conn, stream: N.NewExtendedConn(conn)}, nil
 	}
 	if last != nil {
 		return nil, last
@@ -1309,16 +1057,11 @@ func (g *OpenBoxGroup) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, 
 }
 
 type openBoxBalanceResult struct {
-	conn         C.Conn
-	proxy        C.Proxy
-	baselineName string
-	key          businessTarget
-	choice       businessChoice
-	lease        uint64
-	started      time.Time
-	observe      bool
-	release      func()
-	err          error
+	conn    C.Conn
+	proxy   C.Proxy
+	started time.Time
+	release func()
+	err     error
 }
 
 type openBoxPendingAttempt struct {
@@ -1346,9 +1089,6 @@ func (g *OpenBoxGroup) dialBalance(ctx context.Context, m *C.Metadata) (C.Conn, 
 					if r.err == nil {
 						_ = r.conn.Close()
 						r.release()
-						if r.observe {
-							g.business.finishAttempt(r.key, r.proxy, r.lease)
-						}
 					}
 				}
 			}()
@@ -1359,13 +1099,11 @@ func (g *OpenBoxGroup) dialBalance(ctx context.Context, m *C.Metadata) (C.Conn, 
 		if ctx.Err() != nil || time.Until(deadline) <= 0 || len(pending) >= openBoxBalanceParallel {
 			return false
 		}
-		p, baselineName, key, choice, lease := g.pickWithOptions(m, tried, true, true)
+		p := g.pickWithOptions(m, tried, true, true)
 		if p == g.EmptyFallback() || tried[p.Name()] {
 			return false
 		}
 		tried[p.Name()] = true
-		_, validDst := businessDestination(m)
-		observe := g.business != nil && validDst && (m == nil || m.NetWork != C.UDP)
 		attemptCtx, cancel := context.WithCancel(ctx)
 		var releaseOnce sync.Once
 		release := func() {
@@ -1383,27 +1121,16 @@ func (g *OpenBoxGroup) dialBalance(ctx context.Context, m *C.Metadata) (C.Conn, 
 				failed := attemptCtx.Err() == nil && ctx.Err() == nil && !callerTimeout && time.Now().Before(deadline)
 				if failed && !OB.IsLocalResourceError(err) {
 					g.recordDialFailure(p, false)
-					if observe && budget >= time.Second && businessDialFailure(err) {
-						g.business.record(key, p, time.Now(), 0)
-					}
-				}
-				if observe {
-					g.business.finishAttempt(key, p, lease)
 				}
 				release()
 				cancel()
 			}
 			results <- openBoxBalanceResult{
-				conn:         conn,
-				proxy:        p,
-				baselineName: baselineName,
-				key:          key,
-				choice:       choice,
-				lease:        lease,
-				started:      started,
-				observe:      observe,
-				release:      func() { cancel(); release() },
-				err:          err,
+				conn:    conn,
+				proxy:   p,
+				started: started,
+				release: func() { cancel(); release() },
+				err:     err,
 			}
 		}()
 		return true
@@ -1449,14 +1176,7 @@ func (g *OpenBoxGroup) dialBalance(ctx context.Context, m *C.Metadata) (C.Conn, 
 					}
 				}
 				g.recordHedgeOutcome(r.proxy.Name(), stalled)
-				var stream net.Conn = r.conn
-				if r.observe {
-					chosenProxy := r.proxy
-					stream = g.business.wrapConnWithFailure(ctx, stream, r.key, chosenProxy, r.choice, r.baselineName, r.started, r.lease, func() {
-						g.recordDialFailure(chosenProxy, false)
-					})
-				}
-				stream = &releaseConn{Conn: stream, release: r.release}
+				stream := net.Conn(&releaseConn{Conn: r.conn, release: r.release})
 				r.conn.AppendToChains(g)
 				return &groupConn{Conn: r.conn, stream: N.NewExtendedConn(stream)}, nil
 			}
@@ -1483,7 +1203,7 @@ func (g *OpenBoxGroup) ListenPacketContext(ctx context.Context, m *C.Metadata) (
 	tried := map[string]bool{}
 	var last error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		p, _, _, _, _ := g.pickWithOptions(m, tried, true, true)
+		p := g.pickWithOptions(m, tried, true, true)
 		if p == g.EmptyFallback() {
 			break
 		}
@@ -1516,8 +1236,7 @@ func (g *OpenBoxGroup) ListenPacketContext(ctx context.Context, m *C.Metadata) (
 }
 
 func (g *OpenBoxGroup) Unwrap(m *C.Metadata, touch bool) C.Proxy {
-	p, _, _, _, _ := g.pickInternal(m, nil, false, touch, false)
-	return p
+	return g.pickInternal(m, nil, false, touch, false)
 }
 func (g *OpenBoxGroup) Now() string { return g.Unwrap(nil, false).Name() }
 
@@ -1527,7 +1246,7 @@ func (g *OpenBoxGroup) Reselect() {
 	if g.balance {
 		return
 	}
-	_, _, _, _, _ = g.pickInternal(nil, nil, false, false, true)
+	_ = g.pickInternal(nil, nil, false, false, true)
 }
 
 // ReselectBandwidth re-evaluates selection while preserving the 60-second
@@ -1779,11 +1498,7 @@ func (g *OpenBoxGroup) MarshalJSON() ([]byte, error) {
 	proxies := g.GetProxies(false)
 	window := g.freshWindow()
 	all := make([]string, 0, len(proxies))
-	var healthyProxies []C.Proxy
 	var members []openBoxBalanceMember
-	if g.business != nil {
-		healthyProxies = make([]C.Proxy, 0, len(proxies))
-	}
 	if g.balance {
 		members = make([]openBoxBalanceMember, 0, len(proxies))
 	}
@@ -1798,9 +1513,6 @@ func (g *OpenBoxGroup) MarshalJSON() ([]byte, error) {
 		r := snapshots[i].Result
 		probeOK := probeResultHealthy(r, now, window)
 		cooling := g.inDialCooldownWithResultLocked(name, false, now, false, r)
-		if g.business != nil && isBusinessProxy(p) && probeOK && !cooling {
-			healthyProxies = append(healthyProxies, p)
-		}
 		if !g.balance {
 			continue
 		}
@@ -1828,35 +1540,6 @@ func (g *OpenBoxGroup) MarshalJSON() ([]byte, error) {
 			members[i].Active = OB.Bandwidth.Active(members[i].Name, g.Name())
 		}
 		body["loadBalance"] = members
-	}
-	if g.business != nil {
-		status := g.business.snapshot(now)
-		hasBackup := len(healthyProxies) >= 2
-		if hasBackup && g.balance && g.options.Bandwidth {
-			probes := g.collectProbesLocked(healthyProxies, now, window)
-			scores, weights, ok := OB.Bandwidth.LoadBalanceWeightsForUntried(probes, nil, now, g.options.Weights)
-			if ok && len(weights) > 0 {
-				topScore := -1.0
-				for tag, w := range weights {
-					if w > 0 {
-						if sc, has := scores[tag]; has && sc > topScore {
-							topScore = sc
-						}
-					}
-				}
-				eligible := 0
-				for tag, w := range weights {
-					if w > 0 {
-						if sc, has := scores[tag]; has && topScore-sc <= businessPeerScoreMargin {
-							eligible++
-						}
-					}
-				}
-				hasBackup = eligible >= 2
-			}
-		}
-		status.HasBackup = hasBackup
-		body["businessPreference"] = status
 	}
 	return json.Marshal(body)
 }

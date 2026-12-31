@@ -24,7 +24,7 @@ import type { ConnectionCardColumn, ConnectionCardRow } from '@/constant'
 import { detectDefaultLanguage, getMinCardWidth, isMiddleScreen, isPreferredDark } from '@/helper/utils'
 import type { SourceIPLabel } from '@/types'
 import { StorageSerializers, useStorage } from '@vueuse/core'
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 // global
 // 主题只有三档:跟随系统 / 亮色 / 暗色。亮色 = daisyUI 的 emerald,暗色 = forest;
@@ -40,7 +40,28 @@ export const theme = computed(() => {
   return LIGHT_THEME
 })
 
-export const language = useStorage<LANG>('config/language', detectDefaultLanguage(navigator.language))
+// 「跟随系统」是独立于具体语种的偏好值；旧安装里已保存的 zh-CN / en-US / zh-TW 仍按手动选择处理。
+export const LANGUAGE_SYSTEM = 'system' as const
+export const systemLanguage = ref<LANG>(detectDefaultLanguage(navigator.language))
+const languagePreferenceStorage = useStorage<string>('config/language', LANGUAGE_SYSTEM)
+export const languagePreference = computed({
+  get: () => languagePreferenceStorage.value || LANGUAGE_SYSTEM,
+  set: (value: string) => {
+    languagePreferenceStorage.value = value === LANGUAGE_SYSTEM ? LANGUAGE_SYSTEM : value
+  },
+})
+export const language = computed<LANG>({
+  get: () => {
+    const preference = languagePreference.value
+    if (preference !== LANGUAGE_SYSTEM && Object.values(LANG).includes(preference as LANG)) {
+      return preference as LANG
+    }
+    return systemLanguage.value
+  },
+  set: (value: LANG) => {
+    languagePreference.value = value
+  },
+})
 // 首次进面板侧边栏默认展开(窄屏仍强制折叠,见下方 isMiddleScreen)
 export const isSidebarCollapsedConfig = useStorage('config/is-sidebar-collapsed', false)
 // 左侧栏下方显示什么:off 都不显示 / hardware 硬件负载 / network 网络状态 / both 两个都显示(默认)

@@ -425,40 +425,6 @@ const (
 	ProbePriorityBackground  = 2
 )
 
-// PaceStateless acquires a global probe admission slot obeying concurrency and
-// start-spacing limits, runs fn, and releases the slot. It selects on ctx.Done()
-// while waiting and never mutates state.entries, URLTest history, or Bandwidth
-// caches.
-func PaceStateless(ctx context.Context, priority int, fn func(context.Context) error) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if priority < ProbePriorityCritical {
-		priority = ProbePriorityCritical
-	} else if priority > ProbePriorityBackground {
-		priority = ProbePriorityBackground
-	}
-	w := &slotWaiter{
-		ready:     make(chan struct{}),
-		priority:  priority,
-		bgRank:    bgRankStandard,
-		owner:     "openbox-wan-probe",
-		stateless: true,
-	}
-	release, err := acquireWaiter(ctx, w)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if fn == nil {
-		return nil
-	}
-	return fn(ctx)
-}
-
 func acquire(ctx context.Context, priority int) (func(), error) {
 	return acquireWaiter(ctx, &slotWaiter{ready: make(chan struct{}), priority: priority, bgRank: bgRankStandard})
 }

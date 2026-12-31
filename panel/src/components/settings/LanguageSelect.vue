@@ -5,17 +5,17 @@
     </div>
     <select
       class="select select-sm w-48"
-      :value="locale"
+      :value="languagePreference"
       :disabled="loading"
       :aria-busy="loading || undefined"
       @change="handleChange"
     >
       <option
-        v-for="opt in Object.values(LANG)"
+        v-for="opt in [LANGUAGE_SYSTEM, ...Object.values(LANG)]"
         :key="opt"
         :value="opt"
       >
-        {{ langLabelMap[opt] || opt }}
+        {{ opt === LANGUAGE_SYSTEM ? $t('themeMode_system') : langLabelMap[opt] || opt }}
       </option>
     </select>
   </div>
@@ -23,12 +23,12 @@
 
 <script setup lang="ts">
 import { LANG } from '@/constant'
+import { detectDefaultLanguage } from '@/helper/utils'
+import { LANGUAGE_SYSTEM, languagePreference } from '@/store/settings'
 import { showNotification } from '@/helper/notification'
 import { loadLanguage } from '@/i18n'
 import { ref } from 'vue'
-import { useI18n } from 'vue-i18n'
 
-const { locale } = useI18n()
 const loading = ref(false)
 const langLabelMap = {
   [LANG.EN_US]: 'English',
@@ -38,14 +38,18 @@ const langLabelMap = {
 
 const handleChange = async (e: Event) => {
   const select = e.currentTarget as HTMLSelectElement
-  const next = select.value as LANG
-
+  const next = select.value
   if (loading.value) return
   loading.value = true
   try {
-    await loadLanguage(next)
+    if (next === LANGUAGE_SYSTEM) {
+      await loadLanguage(detectDefaultLanguage(navigator.language), false)
+      languagePreference.value = LANGUAGE_SYSTEM
+    } else {
+      await loadLanguage(next as LANG)
+    }
   } catch {
-    select.value = locale.value
+    select.value = languagePreference.value
     showNotification({ content: 'languageLoadFailed', type: 'alert-error' })
   } finally {
     loading.value = false

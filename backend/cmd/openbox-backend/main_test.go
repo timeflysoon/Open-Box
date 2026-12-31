@@ -221,15 +221,15 @@ func TestFreshInstallSeedsPanelDefaults(t *testing.T) {
 			keys = append(keys, k)
 		}
 	}
-	if len(keys) != 81 {
-		t.Fatalf("/api/storage 返回 %d 条默认设置(不含 access-*),应为 81 条", len(keys))
+	if len(keys) != 84 {
+		t.Fatalf("/api/storage 返回 %d 条默认设置(不含 access-*),应为 84 条", len(keys))
 	}
 	for k, want := range map[string]string{
 		"config/corner-radius":             "16",
-		"config/dashboard-transparent":     "75",
-		"config/blur-intensity":            "7",
+		"config/dashboard-transparent":     "80",
+		"config/blur-intensity":            "10",
 		"config/custom-background-enabled": "true",
-		"config/custom-background-image":   "local-image-1788361724032",
+		"config/custom-background-image":   "local-image-bg-seed-06",
 	} {
 		if got := snap.Entries[k]; got != want {
 			t.Errorf("%s = %q,应为 %q", k, got, want)

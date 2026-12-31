@@ -64,8 +64,6 @@ func openboxRouter() http.Handler {
 		render.NoContent(w, r)
 	})
 	r.Post("/bandwidth/probe", openboxBandwidthProbe())
-	r.Put("/wan-exits", openboxWanExitsUpdate())
-	r.Post("/wan-probe", openboxWanProbe())
 	r.Post("/failover/connections", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			Group, Previous, Selected, URL, Expected, Reason string

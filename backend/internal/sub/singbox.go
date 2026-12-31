@@ -159,6 +159,18 @@ func parseSingBoxEndpoints(doc map[string]any, res *Result) {
 		if mtu, ok := m["mtu"]; ok {
 			fields["mtu"] = mtu
 		}
+		if reserved, ok := peer["reserved"].([]any); ok && len(reserved) == 3 {
+			fields["reserved"] = reserved
+		}
+		if keepalive, ok := positiveInt(peer["persistent_keepalive_interval"]); ok && keepalive <= 65535 {
+			fields["persistent_keepalive_interval"] = keepalive
+		}
+		if workers, ok := positiveInt(m["workers"]); ok && workers <= 65535 {
+			fields["workers"] = workers
+		}
+		if allowed, ok := peer["allowed_ips"].([]any); ok && len(allowed) > 0 {
+			fields["allowed_ips"] = allowed
+		}
 		n := newNode("wireguard", tag, server, port, fields)
 		n.OriginalTag = n.Tag
 		res.Nodes = append(res.Nodes, *n)

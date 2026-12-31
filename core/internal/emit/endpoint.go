@@ -32,6 +32,17 @@ func EmitEndpoint(node any) (map[string]any, error) {
 	if v := jsx.Get(f, "pre_shared_key"); jsx.Truthy(v) {
 		peer["pre_shared_key"] = v
 	}
+	if v, ok := jsx.Get(f, "allowed_ips").([]any); ok && len(v) > 0 {
+		peer["allowed_ips"] = v
+	}
+	if v := jsx.Get(f, "reserved"); jsx.Truthy(v) {
+		peer["reserved"] = v
+	}
+	if v := jsx.Get(f, "persistent_keepalive_interval"); jsx.Truthy(v) {
+		if n := jsx.ToNumber(v); jsx.IsFinite(n) && n > 0 {
+			peer["persistent_keepalive_interval"] = n
+		}
+	}
 	addrs := []any{}
 	if a, ok := jsx.Get(f, "local_address").([]any); ok {
 		for _, x := range a {
@@ -46,5 +57,10 @@ func EmitEndpoint(node any) (map[string]any, error) {
 	}
 	set(out, "tag", jsx.Get(node, "tag"))
 	set(out, "private_key", jsx.Get(f, "private_key"))
+	if v := jsx.Get(f, "workers"); jsx.Truthy(v) {
+		if n := jsx.ToNumber(v); jsx.IsFinite(n) && n > 0 {
+			out["workers"] = n
+		}
+	}
 	return out, nil
 }
