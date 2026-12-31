@@ -1191,3 +1191,10 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
   - 新版（含 flexSize 的二进制，版本号 v1.1.582 meta）→ plan 成功：下载 app、kernel/kernel-mihomo/geo 复用 → verify 通过 → 升到 v1.1.583。
   - 对照：未改前 v1.1.581 + 数字 size 清单 → plan 成功、下载组件后 verify 缺 → die「组合后的安装包校验失败」。
 - 另：update.sh 升级实测（整包）通过：v1.1.582 → v1.1.583（--mirror 假 API）。
+
+## 2026-12-31 components.json 接进发布流水线（schema 2）
+
+- `scripts/release-components.py` 重写：从安装树产 `open-box-<ver>-linux-<arch>-{app,kernel,kernel-mihomo,geo}.tar.gz`（+ .sha256）、`open-box-<ver>-linux-<arch>-components.json`（schema 2，size 写成字符串 = 方案 A）+ 稳定别名 `open-box-linux-<arch>-components.json`。
+- `release-backend.yml` package 作业在体积门禁后加 "Build update components" 步骤；release 作业的 Merge checksums 移 `*-components.json`，发布文件加 `*-components.json`。
+- 本地用 stage583 跑脚本：schema 2 / v1.1.583 / x64，四组件版本与大小与真机证明时一致（app 16459053、kernel 16402307、kernel-mihomo 23537134、geo 4978863）；该步骤 shell `bash -n` 通过，YAML 校验通过。
+- ALIGNMENT.md 的「待补齐」整节删除（components.json 已补齐；status.stage 此前已对齐；临时兼容已随 v1.1.582 删除）。
