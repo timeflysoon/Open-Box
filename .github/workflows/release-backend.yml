@@ -388,6 +388,9 @@ jobs:
           name: openbox-linux-${{ matrix.arch }}
           path: |
             pkg/*.tar.gz
+            pkg/*.tar.gz.sha256
+            pkg/*-components.json
+            pkg/*-components.json.sha256
             pkg/*.ipk
             pkg/*.apk
             pkg/*.ipk.sha256
@@ -491,11 +494,10 @@ jobs:
           # 每个架构各有一份 SHA256SUMS(只有一行,指自己的包);合并成一份,按文件名排序
           cat dist/*/SHA256SUMS | sort -k2 > SHA256SUMS
           # 包挪到当前目录,合并后的 SHA256SUMS 才对得上(里面写的是不带目录的文件名)
-          mv dist/*/*.tar.gz .
-          mv dist/*/*-components.json .
-          mv dist/*/*.ipk dist/*/*.apk dist/*/*.ipk.sha256 dist/*/*.apk.sha256 .
+          # artifact 里有什么就搬什么:整包、ipk/apk、组件资产与清单、各自的 .sha256、SHA256SUMS
+          mv dist/*/* .
           # Docker 离线镜像包保持 release 契约名，侧车 .sha256 一并放到当前目录
-          mv docker-dist/*/*.tar.gz docker-dist/*/*.tar.gz.sha256 .
+          mv docker-dist/*/* .
           rm -rf dist docker-dist
           cat SHA256SUMS
           # 合并后必须两个架构都在,且每行都能对上文件
