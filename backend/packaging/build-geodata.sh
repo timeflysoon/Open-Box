@@ -214,6 +214,22 @@ info "规则库源码:$RESOLVED_REF($GEO_SRC)"
 
 mkdir -p "$OUT_DIR"
 
+# 526 布局的 geodata/ 带一份 LICENSE(meta-rules-dat 仓库根的那份)。源码包/缓存里
+# 不一定有(缓存是早先编的、pinned 源码包只有 geo/),缺了就按本次提交号从上游取一份。
+# 取不到只提示、不挡打包:规则库本身不缺。
+ensure_license() {
+  [ -f "$OUT_DIR/LICENSE" ] && return 0
+  _lic_url="https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$RESOLVED_REF/LICENSE"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 --connect-timeout 20 -o "$OUT_DIR/LICENSE" "$_lic_url" 2>/dev/null && return 0
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$OUT_DIR/LICENSE" "$_lic_url" 2>/dev/null && return 0
+  fi
+  rm -f "$OUT_DIR/LICENSE"
+  info "取不到 LICENSE($_lic_url),不影响规则库"
+  return 0
+}
+
 # 提交号没变就复用上次编好的:2286 个分类重编一次要几分钟,而规则库大多数发布都不变。
 # 缓存目录由工作流按提交号做 key(OPENBOX_GEODATA_OUT_CACHE);本地不设就不走这条。
 if [ -n "${OPENBOX_GEODATA_OUT_CACHE:-}" ] && [ "${OPENBOX_GEODATA_FORCE:-0}" != "1" ]; then
@@ -226,6 +242,7 @@ if [ -n "${OPENBOX_GEODATA_OUT_CACHE:-}" ] && [ "${OPENBOX_GEODATA_FORCE:-0}" !=
       printf '%s\n' "$RESOLVED_REF" > "$OUT_DIR/REF"
       if [ -f "$HIT/COUNTS" ]; then cp "$HIT/COUNTS" "$OUT_DIR/COUNTS"; fi
       if [ -f "$HIT/LICENSE" ]; then cp "$HIT/LICENSE" "$OUT_DIR/LICENSE"; fi
+      ensure_license
       info "完成:$OUT_DIR(缓存)"
       exit 0
     fi
@@ -358,6 +375,7 @@ done
 
 # 规则集由 GPL-3.0 的源码编成,协议文本随规则库一起放
 if [ -f "$SRC/LICENSE" ]; then cp "$SRC/LICENSE" "$OUT_DIR/LICENSE"; fi
+ensure_license
 
 # 这次到底用的是哪个提交、编了多少份:manifest 的 geodata 版本、BUILD-INFO、分类清单对比
 # 都读这两个文件,不再靠「运行时再猜一遍」。
