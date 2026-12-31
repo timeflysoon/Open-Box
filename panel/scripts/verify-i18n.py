@@ -7,7 +7,7 @@
   3. 不许有空值、顶层重复键;
   4. zh-tw 不许混入简体、zh 不许整段是繁体(用特征字计数兜底)。
 
-给了 --upstream 时再比对上游三份语言包,差异必须落在例外 A~G 或 i18n-pending.txt 里,
+给了 --upstream 时再比对上游三份语言包,差异必须落在例外 A~I 或 i18n-pending.txt 里,
 否则以退出码 1 报错——这是防「键集悄悄漂移」的闸门,不是报告工具。比对之前先验上游那三份
 本身(繁简特征 + 不许两份内容相同),避免把解压错的包当成上游基准。
 
@@ -32,7 +32,7 @@ ROOT = os.path.dirname(HERE)
 I18N = {l: os.path.join(ROOT, "src", "i18n", f"{l}.ts") for l in ("en", "zh", "zh-tw")}
 PENDING = os.path.join(HERE, "i18n-pending.txt")
 
-# 例外 C / D / G:上游有、main 有意没有的键前缀。
+# 例外 C / D / F:上游有、main 有意没有的键前缀。
 MISSING_PREFIXES = (
     "businessOverview",
     "businessPreference",
@@ -41,9 +41,9 @@ MISSING_PREFIXES = (
     "businessPerformanceTtl",
     "bandwidthHelpCurrentBusiness",
     "clientDownload",
-    # 例外 G:添加自定义 DNS(备用 DNS)整体不做;上游以后新增同类的备用 DNS 键也不补。
+    # 例外 F:添加自定义 DNS(备用 DNS)整体不做;上游以后新增同类的备用 DNS 键也不补。
     "customDnsAdd",
-    # 例外 H:多 WAN 出口管理整体不做;上游同类三语键也不补。
+    # 例外 G:多 WAN 出口管理整体不做;上游同类三语键也不补。
     "multiWan",
     "wanExit",
     "wanExits",
@@ -57,7 +57,7 @@ EMPTY_OK = {"chainProxyEmptyHintSuffix"}
 # 例外 E:main 独有,上游没有。
 EXTRA_PREFIXES = ("dnsFakeIpFilter", "nodePort")
 # 例外 B:值有意不同——两处「不显示安格超市」把句子改短了,见 ALIGNMENT 第 3 节 B。
-# 例外 H:apiKeysModules.subscriptions.desc 去掉「多 WAN 出口配置」,见 ALIGNMENT 第 3 节 H。
+# 例外 G:apiKeysModules.subscriptions.desc 去掉「多 WAN 出口配置」,见 ALIGNMENT 第 3 节 H。
 VALUE_DIFF_OK = {"chainProxyEmptyHint", "subscriptionEmptyHint", "apiKeysModules.subscriptions.desc"}
 
 # 语言特征字:用来抓「简中包被繁体覆盖」这类事故。
