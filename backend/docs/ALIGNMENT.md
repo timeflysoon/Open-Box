@@ -103,14 +103,12 @@
 
 除 A~I 外，main 没有其他自有键，也没有其他有意缺失的键；其余内容全部与上游对齐。
 
-### 非例外但属 main 独有的项（汇总，免得以后搞错）
+### 临时兼容（不是例外，到期删除）
+- 旧布局启动自愈：`backend/cmd/openbox-backend/georepair.go`、`geomigrate.go`。用途：把 v1.1.501–581 的根目录 `geodata/` 迁到新布局。删除条件：确认不再支持从这些旧版本升级。**新版本正式发布成功后即删**——仓库只保留最新一个 release，旧版 v1.1.581 的 release 会被删掉，旧版本无法再直接升到新版。删除前同步上游时保留。删除时一并删测试、`main.go` 里的调用与注释。
 
-以下不属于例外字母，但确实是 main 与 526 不同的地方，统一记在这里，改代码/同步上游时对照：
-
-1. **旧布局启动自愈（一次性迁移兼容）**：`backend/cmd/openbox-backend/georepair.go`、`geomigrate.go`，526 没有。只为 main 自己的历史（v1.1.501–581 根 `geodata/` 布局）在旧版面板自更新后把 Geo 迁到 `panel/server/resources/geodata`：只在新布局缺失且旧根存在时触发；暂存与旧根按 date 取新（相同取暂存）；逐成员核 sha256 后原子改名；校验通过且 journal healthy 才删旧根；两源皆无时照常启动并报错。等旧版本升级窗口过去后可删。
-2. **尚未补齐的差距（不是例外，要补）**：
-   - components.json 发布：526 有、main 还没发（发版冻结中）。方案 A（不改 update.sh）真机证明旧版静默回退整包并升级成功后解冻，在发布流水线补上 components.json 与组件资产。
-   - status.stage：526 空闲是 `"idle"`，main 是 `""`；待预检后改齐。
+### 待补齐（不是例外，要对齐上游）
+1. components.json：main 尚未发布。待方案 A（不改 update.sh）真机验证旧版能回退整包升级后，解冻并补上清单与组件资产。
+2. status.stage：上游空闲为 `"idle"`，main 为 `""`；预检后改齐。
 
 ## 4. 跟进上游的流程
 
