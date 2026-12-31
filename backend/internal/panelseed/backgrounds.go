@@ -4,6 +4,8 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 )
 
 //go:embed defaults/backgrounds/manifest.json defaults/backgrounds/*.jpg defaults/backgrounds/*.png
@@ -54,4 +56,31 @@ func BackgroundData(id string) ([]byte, string, bool) {
 		return data, item.Mime, true
 	}
 	return nil, "", false
+}
+
+// EnsureBackgroundFiles 把随包的 12 张默认背景图落到 data/backgrounds/（与上游 530 的目录布局一致）。
+// 已存在的文件不覆盖，后台上传的自定义图也放在同一目录。
+func EnsureBackgroundFiles(dataDir string) error {
+	_, items, err := Backgrounds()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(dataDir, "backgrounds")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, item := range items {
+		dest := filepath.Join(dir, item.File)
+		if _, err := os.Stat(dest); err == nil {
+			continue
+		}
+		data, err := backgroundFiles.ReadFile("defaults/backgrounds/" + item.File)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(dest, data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }

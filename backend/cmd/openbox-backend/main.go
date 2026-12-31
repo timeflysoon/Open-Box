@@ -763,6 +763,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	} else if fixed {
 		log.Info("已补上随包默认面板背景(此前没有播种逻辑的老安装)")
 	}
+	if err := panelseed.EnsureBackgroundFiles(cfg.DataDir); err != nil {
+		log.Warn("写入默认背景图目录失败", "err", err)
+	}
 	authMgr, err := auth.NewManager(st)
 	if err != nil {
 		return nil, nil, err
