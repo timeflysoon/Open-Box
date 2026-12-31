@@ -1,8 +1,8 @@
 #!/bin/sh
 # Open-Box 命令行:SSH 登上路由器后敲 open-box。忘了面板密码、想看看有没有新版本时用。
 #
-#   open-box              交互菜单:1 当前密码 / 2 重新启动 / 3 检查升级 / 4 卸载 / 5 退出
-#   open-box password     只打印面板密码(LuCI 的 Open-Box 页面也调这一条)。退出码:0 有 / 3 还没设置 / 1 读不了
+#   open-box              交互菜单:1 密码状态 / 2 重新启动 / 3 检查升级 / 4 卸载 / 5 退出
+#   open-box password     查看密码状态。用 --reset 重置或 --clear 清除。退出码:0 已设置 / 3 未设置 / 1 失败
 #   open-box restart      重启内核和面板:内核和面板里点「重启」一样重新生成配置再启动,面板重启服务
 #   open-box start        生成配置并启动内核(和面板里点「启动」同一条流程;--detach 后台跑、--status 看结果,LuCI 页面用)
 #   open-box kernel-info  读取已选内核和本机两个内核的版本(LuCI 页面用)
@@ -44,6 +44,8 @@ openbox_port_problem() {
   _p="$1"
   case "$_p" in
     ''|*[!0-9]*) echo "端口要填 1024-65535 的数字"; return 0 ;;
+    0*) echo "端口不能以 0 开头"; return 0 ;;
+    ??????*) echo "端口要在 1024-65535 之间"; return 0 ;;
   esac
   if [ "$_p" -lt 1024 ] || [ "$_p" -gt 65535 ]; then
     echo "端口要在 1024-65535 之间(1024 以下是系统保留端口)"
@@ -118,12 +120,12 @@ run_node() {
   fi
 }
 
-read_password() {
+password_status() {
   if [ -x "$PANEL_BIN" ]; then
-    "$PANEL_BIN" password "$DB"
+    "$PANEL_BIN" password "$DB" >/dev/null
     return $?
   fi
-  run_node "$ROOT/panel/server/system/access-password-cli.mjs" "$DB"
+  run_node "$ROOT/panel/server/system/access-password-cli.mjs" "$DB" >/dev/null
 }
 
 _ob_proxy_ready() {
@@ -264,10 +266,33 @@ version_less_than() {
   awk -v a="${1#v}" -v b="${2#v}" 'BEGIN { na = split(a, aa, "."); nb = split(b, bb, "."); for (i = 1; i <= 3; i++) { av = (i <= na ? aa[i] + 0 : 0); bv = (i <= nb ? bb[i] + 0 : 0); if (av < bv) exit 0; if (av > bv) exit 1 } exit 1 }'
 }
 
+# 不把密码放进命令行参数或 shell 历史。无终端的自动化调用方可直接传 --reset-stdin。
+prompt_password_reset() (
+  [ -t 0 ] || { echo "非交互重置请用 open-box password --reset-stdin。" >&2; exit 2; }
+  _tty=$(stty -g) || exit 1
+  trap 'stty "$_tty"; printf "\n" >&2' EXIT
+  trap 'exit 1' INT TERM HUP
+  stty -echo || exit 1
+  printf '请输入新面板密码: ' >&2
+  IFS= read -r _new || exit 1
+  printf '\n请再次输入: ' >&2
+  IFS= read -r _again || exit 1
+  [ "$_new" = "$_again" ] || { echo "两次输入不一致，未修改。" >&2; exit 1; }
+  printf '%s\n' "$_new" | "$PANEL_BIN" password --reset-stdin "$DB"
+)
+
 cmd_password() {
-  _pw=$(read_password); _rc=$?
-  if [ "$_rc" = 0 ]; then printf '%s\n' "$_pw"; return 0; fi
-  return "$_rc"
+  if [ "$#" = 0 ]; then
+    password_status || return $?
+    echo "已设置面板密码。如需重置，请以 root 运行 open-box password --reset。"
+    return 0
+  fi
+  [ -x "$PANEL_BIN" ] || { echo "重置密码需要新版 Go 面板。" >&2; return 1; }
+  case "$1:$#" in
+    --reset:1) prompt_password_reset ;;
+    --reset:2|--reset-stdin:1|--clear:1) "$PANEL_BIN" password "$@" "$DB" ;;
+    *) echo "用法: open-box password [--reset [新密码] | --reset-stdin | --clear]" >&2; return 2 ;;
+  esac
 }
 
 cmd_api_key() {
@@ -347,10 +372,34 @@ cmd_port() {
   fi
   _reason=$(openbox_port_problem "$_new") && { echo "$_reason" >&2; return 1; }
 
+  # 本来就在跑才重启:没在跑的机器不该被一次改端口顺手启动起来
+  _panel_svc=$(svc_script openbox-panel)
+  _restart=no
+  if panel_running; then
+    [ -n "$_panel_svc" ] || { echo "找不到面板服务脚本，未修改端口。" >&2; return 1; }
+    _restart=yes
+  fi
+  _had_port=0
+  [ ! -f "$OPENBOX_PORT_FILE" ] || _had_port=1
   mkdir -p "$(dirname "$OPENBOX_PORT_FILE")" 2>/dev/null
   _tmp="$OPENBOX_PORT_FILE.$$.tmp"
   printf '%s\n' "$_new" > "$_tmp" || { echo "写不了端口文件:$OPENBOX_PORT_FILE" >&2; return 1; }
   mv -f "$_tmp" "$OPENBOX_PORT_FILE" || { echo "写不了端口文件:$OPENBOX_PORT_FILE" >&2; return 1; }
+
+  # 重启失败时先恢复端口，再按需启动旧服务。防火墙此时仍放行原端口。
+  if [ "$_restart" = yes ] && ! "$_panel_svc" restart >/dev/null 2>&1; then
+    if [ "$_had_port" = 1 ]; then
+      printf '%s\n' "$_cur" > "$_tmp" && mv -f "$_tmp" "$OPENBOX_PORT_FILE"
+    else
+      rm -f "$OPENBOX_PORT_FILE"
+    fi || { echo "面板重启失败，无法还原端口文件:$OPENBOX_PORT_FILE" >&2; return 1; }
+    if ! panel_running && ! "$_panel_svc" start >/dev/null 2>&1; then
+      echo "面板重启失败，已还原端口 ${_cur}，请手动启动面板。" >&2
+      return 1
+    fi
+    echo "面板重启失败，已还原端口 ${_cur}。" >&2
+    return 1
+  fi
 
   # 防火墙里那条面板放行规则跟着改(面板每次部署也会按自己实际监听的端口重写它,这里是为了立刻生效)
   if command -v uci >/dev/null 2>&1 && [ -n "$(uci -q get firewall.openbox_panel 2>/dev/null)" ]; then
@@ -361,14 +410,7 @@ cmd_port() {
     fi
   fi
 
-  # 本来就在跑才重启:没在跑的机器不该被一次改端口顺手启动起来
-  _panel_svc=$(svc_script openbox-panel)
-  if panel_running && [ -n "$_panel_svc" ]; then
-    "$_panel_svc" restart >/dev/null 2>&1 || true
-    printf 'port=%s\nrestarted=yes\n' "$_new"
-  else
-    printf 'port=%s\nrestarted=no\n' "$_new"
-  fi
+  printf 'port=%s\nrestarted=%s\n' "$_new" "$_restart"
   return 0
 }
 
@@ -494,11 +536,11 @@ cmd_uninstall() {
 }
 
 menu_password() {
-  _pw=$(read_password 2>/dev/null); _rc=$?
+  password_status 2>/dev/null; _rc=$?
   case "$_rc" in
-    0) printf '\n  面板地址: http://%s:%s\n  当前密码: %s\n' "$(lan_ip)" "$(openbox_current_port)" "$_pw" ;;
+    0) printf '\n  面板地址: http://%s:%s\n  已设置面板密码。如需重置，请运行 open-box password --reset。\n' "$(lan_ip)" "$(openbox_current_port)" ;;
     3) printf '\n  还没有设置密码:用浏览器打开 http://%s:%s,首次打开时设置。\n' "$(lan_ip)" "$(openbox_current_port)" ;;
-    *) printf '\n  读不到密码(面板数据库不在,或面板程序不可用)。\n' ;;
+    *) printf '\n  无法读取密码状态(面板数据库不在,或面板程序不可用)。\n' ;;
   esac
 }
 
@@ -549,7 +591,7 @@ menu_uninstall() {
 menu() {
   while :; do
     printf '\nOpen-Box %s\n' "$(meta_field version)"
-    printf '  1) 当前密码\n  2) 重新启动\n  3) 检查升级\n  4) 卸载\n  5) 退出\n'
+    printf '  1) 密码状态\n  2) 重新启动\n  3) 检查升级\n  4) 卸载\n  5) 退出\n'
     printf '请选择 [1-5]: '
     read -r _choice || { printf '\n'; return 0; }
     case "$_choice" in
@@ -566,7 +608,7 @@ menu() {
 
 case "${1:-}" in
   '') menu ;;
-  password) cmd_password ;;
+  password) shift; cmd_password "$@" ;;
   api-key) shift; cmd_api_key "$@" ;;
   restart) cmd_restart ;;
   start) shift; cmd_start "$@" ;;

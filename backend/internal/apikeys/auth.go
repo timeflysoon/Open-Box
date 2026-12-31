@@ -247,16 +247,6 @@ func routePolicy(method, rawPath string) (scopes []string, hard bool) {
 			return readScopes("routes"), false
 		}
 		return nil, true
-	case clean == "/api/openbox/tutorial-videos":
-		if method == http.MethodGet {
-			return readScopes("overview"), false
-		}
-		return nil, true
-	case clean == "/api/openbox/tutorial-videos/refresh":
-		if method == http.MethodPost {
-			return writeScopes("overview"), false
-		}
-		return nil, true
 	case clean == "/api/openbox/unlock-schedule/status":
 		if method == http.MethodGet {
 			return readScopes("proxies"), false
@@ -265,11 +255,6 @@ func routePolicy(method, rawPath string) (scopes []string, hard bool) {
 	case clean == "/api/openbox/unlock-schedule/run":
 		if method == http.MethodPost {
 			return writeScopes("proxies"), false
-		}
-		return nil, true
-	case clean == "/api/openbox/business-preference/status":
-		if method == http.MethodGet {
-			return readScopes("overview"), false
 		}
 		return nil, true
 	case strings.HasPrefix(clean, "/api/openbox/subscriptions"):
@@ -484,7 +469,7 @@ func routePolicy(method, rawPath string) (scopes []string, hard bool) {
 
 // 字段级 profile 权限:PUT /api/openbox/profile 时按顶层字段核对具体 module:write。
 var profileFieldScopes = map[string]string{
-	"autoRestart": "kernel:write", "bandwidth": "kernel:write", "businessPreference": "kernel:write",
+	"autoRestart": "kernel:write", "bandwidth": "kernel:write",
 	"bypassPorts": "kernel:write", "bypassPortsMode": "kernel:write", "bypassPortsWhitelist": "kernel:write",
 	"directBypass": "kernel:write", "directForNodes": "kernel:write", "directTestUrl": "kernel:write",
 	"ipv6": "kernel:write", "ipv6Proxy": "kernel:write", "mihomoTlsSniffPorts": "kernel:write",

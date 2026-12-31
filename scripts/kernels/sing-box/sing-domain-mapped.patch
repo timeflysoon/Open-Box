@@ -1,6 +1,8 @@
+diff --git a/common/domain/matcher.go b/common/domain/matcher.go
+index 9d94f14..cc31c87 100644
 --- a/common/domain/matcher.go
 +++ b/common/domain/matcher.go
-@@ -3,6 +3,7 @@
+@@ -3,6 +3,7 @@ package domain
  import (
  	"slices"
  	"sort"
@@ -8,7 +10,7 @@
  	"unicode/utf8"
  
  	"github.com/sagernet/sing/common/varbin"
-@@ -15,6 +16,7 @@
+@@ -15,6 +16,7 @@ const (
  
  type Matcher struct {
  	set *succinctSet
@@ -16,7 +18,7 @@
  }
  
  func NewMatcher(domains []string, domainSuffix []string, generateLegacy bool) *Matcher {
-@@ -47,7 +49,7 @@
+@@ -47,7 +49,7 @@ func NewMatcher(domains []string, domainSuffix []string, generateLegacy bool) *M
  	}
  	sort.Strings(domainList)
  	domainList = slices.Compact(domainList)
@@ -25,7 +27,7 @@
  }
  
  func ReadMatcher(reader varbin.Reader) (*Matcher, error) {
-@@ -55,15 +57,19 @@
+@@ -55,15 +57,19 @@ func ReadMatcher(reader varbin.Reader) (*Matcher, error) {
  	if err != nil {
  		return nil, err
  	}
@@ -48,7 +50,7 @@
  }
  
  func (m *Matcher) has(key string) bool {
-@@ -107,6 +113,7 @@
+@@ -107,6 +113,7 @@ func (m *Matcher) has(key string) bool {
  }
  
  func (m *Matcher) Dump() (domainList []string, prefixList []string) {

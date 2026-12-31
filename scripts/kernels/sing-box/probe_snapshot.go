@@ -175,6 +175,10 @@ func (s *HistoryStorage) finishConfirmation(key probeKey, cancel chan struct{}, 
 	if result.Err != nil || result.Delay == 0 {
 		c.Outcome = "failed"
 	}
+	if IsLocalResourceError(result.Err) {
+		c.Outcome = "resource"
+		c.ReselectedAt = 0
+	}
 	c.Reused = result.Reused
 	c.Before = before
 	c.After = after

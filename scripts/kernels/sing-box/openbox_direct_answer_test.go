@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go4.org/netipx"
@@ -610,5 +612,455 @@ func TestOpenBoxDirectAnswerDeleteRetryBounds(t *testing.T) {
 				t.Fatalf("err=%v lookups=%d", err, probes)
 			}
 		})
+	}
+}
+
+func TestOpenBoxDirectAnswerTunFlowBatch(t *testing.T) {
+	src := netip.MustParseAddrPort("192.0.2.1:1234")
+	dst := netip.MustParseAddrPort("198.18.0.1:443")
+	src6 := netip.MustParseAddrPort("[2001:db8::1]:4567")
+	dst6 := netip.MustParseAddrPort("[2001:db8::2]:53")
+	var b TunFlowBatch
+	b.Add("tcp", netip.AddrPort{}, dst)
+	b.Add("tcp", src6, dst)
+	b.Add("udp", src, dst6)
+	b.Add("icmp", src, dst)
+	if _, err := b.forgetWith(func(bool, tunFlowSet) (uint, error) {
+		t.Fatal("invalid inputs triggered a conntrack dump")
+		return 0, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 500 {
+		b.Add("tcp", src, dst)
+		b.Add("tcp", netip.MustParseAddrPort("[::ffff:192.0.2.1]:1234"), dst)
+		b.Add("udp", src6, dst6)
+	}
+	var calls int
+	n, err := b.forgetWith(func(v6 bool, set tunFlowSet) (uint, error) {
+		calls++
+		if len(set) != 1 {
+			t.Fatalf("duplicate tuples not merged: %d", len(set))
+		}
+		a, z := src, dst
+		if v6 {
+			a, z = src6, dst6
+		}
+		sip, dip := a.Addr().AsSlice(), z.Addr().AsSlice()
+		if !set.matches(sip, dip, a.Port(), z.Port(), v6) ||
+			set.matches(dip, sip, z.Port(), a.Port(), v6) ||
+			set.matches(sip, dip, a.Port(), z.Port(), !v6) ||
+			set.matches(sip, dip, a.Port()+1, z.Port(), v6) ||
+			set.matches(sip, dip, a.Port(), z.Port()+1, v6) ||
+			set.matches(nil, dip, a.Port(), z.Port(), v6) ||
+			set.matches(sip, nil, a.Port(), z.Port(), v6) ||
+			set.matches(sip, z.Addr().Next().AsSlice(), a.Port(), z.Port(), v6) {
+			t.Fatal("must only match the exact forward tuple")
+		}
+		if !v6 {
+			return 0, syscall.EPERM
+		}
+		return 1, nil
+	})
+	if n != 1 || calls != 2 || !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("matched=%d dumps=%d err=%v", n, calls, err)
+	}
+}
+
+func TestOpenBoxDirectAnswerPruneTransactions(t *testing.T) {
+	a := netip.MustParseAddr("104.16.0.1")
+	b := netip.MustParseAddr("2606:4700::1")
+	keep := netip.MustParseAddr("8.8.8.8")
+	t.Cleanup(ClearRouteAddressSets)
+	prepare := func() *directAnswerCore {
+		SetRouteAddressSets([]*netipx.IPSet{openboxTestSet(t, "8.8.8.0/24")}, nil)
+		c := newDirectAnswerCore("/test-flag")
+		c.flagKey = "current"
+		exp := time.Now().Add(time.Hour)
+		c.added = map[netip.Addr]time.Time{a: exp, b: exp, keep: exp}
+		return c
+	}
+	readFlag := func(string) ([]byte, error) { return []byte("current"), nil }
+	t.Run("mixed missing retry", func(t *testing.T) {
+		c := prepare()
+		calls, probes := 0, 0
+		n, err := c.pruneWith(readFlag, func(batch []netip.Addr) (directAnswerLookup, error) {
+			calls++
+			if calls == 1 {
+				if len(batch) != 2 || slices.Contains(batch, keep) {
+					t.Fatalf("wrong initial batch %v", batch)
+				}
+				return func(addr netip.Addr, deadline time.Time) error {
+					if !c.access.TryLock() {
+						t.Fatal("DNS writer held during lookup")
+					}
+					c.access.Unlock()
+					if deadline.IsZero() {
+						t.Fatal("lookup has no deadline")
+					}
+					probes++
+					if addr == a {
+						return fmt.Errorf("expired: %w", syscall.ENOENT)
+					}
+					return nil
+				}, syscall.ENOENT
+			}
+			if !slices.Equal(batch, []netip.Addr{b}) {
+				t.Fatalf("already expired key retried: %v", batch)
+			}
+			return nil, nil
+		})
+		if n != 2 || err != nil || calls != 2 || probes != 2 || len(c.added) != 1 || c.added[keep].IsZero() {
+			t.Fatalf("removed=%d calls=%d probes=%d pending=%v err=%v", n, calls, probes, c.added, err)
+		}
+		n, err = c.pruneWith(readFlag, func([]netip.Addr) (directAnswerLookup, error) {
+			t.Fatal("already pruned entries retried")
+			return nil, nil
+		})
+		if n != 0 || err != nil {
+			t.Fatal(n, err)
+		}
+	})
+	for _, tc := range []struct {
+		name                       string
+		first, lookup, retry, want error
+		calls, probes              int
+	}{
+		{"permission denied", syscall.EPERM, nil, nil, syscall.EPERM, 1, 0},
+		{"mixed ack", errors.Join(syscall.ENOENT, syscall.EPERM), nil, nil, syscall.EPERM, 1, 0},
+		{"probe failed", syscall.ENOENT, syscall.EPERM, nil, syscall.EPERM, 1, 1},
+		{"lost ack", syscall.ENOENT, os.ErrDeadlineExceeded, nil, os.ErrDeadlineExceeded, 1, 1},
+		{"missing set", syscall.ENOENT, syscall.ENOENT, syscall.ENOENT, syscall.ENOENT, 2, 2},
+		{"retry failed", syscall.ENOENT, syscall.ENOENT, syscall.ENOBUFS, syscall.ENOBUFS, 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := prepare()
+			calls, probes := 0, 0
+			n, err := c.pruneWith(readFlag, func(batch []netip.Addr) (directAnswerLookup, error) {
+				calls++
+				if calls == 1 {
+					return func(netip.Addr, time.Time) error {
+						probes++
+						return tc.lookup
+					}, tc.first
+				}
+				if len(batch) != 0 {
+					t.Fatal("expected only a set check")
+				}
+				return nil, tc.retry
+			})
+			if n != 0 || !errors.Is(err, tc.want) || calls != tc.calls || probes != tc.probes || len(c.added) != 3 {
+				t.Fatalf("removed=%d calls=%d probes=%d pending=%v err=%v", n, calls, probes, c.added, err)
+			}
+		})
+	}
+	for _, mode := range []string{"epoch", "route", "renew"} {
+		t.Run(mode, func(t *testing.T) {
+			c := prepare()
+			delete(c.added, b)
+			n, err := c.pruneWith(readFlag, func([]netip.Addr) (directAnswerLookup, error) {
+				return func(addr netip.Addr, _ time.Time) error {
+					if !c.access.TryLock() {
+						t.Fatal("DNS writer held during lookup")
+					}
+					defer c.access.Unlock()
+					switch mode {
+					case "epoch":
+						c.resetEpoch.Add(1)
+					case "route":
+						SetRouteAddressSets(nil, nil)
+					case "renew":
+						c.added[addr] = time.Now().Add(3 * time.Hour)
+					}
+					return syscall.ENOENT
+				}, syscall.ENOENT
+			})
+			if err != nil || n != 0 || len(c.added) != 2 {
+				t.Fatalf("stale lookup committed for %s: n=%d pending=%v err=%v", mode, n, c.added, err)
+			}
+		})
+	}
+	t.Run("bounded partial result", func(t *testing.T) {
+		c := prepare()
+		for i := 1; i <= 2*directAnswerMaxDeleteLookups; i++ {
+			c.added[testCloudflareAddr(i)] = time.Now().Add(time.Hour)
+		}
+		before := len(c.added)
+		calls := 0
+		n, err := c.pruneWith(readFlag, func(batch []netip.Addr) (directAnswerLookup, error) {
+			calls++
+			if len(batch) > directAnswerMaxDeleteLookups {
+				t.Fatal("unbounded prune batch")
+			}
+			if calls == 2 {
+				return nil, syscall.EPERM
+			}
+			return nil, nil
+		})
+		if !errors.Is(err, syscall.EPERM) || n != directAnswerMaxDeleteLookups || len(c.added) != before-n || calls != 2 {
+			t.Fatalf("removed=%d remaining=%d calls=%d err=%v", n, len(c.added), calls, err)
+		}
+	})
+}
+
+func TestOpenBoxDirectAnswerPruneFlagFailureAndLateReply(t *testing.T) {
+	SetRouteAddressSets(nil, nil)
+	defer ClearRouteAddressSets()
+	c := newDirectAnswerCore("/test-flag")
+	c.flagKey = "k"
+	addr := netip.MustParseAddr("104.16.1.1")
+	now := time.Now()
+	c.added = map[netip.Addr]time.Time{addr: now.Add(time.Hour)}
+	if n, err := c.pruneWith(func(string) ([]byte, error) { return nil, syscall.EACCES }, nil); !errors.Is(err, syscall.EACCES) || n != 0 || len(c.added) != 1 {
+		t.Fatalf("lost lease on flag read failure: n=%d pending=%v err=%v", n, c.added, err)
+	}
+	c.added = nil
+	readFlag := func(string) ([]byte, error) {
+		SetRouteAddressSets([]*netipx.IPSet{openboxTestSet(t, "8.8.8.0/24")}, nil)
+		return []byte("k"), nil
+	}
+	n, err := c.recordWith([]DirectAnswer{{Addr: addr, TTL: 60}}, now.Add(2*time.Second), 0, false, readFlag, func([]directAnswerItem, time.Time) error {
+		t.Fatal("late DNS response reintroduced a retired bypass")
+		return nil
+	})
+	if err != nil || n != 0 || len(c.added) != 0 {
+		t.Fatalf("n=%d pending=%v err=%v", n, c.added, err)
+	}
+}
+
+func newRestorableAnswers(t *testing.T, size int, ipv6 bool) (*directAnswerCore, time.Time) {
+	t.Helper()
+	SetRouteAddressSets(nil, nil)
+	t.Cleanup(ClearRouteAddressSets)
+	c := newDirectAnswerCore(filepath.Join(t.TempDir(), "direct-answer.on"))
+	if err := os.WriteFile(c.flagPath, []byte("policy-1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expiry := time.Now().Truncate(time.Second).Add(2 * time.Hour)
+	entries := make(map[netip.Addr]time.Time, size)
+	addr := testCloudflareAddr(1)
+	if ipv6 {
+		addr = netip.MustParseAddr("2606:4700::1")
+	}
+	for i := 0; i < size; i++ {
+		entries[addr] = expiry
+		addr = addr.Next()
+	}
+	data, err := encodeDirectAnswerState("policy-1", time.Now(), entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(c.statePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return c, expiry
+}
+
+func TestOpenBoxDirectAnswerRestoreChunksAndRetries(t *testing.T) {
+	for _, v6 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("v6=%t", v6), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// Exceeds the nested element-list encoding limit in both families.
+				const size = 4097
+				c, expiry := newRestorableAnswers(t, size, v6)
+				calls := 0
+				installed := make(map[netip.Addr]bool)
+				flush := func(items []directAnswerItem, now time.Time) error {
+					calls++
+					if len(items) > directAnswerWriteChunk || len(items)*40+4 > 65535 {
+						return fmt.Errorf("oversized nft batch: %d", len(items))
+					}
+					if calls == 2 {
+						return syscall.ENOBUFS
+					}
+					for _, item := range items {
+						if item.addr.Is6() != v6 || installed[item.addr] || !now.Add(item.timeout).Equal(expiry) {
+							return fmt.Errorf("replayed or extended lease %+v at %v", item, now)
+						}
+						installed[item.addr] = true
+					}
+					time.Sleep(10 * time.Millisecond)
+					return nil
+				}
+				n, err := c.restoreWith(time.Now, flush)
+				c.access.Lock()
+				tracked := len(c.added)
+				c.access.Unlock()
+				if !errors.Is(err, syscall.ENOBUFS) || n != directAnswerWriteChunk || tracked != n {
+					t.Fatalf("partial n=%d tracked=%d err=%v", n, tracked, err)
+				}
+				if _, err = os.Stat(c.statePath); err != nil {
+					t.Fatal("removed before final ACK", err)
+				}
+				time.Sleep(directAnswerNFTBackoff + time.Second)
+				synctest.Wait()
+				if len(c.added) != size || len(installed) != size || c.restore != nil {
+					t.Fatalf("restored %d/%d, calls=%d", len(c.added), size, calls)
+				}
+				if _, err = os.Stat(c.statePath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("completed archive still present: %v", err)
+				}
+				for _, until := range c.added {
+					if !until.Equal(expiry) {
+						t.Fatalf("extended absolute expiry to %v", until)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestOpenBoxDirectAnswerRestoreInterrupted(t *testing.T) {
+	for _, test := range []string{"shutdown", "rotate", "reset", "exhausted"} {
+		t.Run(test, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const size = 700
+				c, expiry := newRestorableAnswers(t, size, false)
+				calls := 0
+				flush := func(items []directAnswerItem, _ time.Time) error {
+					calls++
+					if calls > 1 {
+						return syscall.EPERM
+					}
+					return nil
+				}
+				if n, err := c.restoreWith(time.Now, flush); !errors.Is(err, syscall.EPERM) || n != directAnswerWriteChunk {
+					t.Fatalf("restored %d, %v", n, err)
+				}
+				switch test {
+				case "shutdown":
+					// A fresh lease must take precedence over the interrupted snapshot.
+					fresh := testCloudflareAddr(11)
+					later := expiry.Add(time.Hour)
+					c.access.Lock()
+					c.added[fresh] = later
+					c.access.Unlock()
+					if err := c.saveWith(time.Now); err != nil {
+						t.Fatal(err)
+					}
+					data, err := os.ReadFile(c.statePath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := restorableEntries(data, "policy-1", time.Now())
+					if len(got) != size || !got[fresh].Equal(later) {
+						t.Fatalf("lost pending leases or shadowed new lease: %d, %v", len(got), got[fresh])
+					}
+				case "rotate":
+					if err := os.WriteFile(c.flagPath, []byte("policy-2"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				case "reset":
+					c.access.Lock()
+					c.stopRestoreLocked()
+					c.access.Unlock()
+				}
+				time.Sleep(2 * time.Minute)
+				synctest.Wait()
+				if test == "exhausted" {
+					if calls != 5 {
+						t.Fatalf("expected only three retries: calls=%d", calls)
+					}
+					if err := c.saveWith(time.Now); err != nil {
+						t.Fatal(err)
+					}
+					data, err := os.ReadFile(c.statePath)
+					if err != nil || len(restorableEntries(data, "policy-1", time.Now())) != size {
+						t.Fatalf("lost archive after retry limit: %v", err)
+					}
+				} else if calls != 2 || c.restore != nil {
+					t.Fatalf("stale retry: calls=%d pending=%v", calls, c.restore)
+				}
+			})
+		})
+	}
+}
+
+func TestOpenBoxDirectAnswerLargeRecordBatch(t *testing.T) {
+	// All addresses from a single DNS reply must survive together. At
+	// capacity, a later chunk must not evict short leases from this reply.
+	c := newDirectAnswerCore("test")
+	now := time.Now()
+	c.added = make(map[netip.Addr]time.Time, directAnswerMaxEntries)
+	for i := 0; i < directAnswerMaxEntries; i++ {
+		c.added[testCloudflareAddr(i)] = now.Add(time.Hour)
+	}
+	c.expiries.rebuildFrom(c.added)
+	items := make([]directAnswerItem, 2*directAnswerWriteChunk+1)
+	for i := range items {
+		items[i] = directAnswerItem{addr: testCloudflareAddr(directAnswerMaxEntries + i), timeout: 15 * time.Minute}
+	}
+	n, err := c.writeBatchLocked(items, now, func([]directAnswerItem, time.Time) error { return nil })
+	if err != nil || n != len(items) || len(c.added) != directAnswerMaxEntries {
+		t.Fatalf("count=%d tracked=%d error=%v", n, len(c.added), err)
+	}
+	for _, item := range items {
+		if _, ok := c.added[item.addr]; !ok {
+			t.Fatalf("evicted address %v from this reply", item.addr)
+		}
+	}
+}
+
+func TestOpenBoxDirectAnswerRestoreAfterTunRecreation(t *testing.T) {
+	c, expiry := newRestorableAnswers(t, 500, false)
+	flush := func(items []directAnswerItem, now time.Time) error {
+		for _, item := range items {
+			if !now.Add(item.timeout).Equal(expiry) {
+				return errors.New("changed original expiry")
+			}
+		}
+		return nil
+	}
+	for i := 0; i < 2; i++ {
+		if n, err := c.restoreWith(time.Now, flush); err != nil || n != 500 {
+			t.Fatalf("cycle %d restore count=%d, err=%v", i, n, err)
+		}
+		epoch := c.epoch()
+		if err := c.saveWith(time.Now); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.saveWith(time.Now); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := c.recordWith([]DirectAnswer{{Addr: testCloudflareAddr(800), TTL: 900}}, time.Now(), epoch, true, os.ReadFile, flush); err != nil || n != 0 {
+			t.Fatalf("recorded after shutdown: %d, %v", n, err)
+		}
+	}
+}
+
+func TestOpenBoxDirectAnswerResetRequiresArchiveRemoval(t *testing.T) {
+	c := newDirectAnswerCore(filepath.Join(t.TempDir(), "direct-answer.on"))
+	// A non-empty directory simulates an undeletable state file even as root.
+	if err := os.Mkdir(c.statePath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(c.statePath, "locked")
+	if err := os.WriteFile(blocker, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.added = map[netip.Addr]time.Time{netip.MustParseAddr("192.0.2.1"): time.Now().Add(time.Hour)}
+	if err := c.finishResetLocked(); err == nil || c.epoch() != 1 || len(c.added) != 0 {
+		t.Fatalf("failed removal after nft ACK: err=%v epoch=%d leases=%d", err, c.epoch(), len(c.added))
+	}
+	if err := c.saveWith(time.Now); err == nil || c.stopped {
+		t.Fatalf("shutdown silently left stale archive: err=%v stopped=%v", err, c.stopped)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(c.statePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.statePath, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.finishResetLocked(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(c.statePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("archive not cleared: %v", err)
+	}
+	if err := c.finishResetLocked(); err != nil {
+		t.Fatalf("missing archive is not a cleanup failure: %v", err)
 	}
 }

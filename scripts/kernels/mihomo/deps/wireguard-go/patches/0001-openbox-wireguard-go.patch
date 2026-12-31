@@ -1,5 +1,43 @@
+diff --git a/device/device.go b/device/device.go
+index c06f03d..b10d19b 100644
+--- a/device/device.go
++++ b/device/device.go
+@@ -536,3 +536,33 @@ func (device *Device) BindClose() error {
+ 	device.net.Unlock()
+ 	return err
+ }
++
++// OpenBoxRebindAndHandshake closes and reopens the UDP bind, clears cached
++// peer source addresses (endpoint.ClearSrc), and triggers an immediate
++// handshake on running peers so traffic migrates cleanly to a new WAN mark.
++func (device *Device) OpenBoxRebindAndHandshake() error {
++	if err := device.BindUpdate(); err != nil {
++		return err
++	}
++	device.peers.RLock()
++	peers := make([]*Peer, 0, len(device.peers.keyMap))
++	for _, peer := range device.peers.keyMap {
++		peers = append(peers, peer)
++	}
++	device.peers.RUnlock()
++	for _, peer := range peers {
++		peer.endpoint.Lock()
++		if peer.endpoint.val != nil {
++			peer.endpoint.val.ClearSrc()
++		}
++		peer.endpoint.clearSrcOnTx = false
++		peer.endpoint.Unlock()
++		if peer.isRunning.Load() {
++			peer.handshake.mutex.Lock()
++			peer.handshake.lastSentHandshake = time.Time{}
++			peer.handshake.mutex.Unlock()
++			_ = peer.SendHandshakeInitiation(false)
++		}
++	}
++	return nil
++}
 diff --git a/device/send.go b/device/send.go
-index d548199f342a7f48d38cd6fa381a558020641900..754fa40f69fb726def27ec83ef48461ebe7f93e8 100644
+index d548199..754fa40 100644
 --- a/device/send.go
 +++ b/device/send.go
 @@ -213,7 +213,8 @@ func (device *Device) RoutineReadFromTUN() {

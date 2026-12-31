@@ -1,6 +1,8 @@
+diff --git a/tun_darwin.go b/tun_darwin.go
+index a7cf4ff..ff1c820 100644
 --- a/tun_darwin.go
 +++ b/tun_darwin.go
-@@ -94,6 +94,9 @@
+@@ -100,6 +100,9 @@ func (t *NativeTun) Name() (string, error) {
  func New(options Options) (Tun, error) {
  	var tunFd int
  	batchSize := ((512 * 1024) / int(options.MTU)) + 1

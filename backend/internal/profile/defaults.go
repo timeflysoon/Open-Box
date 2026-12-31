@@ -211,7 +211,7 @@ func Default() map[string]any {
 		"bypassPortsMode":      "blacklist",
 		"mihomoTlsSniffPorts":  "",
 		"tun":                  map[string]any{"autoRedirect": true, "stack": "mixed", "mtu": float64(0), "tcpMss": float64(0)},
-		// 462/511 默认档案包含 bandwidth 与 nodeScoreWeights（业务优选 businessPreference 属例外 C 不加）。
+		// 462/511 默认档案包含 bandwidth 与 nodeScoreWeights（业务优选属例外 C 不加）。
 		"bandwidth":        map[string]any{"intervalHours": float64(12), "maxDownloadMB": float64(64), "endpoint": "cloudflare", "customUrl": ""},
 		"nodeScoreWeights": map[string]any{"latency": float64(40), "download": float64(30), "jitter": float64(30)},
 		// 514:目标分流解锁定时复测(intervalDays 1/3/7,startHour 0..23)。

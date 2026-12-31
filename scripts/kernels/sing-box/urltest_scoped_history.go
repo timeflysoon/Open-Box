@@ -69,6 +69,23 @@ func (s *HistoryStorage) LoadProbeHistory(tag, link string) *adapter.URLTestHist
 	return nil
 }
 
+// Caller holds probeAccess. A late completion from a pre-failure probe
+// must neither suppress a recheck nor prevent a confirmed failure from
+// retiring that pass. Older injected histories lack a start timestamp.
+func (entry *probeEntry) passedAfter(failedAt time.Time) bool {
+	return entry != nil && entry.history != nil && entry.history.Time.After(failedAt) &&
+		(entry.passStarted.IsZero() || entry.passStarted.After(failedAt))
+}
+
+// ProbePassRetired distinguishes losing a previous pass from an unmeasured
+// leaf or its first pending failure. Hot invalidation drops the whole entry.
+func (s *HistoryStorage) ProbePassRetired(tag, link string) bool {
+	s.probeAccess.Lock()
+	defer s.probeAccess.Unlock()
+	entry := s.probes[probeKey{tag, probeLinkDefault(link)}]
+	return entry != nil && entry.history == nil && !entry.passStarted.IsZero()
+}
+
 // Delete only this condition's pass, unless a newer pass has already replaced it.
 func (s *HistoryStorage) deleteProbeHistory(tag, link string, failedAt time.Time) {
 	if s == nil || tag == "" {
@@ -77,11 +94,11 @@ func (s *HistoryStorage) deleteProbeHistory(tag, link string, failedAt time.Time
 	s.probeAccess.Lock()
 	defer s.probeAccess.Unlock()
 	entry := s.probes[probeKey{tag, probeLinkDefault(link)}]
-	if entry == nil || entry.history == nil || entry.history.Time.After(failedAt) {
+	if entry == nil || entry.history == nil || entry.passedAfter(failedAt) {
 		return
 	}
 	history := entry.history
-	entry.history = nil
+	entry.history = nil // retain passStarted as evidence of a retired pass
 	s.access.Lock()
 	// A different condition's more recent display sample must survive this failure.
 	if s.delayHistory[tag] == history {

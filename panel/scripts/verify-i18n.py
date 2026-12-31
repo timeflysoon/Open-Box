@@ -51,6 +51,9 @@ MISSING_PREFIXES = (
     "nodeTipTabWanExit",
     "nodeTipWanExit",
     "subscriptionTabWanExit",
+    # 例外 J:排错工作台与 AnGe-Chrome 整体不做;上游同类三语键也不补。
+    "troubleshoot",
+    "angeChrome",
 )
 # 例外 B:键保留但上游 en 就是空串(main 也不引用它);空值检查对它放行,别的键仍不许空。
 EMPTY_OK = {"chainProxyEmptyHintSuffix"}

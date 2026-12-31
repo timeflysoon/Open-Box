@@ -1,6 +1,8 @@
+diff --git a/common/urltest/pacer.go b/common/urltest/pacer.go
+index 234bb96..56372bf 100644
 --- a/common/urltest/pacer.go
 +++ b/common/urltest/pacer.go
-@@ -81,6 +81,8 @@
+@@ -81,6 +81,8 @@ type pacerTicket struct {
  	grant       chan time.Time
  	priority    ProbePriority
  	owner       string
@@ -9,7 +11,7 @@
  	queued      bool
  	finished    bool
  	invalidated <-chan struct{}
-@@ -96,9 +98,12 @@
+@@ -96,9 +98,12 @@ type probePacer struct {
  	runningBackground int
  	next              time.Time
  	interactiveBurst  int
@@ -24,12 +26,10 @@
  }
  
  func (s *HistoryStorage) probePacer() *probePacer {
-@@ -158,10 +163,75 @@
- 	}
- 	ticket.queued = false
+@@ -160,8 +165,73 @@ func (p *probePacer) startLocked(ticket *pacerTicket) {
  	ticket.grant <- p.reserveStartLocked()
-+}
-+
+ }
+ 
 +func (p *probePacer) popBackgroundLocked() *pacerTicket {
 +	q := p.queues[PriorityBackground]
 +	if len(q) == 0 {
@@ -90,8 +90,8 @@
 +		}
 +	}
 +	return nil
- }
- 
++}
++
  // dispatchLocked starts queued tickets while there is room, highest priority first.
  func (p *probePacer) popLocked(priority ProbePriority) *pacerTicket {
 +	if priority == PriorityBackground {
@@ -100,7 +100,7 @@
  	q := p.queues[priority]
  	if len(q) == 0 {
  		return nil
-@@ -218,7 +288,18 @@
+@@ -218,7 +288,18 @@ func (p *probePacer) enqueueOwner(priority ProbePriority, owner string) *pacerTi
  }
  
  func (p *probePacer) enqueueValid(priority ProbePriority, owner string, invalidated <-chan struct{}) *pacerTicket {
@@ -120,7 +120,7 @@
  	p.access.Lock()
  	defer p.access.Unlock()
  	waitingAhead := false
-@@ -237,6 +318,21 @@
+@@ -237,6 +318,21 @@ func (p *probePacer) enqueueValid(priority ProbePriority, owner string, invalida
  	return ticket
  }
  
@@ -142,7 +142,7 @@
  // wait blocks until the ticket holds a slot and its start time has come.
  func (p *probePacer) wait(ticket *pacerTicket) {
  	p.waitValid(ticket, nil)
-@@ -274,6 +370,12 @@
+@@ -274,6 +370,12 @@ func (p *probePacer) waitValid(ticket *pacerTicket, invalidated <-chan struct{})
  		p.release(ticket)
  		return false
  	default:
@@ -155,9 +155,11 @@
  		return true
  	}
  }
+diff --git a/common/urltest/probe.go b/common/urltest/probe.go
+index 26699c0..7580f76 100644
 --- a/common/urltest/probe.go
 +++ b/common/urltest/probe.go
-@@ -88,6 +88,8 @@
+@@ -88,6 +88,8 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  		link = "http://www.gstatic.com/generate_204"
  	}
  	key := probeKey{tag, link}
@@ -166,7 +168,7 @@
  	s.probeAccess.Lock()
  	if s.probeClosed {
  		s.probeAccess.Unlock()
-@@ -101,6 +103,7 @@
+@@ -101,6 +103,7 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  	if s.probes == nil {
  		s.probes = make(map[probeKey]*probeEntry)
  	}
@@ -174,7 +176,7 @@
  	if entry := s.probes[key]; entry != nil {
  		select {
  		case <-entry.done:
-@@ -113,10 +116,71 @@
+@@ -113,10 +116,71 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  				return result
  			}
  		default:
@@ -188,7 +190,7 @@
 +				} else {
 +					s.probePacer().promoteBgRank(ticket, owner, s.backgroundRank(ctx, tag, link, interval, hasPrevGood))
 +				}
- 			}
++			}
 +			select {
 +			case <-entry.done:
 +				select {
@@ -203,7 +205,7 @@
 +				return ProbeResult{Err: ctx.Err()}
 +			case <-entry.invalidated:
 +				return ProbeResult{Err: context.Canceled}
-+			}
+ 			}
 +		}
 +	}
 +	s.probeAccess.Unlock()
@@ -248,7 +250,7 @@
  			select {
  			case <-entry.done:
  				select {
-@@ -137,7 +201,7 @@
+@@ -137,7 +201,7 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  	if previous == nil {
  		s.pruneProbesLocked()
  	}
@@ -257,7 +259,7 @@
  	if previous != nil {
  		entry.history, entry.epoch, entry.generation = previous.history, previous.epoch, previous.generation
  		if previous.invalidated != nil {
-@@ -154,11 +218,16 @@
+@@ -154,11 +218,16 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  	// for the same member join it while it waits for a slot instead of queueing twice.
  	// run sets its own timeout (each caller's closure does), so waiting for the slot
  	// never eats into it.
@@ -275,7 +277,7 @@
  		status := 0
  		delay, err := run(context.WithValue(ctx, httpStatusKey{}, &status))
  		result = ProbeResult{Time: time.Now(), Delay: delay, Err: err, Status: status}
-@@ -184,6 +253,7 @@
+@@ -184,6 +253,7 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  		}
  		entry.quality.record(entry.previous, result)
  	}
@@ -283,52 +285,48 @@
  	entry.result = result
  	close(entry.done)
  	s.probeAccess.Unlock()
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+index f4df1e7..831e709 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
-@@ -7,6 +7,7 @@
- 	"net"
- 	"slices"
- 	"sync"
-+	"sync/atomic"
- 	"time"
- 
- 	"github.com/sagernet/sing-box/adapter"
-@@ -104,5 +105,6 @@
+@@ -108,6 +108,7 @@ func (s *URLTest) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  		group.bandwidthEnabled = s.bandwidthEnabled
   group.nodeScoreWeights = s.nodeScoreWeights
+  group.business = s.business
 + group.tag = s.Tag()
   if s.bandwidthEnabled && group.history!=nil {group.history.Bandwidth().Enable()}
   s.group = group
  	case adapter.StartStateStarted:
-@@ -252,5 +254,9 @@
+@@ -262,6 +263,10 @@ type URLTestGroup struct {
   bandwidthEnabled bool
   nodeScoreWeights *option.NodeScoreWeights
+  business *businessPreference
 + tag string
 + lastTraffic atomic.Int64
 + coldProbeAt map[string]time.Time
 + accelRunning atomic.Bool
   leafInterrupts map[string]*interrupt.Group
+  unregisterKeepAlive func()
   bandwidthAccess sync.Mutex
-  bandwidthSince [2]time.Time
-@@ -336,7 +340,7 @@
+@@ -348,7 +353,7 @@ func (g *URLTestGroup) PostStart() {
  	}
  	g.access.Unlock()
  	if g.history != nil {
--		g.history.OnRouterKeepAlive(g.Touch)
-+		g.history.OnRouterKeepAlive(g.enableKeepAlive)
- 	}
- 	go g.CheckOutbounds(g.ctx, false)
- }
-@@ -352,7 +356,7 @@
+-		unreg := g.history.OnRouterKeepAlive(g.Touch)
++		unreg := g.history.OnRouterKeepAlive(g.enableKeepAlive)
+ 		g.access.Lock()
+ 		if g.ctx.Err() != nil {
+ 			g.access.Unlock()
+@@ -379,7 +384,7 @@ func (g *URLTestGroup) ensureTickerLocked() {
  	go g.loopCheck(ticker, g.close)
  }
  
 -func (g *URLTestGroup) Touch() {
 +func (g *URLTestGroup) enableKeepAlive() {
- 	g.access.Lock()
- 	defer g.access.Unlock()
- 	if !g.started {
-@@ -364,6 +368,20 @@
+ 	if !g.started.Load() {
+ 		return
+ 	}
+@@ -391,6 +396,20 @@ func (g *URLTestGroup) Touch() {
  	g.ensureTickerLocked()
  }
  
@@ -349,7 +347,7 @@
  func (g *URLTestGroup) Close() error {
  	g.access.Lock()
  	defer g.access.Unlock()
-@@ -515,6 +533,12 @@
+@@ -545,6 +564,12 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool, memberTimeout ti
  			return maps.Clone(running.result), nil
  		}
  	}
@@ -362,7 +360,7 @@
  	check := &groupCheck{done: make(chan struct{})}
  	g.checkRunning = check
  	g.checkAccess.Unlock()
-@@ -570,6 +594,29 @@
+@@ -607,6 +632,29 @@ func urlTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManag
  		result:        make(map[string]uint16),
  		memberTimeout: memberTimeout,
  	}

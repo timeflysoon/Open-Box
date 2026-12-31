@@ -1,14 +1,38 @@
+diff --git a/conn.go b/conn.go
+index 17cd412..3c669dc 100644
 --- a/conn.go
 +++ b/conn.go
-@@ -260,6 +260,7 @@
- 	defer func() { _ = closer() }()
+@@ -261,7 +261,7 @@ func (cc *Conn) Flush() error {
  
+ 	const netlinkReplyBufferOverhead = 1024
  	batchMessages := batch(cc.messages)
+-	growReadBuffer(conn, len(batchMessages)*netlinkReplyBufferOverhead)
 +	openBoxGrowReplyBuffer(conn, len(batchMessages))
  	_, err = conn.SendMessages(batchMessages)
  	if errors.Is(err, syscall.EMSGSIZE) {
- 		const netlinkReplyBufferOverhead = 1024
-@@ -392,3 +393,29 @@
+ 		var batchSize int
+@@ -306,20 +306,6 @@ func (cc *Conn) Flush() error {
+ 	return nil
+ }
+ 
+-func growReadBuffer(conn *netlink.Conn, size int) {
+-	rawConn, err := conn.SyscallConn()
+-	if err != nil {
+-		return
+-	}
+-	var readBufferSize int
+-	_ = rawConn.Control(func(fd uintptr) {
+-		readBufferSize, _ = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF)
+-	})
+-	if readBufferSize >= size*2 {
+-		return
+-	}
+-	_ = conn.SetReadBuffer(size)
+-}
+ 
+ // FlushRuleset flushes the entire ruleset. See also
+ // https://wiki.nftables.org/wiki-nftables/index.php/Operations_at_ruleset_level
+@@ -408,3 +394,29 @@ func batch(messages []netlink.Message) []netlink.Message {
  
  	return batch
  }

@@ -1,6 +1,8 @@
+diff --git a/common/bufio/copy.go b/common/bufio/copy.go
+index e8e7fa3..dfbb669 100644
 --- a/common/bufio/copy.go
 +++ b/common/bufio/copy.go
-@@ -17,7 +17,6 @@
+@@ -17,7 +17,6 @@ import (
  const (
  	DefaultIncreaseBufferAfter = 512 * 1000
  	DefaultBatchSize           = 8
@@ -8,6 +10,9 @@
  )
  
  func Copy(destination io.Writer, source io.Reader) (n int64, err error) {
+diff --git a/common/bufio/openbox_batch_low_memory.go b/common/bufio/openbox_batch_low_memory.go
+new file mode 100644
+index 0000000..ab42583
 --- /dev/null
 +++ b/common/bufio/openbox_batch_low_memory.go
 @@ -0,0 +1,6 @@
@@ -17,6 +22,9 @@
 +
 +// Low-memory extensions retain fewer preallocated UDP receive buffers.
 +const DefaultPacketReadBatchSize = 8
+diff --git a/common/bufio/openbox_batch_standard.go b/common/bufio/openbox_batch_standard.go
+new file mode 100644
+index 0000000..b3e9296
 --- /dev/null
 +++ b/common/bufio/openbox_batch_standard.go
 @@ -0,0 +1,6 @@

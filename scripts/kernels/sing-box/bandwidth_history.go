@@ -30,6 +30,7 @@ func effectiveFailWeight(v BandwidthSample) float64 {
 	}
 	return 0
 }
+
 type ProbeQualityBaseline struct {
 	Delay        float64 `json:"delay,omitempty"`
 	Jitter       float64 `json:"jitter,omitempty"`
@@ -42,6 +43,7 @@ type ProbeQualityBaseline struct {
 
 type BandwidthState struct {
 	enabled          atomic.Bool
+	scoreBuffers     sync.Pool // temporary *[]scoreInput slices, scoped to this history
 	aliases          map[string]string
 	access           sync.Mutex
 	samples          map[string]BandwidthSample
@@ -49,6 +51,7 @@ type BandwidthState struct {
 	quality          map[string]ProbeQualityBaseline
 	qualityCondition ProbeCondition
 	active           map[string]int
+	byIdentity       map[string]int // occupancy across aliases, updated under access with active
 	groups           map[string]map[string]int
 	monitoring       map[string]ProbeCondition
 }
@@ -75,14 +78,30 @@ func (s *HistoryStorage) Bandwidth() *BandwidthState {
 func (s *BandwidthState) SetAliases(aliases map[string]string) bool {
 	s.access.Lock()
 	defer s.access.Unlock()
+	if maps.Equal(s.aliases, aliases) {
+		return false
+	}
+	// A reload may drop a tag while existing sessions still occupy its
+	// physical exit. Preserve that accounting without mutating the caller.
+	next := make(map[string]string, len(aliases))
+	maps.Copy(next, aliases)
 	for tag, id := range s.aliases {
-		if _, ok := aliases[tag]; !ok && s.active[tag] > 0 {
-			aliases[tag] = id
+		if _, ok := next[tag]; !ok && s.active[tag] > 0 {
+			next[tag] = id
 		}
 	}
-	changed := !maps.Equal(s.aliases, aliases)
-	s.aliases = aliases
-	return changed
+	if maps.Equal(s.aliases, next) {
+		return false
+	}
+	s.aliases = next
+	s.byIdentity = nil
+	if len(next) != 0 {
+		s.byIdentity = make(map[string]int, len(s.active))
+		for tag, n := range s.active {
+			s.byIdentity[s.identityLocked(tag)] += n
+		}
+	}
+	return true
 }
 func (s *BandwidthState) identityLocked(tag string) string {
 	if id := s.aliases[tag]; id != "" {
@@ -177,6 +196,20 @@ func (s *BandwidthState) MergeQuality(tag, probeURL, probeExpected string, local
 	defer s.access.Unlock()
 	return s.mergeQualityLocked(tag, probeURL, probeExpected, local, nowMs)
 }
+
+// MergeQualities applies one coherent baseline to a caller-owned probe map.
+func (s *BandwidthState) MergeQualities(probes map[string]ProbeQuality, probeURL, probeExpected string, now time.Time) {
+	if len(probes) == 0 {
+		return
+	}
+	nowMs := now.UnixMilli()
+	s.access.Lock()
+	defer s.access.Unlock()
+	for tag, p := range probes {
+		probes[tag] = s.mergeQualityLocked(tag, probeURL, probeExpected, p, nowMs)
+	}
+}
+
 func bandwidthMedian(v []float64) float64 {
 	slices.Sort(v)
 	n := len(v)
@@ -199,11 +232,6 @@ func resolveNodeScoreWeights(configured *option.NodeScoreWeights) option.NodeSco
 
 func DownloadWeightEnabled(configured *option.NodeScoreWeights) bool {
 	return resolveNodeScoreWeights(configured).Download > 0
-}
-
-type measuredBandwidth struct {
-	mbps       float64
-	failWeight float64
 }
 
 func (s *BandwidthState) freshBandwidthLocked(tag string, nowMs int64) (float64, float64, bool) {
@@ -308,6 +336,93 @@ func (s *BandwidthState) BandwidthTier(tag string, now time.Time, configured *op
 	return 1
 }
 
+// scoreInput is a per-pick snapshot, never a cache of previous rankings. Expiry,
+// probe identity, baseline and failure decisions are resolved on every call.
+// One slice replaces three temporary maps and lets all score tiers use the same
+// observations without holding the reservation lock during scoring.
+type scoreInput struct {
+	tag              string
+	probe            ProbeQuality
+	mbps, failWeight float64
+	failed           bool
+}
+
+const maxRetainedScoreInputs = 1024
+
+func (s *BandwidthState) scoreInputs(probes map[string]ProbeQuality, now time.Time, weights option.NodeScoreWeights) *[]scoreInput {
+	var buf *[]scoreInput
+	if len(probes) <= maxRetainedScoreInputs {
+		buf, _ = s.scoreBuffers.Get().(*[]scoreInput)
+	}
+	if buf == nil {
+		buf = new([]scoreInput)
+	}
+	if cap(*buf) < len(probes) {
+		*buf = make([]scoreInput, 0, len(probes))
+	}
+	rows := (*buf)[:0]
+	nowMs := now.UnixMilli()
+	s.access.Lock()
+	for tag, p := range probes {
+		if !p.BaselineApplied && s.qualityCondition.URL == "" {
+			p = s.mergeQualityLocked(tag, "", "", p, nowMs)
+		}
+		r := scoreInput{tag: tag, probe: p}
+		if weights.Download > 0 {
+			var ok bool
+			r.mbps, r.failWeight, ok = s.freshBandwidthLocked(tag, nowMs)
+			if !ok {
+				r.failed = s.freshDownloadFailedLocked(tag, nowMs)
+			}
+		}
+		rows = append(rows, r)
+	}
+	s.access.Unlock()
+	*buf = rows
+	return buf
+}
+
+func (s *BandwidthState) releaseScoreInputs(buf *[]scoreInput) {
+	if cap(*buf) > maxRetainedScoreInputs {
+		return
+	}
+	clear(*buf) // release node names when a subscription or tag is removed
+	*buf = (*buf)[:0]
+	s.scoreBuffers.Put(buf)
+}
+
+func (r *scoreInput) tier() int {
+	if r.mbps > 0 {
+		return 2
+	}
+	if r.failed {
+		return 0
+	}
+	return 1
+}
+
+func (r *scoreInput) score(weights option.NodeScoreWeights) (float64, bool) {
+	return qualityScoreWithState(r.probe, r.mbps, r.failWeight, r.failed, weights)
+}
+
+func allScores(rows []scoreInput, weights option.NodeScoreWeights, includeFailures bool) (map[string]float64, map[string]bool) {
+	scores := make(map[string]float64, len(rows))
+	var failed map[string]bool
+	for i := range rows {
+		r := &rows[i]
+		if sc, ok := r.score(weights); ok {
+			scores[r.tag] = sc
+		}
+		if includeFailures && r.failed {
+			if failed == nil {
+				failed = make(map[string]bool)
+			}
+			failed[r.tag] = true
+		}
+	}
+	return scores, failed
+}
+
 // AllQualityScores computes fixed-denominator quality scores for every healthy
 // candidate in probes without tier filtering (using fresh bandwidth when
 // available, conservative non-download estimate when unmeasured, or 0 when failed).
@@ -316,39 +431,10 @@ func (s *BandwidthState) AllQualityScores(probes map[string]ProbeQuality, now ti
 	if len(probes) == 0 {
 		return nil
 	}
-	weights := resolveNodeScoreWeights(configured)
-	scores := make(map[string]float64, len(probes))
-	nowMs := now.UnixMilli()
-	resolvedProbes := make(map[string]ProbeQuality, len(probes))
-	var measured map[string]measuredBandwidth
-	var failedSet map[string]bool
-	s.access.Lock()
-	for tag, probe := range probes {
-		if !probe.BaselineApplied && s.qualityCondition.URL == "" {
-			probe = s.mergeQualityLocked(tag, "", "", probe, nowMs)
-		}
-		resolvedProbes[tag] = probe
-		if weights.Download > 0 {
-			if mbps, failWeight, ok := s.freshBandwidthLocked(tag, nowMs); ok {
-				if measured == nil {
-					measured = make(map[string]measuredBandwidth, len(probes))
-				}
-				measured[tag] = measuredBandwidth{mbps: mbps, failWeight: failWeight}
-			} else if s.freshDownloadFailedLocked(tag, nowMs) {
-				if failedSet == nil {
-					failedSet = make(map[string]bool)
-				}
-				failedSet[tag] = true
-			}
-		}
-	}
-	s.access.Unlock()
-	for tag, probe := range resolvedProbes {
-		m := measured[tag]
-		if score, ok := qualityScoreWithState(probe, m.mbps, m.failWeight, failedSet[tag], weights); ok {
-			scores[tag] = score
-		}
-	}
+	config := resolveNodeScoreWeights(configured)
+	rows := s.scoreInputs(probes, now, config)
+	defer s.releaseScoreInputs(rows)
+	scores, _ := allScores(*rows, config, false)
 	return scores
 }
 
@@ -356,7 +442,7 @@ func (s *BandwidthState) AllQualityScores(probes map[string]ProbeQuality, now ti
 // weighted, enforce a strict three-tier priority:
 //  1. Measured healthy nodes (fresh valid bandwidth sample) — unmeasured and
 //     bandwidth-failed nodes are omitted from scores so they never hijack Now(),
-//     enter the LoadBalance main pool.
+//     enter the LoadBalance main pool, or pass businessPreference peerQuality.
 //  2. Unmeasured healthy nodes (when no healthy measured node exists and some
 //     candidates have fresh bandwidth probe failures) — scored with the fixed
 //     total-weight denominator (0.85x measured non-download estimate for unmeasured
@@ -368,120 +454,131 @@ func (s *BandwidthState) AllQualityScores(probes map[string]ProbeQuality, now ti
 //     conservative 0.85x estimate; failed download counts as 0); only return false
 //     for pure Download=100% with no bandwidth samples and no availability decay.
 func (s *BandwidthState) QualityScores(probes map[string]ProbeQuality, now time.Time, configured *option.NodeScoreWeights) (map[string]float64, bool) {
-	if len(probes) == 0 {
-		return nil, false
-	}
-	weights := resolveNodeScoreWeights(configured)
-	scores := make(map[string]float64, len(probes))
-	nowMs := now.UnixMilli()
-	resolvedProbes := make(map[string]ProbeQuality, len(probes))
-	var failedSet map[string]bool
-	var measured map[string]measuredBandwidth
-	s.access.Lock()
-	for tag, probe := range probes {
-		if !probe.BaselineApplied && s.qualityCondition.URL == "" {
-			probe = s.mergeQualityLocked(tag, "", "", probe, nowMs)
+	scores, _, _, _ := s.selectionScores(probes, nil, now, configured, false, false)
+	return scores, len(scores) > 0
+}
+
+// tierScores chooses a tier before evaluating its scoring signals. Lower tiers
+// cannot supply a missing signal. For example, a failed node's latency must
+// never let it displace an unmeasured peer in a download-only group.
+func tierScores(rows []scoreInput, skip map[string]bool, weights option.NodeScoreWeights, fallback map[string]float64) map[string]float64 {
+	top, count := -1, 0
+	var hasFailure, signal, degraded bool
+	for i := range rows {
+		r := &rows[i]
+		if skip[r.tag] {
+			continue
 		}
-		resolvedProbes[tag] = probe
-		if weights.Download > 0 {
-			if mbps, failWeight, ok := s.freshBandwidthLocked(tag, nowMs); ok {
-				if measured == nil {
-					measured = make(map[string]measuredBandwidth, len(probes))
+		tier := r.tier()
+		hasFailure = hasFailure || r.failed
+		if tier < top {
+			continue
+		}
+		if tier > top {
+			top, count = tier, 0
+			signal, degraded = false, false
+		}
+		count++
+		p := r.probe
+		if tier == 2 || (weights.Latency > 0 && p.Delay > 0 && !math.IsNaN(p.Delay) && !math.IsInf(p.Delay, 0)) ||
+			(weights.Jitter > 0 && p.HasJitter && !math.IsNaN(p.Jitter) && !math.IsInf(p.Jitter, 0)) {
+			signal = true
+		}
+		if (p.HasAvailability || p.Availability > 0) && p.Availability < 85 {
+			degraded = true
+		}
+	}
+	preferUnmeasured := top == 1 && hasFailure
+	if count == 0 || (!signal && !degraded && !preferUnmeasured) {
+		return nil
+	}
+	if signal && count == len(rows) && fallback != nil {
+		return fallback
+	}
+	scores := make(map[string]float64, count)
+	for i := range rows {
+		r := &rows[i]
+		if r.tier() != top || skip[r.tag] {
+			continue
+		}
+		if signal {
+			if fallback != nil {
+				if sc, ok := fallback[r.tag]; ok {
+					scores[r.tag] = sc
 				}
-				measured[tag] = measuredBandwidth{mbps: mbps, failWeight: failWeight}
+			} else if sc, ok := r.score(weights); ok {
+				scores[r.tag] = sc
+			}
+			continue
+		}
+		p := r.probe
+		if preferUnmeasured && p.Delay > 0 && !math.IsNaN(p.Delay) && !math.IsInf(p.Delay, 0) {
+			if sc, ok := qualityScore(p, 0, option.NodeScoreWeights{Latency: 100}); ok {
+				scores[r.tag] = sc
 				continue
 			}
-			if s.freshDownloadFailedLocked(tag, nowMs) {
-				if failedSet == nil {
-					failedSet = make(map[string]bool)
-				}
-				failedSet[tag] = true
+		}
+		score := 50.0
+		if (p.HasAvailability || p.Availability > 0) && p.Availability < 85 {
+			score = jsRound(score * p.Availability / 85)
+		}
+		scores[r.tag] = score
+	}
+	return scores
+}
+
+// SelectionScores returns the same main scores as QualityScoresForUntried
+// (or LoadBalanceWeightsForUntried when balance is true) and the full fallback
+// from one snapshot. Main and fallback scores are read-only and may share a
+// map. The caller owns the weights and can adjust them for the destination.
+func (s *BandwidthState) SelectionScores(probes map[string]ProbeQuality, tried map[string]bool, now time.Time, configured *option.NodeScoreWeights, balance bool) (scores, weights, fallback map[string]float64, downloadFail map[string]bool) {
+	return s.selectionScores(probes, tried, now, configured, balance, true)
+}
+
+func (s *BandwidthState) selectionScores(probes map[string]ProbeQuality, tried map[string]bool, now time.Time, configured *option.NodeScoreWeights, balance, business bool) (scores, weights, fallback map[string]float64, downloadFail map[string]bool) {
+	if len(probes) == 0 {
+		return
+	}
+	config := resolveNodeScoreWeights(configured)
+	rows := s.scoreInputs(probes, now, config)
+	defer s.releaseScoreInputs(rows)
+	if business {
+		fallback, downloadFail = allScores(*rows, config, true)
+	}
+	scores = tierScores(*rows, nil, config, fallback)
+	if len(scores) == 0 {
+		return
+	}
+	if balance {
+		weights = loadBalanceWeightsExcluding(scores, tried)
+		if len(weights) > 0 || len(tried) == 0 {
+			return
+		}
+	} else {
+		if len(tried) == 0 {
+			return
+		}
+		// The full tier can be the same map as fallback. Keep the business view
+		// intact when restricting URL-test retries to untried peers.
+		if business && len(scores) == len(fallback) {
+			scores = maps.Clone(scores)
+		}
+		for tag, used := range tried {
+			if used {
+				delete(scores, tag)
 			}
+		}
+		if len(scores) > 0 {
+			return
 		}
 	}
-	s.access.Unlock()
-	if weights.Download > 0 {
-		if len(measured) > 0 {
-			for tag, m := range measured {
-				if score, ok := qualityScoreWithState(resolvedProbes[tag], m.mbps, m.failWeight, false, weights); ok {
-					scores[tag] = score
-				}
-			}
-			return scores, len(scores) > 0
-		}
-		unmeasuredCount := len(resolvedProbes) - len(failedSet)
-		if unmeasuredCount > 0 && len(failedSet) > 0 {
-			hasUnmeasuredSignal := false
-			for tag, probe := range resolvedProbes {
-				if failedSet[tag] {
-					continue
-				}
-				if (weights.Latency > 0 && probe.Delay > 0 && !math.IsNaN(probe.Delay) && !math.IsInf(probe.Delay, 0)) ||
-					(weights.Jitter > 0 && probe.HasJitter && !math.IsNaN(probe.Jitter) && !math.IsInf(probe.Jitter, 0)) {
-					hasUnmeasuredSignal = true
-					break
-				}
-			}
-			if hasUnmeasuredSignal {
-				for tag, probe := range resolvedProbes {
-					if failedSet[tag] {
-						continue
-					}
-					if score, ok := qualityScoreWithState(probe, 0, 0, false, weights); ok {
-						scores[tag] = score
-					}
-				}
-				return scores, len(scores) > 0
-			}
-			for tag, probe := range resolvedProbes {
-				if failedSet[tag] {
-					continue
-				}
-				if probe.Delay > 0 && !math.IsNaN(probe.Delay) && !math.IsInf(probe.Delay, 0) {
-					if score, ok := qualityScore(probe, 0, option.NodeScoreWeights{Latency: 100}); ok {
-						scores[tag] = score
-						continue
-					}
-				}
-				score := 50.0
-				if (probe.HasAvailability || probe.Availability > 0) && probe.Availability < 85 {
-					score = jsRound(score * probe.Availability / 85)
-				}
-				scores[tag] = score
-			}
-			return scores, len(scores) > 0
-		}
+	// Every qualified node was already tried. Re-evaluate the remaining tier
+	// from the same snapshot, keeping the original best-25 floor until this point.
+	scores = tierScores(*rows, tried, config, fallback)
+	if balance {
+		weights = LoadBalanceWeightsFromScores(scores)
 	}
-	hasMetricSignal := false
-	hasDegraded := false
-	for _, probe := range resolvedProbes {
-		if (weights.Latency > 0 && probe.Delay > 0 && !math.IsNaN(probe.Delay) && !math.IsInf(probe.Delay, 0)) ||
-			(weights.Jitter > 0 && probe.HasJitter && !math.IsNaN(probe.Jitter) && !math.IsInf(probe.Jitter, 0)) {
-			hasMetricSignal = true
-		}
-		if (probe.HasAvailability || probe.Availability > 0) && probe.Availability < 85 {
-			hasDegraded = true
-		}
-	}
-	if !hasMetricSignal {
-		if !hasDegraded {
-			return nil, false
-		}
-		for tag, probe := range resolvedProbes {
-			score := 50.0
-			if (probe.HasAvailability || probe.Availability > 0) && probe.Availability < 85 {
-				score = jsRound(score * probe.Availability / 85)
-			}
-			scores[tag] = score
-		}
-		return scores, len(scores) > 0
-	}
-	for tag, probe := range resolvedProbes {
-		if score, ok := qualityScoreWithState(probe, 0, 0, failedSet[tag], weights); ok {
-			scores[tag] = score
-		}
-	}
-	return scores, len(scores) > 0
+	return
 }
 
 const (
@@ -495,6 +592,10 @@ func LoadBalanceWeightForScore(score float64) float64 {
 }
 
 func LoadBalanceWeightsFromScores(scores map[string]float64) map[string]float64 {
+	return loadBalanceWeightsExcluding(scores, nil)
+}
+
+func loadBalanceWeightsExcluding(scores map[string]float64, tried map[string]bool) map[string]float64 {
 	if len(scores) == 0 {
 		return nil
 	}
@@ -507,7 +608,7 @@ func LoadBalanceWeightsFromScores(scores map[string]float64) map[string]float64 
 	floor := max(0.0, best-loadBalanceScoreTierWindow)
 	weights := make(map[string]float64, len(scores))
 	for tag, score := range scores {
-		if score+1e-9 < floor {
+		if score+1e-9 < floor || tried[tag] {
 			continue
 		}
 		weights[tag] = LoadBalanceWeightForScore(score)
@@ -536,41 +637,8 @@ func (s *BandwidthState) LoadBalanceWeights(probes map[string]ProbeQuality, now 
 // untried candidates by strict three-tier priority (measured lower-score >
 // unmeasured > download-failed) and score-graded weights.
 func (s *BandwidthState) LoadBalanceWeightsForUntried(fullProbes map[string]ProbeQuality, tried map[string]bool, now time.Time, configured *option.NodeScoreWeights) (map[string]float64, map[string]float64, bool) {
-	if len(fullProbes) == 0 {
-		return nil, nil, false
-	}
-	fullScores, ok := s.QualityScores(fullProbes, now, configured)
-	if !ok {
-		return nil, nil, false
-	}
-	fullWeights := LoadBalanceWeightsFromScores(fullScores)
-	if len(tried) == 0 {
-		return fullScores, fullWeights, len(fullWeights) > 0
-	}
-	untriedQualified := make(map[string]float64, len(fullWeights))
-	for tag, w := range fullWeights {
-		if w > 0 && !tried[tag] {
-			untriedQualified[tag] = w
-		}
-	}
-	if len(untriedQualified) > 0 {
-		return fullScores, untriedQualified, true
-	}
-	remProbes := make(map[string]ProbeQuality, len(fullProbes))
-	for tag, probe := range fullProbes {
-		if !tried[tag] {
-			remProbes[tag] = probe
-		}
-	}
-	if len(remProbes) == 0 {
-		return nil, nil, false
-	}
-	remScores, remOK := s.QualityScores(remProbes, now, configured)
-	if !remOK {
-		return nil, nil, false
-	}
-	remWeights := LoadBalanceWeightsFromScores(remScores)
-	return remScores, remWeights, len(remWeights) > 0
+	scores, weights, _, _ := s.selectionScores(fullProbes, tried, now, configured, true, false)
+	return scores, weights, len(weights) > 0
 }
 
 // QualityScoresForUntried evaluates the three-tier hierarchy on the complete
@@ -578,39 +646,15 @@ func (s *BandwidthState) LoadBalanceWeightsForUntried(fullProbes map[string]Prob
 // when every candidate in the highest available tier has been tried does it
 // descend to the next tier among remaining untried healthy candidates.
 func (s *BandwidthState) QualityScoresForUntried(fullProbes map[string]ProbeQuality, tried map[string]bool, now time.Time, configured *option.NodeScoreWeights) (map[string]float64, bool) {
-	if len(fullProbes) == 0 {
-		return nil, false
-	}
-	fullScores, ok := s.QualityScores(fullProbes, now, configured)
-	if !ok {
-		return nil, false
-	}
-	if len(tried) == 0 {
-		return fullScores, true
-	}
-	untried := make(map[string]float64, len(fullScores))
-	for tag, score := range fullScores {
-		if !tried[tag] {
-			untried[tag] = score
-		}
-	}
-	if len(untried) > 0 {
-		return untried, true
-	}
-	remProbes := make(map[string]ProbeQuality, len(fullProbes))
-	for tag, probe := range fullProbes {
-		if !tried[tag] {
-			remProbes[tag] = probe
-		}
-	}
-	if len(remProbes) == 0 {
-		return nil, false
-	}
-	return s.QualityScores(remProbes, now, configured)
+	scores, _, _, _ := s.selectionScores(fullProbes, tried, now, configured, false, false)
+	return scores, len(scores) > 0
 }
 
 func (s *BandwidthState) reserveLocked(tag string, groups []string) {
 	s.active[tag]++
+	if s.byIdentity != nil {
+		s.byIdentity[s.identityLocked(tag)]++
+	}
 	for _, g := range groups {
 		if s.groups[g] == nil {
 			s.groups[g] = map[string]int{}
@@ -626,6 +670,14 @@ func (s *BandwidthState) Reserve(tag string, groups []string) {
 func (s *BandwidthState) Release(tag string, groups []string) {
 	s.access.Lock()
 	defer s.access.Unlock()
+	if s.byIdentity != nil && s.active[tag] > 0 {
+		id := s.identityLocked(tag)
+		if s.byIdentity[id] <= 1 {
+			delete(s.byIdentity, id)
+		} else {
+			s.byIdentity[id]--
+		}
+	}
 	if s.active[tag] <= 1 {
 		delete(s.active, tag)
 	} else {
@@ -667,9 +719,9 @@ func (s *BandwidthState) Pick(tags []string, weights map[string]float64, group s
 func (s *BandwidthState) PickWithPreference(tags []string, weights map[string]float64, group string, prefer func(int, []int) int) int {
 	s.access.Lock()
 	defer s.access.Unlock()
-	totals := map[string]int{}
-	for tag, n := range s.active {
-		totals[s.identityLocked(tag)] += n
+	totals := s.byIdentity
+	if totals == nil {
+		totals = s.active
 	}
 	best := -1
 	cost := math.Inf(1)

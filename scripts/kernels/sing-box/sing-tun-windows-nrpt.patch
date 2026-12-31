@@ -1,6 +1,8 @@
+diff --git a/tun_windows.go b/tun_windows.go
+index a6de60a..9049229 100644
 --- a/tun_windows.go
 +++ b/tun_windows.go
-@@ -75,6 +75,9 @@
+@@ -74,6 +74,9 @@ func New(options Options) (WinTun, error) {
  	nativeTun.readWait = session.ReadWaitEvent()
  	err = nativeTun.configure()
  	if err != nil {
@@ -10,7 +12,7 @@
  		session.End()
  		adapter.Close()
  		return nil, err
-@@ -396,6 +399,14 @@
+@@ -396,6 +399,14 @@ func (t *NativeTun) Start() error {
  		}
  
  		if t.options.DNSModeOrDefault() == DNSModeHijack {

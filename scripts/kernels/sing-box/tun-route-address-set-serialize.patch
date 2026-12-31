@@ -1,6 +1,8 @@
+diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go
+index f0567b1..9595637 100644
 --- a/protocol/tun/inbound.go
 +++ b/protocol/tun/inbound.go
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,7 @@ import (
  	"slices"
  	"strconv"
  	"strings"
@@ -8,7 +10,7 @@
  	"time"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -58,6 +59,11 @@
+@@ -58,6 +59,11 @@ type Inbound struct {
  	routeExcludeRuleSet    []adapter.RuleSet
  	routeAddressSet        []*netipx.IPSet
  	routeExcludeAddressSet []*netipx.IPSet
@@ -20,7 +22,7 @@
  }
  
  func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.TunInboundOptions) (adapter.Inbound, error) {
-@@ -513,6 +519,8 @@
+@@ -516,6 +522,8 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  }
  
  func (t *Inbound) updateRouteAddressSet(it adapter.RuleSet) {

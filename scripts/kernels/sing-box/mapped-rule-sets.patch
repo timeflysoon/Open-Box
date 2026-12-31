@@ -1,6 +1,8 @@
+diff --git a/route/rule/rule_set_local.go b/route/rule/rule_set_local.go
+index 360c7c9..e4cffc6 100644
 --- a/route/rule/rule_set_local.go
 +++ b/route/rule/rule_set_local.go
-@@ -135,6 +135,9 @@
+@@ -123,6 +123,9 @@ func (s *LocalRuleSet) reloadFile() error {
  		if err != nil {
  			return err
  		}

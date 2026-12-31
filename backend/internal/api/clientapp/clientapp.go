@@ -33,6 +33,17 @@ type ConfigService interface {
 	RotateClientConfig(ctx context.Context) (clientapp.Issue, error)
 }
 
+type DeviceService interface {
+	RenameLocalDevice(ctx context.Context, id, name string) (clientapp.DeviceView, error)
+	DeleteLocalDevice(ctx context.Context, id string) error
+}
+
+type ShareDeviceService interface {
+	ShareDevices(ctx context.Context) ([]clientapp.ShareDeviceView, error)
+	RenameShareDevice(ctx context.Context, id, name string) (clientapp.ShareDeviceView, error)
+	DeleteShareDevice(ctx context.Context, id string) error
+}
+
 // FileService 是导出文件要用的功能(*clientapp.Service 满足)。
 type FileService interface {
 	ExportFile(ctx context.Context, lan, publicBase string) (clientapp.Bundle, error)
@@ -71,12 +82,14 @@ type EgressService interface {
 
 // Deps 是本分组的依赖。Config 为 nil 时 client-config* 回 503,File 为 nil 时 client-config/file 回 503,Share 为 nil 时 share-codes(含 {id}/rotate)和 /client/v1/share 回 503,Egress 为 nil 时 egress-country 回 503。
 type Deps struct {
-	Service Service
-	Config  ConfigService
-	File    FileService
-	Pair    PairService
-	Share   ShareService
-	Egress  EgressService
+	Service      Service
+	Config       ConfigService
+	File         FileService
+	Pair         PairService
+	Share        ShareService
+	Devices      DeviceService
+	ShareDevices ShareDeviceService
+	Egress       EgressService
 }
 
 // maxEnabledBody 是 PUT client-config/enabled 的请求体上限:只有一个布尔值。
@@ -147,6 +160,119 @@ func Register(mux *http.ServeMux, d Deps) {
 		http.MethodPost: d.shareRotate,
 	}))
 	mux.HandleFunc("/api/openbox/client-app/share-codes/", httpx.NotFound)
+	mux.HandleFunc("/api/openbox/client-config/devices/{id}", httpx.Methods(map[string]http.HandlerFunc{
+		http.MethodPatch: d.localDevicePatch, http.MethodDelete: d.localDeviceDelete,
+	}))
+	mux.HandleFunc("/api/openbox/client-config/devices", httpx.NotFound)
+	mux.HandleFunc("/api/openbox/client-app/share-devices", httpx.Methods(map[string]http.HandlerFunc{
+		http.MethodGet: d.shareDevicesGet,
+	}))
+	mux.HandleFunc("/api/openbox/client-app/share-devices/{id}", httpx.Methods(map[string]http.HandlerFunc{
+		http.MethodPatch: d.shareDevicePatch, http.MethodDelete: d.shareDeviceDelete,
+	}))
+}
+
+func deviceNameFromBody(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var raw map[string]any
+	if !httpx.DecodeJSON(w, r, &raw, maxEnabledBody) {
+		return "", false
+	}
+	v, ok := raw["name"]
+	if !ok {
+		httpx.JSON(w, http.StatusBadRequest, map[string]string{"error": "name is required"})
+		return "", false
+	}
+	s, ok := v.(string)
+	if !ok {
+		httpx.JSON(w, http.StatusBadRequest, map[string]string{"error": "name must be a string"})
+		return "", false
+	}
+	s = strings.TrimSpace(s)
+	return s, true
+}
+
+func (d Deps) localDevicePatch(w http.ResponseWriter, r *http.Request) {
+	if d.Devices == nil {
+		httpx.Error(w, http.StatusServiceUnavailable, "客户端设备服务不可用")
+		return
+	}
+	name, ok := deviceNameFromBody(w, r)
+	if !ok {
+		return
+	}
+	view, err := d.Devices.RenameLocalDevice(r.Context(), r.PathValue("id"), name)
+	if err != nil {
+		writeDeviceError(w, err)
+		return
+	}
+	httpx.JSONSorted(w, http.StatusOK, map[string]any{"device": view})
+}
+
+func (d Deps) localDeviceDelete(w http.ResponseWriter, r *http.Request) {
+	if d.Devices == nil {
+		httpx.Error(w, http.StatusServiceUnavailable, "客户端设备服务不可用")
+		return
+	}
+	id := r.PathValue("id")
+	if err := d.Devices.DeleteLocalDevice(r.Context(), id); err != nil {
+		writeDeviceError(w, err)
+		return
+	}
+	httpx.JSONSorted(w, http.StatusOK, map[string]any{"id": id, "ok": true})
+}
+
+func (d Deps) shareDevicesGet(w http.ResponseWriter, r *http.Request) {
+	if d.ShareDevices == nil {
+		httpx.Error(w, http.StatusServiceUnavailable, "共享设备服务不可用")
+		return
+	}
+	list, err := d.ShareDevices.ShareDevices(r.Context())
+	if err != nil {
+		httpx.Error(w, http.StatusInternalServerError, "读取共享设备失败: "+err.Error())
+		return
+	}
+	if list == nil {
+		list = []clientapp.ShareDeviceView{}
+	}
+	httpx.JSONSorted(w, http.StatusOK, map[string]any{"devices": list})
+}
+
+func (d Deps) shareDevicePatch(w http.ResponseWriter, r *http.Request) {
+	if d.ShareDevices == nil {
+		httpx.Error(w, http.StatusServiceUnavailable, "共享设备服务不可用")
+		return
+	}
+	name, ok := deviceNameFromBody(w, r)
+	if !ok {
+		return
+	}
+	view, err := d.ShareDevices.RenameShareDevice(r.Context(), r.PathValue("id"), name)
+	if err != nil {
+		writeDeviceError(w, err)
+		return
+	}
+	httpx.JSONSorted(w, http.StatusOK, map[string]any{"device": view})
+}
+
+func (d Deps) shareDeviceDelete(w http.ResponseWriter, r *http.Request) {
+	if d.ShareDevices == nil {
+		httpx.Error(w, http.StatusServiceUnavailable, "共享设备服务不可用")
+		return
+	}
+	id := r.PathValue("id")
+	if err := d.ShareDevices.DeleteShareDevice(r.Context(), id); err != nil {
+		writeDeviceError(w, err)
+		return
+	}
+	httpx.JSONSorted(w, http.StatusOK, map[string]any{"id": id, "ok": true})
+}
+
+func writeDeviceError(w http.ResponseWriter, err error) {
+	if errors.Is(err, clientapp.ErrDeviceNotFound) {
+		httpx.JSON(w, http.StatusNotFound, map[string]string{"error": "device not found"})
+		return
+	}
+	httpx.Error(w, http.StatusInternalServerError, err.Error())
 }
 
 // info 对应前端 fetchClientAppInfo。路由器 ID 第一次读时生成并保存,所以这是个「读时可能写一次」的 GET,

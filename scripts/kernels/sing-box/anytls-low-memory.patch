@@ -1,6 +1,8 @@
+diff --git a/protocol/anytls/outbound.go b/protocol/anytls/outbound.go
+index 7d00548..f7d4ff2 100644
 --- a/protocol/anytls/outbound.go
 +++ b/protocol/anytls/outbound.go
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,7 @@ import (
  	"context"
  	"net"
  	"os"
@@ -8,7 +10,7 @@
  
  	"github.com/sagernet/sing-box/adapter"
  	"github.com/sagernet/sing-box/adapter/outbound"
-@@ -36,6 +37,9 @@
+@@ -36,6 +37,9 @@ type Outbound struct {
  	tlsConfig      tls.Config
  	clientOptions  anytls.ClientConfig
  	clientMetadata string
@@ -18,7 +20,7 @@
  	sessionClient  *session.Client
  	uotClient      *uot.Client
  	logger         log.ContextLogger
-@@ -92,20 +96,37 @@
+@@ -98,20 +102,37 @@ func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  	if stage != adapter.StartStateInitialize {
  		return nil
  	}
@@ -61,7 +63,7 @@
  	conn, err := h.sessionClient.CreateStream(ctx)
  	if err != nil {
  		return nil, err
-@@ -138,6 +159,9 @@
+@@ -144,6 +165,9 @@ func (h *Outbound) MultiplexEnabled() bool {
  }
  
  func (h *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
@@ -71,7 +73,7 @@
  	ctx, metadata := adapter.ExtendContext(ctx)
  	metadata.Outbound = h.Tag()
  	metadata.Destination = destination
-@@ -153,9 +177,20 @@
+@@ -159,9 +183,20 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination
  }
  
  func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {

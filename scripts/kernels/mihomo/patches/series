@@ -1,8 +1,1 @@
-01-core-adapter-runtime.patch
-02-outbound-protocols.patch
-03-tls-ech.patch
-04-dns.patch
-05-transport-inbound.patch
-06-config-deps.patch
-07-control-api-tunnel.patch
-08-provider-rules-misc.patch
+0001-openbox-main.patch

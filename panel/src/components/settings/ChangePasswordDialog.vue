@@ -84,7 +84,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 const isOpen = defineModel<boolean>({ required: true })
 
-const MIN_PASSWORD_LENGTH = 4
+const MIN_PASSWORD_LENGTH = 8
 
 
 const currentPassword = ref('')

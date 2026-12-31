@@ -1,0 +1,82 @@
+diff --git a/session/client.go b/session/client.go
+index e5006c5..60ac199 100644
+--- a/session/client.go
++++ b/session/client.go
+@@ -24,6 +24,7 @@ type Client struct {
+ 	dialOut util.DialOutFunc
+ 
+ 	sessionCounter atomic.Uint64
++	sessionGen     atomic.Uint64
+ 
+ 	idleSession     *skiplist.SkipList[uint64, *Session]
+ 	idleSessionLock sync.Mutex
+@@ -124,14 +125,23 @@ func (c *Client) CreateStream(ctx context.Context) (net.Conn, error) {
+ 	}
+ 
+ 	stream.dieHook = func() {
+-		// If Session is not closed, put this Stream to pool
++		// If Session is not closed, put this Stream to pool unless invalidated by WAN exit switch
+ 		if !session.IsClosed() {
+ 			select {
+ 			case <-c.die.Done():
+ 				// Now client has been closed
+ 				go session.Close()
+ 			default:
++				if session.gen != c.sessionGen.Load() {
++					go session.Close()
++					return
++				}
+ 				c.idleSessionLock.Lock()
++				if session.gen != c.sessionGen.Load() {
++					c.idleSessionLock.Unlock()
++					go session.Close()
++					return
++				}
+ 				session.idleSince = time.Now()
+ 				c.idleSession.Insert(math.MaxUint64-session.seq, session)
+ 				c.idleSessionLock.Unlock()
+@@ -161,6 +171,7 @@ func (c *Client) createSession(ctx context.Context) (*Session, error) {
+ 
+ 	session := NewClientSession(underlying, c.padding, c.logger)
+ 	session.seq = c.sessionCounter.Add(1)
++	session.gen = c.sessionGen.Load()
+ 	session.dieHook = func() {
+ 		c.idleSessionLock.Lock()
+ 		c.idleSession.Remove(math.MaxUint64 - session.seq)
+@@ -185,6 +196,24 @@ func (c *Client) createSession(ctx context.Context) (*Session, error) {
+ 	return session, nil
+ }
+ 
++func (c *Client) CloseIdleSessions() {
++	c.sessionGen.Add(1)
++	var sessionToClose []*Session
++	c.idleSessionLock.Lock()
++	it := c.idleSession.Iterate()
++	for it.IsNotEnd() {
++		session := it.Value()
++		key := it.Key()
++		it.MoveToNext()
++		sessionToClose = append(sessionToClose, session)
++		c.idleSession.Remove(key)
++	}
++	c.idleSessionLock.Unlock()
++	for _, session := range sessionToClose {
++		session.Close()
++	}
++}
++
+ func (c *Client) Close() error {
+ 	c.dieCancel()
+ 
+diff --git a/session/session.go b/session/session.go
+index 893cc72..d587827 100644
+--- a/session/session.go
++++ b/session/session.go
+@@ -35,6 +35,7 @@ type Session struct {
+ 
+ 	// pool
+ 	seq       uint64
++	gen       uint64
+ 	idleSince time.Time
+ 	padding   *atomic.TypedValue[*padding.PaddingFactory]
+ 	logger    logger.Logger

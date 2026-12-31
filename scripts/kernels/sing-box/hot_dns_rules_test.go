@@ -210,3 +210,62 @@ func TestOpenBoxHotRuntimeDNSAcquireAllowsConcurrentRLock(t *testing.T) {
 		t.Fatalf("generation close count = %d, want 1", old.closed.Load())
 	}
 }
+
+func TestOpenBoxHotRuntimeUnchangedDNSPreservesGeneration(t *testing.T) {
+	r := openboxRuntimeTestDNS(t, new(openboxCountDNSClose))
+	r.rawRules = []option.DNSRule{}
+	r.rules = nil
+	state, release, err := r.openboxAcquireRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer r.openboxCloseRules()
+	commit, discard, err := r.OpenboxPrepareRules(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer discard()
+	if err := commit(); err != nil {
+		t.Fatal(err)
+	}
+	if state != r.openboxRules || state.retired {
+		t.Fatal("route-only edit rotated DNS generation")
+	}
+	if err := commit(); err == nil {
+		t.Fatal("duplicate commit accepted")
+	}
+	commit, discard, err = r.OpenboxPrepareRules(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discard()
+	if err := commit(); err == nil {
+		t.Fatal("discarded update accepted")
+	}
+}
+
+func TestOpenBoxHotRuntimeAnswerGenerationTracksPolicyFlip(t *testing.T) {
+	r := openboxRuntimeTestDNS(t, new(openboxCountDNSClose))
+	defer r.openboxCloseRules()
+	message := new(mDNS.Msg)
+	message.SetQuestion("hot.example.", mDNS.TypeA)
+	q, _, err := r.prepareExchange(context.Background(), message)
+	if err != nil || q == nil {
+		t.Fatalf("prepare DNS: %v", err)
+	}
+	defer q.release()
+	if !r.openboxCurrentAnswerGeneration(q.generation) {
+		t.Fatal("fresh answer rejected")
+	}
+	stale := q.generation
+	stale.epoch++
+	if r.openboxCurrentAnswerGeneration(stale) {
+		t.Fatal("reply crossed direct-answer reset")
+	}
+	stale = q.generation
+	stale.rules = new(openboxDNSRules)
+	if r.openboxCurrentAnswerGeneration(stale) {
+		t.Fatal("reply from retired DNS rules")
+	}
+}

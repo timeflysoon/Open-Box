@@ -4,10 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	C "github.com/metacubex/mihomo/constant"
-	icontext "github.com/metacubex/mihomo/context"
-	"github.com/metacubex/mihomo/log"
-	D "github.com/miekg/dns"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,7 +11,22 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/metacubex/mihomo/component/trie"
+	C "github.com/metacubex/mihomo/constant"
+	icontext "github.com/metacubex/mihomo/context"
+	"github.com/metacubex/mihomo/log"
+	D "github.com/miekg/dns"
 )
+
+// current takes the mutex before launching its single worker. Acquiring it
+// afterwards joins the check without sleeping for the wall-clock poll interval.
+func checkDNSFilterUpdate(c *OpenBoxDNSPolicy) {
+	c.nextCheck.Store(0)
+	c.current()
+	c.reloadMu.Lock()
+	c.reloadMu.Unlock()
+}
 
 func TestOpenBoxDNSFilter(t *testing.T) {
 	doc := filterDocument{Sets: map[string][]filterRule{
@@ -39,7 +50,7 @@ func TestOpenBoxDNSFilter(t *testing.T) {
 		}
 	}
 	write()
-	snapshot, err := loadFilter(file)
+	snapshot, info, err := loadFilterWithStat(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +80,9 @@ func TestOpenBoxDNSFilter(t *testing.T) {
 		}
 	}
 	c := &OpenBoxDNSPolicy{options: OpenBoxDNSPolicyOptions{Filter: file, Rewrite: []string{"DOMAIN,local.ads.test"}, SuppressHTTPS: true}}
+	c.activeFile = info
 	c.snapshot.Store(snapshot)
+	c.nextCheck.Store(time.Now().Add(time.Second).UnixNano())
 	calls := 0
 	h := c.wrap(func(_ *icontext.DNSContext, m *D.Msg) (*D.Msg, error) {
 		calls++
@@ -98,13 +111,13 @@ func TestOpenBoxDNSFilter(t *testing.T) {
 	if err := os.WriteFile(file, []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	c.nextCheck.Store(0)
+	checkDNSFilterUpdate(c)
 	if query("ads.test", 1) != D.RcodeNameError {
 		t.Fatal("invalid update removed protection")
 	}
 	doc.Sets["block"] = []filterRule{{Domain: []string{"new.test"}}}
 	write()
-	c.nextCheck.Store(0)
+	checkDNSFilterUpdate(c)
 	if query("new.test", 1) != D.RcodeNameError || query("ads.test", 1) != 0 {
 		t.Fatal("hot reload failed")
 	}
@@ -198,12 +211,12 @@ func TestOpenBoxDNSPolicyInitStatLockFreeReloadAndDebugGating(t *testing.T) {
 		t.Fatalf("NewOpenBoxDNSPolicy: %v", err)
 	}
 	// Startup must initialize modified & size so the first check does NOT recompile the rules.
-	if policy.modified.IsZero() || policy.size == 0 {
-		t.Fatalf("expected initial modified/size populated, got modified=%v size=%d", policy.modified, policy.size)
+	if policy.activeFile == nil || policy.activeFile.ModTime().IsZero() || policy.activeFile.Size() == 0 {
+		t.Fatal("expected initial modified/size populated")
 	}
 	initialSnap := policy.snapshot.Load()
-	policy.nextCheck.Store(0)
-	if got := policy.current(); got != initialSnap {
+	checkDNSFilterUpdate(policy)
+	if got := policy.snapshot.Load(); got != initialSnap {
 		t.Fatal("first DNS query unnecessarily recompiled unchanged filter snapshot")
 	}
 
@@ -249,7 +262,9 @@ func TestOpenBoxDNSPolicyInitStatLockFreeReloadAndDebugGating(t *testing.T) {
 	writeFilter("second.ads.test", "third.ads.test")
 	policy.nextCheck.Store(0)
 	wg.Wait()
-	policy.nextCheck.Store(0)
+	policy.reloadMu.Lock()
+	policy.reloadMu.Unlock()
+	checkDNSFilterUpdate(policy)
 	resp, err := h(icontext.NewDNSContext(context.Background()), new(D.Msg).SetQuestion("second.ads.test.", D.TypeA))
 	if err != nil || resp.Rcode != D.RcodeNameError {
 		t.Fatalf("expected reloaded rule to block second.ads.test, got rcode=%v err=%v", resp, err)
@@ -280,5 +295,184 @@ func TestOpenBoxDNSPolicyInitStatLockFreeReloadAndDebugGating(t *testing.T) {
 	unsub()
 	if log.DebugEnabled() {
 		t.Fatal("DebugEnabled stayed true after unsubscribing debug listener")
+	}
+}
+
+// Use a fixed two-list fixture so allocations cover JSON decoding and
+// compilation only. The package tests also check the retained heap after GC.
+func BenchmarkOpenBoxDNSFilterLoad50k(b *testing.B) {
+	suffixes := make([]string, 50000)
+	for i := range suffixes {
+		suffixes[i] = fmt.Sprintf("ad-%05d.tracker.example.net", i)
+	}
+	doc := filterDocument{
+		Sets: map[string][]filterRule{
+			"first":  {{Suffix: suffixes[:25000]}},
+			"second": {{Suffix: suffixes[25000:]}},
+		},
+		Rules: []filterRule{{Sets: []string{"first", "second"}, Action: "predefined", Rcode: "NXDOMAIN"}},
+	}
+	file := filepath.Join(b.TempDir(), "filter.json")
+	body, err := json.Marshal(doc)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err = os.WriteFile(file, body, 0o600); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		s, err := loadFilter(file)
+		if err != nil || !s.rules[0]("sub.ad-49999.tracker.example.net", D.TypeA) {
+			b.Fatalf("load or match failed: %v", err)
+		}
+	}
+}
+
+func TestOpenBoxDNSFilterVersionAndRetry(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "filter.json")
+	version := time.Unix(1640000000, 0)
+	// Atomic replacement with the same size and mtime must be detected.
+	replace := func(raw string) {
+		t.Helper()
+		next := filepath.Join(dir, "next.json")
+		if err := os.WriteFile(next, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(next, version, version); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(next, file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := func(name string) string {
+		return fmt.Sprintf(`{"rules":[{"action":"predefined","rcode":"NXDOMAIN","domain":[%q]}]}`, name)
+	}
+	replace(body("one.test"))
+	snap, info, err := loadFilterWithStat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &OpenBoxDNSPolicy{options: OpenBoxDNSPolicyOptions{Filter: file}, activeFile: info}
+	p.snapshot.Store(snap)
+	replace(body("two.test"))
+	p.reload(func(path string) (*filterSnapshot, os.FileInfo, error) {
+		candidate, opened, err := loadFilterWithStat(path)
+		replace(body("tri.test"))
+		return candidate, opened, err
+	})
+	if p.snapshot.Load() != snap {
+		t.Fatal("stale build published")
+	}
+	checkDNSFilterUpdate(p)
+	latest := p.snapshot.Load()
+	if !latest.rules[0]("tri.test", D.TypeA) {
+		t.Fatal("same-size replacement not loaded")
+	}
+
+	// Match the size and timestamp of the following valid replacement.
+	replace(strings.Repeat("{", len(body("fix.test"))))
+	checkDNSFilterUpdate(p)
+	if p.failedFile == nil || p.retryAfter.IsZero() || p.snapshot.Load() != latest {
+		t.Fatal("bad version did not retain last known good rules and back off")
+	}
+	retried := 0
+	counting := func(path string) (*filterSnapshot, os.FileInfo, error) {
+		retried++
+		return loadFilterWithStat(path)
+	}
+	p.reload(counting)
+	if retried != 0 {
+		t.Fatal("unchanged invalid file retried immediately")
+	}
+	p.retryAfter = time.Now().Add(-time.Second)
+	p.reload(counting)
+	if retried != 1 {
+		t.Fatal("transient failure never retried")
+	}
+	replace(body("fix.test"))
+	checkDNSFilterUpdate(p)
+	if p.failedFile != nil || !p.retryAfter.IsZero() || !p.snapshot.Load().rules[0]("fix.test", D.TypeA) {
+		t.Fatal("new file inherited previous backoff")
+	}
+	for _, bad := range []string{"null", body("bad.test") + "{}", body("bad.test") + "garbage"} {
+		replace(bad)
+		checkDNSFilterUpdate(p)
+		if !p.snapshot.Load().rules[0]("fix.test", D.TypeA) {
+			t.Fatalf("accepted malformed update %q", bad)
+		}
+	}
+}
+
+func TestOpenBoxDNSFilterSlowReloadKeepsServing(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "filter.json")
+	if err := os.WriteFile(file, []byte(`{"rules":[{"action":"predefined","rcode":"NXDOMAIN","domain":["ad.test"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := &OpenBoxDNSPolicy{options: OpenBoxDNSPolicyOptions{Filter: file}}
+	old := &filterSnapshot{}
+	p.snapshot.Store(old)
+	entered, resume, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var release sync.Once
+	unblock := func() { release.Do(func() { close(resume) }) }
+	defer unblock()
+	go func() {
+		p.startReload(func(path string) (*filterSnapshot, os.FileInfo, error) {
+			close(entered)
+			<-resume
+			return loadFilterWithStat(path)
+		})
+		close(returned)
+	}()
+	for _, ch := range []chan struct{}{entered, returned} {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatal("triggering query waited on the loader")
+		}
+	}
+	for range 100 {
+		p.nextCheck.Store(0)
+		if p.current() != old {
+			t.Fatal("concurrent check replaced snapshot during reload")
+		}
+	}
+	unblock()
+	p.reloadMu.Lock()
+	defer p.reloadMu.Unlock()
+	if s := p.snapshot.Load(); s == old || !s.rules[0]("ad.test", D.TypeA) {
+		t.Fatal("completed reload not published")
+	}
+}
+
+func TestOpenBoxDNSFilterFastBuilderMatchesUpstream(t *testing.T) {
+	names := []string{"a", "1a.b-c.d", "_svc._tcp.site.com", ".sub.test", "Ad.Test", "abc..test", "b. ", "", "*.ads.test", "with+plus.test", "中文.测试", "bad.", ".", "..abc", "a..b", " .name", "name.\n", strings.Repeat("a", 260) + ".test"}
+	for _, name := range names {
+		for _, inclusive := range []bool{false, true} {
+			var upstream trie.DomainSetBuilder
+			optimized := trie.NewOpenBoxDomainSetBuilder(2)
+			key := name
+			if inclusive {
+				key = "+." + name
+			}
+			wantErr := upstream.Insert(key)
+			gotErr := optimized.InsertOpenBoxDNS(name, inclusive)
+			if (gotErr == nil) != (wantErr == nil) {
+				t.Fatalf("%q error %v, want %v", key, gotErr, wantErr)
+			}
+			if wantErr != nil {
+				continue
+			}
+			want, got := upstream.Build(), optimized.Build()
+			base := strings.TrimPrefix(name, ".")
+			for _, host := range []string{base, strings.ToUpper(base), "host." + base, "nested.test." + base, "not" + base, "test"} {
+				if got.Has(host) != want.Has(host) {
+					t.Fatalf("lookup %q mismatches upstream for %q", host, key)
+				}
+			}
+		}
 	}
 }

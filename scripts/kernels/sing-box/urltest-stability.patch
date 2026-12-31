@@ -1,0 +1,472 @@
+diff --git a/common/interrupt/group.go b/common/interrupt/group.go
+index 6c6c3bb..2f41b0b 100644
+--- a/common/interrupt/group.go
++++ b/common/interrupt/group.go
+@@ -47,12 +47,34 @@ func (g *Group) NewPacketConn(conn net.PacketConn, isExternal bool) net.PacketCo
+ 	return newPacketConn(g, conn, item)
+ }
+ 
++// HasExternal reports whether a displaced leaf still carries user traffic.
++func (g *Group) HasExternal() bool {
++	g.access.Lock()
++	defer g.access.Unlock()
++	for element := g.connections.Front(); element != nil; element = element.Next() {
++		if element.Value.isExternal {
++			return true
++		}
++	}
++	return false
++}
++
++// InterruptExternal preserves internal connections established after a
++// ranking change, including the probe used to recover the displaced leaf.
++func (g *Group) InterruptExternal() {
++	g.interrupt(false, true)
++}
++
+ func (g *Group) Interrupt(interruptExternalConnections bool) {
++	g.interrupt(true, interruptExternalConnections)
++}
++
++func (g *Group) interrupt(internal, external bool) {
+ 	g.access.Lock()
+ 	var closers []io.Closer
+ 	for element := g.connections.Front(); element != nil; {
+ 		nextElement := element.Next()
+-		if !element.Value.isExternal || interruptExternalConnections {
++		if (element.Value.isExternal && external) || (!element.Value.isExternal && internal) {
+ 			closers = append(closers, element.Value.conn)
+ 			g.connections.Remove(element)
+ 		}
+diff --git a/common/urltest/confirm.go b/common/urltest/confirm.go
+index 93796e5..03ddfbd 100644
+--- a/common/urltest/confirm.go
++++ b/common/urltest/confirm.go
+@@ -73,6 +73,10 @@ func (s *HistoryStorage) RegisterGroup(group ConfirmGroup) func() {
+ }
+ 
+ func (s *HistoryStorage) inUse(tag, link string) bool {
++	return s.inUseForProbe(tag, link, false)
++}
++
++func (s *HistoryStorage) inUseForProbe(tag, link string, includeExternal bool) bool {
+ 	if tag == "" {
+ 		return false
+ 	}
+@@ -87,6 +91,13 @@ func (s *HistoryStorage) inUse(tag, link string) bool {
+ 		if probeLinkDefault(group.ProbeLink()) != link {
+ 			continue
+ 		}
++		// Displaced connections need the same second chance as current
++		// selections. Keep them out of the reported winners and normal queue.
++		if includeExternal {
++			if live, ok := group.(interface{ UsesExternalLeaf(string) bool }); ok && live.UsesExternalLeaf(tag) {
++				return true
++			}
++		}
+ 		for _, selected := range group.SelectedTags() {
+ 			if selected == tag {
+ 				return true
+@@ -132,11 +143,13 @@ func (s *HistoryStorage) failed(tag, link string, probe func(ctx context.Context
+ 		return false
+ 	}
+ 	link = probeLinkDefault(link)
+-	history := s.LoadProbeHistory(tag, link)
+-	if history != nil && history.Time.After(failedAt) {
++	s.probeAccess.Lock()
++	newerPass := s.probes[probeKey{tag, link}].passedAfter(failedAt)
++	s.probeAccess.Unlock()
++	if newerPass {
+ 		return false
+ 	}
+-	if probe == nil || !s.inUse(tag, link) {
++	if probe == nil || !s.inUseForProbe(tag, link, true) {
+ 		s.deleteProbeHistory(tag, link, failedAt)
+ 		return false
+ 	}
+@@ -190,13 +203,20 @@ func (s *HistoryStorage) failed(tag, link string, probe func(ctx context.Context
+ 		}
+ 		// probe (the failed caller's run function) sets its own timeout.
+ 		ctx := withConfirming(WithNewerThan(WithPriority(context.Background(), PriorityCritical), failedAt))
++		ctx = WithProbeStartedAfter(ctx, failedAt)
+ 		ctx = context.WithValue(ctx, probeEpochKey{}, epoch)
+ 		s.markConfirmation(key, cancel, "queued")
+ 		before := s.selectedFor(link)
+-		result := s.Probe(ctx, tag, link, 0, true, func(ctx context.Context) (uint16, error) {
++		run := func(ctx context.Context) (uint16, error) {
+ 			s.markConfirmation(key, cancel, "probing")
+ 			return probe(ctx)
+-		})
++		}
++		result := s.Probe(ctx, tag, link, 0, true, run)
++		// The flight we joined may have started before the dial failure.
++		// Once it completes the start barrier rejects its cached result.
++		if result.Reused && !result.StartedAt.IsZero() && !result.StartedAt.After(failedAt) {
++			result = s.Probe(ctx, tag, link, 0, true, run)
++		}
+ 		select {
+ 		case <-done:
+ 			return
+diff --git a/common/urltest/probe.go b/common/urltest/probe.go
+index 3252ea4..000a978 100644
+--- a/common/urltest/probe.go
++++ b/common/urltest/probe.go
+@@ -34,7 +34,7 @@ func WithProbeStartedAfter(ctx context.Context, after time.Time) context.Context
+ }
+ 
+ func (r ProbeResult) reusable(ctx context.Context, interval time.Duration, force bool) bool {
+-	if r.Err == nil && !r.StartedAt.IsZero() {
++	if (r.Err == nil || confirmingOf(ctx)) && !r.StartedAt.IsZero() {
+ 		if after, ok := ctx.Value(probeStartedAfterKey{}).(time.Time); ok && !r.StartedAt.After(after) {
+ 			return false
+ 		}
+@@ -97,6 +97,7 @@ type probeEntry struct {
+ 	previous    ProbeResult
+ 	done        chan struct{}
+ 	result      ProbeResult
++	passStarted time.Time             // completion alone cannot establish post-failure recovery
+ 	history     *adapter.URLTestHistory // last valid pass for this exact probe key
+ 	epoch       *byte                   // shared by successive probes until the outbound is invalidated
+ 	invalidated chan struct{}           // wakes obsolete queued owners and callers sharing their result
+@@ -226,6 +227,7 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
+ 	entry := &probeEntry{done: make(chan struct{}), invalidated: make(chan struct{}), epoch: new(byte), generation: newProbeIdentity()}
+ 	if previous != nil {
+ 		entry.history, entry.epoch, entry.generation = previous.history, previous.epoch, previous.generation
++		entry.passStarted = previous.passStarted
+ 		if previous.invalidated != nil {
+ 			entry.invalidated = previous.invalidated
+ 		}
+@@ -265,6 +267,7 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
+ 		result = ProbeResult{Err: context.Canceled}
+ 	}
+ 	if current && result.Err == nil {
++		entry.passStarted = result.StartedAt
+ 		entry.history = &adapter.URLTestHistory{Time: result.Time, Delay: result.Delay}
+ 		s.StoreURLTestHistory(tag, entry.history)
+ 	}
+diff --git a/option/group.go b/option/group.go
+index 66aa0f5..faf169e 100644
+--- a/option/group.go
++++ b/option/group.go
+@@ -16,7 +16,7 @@ type URLTestOutboundOptions struct {
+ 	Outbounds                 []string           `json:"outbounds" reference:"outbound"`
+ 	URL                       string             `json:"url,omitempty"`
+ 	Interval                  badoption.Duration `json:"interval,omitempty"`
+-	Tolerance                 uint16             `json:"tolerance,omitempty"`
++	Tolerance                 *uint16             `json:"tolerance,omitempty"`
+ 	IdleTimeout               badoption.Duration `json:"idle_timeout,omitempty"`
+ 	InterruptExistConnections bool               `json:"interrupt_exist_connections,omitempty"`
+ 	// Open-Box (tcp19): statuses that count as a pass, written like mihomo's
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+index 831e709..68aa8d3 100644
+--- a/protocol/group/urltest.go
++++ b/protocol/group/urltest.go
+@@ -60,6 +60,12 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 	if err != nil {
+ 		return nil, E.Cause(err, "parse expected_status")
+ 	}
++	// Preserve the upstream default only for an omitted setting. Open-Box
++	// explicitly emits zero when the user requests no hysteresis.
++	tolerance := uint16(50)
++	if options.Tolerance != nil {
++		tolerance = *options.Tolerance
++	}
+ 	outbound := &URLTest{
+ 		Adapter:                      outbound.NewAdapter(C.TypeURLTest, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.Outbounds),
+ 		ctx:                          ctx,
+@@ -72,7 +78,7 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 		link:                         options.URL,
+ 		expected:                     expected,
+ 		interval:                     time.Duration(options.Interval),
+-		tolerance:                    options.Tolerance,
++		tolerance:                    tolerance,
+ 		idleTimeout:                  time.Duration(options.IdleTimeout),
+ 		interruptExternalConnections: options.InterruptExistConnections,
+ 	}
+@@ -109,6 +115,9 @@ func (s *URLTest) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+  group.nodeScoreWeights = s.nodeScoreWeights
+  group.business = s.business
+  group.tag = s.Tag()
++	if group.isChainedSOCKSGroup() {
++		group.exitAffinity = new(exitAffinity)
++	}
+  if s.bandwidthEnabled && group.history!=nil {group.history.Bandwidth().Enable()}
+  s.group = group
+ 	case adapter.StartStateStarted:
+@@ -123,12 +132,7 @@ func (s *URLTest) All() []string {
+ }
+ 
+ func (s *URLTest) Selected(network string) adapter.Outbound {
+-	var outbound adapter.Outbound
+-	if network == N.NetworkUDP {
+-		outbound = s.group.selectedOutboundUDP.Load()
+-	} else {
+-		outbound = s.group.selectedOutboundTCP.Load()
+-	}
++	outbound := s.group.current(network)
+ 	if outbound == nil {
+ 		outbound, _ = s.group.Select(network)
+ 	}
+@@ -151,13 +155,12 @@ func (s *URLTest) References() ([]string, []string) {
+ 		return nil, nil
+ 	}
+ 	var references []string
+-	selectedOutboundTCP := group.selectedOutboundTCP.Load()
+-	selectedOutboundUDP := group.selectedOutboundUDP.Load()
+-	if selectedOutboundTCP != nil {
+-		references = append(references, selectedOutboundTCP.Tag())
++	tcp, udp := group.currentPair()
++	if tcp != nil {
++		references = append(references, tcp.Tag())
+ 	}
+-	if selectedOutboundUDP != nil && selectedOutboundUDP != selectedOutboundTCP {
+-		references = append(references, selectedOutboundUDP.Tag())
++	if udp != nil && udp != tcp {
++		references = append(references, udp.Tag())
+ 	}
+ 	return references, nil
+ }
+@@ -205,18 +208,11 @@ func (s *URLTest) InterfaceUpdated(ctx context.Context) {
+ 
+ func (s *URLTest) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+ 	s.group.Touch()
+-	var outbound adapter.Outbound
+-	switch N.NetworkName(network) {
+-	case N.NetworkTCP:
+-		outbound = s.group.selectedOutboundTCP.Load()
+-	case N.NetworkUDP:
+-		outbound = s.group.selectedOutboundUDP.Load()
+-	default:
++	networkName := N.NetworkName(network)
++	if networkName != N.NetworkTCP && networkName != N.NetworkUDP {
+ 		return nil, E.Extend(N.ErrUnknownNetwork, network)
+ 	}
+-	if outbound == nil {
+-		outbound, _ = s.group.Select(network)
+-	}
++	outbound := s.Selected(networkName)
+ 	if outbound == nil {
+ 		return nil, E.New("missing supported outbound")
+ 	}
+@@ -240,10 +236,7 @@ func (s *URLTest) DialContext(ctx context.Context, network string, destination M
+ 
+ func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+ 	s.group.Touch()
+-	outbound := s.group.selectedOutboundUDP.Load()
+-	if outbound == nil {
+-		outbound, _ = s.group.Select(N.NetworkUDP)
+-	}
++	outbound := s.Selected(N.NetworkUDP)
+ 	if outbound == nil {
+ 		return nil, E.New("missing supported outbound")
+ 	}
+@@ -260,6 +253,9 @@ func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (ne
+ }
+ 
+ type URLTestGroup struct {
++	retainedLeaves               map[string]*interrupt.Group // guarded by updateAccess
++	selectionAccess              sync.RWMutex
++	exitAffinity                 *exitAffinity
+  bandwidthEnabled bool
+  nodeScoreWeights *option.NodeScoreWeights
+  business *businessPreference
+@@ -304,9 +300,6 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+ 	if interval == 0 {
+ 		interval = C.DefaultURLTestInterval
+ 	}
+-	if tolerance == 0 {
+-		tolerance = 50
+-	}
+ 	if idleTimeout == 0 {
+ 		idleTimeout = C.DefaultURLTestIdleTimeout
+ 	}
+@@ -443,47 +436,65 @@ func (g *URLTestGroup) Close() error {
+ 	return nil
+ }
+ 
++// Keep the read lock independent of updateAccess. Computing scores can
++// enter nested groups and close callbacks must never hold this lock.
++func (g *URLTestGroup) currentPair() (adapter.Outbound, adapter.Outbound) {
++	g.selectionAccess.RLock()
++	tcp, udp := g.selectedOutboundTCP.Load(), g.selectedOutboundUDP.Load()
++	g.selectionAccess.RUnlock()
++	return tcp, udp
++}
++
++func (g *URLTestGroup) current(network string) adapter.Outbound {
++	tcp, udp := g.currentPair()
++	if network == N.NetworkUDP {
++		return udp
++	}
++	return tcp
++}
++
+ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+- old:=g.selectedOutboundTCP; if network==N.NetworkUDP {old=g.selectedOutboundUDP}
+- if selected,ok:=g.selectBandwidth(network,old);ok{return selected,true}
+-	var minDelay uint16
+-	var minOutbound adapter.Outbound
+-	var selectedOutbound adapter.Outbound
+-	switch network {
+-	case N.NetworkTCP:
+-		selectedOutbound = g.selectedOutboundTCP.Load()
+-	case N.NetworkUDP:
+-		selectedOutbound = g.selectedOutboundUDP.Load()
+-	}
+-	if selectedOutbound != nil {
+-		if history := g.history.LoadProbeHistory(RealTag(selectedOutbound, network), g.ProbeLink()); history != nil {
+-			minOutbound = selectedOutbound
+-			minDelay = history.Delay
+-		}
+-	}
+-	for _, detour := range g.outbounds {
+-		if !common.Contains(detour.Network(), network) {
++	old := g.current(network)
++	if selected, ok := g.selectBandwidth(network, old); ok {
++		return selected, true
++	}
++	now, window, link := time.Now(), g.freshWindow(), g.ProbeLink()
++	var best, fallback adapter.Outbound
++	var currentDelay, bestDelay uint16
++	for _, candidate := range g.outbounds {
++		if !common.Contains(candidate.Network(), network) {
+ 			continue
+ 		}
+-		history := g.history.LoadProbeHistory(RealTag(detour, network), g.ProbeLink())
+-		if history == nil {
+-			continue
++		if fallback == nil {
++			fallback = candidate
+ 		}
+-		if minDelay == 0 || minDelay > history.Delay+g.tolerance {
+-			minDelay = history.Delay
+-			minOutbound = detour
++		history := g.history.LoadProbeHistory(RealTag(candidate, network), link)
++		if history == nil || history.Delay == 0 || now.Before(history.Time) {
++			continue
+ 		}
+-	}
+-	if minOutbound == nil {
+-		for _, detour := range g.outbounds {
+-			if !common.Contains(detour.Network(), network) {
+-				continue
++		if now.Sub(history.Time) > window {
++			// Refresh only the aging winner through the shared, paced queue.
++			if candidate == old && network == N.NetworkTCP && g.ctx != nil && g.outbound != nil {
++				g.triggerColdStartProbe(candidate)
+ 			}
+-			return detour, false
++			continue
++		}
++		if candidate == old {
++			currentDelay = history.Delay
+ 		}
+-		return nil, false
++		if best == nil || history.Delay < bestDelay {
++			best, bestDelay = candidate, history.Delay
++		}
++	}
++	if best == nil {
++		return fallback, false
++	}
++	// Apply hysteresis against the current winner only. Widen before
++	// adding tolerance so large values cannot wrap into single digits.
++	if currentDelay > 0 && uint32(currentDelay) <= uint32(bestDelay)+uint32(g.tolerance) {
++		return old, true
+ 	}
+-	return minOutbound, true
++	return best, true
+ }
+ 
+ func (g *URLTestGroup) loopCheck(ticker *time.Ticker, closeChan <-chan struct{}) {
+@@ -761,9 +772,7 @@ func (b *urlTestBatch) probe(detour adapter.Outbound, link string, expected urlt
+ // confirms a failure of a member in use before the group switches (Open-Box,
+ // see common/urltest/confirm.go).
+ func (g *URLTestGroup) SelectedTags() []string {
+-	g.updateAccess.Lock()
+-	tcp, udp := g.selectedOutboundTCP.Load(), g.selectedOutboundUDP.Load()
+-	g.updateAccess.Unlock()
++	tcp, udp := g.currentPair()
+ 	var tags []string
+ 	var tcpTag string
+ 	if tcp != nil {
+@@ -802,9 +811,7 @@ func (g *URLTestGroup) Reselect() {
+ 	if !g.started.Load() {
+ 		return
+ 	}
+-	g.updateAccess.Lock()
+-	tcp, udp := g.selectedOutboundTCP.Load(), g.selectedOutboundUDP.Load()
+-	g.updateAccess.Unlock()
++	tcp, udp := g.currentPair()
+ 	link := g.ProbeLink()
+ 	var tcpTag, udpTag string
+ 	if tcp != nil {
+@@ -856,36 +863,36 @@ func (g *URLTestGroup) confirmFailure(outbound adapter.Outbound, network string)
+ func (g *URLTestGroup) performUpdateCheck() bool {
+ 	g.updateAccess.Lock()
+ 	defer g.updateAccess.Unlock()
+-	var (
+-		updated  bool
+-		selected bool
+-	)
+-	selectedOutboundTCP := g.selectedOutboundTCP.Load()
+-	if outbound, _ := g.Select(N.NetworkTCP); outbound != nil && outbound != selectedOutboundTCP {
+-		if selectedOutboundTCP != nil {
+-			updated = true
+-		}
+-		g.selectedOutboundTCP.Store(outbound)
+-		selected = true
+-	}
+-	selectedOutboundUDP := g.selectedOutboundUDP.Load()
+-	if outbound, _ := g.Select(N.NetworkUDP); outbound != nil && outbound != selectedOutboundUDP {
+-		if selectedOutboundUDP != nil {
+-			updated = true
+-		}
+-		g.selectedOutboundUDP.Store(outbound)
+-		selected = true
+-	}
+-	if updated {
+-		g.interruptGroup.Interrupt(g.interruptExternalConnections)
+-		var keepTCP, keepUDP string
+-		if tcp := g.selectedOutboundTCP.Load(); tcp != nil {
+-			keepTCP = RealTag(tcp, N.NetworkTCP)
+-		}
+-		if udp := g.selectedOutboundUDP.Load(); udp != nil {
+-			keepUDP = RealTag(udp, N.NetworkUDP)
+-		}
+-		g.interruptStaleLeaves(keepTCP, keepUDP)
+-	}
+-	return selected
++	oldTCP, oldUDP := g.currentPair()
++	tcp, tcpOK := g.Select(N.NetworkTCP)
++	udp, udpOK := g.Select(N.NetworkUDP)
++	if oldTCP != nil && (!tcpOK || tcp == nil) {
++		tcp = oldTCP
++	}
++	if oldUDP != nil && (!udpOK || udp == nil) {
++		udp = oldUDP
++	}
++	if oldTCP == tcp && oldUDP == udp {
++		if tcpOK && len(g.retainedLeaves) != 0 {
++			g.recheckRetainedLeaves(RealTag(tcp, N.NetworkTCP), RealTag(udp, N.NetworkUDP))
++		}
++		return false
++	}
++	g.selectionAccess.Lock()
++	if tcp != nil {
++		g.selectedOutboundTCP.Store(tcp)
++	}
++	if udp != nil {
++		g.selectedOutboundUDP.Store(udp)
++	}
++	g.selectionAccess.Unlock()
++	if (oldTCP != nil && oldTCP != tcp) || (oldUDP != nil && oldUDP != udp) {
++		// TCP connections are tracked by leaf. For group-level UDP flows
++		// keep a live egress until its own probe fails.
++		failedUDP := oldUDP != nil && oldUDP != udp &&
++			g.history.LoadProbeHistory(RealTag(oldUDP, N.NetworkUDP), g.ProbeLink()) == nil
++		g.interruptGroup.Interrupt(failedUDP && g.interruptExternalConnections)
++		g.interruptStaleLeaves(RealTag(tcp, N.NetworkTCP), RealTag(udp, N.NetworkUDP))
++	}
++	return true
+ }

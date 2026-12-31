@@ -72,7 +72,7 @@ func TestOpenBoxHotRuntimeRules(t *testing.T) {
 		}
 		dns := fmt.Sprintf(`[{"domain":["hot.example"],"action":"predefined","answer":["hot.example. 60 IN A 192.0.2.%d"]}]`, i+1)
 		code, response := putOutbounds(t, api, fmt.Sprintf(`{"runtime":{"routeRules":%s,"dnsRules":%s}}`, routes, dns))
-		if code != 200 || !strings.Contains(response, `"runtime":true`) {
+		if code != 200 || !strings.Contains(response, `"runtime":true`) || !strings.Contains(response, `"directAnswerManaged":true`) {
 			t.Fatalf("update %d: %d %s", i, code, response)
 		}
 		// New connections use the new rules; a live stream remains usable even
@@ -96,7 +96,7 @@ func TestOpenBoxHotRuntimeRules(t *testing.T) {
 		t.Fatalf("invalid update mutated the running instance: %d %s", code, response)
 	}
 	code, response = putOutbounds(t, api, `{"runtime":{"routeRules":[],"dnsRules":[{"domain_regex":["["],"server":"dns-direct"}]}}`)
-	if code != 409 {
+	if code != 409 || strings.Contains(response, `"directAnswerManaged":true`) {
 		t.Fatalf("bad DNS update was not rejected: %d %s", code, response)
 	}
 	alive()

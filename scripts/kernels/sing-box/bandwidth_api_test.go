@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -936,4 +937,40 @@ func TestOpenBoxBandwidthProbeFixedFileLowerBoundAndCancel(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("apple tail stream was not cancelled promptly after readBandwidthBody returned")
 	}
+}
+
+func TestOpenBoxBandwidthLocalResourceFailure(t *testing.T) {
+	check := func(w *httptest.ResponseRecorder, received int64) {
+		t.Helper()
+		var body struct {
+			Reason string
+			Error  string
+			Bytes  int64
+		}
+		if w.Code != http.StatusBadGateway || json.Unmarshal(w.Body.Bytes(), &body) != nil ||
+			body.Reason != "resource" || body.Error == "" || body.Bytes != received {
+			t.Fatalf("unexpected bandwidth failure: %d %s", w.Code, w.Body.String())
+		}
+	}
+	o := &bandwidthTestOutbound{
+		enabled: true, healthy: true,
+		dialFn: func(context.Context, string, M.Socksaddr) (net.Conn, error) {
+			return nil, fmt.Errorf("socket: %w", syscall.EMFILE)
+		},
+	}
+	s := &Server{outbound: &bandwidthTestManager{list: []adapter.Outbound{o}}, urlTestHistory: urltest.NewHistoryStorage()}
+	defer s.urlTestHistory.Close()
+	w := httptest.NewRecorder()
+	openboxBandwidthProbe(s)(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"tag":"a","maxBytes":1000000}`)))
+	check(w, 0)
+
+	w = httptest.NewRecorder()
+	if writeBandwidthResourceError(w, io.ErrUnexpectedEOF, 10) || writeBandwidthResourceError(w, nil, 10) {
+		t.Fatal("ordinary response was classified as local pressure")
+	}
+	n, err := readBandwidthBody(&bandwidthEndingReader{data: bytes.NewReader([]byte("partial")), err: fmt.Errorf("recv: %w", syscall.ENOBUFS)}, 100)
+	if !writeBandwidthResourceError(w, err, n) {
+		t.Fatalf("lost local read error: %v", err)
+	}
+	check(w, 7)
 }

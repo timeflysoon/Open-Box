@@ -1,32 +1,8 @@
---- a/conn/conn.go
-+++ b/conn/conn.go
-@@ -26,6 +26,23 @@
- // and eps slice with a length greater than or equal to the length of packets.
- // These lengths must not exceed the length of the associated Bind.BatchSize().
- type ReceiveFunc func(packets [][]byte, sizes []int, eps []Endpoint) (n int, err error)
-+
-+// ReceiveFuncOptions describes one receiver returned by the latest Open. A
-+// readiness wait lets the device return unused packet buffers before blocking.
-+// The wait must not consume a packet and must stop when that receiver is closed.
-+// Before actually blocking, it calls onIdle synchronously (when non-nil). It
-+// must not retain the callback. Already-readable receivers do not call onIdle.
-+type ReceiveFuncOptions struct {
-+	BatchSize   int
-+	WaitForRead func(onIdle func()) error
-+}
-+
-+// ReceiveFuncOptionsProvider is optional. Other binds retain their existing
-+// receive allocation behavior. Options are copied before starting each reader;
-+// a wait must capture its Open's socket, never look up a subsequently reopened one.
-+type ReceiveFuncOptionsProvider interface {
-+	ReceiveFuncOptions(index int) ReceiveFuncOptions
-+}
- 
- // A Bind listens on a port for both IPv6 and IPv4 UDP traffic.
- //
+diff --git a/conn/bind_std.go b/conn/bind_std.go
+index ad0dc45..1b7ccd0 100644
 --- a/conn/bind_std.go
 +++ b/conn/bind_std.go
-@@ -44,17 +44,18 @@
+@@ -44,17 +44,18 @@ type StdNetBind struct {
  	reservedAccess      sync.RWMutex
  	reservedForEndpoint map[netip.AddrPort][3]uint8
  
@@ -56,7 +32,7 @@
  
  	// these two fields are not guarded by mu
  	udpAddrPool sync.Pool
-@@ -216,6 +217,7 @@
+@@ -219,6 +220,7 @@ again:
  		return nil, 0, err
  	}
  	var fns []ReceiveFunc
@@ -64,7 +40,7 @@
  	if v4conn != nil {
  		s.ipv4TxOffload, s.ipv4RxOffload = supportsUDPOffload(v4conn)
  		if runtime.GOOS == "linux" || runtime.GOOS == "android" {
-@@ -239,6 +241,7 @@
+@@ -242,6 +244,7 @@ again:
  			fns = append(fns, s.makeReceiveIPv4(v4pc, v4conn, s.ipv4RxOffload))
  		}
  		s.ipv4 = v4conn
@@ -72,7 +48,7 @@
  	}
  	if v6conn != nil {
  		s.ipv6TxOffload, s.ipv6RxOffload = supportsUDPOffload(v6conn)
-@@ -263,6 +266,7 @@
+@@ -266,6 +269,7 @@ again:
  			fns = append(fns, s.makeReceiveIPv6(v6pc, v6conn, s.ipv6RxOffload))
  		}
  		s.ipv6 = v6conn
@@ -80,7 +56,7 @@
  	}
  	if len(fns) == 0 {
  		return nil, 0, syscall.EAFNOSUPPORT
-@@ -281,6 +285,7 @@
+@@ -284,6 +288,7 @@ again:
  			endpoints[0] = &StdNetEndpoint{AddrPort: source}
  			return 1, nil
  		})
@@ -88,12 +64,10 @@
  	}
  	if s.onRead != nil {
  		for i, receiveFunc := range fns {
-@@ -299,6 +304,15 @@
- 
- func (s *StdNetBind) SetEgressProvider(provider EgressProvider) {
+@@ -304,6 +309,15 @@ func (s *StdNetBind) SetEgressProvider(provider EgressProvider) {
  	s.egressProvider = provider
-+}
-+
+ }
+ 
 +func (s *StdNetBind) ReceiveFuncOptions(index int) ReceiveFuncOptions {
 +	s.mu.Lock()
 +	defer s.mu.Unlock()
@@ -101,9 +75,42 @@
 +		return ReceiveFuncOptions{}
 +	}
 +	return s.receiveOptions[index]
- }
- 
++}
++
  // SetIOActivityFuncs sets callbacks invoked once per receive and send syscall batch:
+ // onRead with the size of the first packet of a received batch, onWrite with the size of
+ // the first packet of a sent batch. Call it before Open.
+diff --git a/conn/conn.go b/conn/conn.go
+index 992e649..56af64f 100644
+--- a/conn/conn.go
++++ b/conn/conn.go
+@@ -27,6 +27,23 @@ const (
+ // These lengths must not exceed the length of the associated Bind.BatchSize().
+ type ReceiveFunc func(packets [][]byte, sizes []int, eps []Endpoint) (n int, err error)
+ 
++// ReceiveFuncOptions describes one receiver returned by the latest Open. A
++// readiness wait lets the device return unused packet buffers before blocking.
++// The wait must not consume a packet and must stop when that receiver is closed.
++// Before actually blocking, it calls onIdle synchronously (when non-nil). It
++// must not retain the callback. Already-readable receivers do not call onIdle.
++type ReceiveFuncOptions struct {
++	BatchSize   int
++	WaitForRead func(onIdle func()) error
++}
++
++// ReceiveFuncOptionsProvider is optional. Other binds retain their existing
++// receive allocation behavior. Options are copied before starting each reader;
++// a wait must capture its Open's socket, never look up a subsequently reopened one.
++type ReceiveFuncOptionsProvider interface {
++	ReceiveFuncOptions(index int) ReceiveFuncOptions
++}
++
+ // A Bind listens on a port for both IPv6 and IPv4 UDP traffic.
+ //
+ // A Bind interface may also be a PeekLookAtSocketFd or BindSocketToInterface,
+diff --git a/conn/openbox_receive_wait_linux.go b/conn/openbox_receive_wait_linux.go
+new file mode 100644
+index 0000000..3d97e11
 --- /dev/null
 +++ b/conn/openbox_receive_wait_linux.go
 @@ -0,0 +1,44 @@
@@ -151,6 +158,9 @@
 +	}
 +	return options
 +}
+diff --git a/conn/openbox_receive_wait_other.go b/conn/openbox_receive_wait_other.go
+new file mode 100644
+index 0000000..993ab96
 --- /dev/null
 +++ b/conn/openbox_receive_wait_other.go
 @@ -0,0 +1,9 @@
@@ -163,9 +173,11 @@
 +func udpReceiveFuncOptions(_ *net.UDPConn, batchSize int) ReceiveFuncOptions {
 +	return ReceiveFuncOptions{BatchSize: batchSize}
 +}
+diff --git a/device/device.go b/device/device.go
+index 4701749..4f31c58 100644
 --- a/device/device.go
 +++ b/device/device.go
-@@ -800,8 +800,15 @@
+@@ -802,8 +802,15 @@ func (device *Device) BindUpdate() error {
  	device.queue.decryption.wg.Add(len(recvFns)) // each RoutineReceiveIncoming goroutine writes to device.queue.decryption
  	device.queue.handshake.wg.Add(len(recvFns))  // each RoutineReceiveIncoming goroutine writes to device.queue.handshake
  	batchSize := netc.bind.BatchSize()
@@ -183,20 +195,11 @@
  	}
  
  	device.log.Verbosef("UDP bind has been updated")
---- a/device/send.go
-+++ b/device/send.go
-@@ -298,7 +298,7 @@
- 	device.log.Verbosef("Routine: TUN reader - started")
- 
- 	var (
--		batchSize   = device.BatchSize()
-+		batchSize   = device.tun.device.BatchSize()
- 		readErr     error
- 		elems       = make([]*QueueOutboundElement, batchSize)
- 		bufs        = make([][]byte, batchSize)
+diff --git a/device/receive.go b/device/receive.go
+index dafe2b5..52cc4c6 100644
 --- a/device/receive.go
 +++ b/device/receive.go
-@@ -77,6 +77,10 @@
+@@ -77,6 +77,10 @@ func (peer *Peer) keepKeyFreshReceiving() {
   * IPv4 and IPv6 (separately)
   */
  func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.ReceiveFunc) {
@@ -207,16 +210,13 @@
  	recvName := recv.PrettyName()
  	defer func() {
  		device.log.Verbosef("Routine: receive incoming %s - stopped", recvName)
-@@ -100,22 +104,41 @@
+@@ -100,22 +104,41 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
  		elemsByPeer = make(map[*Peer]*QueueInboundElementsContainer, maxBatchSize)
  	)
  
 -	for i := range bufsArrs {
 -		bufsArrs[i] = device.GetMessageBuffer()
 -		bufs[i] = bufsArrs[i][:]
--	}
--
--	defer func() {
 +	allocateBuffers := func() {
 +		for i := range bufsArrs {
 +			if bufsArrs[i] == nil {
@@ -224,18 +224,18 @@
 +				bufs[i] = bufsArrs[i][:]
 +			}
 +		}
-+	}
+ 	}
+-
+-	defer func() {
 +	releaseBuffers := func() {
  		for i := 0; i < maxBatchSize; i++ {
  			if bufsArrs[i] != nil {
  				device.PutMessageBuffer(bufsArrs[i])
--			}
--		}
--	}()
 +				bufsArrs[i] = nil
 +				bufs[i] = nil
-+			}
-+		}
+ 			}
+ 		}
+-	}()
 +	}
 +	defer releaseBuffers()
 +	if waitForRead == nil {
@@ -259,7 +259,7 @@
  			if errors.Is(err, net.ErrClosed) {
  				return
  			}
-@@ -191,8 +214,12 @@
+@@ -191,8 +214,12 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
  					elemsByPeer[peer] = elemsForPeer
  				}
  				elemsForPeer.elems = append(elemsForPeer.elems, elem)
@@ -274,7 +274,7 @@
  				continue
  
  			// otherwise it is a fixed size & handshake related packet
-@@ -224,8 +251,12 @@
+@@ -224,8 +251,12 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
  				packet:   packet,
  				endpoint: endpoints[i],
  			}:
@@ -289,3 +289,16 @@
  			default:
  			}
  		}
+diff --git a/device/send.go b/device/send.go
+index 45112b1..6f4b211 100644
+--- a/device/send.go
++++ b/device/send.go
+@@ -298,7 +298,7 @@ func (device *Device) RoutineReadFromTUN() {
+ 	device.log.Verbosef("Routine: TUN reader - started")
+ 
+ 	var (
+-		batchSize   = device.BatchSize()
++		batchSize   = device.tun.device.BatchSize()
+ 		readErr     error
+ 		elems       = make([]*QueueOutboundElement, batchSize)
+ 		bufs        = make([][]byte, batchSize)

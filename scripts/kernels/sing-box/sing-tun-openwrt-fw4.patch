@@ -1,6 +1,8 @@
+diff --git a/redirect_nftables_rules_openwrt.go b/redirect_nftables_rules_openwrt.go
+index 845d6bf..d26046d 100644
 --- a/redirect_nftables_rules_openwrt.go
 +++ b/redirect_nftables_rules_openwrt.go
-@@ -3,50 +3,101 @@
+@@ -3,49 +3,102 @@
  package tun
  
  import (
@@ -44,9 +46,7 @@
  		err = os.WriteFile(rulePath, []byte(`chain input {
  	type filter hook input priority filter; policy accept;
 -	iifname "`+r.tunOptions.Name+`" counter accept comment "!`+r.tableName+`: Accept traffic from tun"
--	oifname "`+r.tunOptions.Name+`" counter accept comment "!`+r.tableName+`: Accept traffic from tun"
 +	iifname "`+r.tunOptions.Name+`" counter accept comment "`+comment+`"
-+	oifname "`+r.tunOptions.Name+`" counter accept comment "`+comment+`"
  }
  chain forward {
  	type filter hook forward priority filter; policy accept;
@@ -104,8 +104,10 @@
 +			}
 +		}
 +		if !cleanup {
-+			// InsertRule 插到链的最前面:倒着插,结果和片段一样是 iifname 在前、oifname 在后
-+			nft.InsertRule(nftablesDockerCompatibilityRule(table, chain, r.tunOptions.Name, expr.MetaKeyOIFNAME, comment))
++			// InsertRule 插到链的最前面:forward 倒着插(iifname 在前、oifname 在后);input 链只有入接口,不插 oifname
++			if chainName == "forward" {
++				nft.InsertRule(nftablesDockerCompatibilityRule(table, chain, r.tunOptions.Name, expr.MetaKeyOIFNAME, comment))
++			}
 +			nft.InsertRule(nftablesDockerCompatibilityRule(table, chain, r.tunOptions.Name, expr.MetaKeyIIFNAME, comment))
 +		}
 +	}
@@ -115,9 +117,11 @@
 +func (r *autoRedirect) openWRTFirewall4Comment() string {
 +	return "!" + r.tableName + ": Accept traffic from tun"
 +}
+diff --git a/tun_linux.go b/tun_linux.go
+index 2801cc3..3c09142 100644
 --- a/tun_linux.go
 +++ b/tun_linux.go
-@@ -101,7 +101,9 @@
+@@ -111,7 +111,9 @@ func init() {
  }
  
  func open(name string, vnetHdr bool) (int, error) {

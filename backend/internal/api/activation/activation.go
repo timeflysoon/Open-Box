@@ -1,6 +1,6 @@
-// Package activation 实现 /api/openbox/activation(四个方法)和 /api/openbox/tutorial-videos。
-// 两者都是前端留下的、后端没有对应概念的接口,按 DESIGN 的 D9 和第 8 节的默认做法处理:
-// 激活接口只返回固定的「无需激活」状态,不保存任何东西;教程视频固定返回空列表。
+// Package activation 实现 /api/openbox/activation(四个方法)。
+// 激活接口是前端留下的、后端没有对应概念的接口,按 DESIGN 的 D9 和第 8 节的默认做法处理:
+// 激活接口只返回固定的「无需激活」状态,不保存任何东西。
 // 响应形状取自前端 api/clientApp.ts 的 OpenboxActivation 和 DESIGN 第 8 节,没有参照上游。
 package activation
 
@@ -52,11 +52,6 @@ func Register(mux *http.ServeMux, d Deps) {
 	}
 	mux.HandleFunc("/api/openbox/activation", httpx.Methods(map[string]http.HandlerFunc{
 		http.MethodGet: fixed, http.MethodPost: fixed, http.MethodPut: fixed, http.MethodDelete: fixed,
-	}))
-	mux.HandleFunc("/api/openbox/tutorial-videos", httpx.Methods(map[string]http.HandlerFunc{
-		http.MethodGet: func(w http.ResponseWriter, _ *http.Request) {
-			httpx.JSON(w, http.StatusOK, map[string]any{"videos": []any{}, "updatedAt": 0, "staleAfterMs": 86400000})
-		},
 	}))
 }
 

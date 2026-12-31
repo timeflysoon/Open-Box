@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -179,12 +180,18 @@ func TestOpenBoxConfirmNotInUseDropsAtOnce(t *testing.T) {
 
 // A current selection without history must still get a bounded confirmation.
 func TestOpenBoxConfirmNoHistory(t *testing.T) {
- withConfirmDelay(t,20*time.Millisecond)
- s:=NewHistoryStorage();defer s.Close()
- g:=&fakeGroup{selected:[]string{"node"}};defer s.RegisterGroup(g)()
- if !s.Failed("node","http://test",func(context.Context)(uint16,error){return 90,nil}) {t.Fatal("missing confirmation for an unmeasured current selection")}
- waitFor(t,"missing-history confirmation",func()bool{return !s.Confirming("node","http://test")})
- if g.reselects.Load()!=1||s.LoadProbeHistory("node","http://test")==nil{t.Fatal("confirmation did not publish success and reselect")}
+	withConfirmDelay(t, 20*time.Millisecond)
+	s := NewHistoryStorage()
+	defer s.Close()
+	g := &fakeGroup{selected: []string{"node"}}
+	defer s.RegisterGroup(g)()
+	if !s.Failed("node", "http://test", func(context.Context) (uint16, error) { return 90, nil }) {
+		t.Fatal("missing confirmation for an unmeasured current selection")
+	}
+	waitFor(t, "missing-history confirmation", func() bool { return !s.Confirming("node", "http://test") })
+	if g.reselects.Load() != 1 || s.LoadProbeHistory("node", "http://test") == nil {
+		t.Fatal("confirmation did not publish success and reselect")
+	}
 }
 
 // A pass recorded by someone else while the confirmation is pending wins over a
@@ -431,5 +438,46 @@ func TestOpenBoxConfirmCanceledDoesNotDropHistory(t *testing.T) {
 	waitFor(t, "canceled confirmation", func() bool { return !s.Confirming("node", "http://test") })
 	if h := s.LoadProbeHistory("node", "http://test"); h == nil || h.Delay != 80 {
 		t.Fatalf("canceled confirmation dropped valid history: %+v", h)
+	}
+}
+
+// Both a cached completion and a probe still running at the recheck deadline
+// must yield to a real post-failure confirmation, even on the same URL.
+func TestOpenBoxConfirmRejectsLateCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wait time.Duration
+	}{{"cached", time.Second}, {"inflight", ConfirmDelay + time.Second}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := NewHistoryStorage()
+				defer s.Close()
+				defer s.RegisterGroup(&fakeGroup{selected: []string{"node"}})()
+				const link = "http://test"
+				s.Probe(context.Background(), "node", link, time.Hour, true, func(context.Context) (uint16, error) { return 20, nil })
+				start, release := make(chan struct{}), make(chan struct{})
+				go s.Probe(context.Background(), "node", link, time.Hour, true, func(context.Context) (uint16, error) {
+					close(start)
+					<-release
+					return 10, nil
+				})
+				<-start
+				time.Sleep(time.Second)
+				var calls atomic.Int32
+				if !s.Failed("node", link, func(context.Context) (uint16, error) {
+					calls.Add(1)
+					return 0, errDown
+				}) {
+					t.Fatal("no confirmation scheduled")
+				}
+				time.Sleep(tc.wait)
+				close(release)
+				time.Sleep(ConfirmDelay + time.Second)
+				synctest.Wait()
+				if calls.Load() != 1 || s.Confirming("node", link) || s.LoadProbeHistory("node", link) != nil {
+					t.Fatalf("late completion accepted, calls=%d", calls.Load())
+				}
+			})
+		})
 	}
 }

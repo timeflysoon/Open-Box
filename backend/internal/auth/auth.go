@@ -32,7 +32,7 @@ const (
 	defaultIter      = 600_000 // OWASP 对 PBKDF2-HMAC-SHA256 的建议值
 	maxIter          = 10_000_000
 	keyLen           = 32
-	MinPasswordRunes = 4   // 与前端 MIN_PASSWORD_LENGTH 一致
+	MinPasswordRunes = 8   // 与前端 MIN_PASSWORD_LENGTH 一致
 	MaxPasswordBytes = 256 // 限制哈希的计算量
 	SessionTTL       = 30 * 24 * time.Hour
 )

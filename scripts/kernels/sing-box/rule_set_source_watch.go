@@ -242,7 +242,7 @@ func (w *sourceRuleSetWatcher) changed(path string) {
 	}
 	w.Unlock()
 	for _, job := range jobs {
-		if err := job.set.reloadFile(job.path); err != nil {
+		if err := job.set.reloadFile(); err != nil {
 			job.set.logger.Error("reload rule-set ", job.set.tag, ": ", err)
 		}
 	}

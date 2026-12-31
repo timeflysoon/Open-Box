@@ -1,6 +1,8 @@
+diff --git a/redirect_nftables_docker.go b/redirect_nftables_docker.go
+index 23b2a52..79c4941 100644
 --- a/redirect_nftables_docker.go
 +++ b/redirect_nftables_docker.go
-@@ -4,8 +4,10 @@
+@@ -4,8 +4,10 @@ package tun
  
  import (
  	"bytes"
@@ -11,7 +13,7 @@
  
  	"github.com/sagernet/nftables"
  	"github.com/sagernet/nftables/expr"
-@@ -65,13 +67,20 @@
+@@ -65,13 +67,20 @@ func (r *autoRedirect) stopDockerFirewallMonitor() {
  func (r *autoRedirect) loopDockerFirewallMonitor(events <-chan *nftables.MonitorEvents, doneCh chan<- struct{}) {
  	defer close(doneCh)
  	for monitorEvents := range events {
@@ -29,9 +31,8 @@
 +				r.logger.Warn("nftables monitor lost events; reconciling docker firewall: ", monitorEvents.GeneratedBy.Error)
  			}
 -			return
--		}
+ 		}
 -		if !nftablesDockerFirewallEventsRelevant(monitorEvents) {
-+		}
 +		if !resync && !nftablesDockerFirewallEventsRelevant(monitorEvents) {
  			continue
  		}

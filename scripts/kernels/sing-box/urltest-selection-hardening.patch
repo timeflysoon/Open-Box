@@ -1,6 +1,8 @@
+diff --git a/common/urltest/confirm.go b/common/urltest/confirm.go
+index d83b087..93796e5 100644
 --- a/common/urltest/confirm.go
 +++ b/common/urltest/confirm.go
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,7 @@ package urltest
  
  import (
  	"context"
@@ -8,7 +10,7 @@
  	"sync"
  	"time"
  )
-@@ -73,6 +74,9 @@
+@@ -72,6 +73,9 @@ func (s *HistoryStorage) RegisterGroup(group ConfirmGroup) func() {
  }
  
  func (s *HistoryStorage) inUse(tag, link string) bool {
@@ -18,7 +20,7 @@
  	r := s.confirmState()
  	r.access.Lock()
  	groups := make([]ConfirmGroup, 0, len(r.groups))
-@@ -125,7 +129,7 @@
+@@ -124,7 +128,7 @@ func (s *HistoryStorage) Failed(tag, link string, probe func(ctx context.Context
  }
  
  func (s *HistoryStorage) failed(tag, link string, probe func(ctx context.Context) (uint16, error), failedAt time.Time) bool {
@@ -27,8 +29,7 @@
  		return false
  	}
  	link = probeLinkDefault(link)
-@@ -199,12 +203,14 @@
- 		case <-cancel:
+@@ -200,11 +204,13 @@ func (s *HistoryStorage) failed(tag, link string, probe func(ctx context.Context
  			return
  		default:
  		}
@@ -46,9 +47,11 @@
  		s.finishConfirmation(key, cancel, result, before, s.selectedFor(link))
  	}()
  	return true
+diff --git a/protocol/group/selector.go b/protocol/group/selector.go
+index a43f603..747b5bc 100644
 --- a/protocol/group/selector.go
 +++ b/protocol/group/selector.go
-@@ -180,14 +180,16 @@
+@@ -182,14 +182,16 @@ func (s *Selector) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
  }
  
  func RealTag(detour adapter.Outbound, network string) string {
@@ -69,10 +72,11 @@
  	}
 +	return ""
  }
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+index acf3714..3a03231 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
-@@ -605,7 +605,10 @@
- 	if lifetime, ok := b.ctx.Value(probeGroupLifetimeKey{}).(context.Context); ok && lifetime.Err() != nil {
+@@ -620,6 +620,9 @@ func (b *urlTestBatch) probe(detour adapter.Outbound, link string, expected urlt
  		return
  	}
  	tag := RealTag(detour, N.NetworkTCP)
@@ -82,21 +86,18 @@
  	if leaf, loaded := b.outbound.Outbound(tag); loaded {
  		if _, nested := detour.(adapter.OutboundGroup); !nested && leaf != detour {
  			return
-@@ -669,7 +672,31 @@
- 
- func (g *URLTestGroup) Reselect() {
- 	g.performUpdateCheck()
+@@ -687,6 +690,27 @@ func (g *URLTestGroup) Reselect() {
+ 	if g.performUpdateCheck() {
+ 		g.history.NotifyUpdated()
+ 	}
 +	if g.ctx == nil || g.ctx.Err() != nil || len(g.outbounds) <= 1 || g.history == nil {
 +		return
 +	}
-+	g.access.Lock()
-+	started := g.started
-+	g.access.Unlock()
-+	if !started {
++	if !g.started.Load() {
 +		return
 +	}
 +	g.updateAccess.Lock()
-+	tcp, udp := g.selectedOutboundTCP, g.selectedOutboundUDP
++	tcp, udp := g.selectedOutboundTCP.Load(), g.selectedOutboundUDP.Load()
 +	g.updateAccess.Unlock()
 +	link := g.ProbeLink()
 +	var tcpTag, udpTag string
@@ -113,8 +114,7 @@
  }
  
  // confirmFailure replaces upstream's "delete the history of the outbound a dial
- // just failed through": the member in use is probed again after the confirmation
-@@ -677,6 +704,9 @@
+@@ -695,6 +719,9 @@ func (g *URLTestGroup) Reselect() {
  func (g *URLTestGroup) confirmFailure(outbound adapter.Outbound, network string) {
  	link, expected := g.link, g.expected
  	tag := RealTag(outbound, network)
@@ -124,7 +124,7 @@
  	// A nested group may select another leaf during the ten-second delay.
  	if frozen, ok := outbound.(*frozenDialOutbound); ok {
  		outbound = frozen.Outbound
-@@ -690,7 +720,13 @@
+@@ -708,6 +735,12 @@ func (g *URLTestGroup) confirmFailure(outbound adapter.Outbound, network string)
  		outbound = leaf
  	}
  	g.history.Failed(tag, urltest.ProbeLink(link, expected), func(ctx context.Context) (uint16, error) {
@@ -137,4 +137,3 @@
  		probeCtx, cancel := context.WithTimeout(ctx, urltest.BackgroundProbeTimeout)
  		defer cancel()
  		return urltest.URLTestExpected(probeCtx, link, expected, outbound)
- 	})

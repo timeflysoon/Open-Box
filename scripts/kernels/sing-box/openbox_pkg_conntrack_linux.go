@@ -4,8 +4,6 @@ package openbox
 
 import (
 	"errors"
-	"net"
-	"net/netip"
 
 	"github.com/sagernet/netlink"
 	"golang.org/x/sys/unix"
@@ -37,44 +35,23 @@ func FlushTunFlows() (uint, error) {
 	return total, errs
 }
 
-// ForgetFlow 删掉一条连接在连接跟踪表里的记录(按原方向的五元组)。network 是 tcp / udp
-func ForgetFlow(network string, source netip.AddrPort, destination netip.AddrPort) (uint, error) {
-	if !source.IsValid() || !destination.IsValid() {
-		return 0, nil
+func (s tunFlowSet) MatchConntrackFlow(flow *netlink.ConntrackFlow) bool {
+	if flow == nil {
+		return false
 	}
-	sourceAddr := source.Addr().Unmap()
-	destinationAddr := destination.Addr().Unmap()
-	if sourceAddr.Is4() != destinationAddr.Is4() {
-		return 0, nil
+	tuple := &flow.Forward
+	if tuple.Protocol != unix.IPPROTO_TCP && tuple.Protocol != unix.IPPROTO_UDP {
+		return false
 	}
-	var protocol uint8
-	switch network {
-	case "tcp":
-		protocol = unix.IPPROTO_TCP
-	case "udp":
-		protocol = unix.IPPROTO_UDP
-	default:
-		return 0, nil
-	}
-	filter := &netlink.ConntrackFilter{}
-	if err := filter.AddProtocol(protocol); err != nil {
-		return 0, err
-	}
-	if err := filter.AddIP(netlink.ConntrackOrigSrcIP, net.IP(sourceAddr.AsSlice())); err != nil {
-		return 0, err
-	}
-	if err := filter.AddIP(netlink.ConntrackOrigDstIP, net.IP(destinationAddr.AsSlice())); err != nil {
-		return 0, err
-	}
-	if err := filter.AddPort(netlink.ConntrackOrigSrcPort, source.Port()); err != nil {
-		return 0, err
-	}
-	if err := filter.AddPort(netlink.ConntrackOrigDstPort, destination.Port()); err != nil {
-		return 0, err
-	}
-	family := netlink.InetFamily(unix.AF_INET)
-	if !sourceAddr.Is4() {
-		family = netlink.InetFamily(unix.AF_INET6)
-	}
-	return netlink.ConntrackDeleteFilter(netlink.ConntrackTable, family, filter)
+	return s.matches(tuple.SrcIP, tuple.DstIP, tuple.SrcPort, tuple.DstPort, tuple.Protocol == unix.IPPROTO_UDP)
+}
+
+func (b *TunFlowBatch) Forget() (uint, error) {
+	return b.forgetWith(func(ipv6 bool, filter tunFlowSet) (uint, error) {
+		family := netlink.InetFamily(unix.AF_INET)
+		if ipv6 {
+			family = netlink.InetFamily(unix.AF_INET6)
+		}
+		return netlink.ConntrackDeleteFilter(netlink.ConntrackTable, family, filter)
+	})
 }

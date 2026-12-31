@@ -154,7 +154,8 @@ func TestOpenBoxOpenWRTFW4IgnoresNonTLVUserData(t *testing.T) {
 			if len(deletedHandles) != 2 || deletedHandles[0] != 42 || deletedHandles[1] != 43 {
 				t.Fatalf("deleted handles = %v, want [42 43] (non-TLV and unrelated rules must be preserved)", deletedHandles)
 			}
-			wantInserted := 4
+			// input chain gets iifname only (matching upstream 1.14.11); forward gets iifname + oifname.
+			wantInserted := 3
 			if cleanup {
 				wantInserted = 0
 			}

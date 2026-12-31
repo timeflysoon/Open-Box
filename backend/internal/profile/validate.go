@@ -38,6 +38,29 @@ const (
 	maxKeepMonths = 36
 )
 
+// StripExcludedTopLevel 按例外 J 移除排错工作台与实测浏览器相关字段（前缀
+// troubleshoot*、ange*Chrome*），递归处理嵌套对象与数组，导入或保存时忽略且不落库。
+func StripExcludedFields(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if strings.HasPrefix(k, "troubleshoot") || strings.HasPrefix(k, "ange"+"Chrome") {
+				delete(x, k)
+				continue
+			}
+			x[k] = StripExcludedFields(val)
+		}
+		return x
+	case []any:
+		for i, val := range x {
+			x[i] = StripExcludedFields(val)
+		}
+		return x
+	default:
+		return v
+	}
+}
+
 // Check 校验合并后的完整档案。只检查「已知字段」,未知字段原样放行。
 // 唯一会改动入参的是 traffic.keepMonths:超出 1~36 时夹到范围内(前端的约定),而不是报错。
 func Check(p map[string]any) error { return checkAll(p, nil) }
@@ -98,6 +121,9 @@ func checkAll(p map[string]any, reserved []string) error {
 		return err
 	}
 	if err := checkDNS(p); err != nil {
+		return err
+	}
+	if err := checkClientFakeIPRange(p); err != nil {
 		return err
 	}
 	if err := checkUnlockSchedule(p); err != nil {
@@ -844,6 +870,62 @@ func normalizeDomainUpstreamHost(raw any, suffix bool) string {
 		return ""
 	}
 	return s
+}
+
+// DefaultClientFakeIPv4 / DefaultRouterFakeIPv4 是上游 530 的客户端 / 路由器 FakeIP
+// 缺省段（#1145）。客户端段可被档案里的 clientFakeIpRange 覆盖。
+const (
+	DefaultClientFakeIPv4 = "198.19.0.0/16"
+	DefaultRouterFakeIPv4 = "198.18.0.0/16"
+)
+
+// EffectiveClientFakeIPRange 返回档案生效的客户端 FakeIP 网段：规范化后的合法值，
+// 否则回落缺省 198.19.0.0/16。
+func EffectiveClientFakeIPRange(p map[string]any) string {
+	if s, ok := p["clientFakeIpRange"].(string); ok {
+		s = strings.TrimSpace(s)
+		if pref, err := netip.ParsePrefix(s); err == nil && pref.Addr().Is4() && pref.Bits() >= 15 && pref.Bits() <= 24 {
+			return pref.Masked().String()
+		}
+	}
+	return DefaultClientFakeIPv4
+}
+
+// checkClientFakeIPRange 校验客户端 FakeIP 网段（#1145）：必须是与路由器网段
+// 及保留/内部网段不重叠的 IPv4 CIDR，掩码 /15~/24。
+func checkClientFakeIPRange(p map[string]any) error {
+	s, ok, err := wantString(p, "clientFakeIpRange", "clientFakeIpRange")
+	if err != nil || !ok {
+		return err
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	pref, perr := netip.ParsePrefix(s)
+	if perr != nil || !pref.Addr().Is4() || pref.Bits() < 15 || pref.Bits() > 24 {
+		return fmt.Errorf("clientFakeIpRange 必须是 IPv4 CIDR 网段（如 198.20.0.0/16，掩码范围 /15～/24）")
+	}
+	pref = pref.Masked()
+	router := DefaultRouterFakeIPv4
+	if dns, ok := p["dns"].(map[string]any); ok {
+		if v, ok := dns["fakeIpRange"].(string); ok && strings.TrimSpace(v) != "" {
+			if rp, err := netip.ParsePrefix(strings.TrimSpace(v)); err == nil && rp.Addr().Is4() {
+				router = rp.Masked().String()
+			}
+		}
+	}
+	if rp, err := netip.ParsePrefix(router); err == nil && rp.Overlaps(pref) {
+		return fmt.Errorf("客户端 FakeIP 网段与路由器网段 %s 重叠，请在路由器的「设置 → 客户端」指定不重叠的客户端 FakeIP 网段", router)
+	}
+	reserved := []string{"198.19.0.0/16", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4"}
+	for _, r := range reserved {
+		rp := netip.MustParsePrefix(r)
+		if rp.Overlaps(pref) {
+			return fmt.Errorf("clientFakeIpRange (%s) 不能与保留或内部网段 %s 重叠", pref.String(), r)
+		}
+	}
+	return nil
 }
 
 // checkFakeIPRange:FakeIP 的 v4 地址池(面板「FakeIP 网段」)。空 = 内核默认;否则必须是 IPv4 CIDR、

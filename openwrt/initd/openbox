@@ -841,6 +841,7 @@ openbox_refuse_if_conflict() {
 }
 
 start_service() {
+	openbox_clear_stale_dns_transition
 	# 注意:procd 的 rc_procd 包装(procd_open_service; "$@"; procd_close_service)
 	# 会吞掉这里的返回码——即使 return 1,上游 rc.common 的 start 在 USE_PROCD=1 下
 	# 仍可能退出 0。下面的检查与 echo 只用于日志排障,不能作为成败判据;精确归因
@@ -895,7 +896,7 @@ start_service() {
 	# 连续稳定运行 120s 重置崩溃计数,保留启动即崩的熔断保护,避免 1 小时窗口下偶发崩溃累计 6 次即永久停死(#1007)
 	procd_set_param respawn 120 5 5
 	procd_set_param term_timeout "$OPENBOX_TERM_TIMEOUT"
-	procd_set_param limits core="unlimited" nofile="65535 65535"
+	procd_set_param limits core="0 0" nofile="65535 65535"
 	procd_close_instance
 
 	openbox_watch_start
@@ -1028,8 +1029,35 @@ openbox_cleanup() {
 OPENBOX_SKIP_CLEANUP=0
 
 stop_service() {
+	openbox_clear_stale_dns_transition
 	[ "$OPENBOX_SKIP_CLEANUP" = "1" ] && return 0
 	openbox_cleanup
+}
+
+# 只用 shell 内建命令读 Linux 单调运行时间（百分之一秒）。小数可能为 08 或 09，避免按八进制解析。
+openbox_read_uptime_cs() {
+	[ -r /proc/uptime ] && IFS=' .' read -r _ob_sec _ob_frac _ob_idle < /proc/uptime || return 1
+	case "$_ob_sec" in ''|*[!0-9]*) return 1 ;; esac
+	case "$_ob_frac" in [0-9][0-9]) ;; *) return 1 ;; esac
+	_ob_now=$((_ob_sec * 100 + 1${_ob_frac} - 100))
+}
+
+openbox_wait_path_gone() {
+	[ -e "$1" ] || return 0
+	_ob_budget=$(($2 * 100))
+	_ob_deadline=
+	if openbox_read_uptime_cs; then _ob_deadline=$((_ob_now + _ob_budget)); fi
+	# 不支持小数的 sleep(极简 busybox)就按整秒等。无 uptime 时仍有次数上限。
+	_ob_step=20
+	while [ -e "$1" ] && [ "$_ob_budget" -gt 0 ]; do
+		if [ "$_ob_step" -eq 100 ] || ! sleep 0.2 2>/dev/null; then
+			_ob_step=100
+			sleep 1 || break
+		fi
+		_ob_budget=$((_ob_budget - _ob_step))
+		if [ -n "$_ob_deadline" ] && openbox_read_uptime_cs && [ "$_ob_now" -ge "$_ob_deadline" ]; then break; fi
+	done
+	return 0
 }
 
 # procd 的 stop 只发 SIGTERM 就返回;紧接着的 start 让 procd 在旧进程一退出(或到点被强杀)时马上拉起新的。旧内核
@@ -1037,21 +1065,8 @@ stop_service() {
 # auto_redirect 起不来被面板降级成纯 tun(#383 #378);面板这时查状态看到的还是没退出的旧进程,报「启动成功」
 # 其实没在工作。所以 restart 先等旧进程真的退出、tun 网卡没了再起。$1 是 stop 之前 procd 记的旧进程号
 openbox_wait_kernel_gone() {
-	# 不支持小数的 sleep(极简 busybox)就按整秒等
-	if sleep 0.1 2>/dev/null; then _ob_tick=0.2; _ob_per=5; else _ob_tick=1; _ob_per=1; fi
-	_ob_n=0
-	if [ -n "$1" ]; then
-		while [ -d "/proc/$1" ] && [ "$_ob_n" -lt $(( (OPENBOX_TERM_TIMEOUT + 3) * _ob_per )) ]; do
-			sleep "$_ob_tick"
-			_ob_n=$((_ob_n + 1))
-		done
-	fi
-	_ob_n=0
-	while [ -e "/sys/class/net/$OPENBOX_TUN" ] && [ "$_ob_n" -lt $(( 5 * _ob_per )) ]; do
-		sleep "$_ob_tick"
-		_ob_n=$((_ob_n + 1))
-	done
-	return 0
+	if [ -n "$1" ]; then openbox_wait_path_gone "/proc/$1" "$((OPENBOX_TERM_TIMEOUT + 3))"; fi
+	openbox_wait_path_gone "/sys/class/net/$OPENBOX_TUN" 5
 }
 
 restart() {

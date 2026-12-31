@@ -1,0 +1,75 @@
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+index ff3014d..d6718f1 100644
+--- a/protocol/group/urltest.go
++++ b/protocol/group/urltest.go
+@@ -294,6 +294,7 @@ type URLTestGroup struct {
+ 	history                      *urltest.HistoryStorage
+ 	checkAccess                  sync.Mutex
+ 	checkRunning                 *groupCheck
++	lastScheduledEnd             time.Time // guarded by checkAccess
+ 	selectedOutboundTCP          common.TypedValue[adapter.Outbound]
+ 	selectedOutboundUDP          common.TypedValue[adapter.Outbound]
+ 	interruptGroup               *interrupt.Group
+@@ -375,7 +376,7 @@ func (g *URLTestGroup) PostStart() {
+ 			g.access.Unlock()
+ 		}
+ 	}
+-	go g.CheckOutbounds(g.ctx, false)
++	go g.checkScheduled(g.ctx)
+ }
+ 
+ func (g *URLTestGroup) ensureTickerLocked() {
+@@ -532,7 +533,7 @@ func (g *URLTestGroup) loopCheck(ticker *time.Ticker, closeChan <-chan struct{})
+ 			g.access.Unlock()
+ 			return
+ 		}
+-		g.CheckOutbounds(g.ctx, false)
++		g.checkScheduled(g.ctx)
+ 	}
+ }
+ 
+@@ -555,6 +556,14 @@ type groupCheck struct {
+ type probeGroupLifetimeKey struct{}
+ 
+ func (g *URLTestGroup) urlTest(ctx context.Context, force bool, memberTimeout time.Duration) (map[string]uint16, error) {
++	return g.runURLTest(ctx, force, memberTimeout, false)
++}
++
++func (g *URLTestGroup) checkScheduled(ctx context.Context) {
++	_, _ = g.runURLTest(ctx, false, 0, true)
++}
++
++func (g *URLTestGroup) runURLTest(ctx context.Context, force bool, memberTimeout time.Duration, scheduled bool) (map[string]uint16, error) {
+ 	if g.ctx != nil {
+ 		if err := g.ctx.Err(); err != nil {
+ 			return make(map[string]uint16), err
+@@ -593,10 +602,18 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool, memberTimeout ti
+ 	if g.recentlyActive(time.Now()) {
+ 		ctx = urltest.WithProbeActiveGroup(ctx, true)
+ 	}
++	// A late member from the last sweep can move forward on this tick.
++	// Do not skip a whole interval merely because its individual probe
++	// started after the previous tick. Reuse newer cross-group probes and
++	// retain at least half an interval for slow sweeps / ticker catch-up.
++	reuse := g.interval
++	if scheduled && !g.lastScheduledEnd.IsZero() {
++		reuse = min(reuse, max(reuse/2, time.Since(g.lastScheduledEnd)))
++	}
+ 	check := &groupCheck{done: make(chan struct{})}
+ 	g.checkRunning = check
+ 	g.checkAccess.Unlock()
+-	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.expected, g.interval, force, memberTimeout)
++	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.expected, reuse, force, memberTimeout)
+ 	active := g.ctx == nil || g.ctx.Err() == nil
+ 	if active {
+ 		g.performUpdateCheck()
+@@ -605,6 +622,9 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool, memberTimeout ti
+ 	g.checkAccess.Lock()
+ 	check.result = result
+ 	check.complete = active && ctx.Err() == nil
++	if scheduled && check.complete {
++		g.lastScheduledEnd = time.Now()
++	}
+ 	g.checkRunning = nil
+ 	close(check.done)
+ 	g.checkAccess.Unlock()

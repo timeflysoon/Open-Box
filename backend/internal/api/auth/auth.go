@@ -239,7 +239,7 @@ func (h *handlers) writeError(w http.ResponseWriter, err error) {
 	h.writeErrorPrefix(w, err, "")
 }
 
-// writeErrorPrefix 的 prefix 用于改密码场景:上游那里是 "New password must be at least 4 characters"。
+// writeErrorPrefix 的 prefix 用于改密码场景:上游那里是 "New password must be at least 8 characters"。
 func (h *handlers) writeErrorPrefix(w http.ResponseWriter, err error, prefix string) {
 	var locked *auth.LockedError
 	switch {
@@ -248,9 +248,9 @@ func (h *handlers) writeErrorPrefix(w http.ResponseWriter, err error, prefix str
 	case errors.Is(err, auth.ErrAlreadySet):
 		httpx.ErrorCode(w, http.StatusConflict, CodeAlreadySet, "Access password is already configured")
 	case errors.Is(err, auth.ErrTooShort):
-		msg := prefix + "Password must be at least 4 characters"
+		msg := prefix + "Password must be at least 8 characters"
 		if prefix != "" {
-			msg = prefix + "password must be at least 4 characters"
+			msg = prefix + "password must be at least 8 characters"
 		}
 		httpx.ErrorCode(w, http.StatusBadRequest, CodeTooShort, msg)
 	case errors.Is(err, auth.ErrTooLong):

@@ -1,0 +1,314 @@
+diff --git a/common/urltest/confirm.go b/common/urltest/confirm.go
+index 03ddfbd..c525291 100644
+--- a/common/urltest/confirm.go
++++ b/common/urltest/confirm.go
+@@ -224,7 +224,7 @@ func (s *HistoryStorage) failed(tag, link string, probe func(ctx context.Context
+ 			return
+ 		default:
+ 		}
+-		if !errors.Is(result.Err, context.Canceled) {
++		if !errors.Is(result.Err, context.Canceled) && !IsLocalResourceError(result.Err) {
+ 			if result.Err != nil || result.Delay == 0 {
+ 				// Only a newer pass for this same URL/status condition can save it.
+ 				s.deleteProbeHistory(tag, link, failedAt)
+diff --git a/common/urltest/probe.go b/common/urltest/probe.go
+index 000a978..88962af 100644
+--- a/common/urltest/probe.go
++++ b/common/urltest/probe.go
+@@ -39,6 +39,11 @@ func (r ProbeResult) reusable(ctx context.Context, interval time.Duration, force
+ 			return false
+ 		}
+ 	}
++	// A local failure can be shared briefly to avoid a retry burst. Never
++	// treat it as a remote verdict or suppress a full interval of checks.
++	if IsLocalResourceError(r.Err) {
++		return !force && time.Since(r.Time) < min(interval, 5*time.Second)
++	}
+ 	if newerThan(r.Time, newerThanOf(ctx)) {
+ 		return true
+ 	}
+@@ -233,7 +238,7 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
+ 		}
+ 		entry.quality = previous.quality
+ 		entry.previous = previous.result
+-		if entry.previous.Time.IsZero() {
++		if entry.previous.Time.IsZero() || IsLocalResourceError(entry.previous.Err) {
+ 			entry.previous = previous.previous
+ 		}
+ 	}
+@@ -271,7 +276,8 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
+ 		entry.history = &adapter.URLTestHistory{Time: result.Time, Delay: result.Delay}
+ 		s.StoreURLTestHistory(tag, entry.history)
+ 	}
+-	if current && !errors.Is(result.Err, context.Canceled) && s.Bandwidth().Enabled() {
++	measured := current && !errors.Is(result.Err, context.Canceled) && !IsLocalResourceError(result.Err)
++	if measured && s.Bandwidth().Enabled() {
+ 		if entry.quality == nil {
+ 			entry.quality = new(recentProbeQuality)
+ 		}
+@@ -280,7 +286,7 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
+ 	entry.result = result
+ 	close(entry.done)
+ 	s.probeAccess.Unlock()
+-	if current && result.Err != nil && !errors.Is(result.Err, context.Canceled) && !confirmingOf(ctx) {
++	if measured && result.Err != nil && !confirmingOf(ctx) {
+ 		s.failed(tag, link, run, result.Time)
+ 	}
+ 	return result
+diff --git a/experimental/clashapi/proxies.go b/experimental/clashapi/proxies.go
+index 2920345..5f3e59b 100644
+--- a/experimental/clashapi/proxies.go
++++ b/experimental/clashapi/proxies.go
+@@ -318,6 +318,11 @@ func getProxyDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
+ 			return urltest.URLTestExpected(probeCtx, url, expected, proxy)
+ 		})
+ 		delay, err := result.Delay, result.Err
++		if urltest.IsLocalResourceError(err) {
++			render.Status(r, http.StatusServiceUnavailable)
++			render.JSON(w, r, render.M{"message": "Local resources exhausted", "reason": "resource", "error": err.Error(), "time": result.Time, "reused": result.Reused})
++			return
++		}
+ 		if errors.Is(err, context.Canceled) {
+ 			render.Status(r, http.StatusConflict)
+ 			render.JSON(w, r, render.M{"message": "Probe invalidated", "error": err.Error()})
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+index 68aa8d3..ff3014d 100644
+--- a/protocol/group/urltest.go
++++ b/protocol/group/urltest.go
+@@ -141,9 +141,19 @@ func (s *URLTest) Selected(network string) adapter.Outbound {
+ 
+ func (s *URLTest) AttachConnection(closer io.Closer) func() {
+ 	s.group.Touch()
++	// Legacy packet callers supply no chain. Routed traffic registers the
++	// actual leaf directly, including a packet flow that races a switch.
++	if tag := RealTag(s.Selected(N.NetworkUDP), N.NetworkUDP); tag != "" {
++		return s.group.attachNetworkCloser(tag, closer, true, true)
++	}
+ 	return s.group.interruptGroup.Add(closer, true)
+ }
+ 
++func (s *URLTest) AttachPacketConnection(closer io.Closer, leafTag string) func() {
++	s.group.Touch()
++	return s.group.attachNetworkCloser(leafTag, closer, true, true)
++}
++
+ func (s *URLTest) AttachLeafConnection(closer io.Closer, leafTag string) func() {
+ 	s.group.Touch()
+ 	return s.group.attachLeafCloser(leafTag, closer, true)
+@@ -219,17 +229,15 @@ func (s *URLTest) DialContext(ctx context.Context, network string, destination M
+ 	if N.NetworkName(network) == N.NetworkTCP && ctx.Value(dialFallbackKey{}) == nil {
+ 		return s.dialTCPWithFallback(ctx, network, destination, outbound)
+ 	}
++	leafTag := RealTag(outbound, networkName)
+ 	adapter.RecordOpenBoxProxySelection(ctx, s, outbound)
+ 	conn, err := outbound.DialContext(ctx, network, destination)
+ 	if err == nil {
+-		if N.NetworkName(network) == N.NetworkTCP {
+-			return s.group.attachLeafConn(RealTag(outbound, N.NetworkTCP), conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
+-		}
+-		return s.group.interruptGroup.NewConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
++		return s.group.attachNetworkConn(leafTag, conn, interrupt.IsExternalConnectionFromContext(ctx), networkName == N.NetworkUDP), nil
+ 	}
+ 	s.logger.ErrorContext(ctx, err)
+-	if ctx.Err() == nil && !E.IsClosedOrCanceled(err) {
+-		s.group.confirmFailure(outbound, N.NetworkName(network))
++	if ctx.Err() == nil && !E.IsClosedOrCanceled(err) && !urltest.IsLocalResourceError(err) {
++		s.group.confirmFailure(outbound, networkName)
+ 	}
+ 	return nil, err
+ }
+@@ -240,20 +248,24 @@ func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (ne
+ 	if outbound == nil {
+ 		return nil, E.New("missing supported outbound")
+ 	}
++	leafTag := RealTag(outbound, N.NetworkUDP)
+ 	adapter.RecordOpenBoxProxySelection(ctx, s, outbound)
+ 	conn, err := outbound.ListenPacket(ctx, destination)
+ 	if err == nil {
+-		return s.group.interruptGroup.NewPacketConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
++		return s.group.attachPacketConn(leafTag, conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
+ 	}
+ 	s.logger.ErrorContext(ctx, err)
+-	if !E.IsClosedOrCanceled(err) {
++	if ctx.Err() == nil && !E.IsClosedOrCanceled(err) && !urltest.IsLocalResourceError(err) {
+ 		s.group.confirmFailure(outbound, N.NetworkUDP)
+ 	}
+ 	return nil, err
+ }
+ 
+ type URLTestGroup struct {
+-	retainedLeaves               map[string]*interrupt.Group // guarded by updateAccess
++	leafAccess                   sync.Mutex // guards both interrupt indexes and displaced flows
++	packetInterrupts             map[string]*interrupt.Group
++	retainedPackets              map[string]*interrupt.Group
++	retainedLeaves               map[string]*interrupt.Group
+ 	selectionAccess              sync.RWMutex
+ 	exitAffinity                 *exitAffinity
+  bandwidthEnabled bool
+@@ -873,7 +885,7 @@ func (g *URLTestGroup) performUpdateCheck() bool {
+ 		udp = oldUDP
+ 	}
+ 	if oldTCP == tcp && oldUDP == udp {
+-		if tcpOK && len(g.retainedLeaves) != 0 {
++		if g.interruptExternalConnections && (tcpOK || udpOK) {
+ 			g.recheckRetainedLeaves(RealTag(tcp, N.NetworkTCP), RealTag(udp, N.NetworkUDP))
+ 		}
+ 		return false
+@@ -887,11 +899,8 @@ func (g *URLTestGroup) performUpdateCheck() bool {
+ 	}
+ 	g.selectionAccess.Unlock()
+ 	if (oldTCP != nil && oldTCP != tcp) || (oldUDP != nil && oldUDP != udp) {
+-		// TCP connections are tracked by leaf. For group-level UDP flows
+-		// keep a live egress until its own probe fails.
+-		failedUDP := oldUDP != nil && oldUDP != udp &&
+-			g.history.LoadProbeHistory(RealTag(oldUDP, N.NetworkUDP), g.ProbeLink()) == nil
+-		g.interruptGroup.Interrupt(failedUDP && g.interruptExternalConnections)
++		// Unknown-leaf connections have no confirmed failure attribution.
++		g.interruptGroup.Interrupt(false)
+ 		g.interruptStaleLeaves(RealTag(tcp, N.NetworkTCP), RealTag(udp, N.NetworkUDP))
+ 	}
+ 	return true
+diff --git a/route/conn.go b/route/conn.go
+index 9c2f9a6..0757381 100644
+--- a/route/conn.go
++++ b/route/conn.go
+@@ -144,7 +144,7 @@ func (m *ConnectionManager) NewConnection(ctx context.Context, this N.Dialer, co
+ 			dialerString = " using outbound/" + outbound.Type() + "[" + outbound.Tag() + "]"
+ 		}
+ 		err = E.Cause(err, "open connection to ", remoteString, dialerString)
+-		if ctx.Err() == nil && !E.IsClosedOrCanceled(err) {
++		if ctx.Err() == nil && !E.IsClosedOrCanceled(err) && !urltest.IsLocalResourceError(err) {
+ 			m.confirmURLTestFailure(metadata.OutboundChain, N.NetworkTCP)
+ 		}
+ 		N.CloseOnHandshakeFailure(conn, onClose, err)
+@@ -243,7 +243,7 @@ func (m *ConnectionManager) NewPacketConnection(ctx context.Context, this N.Dial
+ 				dialerString = " using outbound/" + outbound.Type() + "[" + outbound.Tag() + "]"
+ 			}
+ 			err = E.Cause(err, "open packet connection to ", remoteString, dialerString)
+-			if ctx.Err() == nil && !E.IsClosedOrCanceled(err) {
++			if ctx.Err() == nil && !E.IsClosedOrCanceled(err) && !urltest.IsLocalResourceError(err) {
+ 				m.confirmURLTestFailure(metadata.OutboundChain, N.NetworkUDP)
+ 			}
+ 			N.CloseOnHandshakeFailure(conn, onClose, err)
+@@ -271,7 +271,7 @@ func (m *ConnectionManager) NewPacketConnection(ctx context.Context, this N.Dial
+ 				dialerString = " using outbound/" + outbound.Type() + "[" + outbound.Tag() + "]"
+ 			}
+ 			err = E.Cause(err, "listen packet connection", dialerString)
+-			if ctx.Err() == nil && !E.IsClosedOrCanceled(err) {
++			if ctx.Err() == nil && !E.IsClosedOrCanceled(err) && !urltest.IsLocalResourceError(err) {
+ 				m.confirmURLTestFailure(metadata.OutboundChain, N.NetworkUDP)
+ 			}
+ 			N.CloseOnHandshakeFailure(conn, onClose, err)
+diff --git a/route/flow_tracker.go b/route/flow_tracker.go
+index 3fe729b..14ffb2c 100644
+--- a/route/flow_tracker.go
++++ b/route/flow_tracker.go
+@@ -111,12 +111,14 @@ func (t *multiFlowTracker) CloseFlow(reason tun.FlowCloseReason) {
+ }
+ 
+ type flowInterrupter struct {
++	leafTag  string
++	packet   bool
+ 	groups   []adapter.OutboundGroup
+ 	removers []func()
+ 	closed   bool
+ }
+ 
+-func newFlowInterrupter(chain []adapter.Outbound) *flowInterrupter {
++func newFlowInterrupter(chain []adapter.Outbound, network string) *flowInterrupter {
+ 	groups := common.FilterIsInstance(chain, func(it adapter.Outbound) (adapter.OutboundGroup, bool) {
+ 		group, isGroup := it.(adapter.OutboundGroup)
+ 		return group, isGroup
+@@ -124,7 +126,7 @@ func newFlowInterrupter(chain []adapter.Outbound) *flowInterrupter {
+ 	if len(groups) == 0 {
+ 		return nil
+ 	}
+-	return &flowInterrupter{groups: groups}
++	return &flowInterrupter{groups: groups, leafTag: chainLeafTag(chain), packet: network == N.NetworkUDP}
+ }
+ 
+ type flowCloser struct {
+@@ -142,7 +144,7 @@ func (t *flowInterrupter) AttachFlow(handle tun.FlowHandle) {
+ 	}
+ 	closer := flowCloser{handle}
+ 	for _, group := range t.groups {
+-		t.removers = append(t.removers, group.AttachConnection(closer))
++		t.removers = append(t.removers, attachGroupConnection(group, closer, t.leafTag, t.packet))
+ 	}
+ }
+ 
+diff --git a/route/route.go b/route/route.go
+index 75d8f33..541bf0a 100644
+--- a/route/route.go
++++ b/route/route.go
+@@ -195,32 +195,39 @@ func resolveOutbound(outbound adapter.Outbound, network string) ([]adapter.Outbo
+ 	return chain, nil
+ }
+ 
++// The first non-group is the exit selected by resolveOutbound. A balancer
++// can append its physical member later, but its parent probes the balancer.
++// Never re-read Selected here: a ranking change may have raced this dial.
++func chainLeafTag(chain []adapter.Outbound) string {
++	for _, outbound := range chain {
++		if _, group := outbound.(adapter.OutboundGroup); !group && outbound != nil {
++			return outbound.Tag()
++		}
++	}
++	return ""
++}
++
++func attachGroupConnection(group adapter.OutboundGroup, closer io.Closer, tag string, packet bool) func() {
++	if tag != "" {
++		if packet {
++			if owner, ok := group.(interface{ AttachPacketConnection(io.Closer, string) func() }); ok {
++				return owner.AttachPacketConnection(closer, tag)
++			}
++		} else if owner, ok := group.(interface{ AttachLeafConnection(io.Closer, string) func() }); ok {
++			return owner.AttachLeafConnection(closer, tag)
++		}
++	}
++	return group.AttachConnection(closer)
++}
++
+ func registerInterrupt(chain []adapter.Outbound, closer io.Closer, onClose N.CloseHandlerFunc) N.CloseHandlerFunc {
+ 	var removers []func()
+ 	_, isPacket := closer.(N.PacketConn)
+-	for i, outbound := range chain {
+-		if !isPacket {
+-			if leafGroup, ok := outbound.(interface {
+-				AttachLeafConnection(io.Closer, string) func()
+-			}); ok {
+-				leafTag := ""
+-				for _, next := range chain[i+1:] {
+-					if _, isSubGroup := next.(adapter.OutboundGroup); !isSubGroup {
+-						leafTag = next.Tag()
+-						break
+-					}
+-				}
+-				if leafTag != "" {
+-					removers = append(removers, leafGroup.AttachLeafConnection(closer, leafTag))
+-					continue
+-				}
+-			}
+-		}
+-		group, isGroup := outbound.(adapter.OutboundGroup)
+-		if !isGroup {
+-			continue
++	leafTag := chainLeafTag(chain)
++	for _, outbound := range chain {
++		if group, ok := outbound.(adapter.OutboundGroup); ok {
++			removers = append(removers, attachGroupConnection(group, closer, leafTag, isPacket))
+ 		}
+-		removers = append(removers, group.AttachConnection(closer))
+ 	}
+ 	if len(removers) == 0 {
+ 		return onClose
+@@ -562,7 +569,7 @@ func (r *Router) preMatchFlow(ctx context.Context, metadata *adapter.InboundCont
+ 		r.logger.InfoContext(ctx, "pre-match: forward ", metadataCopy.Network, " connection from ", metadataCopy.Source.AddrString(), " to ", metadataCopy.Destination.AddrString(), " via outbound/", outbound.Type(), "[", outbound.Tag(), "]")
+ 		flowTrackers := make([]tun.FlowTracker, 0, len(r.trackers)+2)
+ 		flowTrackers = append(flowTrackers, newFlowLogger(ctx, r.logger, metadataCopy, outbound))
+-		flowInterrupter := newFlowInterrupter(chain)
++		flowInterrupter := newFlowInterrupter(chain, metadataCopy.Network)
+ 		if flowInterrupter != nil {
+ 			flowTrackers = append(flowTrackers, flowInterrupter)
+ 		}

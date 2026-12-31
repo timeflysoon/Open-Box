@@ -13,6 +13,7 @@ import (
 var ErrClashInvalid = errors.New("Clash 订阅无法解析")
 
 var clashMarker = regexp.MustCompile(`(?m)^proxies\s*:`)
+var clashHostsMarker = regexp.MustCompile(`(?m)^hosts\s*:`)
 
 func looksLikeClash(text string) bool { return clashMarker.MatchString(text) }
 
@@ -76,6 +77,76 @@ func extractProxiesSection(text string) string {
 }
 
 // parseClash 解析 Clash / Mihomo 配置里的 proxies。proxy-providers 不处理(那是别的订阅地址)。
+// extractTopSection 从整份 Clash 配置里切出某个顶层段（如 hosts），到下一个顶层键为止。
+// parseClashHostsMap 解析顶层 hosts 映射（#1149）：域名 → IP。支持 Clash 的
+// 通配写法 `+.example.com`（自身及子域）和 `*.example.com`（仅子域）。
+func parseClashHostsMap(text string) map[string]string {
+	sec := extractTopSection(text, clashHostsMarker)
+	if sec == "" {
+		return nil
+	}
+	v, err := parseYAML(sec)
+	if err != nil {
+		return nil
+	}
+	top, _ := v.(map[string]any)
+	hm, _ := top["hosts"].(map[string]any)
+	if len(hm) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for k, raw := range hm {
+		var val string
+		switch x := raw.(type) {
+		case string:
+			val = strings.TrimSpace(x)
+		case yamlNumber:
+			val = strings.TrimSpace(string(x))
+		}
+		if k = strings.TrimSpace(k); k != "" && val != "" {
+			out[strings.ToLower(k)] = val
+		}
+	}
+	return out
+}
+
+// applyClashHosts 按 hosts 映射改写节点 server（先精确匹配，再通配匹配）。
+func applyClashHosts(hosts map[string]string, server string) string {
+	if len(hosts) == 0 || server == "" {
+		return server
+	}
+	h := strings.ToLower(strings.TrimSuffix(server, "."))
+	if v, ok := hosts[h]; ok {
+		return v
+	}
+	best := ""
+	bestVal := ""
+	for pat, val := range hosts {
+		var suffix string
+		switch {
+		case strings.HasPrefix(pat, "+."):
+			suffix = pat[1:] // ".example.com"
+			if h != pat[2:] && !strings.HasSuffix(h, suffix) {
+				continue
+			}
+		case strings.HasPrefix(pat, "*."):
+			suffix = pat[1:]
+			if !strings.HasSuffix(h, suffix) || h == pat[2:] {
+				continue
+			}
+		default:
+			continue
+		}
+		if len(suffix) > len(best) {
+			best, bestVal = suffix, val
+		}
+	}
+	if bestVal != "" {
+		return bestVal
+	}
+	return server
+}
+
 func parseClash(text string) (*Result, error) {
 	v, err := parseYAML(extractProxiesSection(text))
 	if err != nil {
@@ -87,6 +158,7 @@ func parseClash(text string) (*Result, error) {
 	top, _ := v.(map[string]any)
 	list, _ := top["proxies"].([]any)
 	res := &Result{Format: FormatClash, Nodes: []Node{}, Skipped: []Skipped{}, DNSHints: clashDNSHints(text)}
+	clashHosts := parseClashHostsMap(text)
 	for _, it := range list {
 		m, ok := it.(map[string]any)
 		if !ok {
@@ -99,6 +171,9 @@ func parseClash(text string) (*Result, error) {
 		}
 		if n == nil {
 			continue
+		}
+		if clashHosts != nil {
+			n.Server = applyClashHosts(clashHosts, n.Server)
 		}
 		res.Nodes = append(res.Nodes, *n)
 		if len(res.Nodes) >= MaxNodes {

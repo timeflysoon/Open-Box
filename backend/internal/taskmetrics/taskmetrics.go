@@ -25,7 +25,7 @@ var (
 	all = map[string]*stat{}
 )
 
-// 固定任务名(除例外 C 的 business_pref.poll 外与上游 526 一致)。启动即登记,还没跑过的显示 runs=0。
+// 固定任务名(按例外 C 去掉业务优选任务后与上游 526 一致)。启动即登记,还没跑过的显示 runs=0。
 var defaultNames = []string{
 	"bandwidth.cycle", "latency.harvest", "quality.tick", "scheduler.tick",
 	"sqlite.write_tx", "traffic.flush", "traffic.poll", "unlock.run", "watchdog.check",

@@ -97,6 +97,9 @@ func (s *Service) SharePairPost(ctx context.Context, routerID, serverID, nonce, 
 	if link == "" {
 		return "", ErrPairUnpaired
 	}
+	if name, _ := srv["name"].(string); true {
+		_ = s.recordShareDevice(context.Background(), serverID, name)
+	}
 	// v0.1.523: 配对明文里带路由器当前全局圆角;客户端配对成功后立刻按它显示。
 	plain, err := json.Marshal(map[string]any{"gen": gen, "link": link, "globalRadius": s.GlobalRadius()})
 	if err != nil {

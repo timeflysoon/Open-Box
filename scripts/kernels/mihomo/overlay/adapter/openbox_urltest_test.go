@@ -2,9 +2,11 @@ package adapter
 
 import (
 	"context"
+	"errors"
 	"net"
 	stdhttp "net/http"
 	"net/http/httptest"
+	"syscall"
 	"testing"
 	"time"
 
@@ -12,6 +14,22 @@ import (
 	OB "github.com/metacubex/mihomo/component/openbox"
 	C "github.com/metacubex/mihomo/constant"
 )
+
+type pressureAdapter struct{ *outbound.Base }
+
+func (a *pressureAdapter) DialContext(context.Context, *C.Metadata) (C.Conn, error) {
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.EMFILE}
+}
+
+func TestOpenBoxURLTestLocalPressureKeepsAdapterHistory(t *testing.T) {
+	proxy := NewProxy(&pressureAdapter{outbound.NewBase(outbound.BaseOption{Name: t.Name(), Type: C.Vless})})
+	const url = "https://test.invalid"
+	_, err := proxy.URLTest(context.Background(), url, nil)
+	if !errors.Is(err, syscall.EMFILE) || !proxy.AliveForTestUrl(url) ||
+		len(proxy.DelayHistory()) != 0 || len(proxy.ExtraDelayHistories()) != 0 {
+		t.Fatalf("local pressure leaked into adapter health: %v, %+v", err, proxy.DelayHistory())
+	}
+}
 
 type slowDialAdapter struct {
 	*outbound.Base

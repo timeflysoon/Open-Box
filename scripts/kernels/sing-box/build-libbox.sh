@@ -8,7 +8,7 @@
 # Needs: OPENBOX_GO_BINARY (or go in PATH);
 #   android: an Android SDK with an NDK (ANDROID_HOME, default ~/Library/Android/sdk; ANDROID_NDK_HOME, default the
 #            newest NDK there), a JDK 17+ (JAVA_HOME);
-#   ios:     Xcode (iPhoneOS / iPhoneSimulator SDKs). Output is Libbox.xcframework (device + simulator), iOS 17+.
+#   ios:     Xcode (iPhoneOS SDK). Output is Libbox.xcframework (physical arm64 device), iOS 17+.
 # iOS adds with_low_memory and its optional content filter (Network Extension limit ~50 MB).
 # Other kernel targets do not link QuickJS; manifest.py records the iOS inputs and extra tags.
 set -eu
@@ -74,7 +74,7 @@ EOF
   OPENBOX_GO_BINARY="$hotfix_go" OPENBOX_QUICKJS_PREPARED="$hotfix_src/third_party/quickjs-patched" \
     sh "$hotfix_dir/../../clients/filter/quickjs/test-quickjs-readonly.sh" -count=1 -timeout=90s \
       -run '^(TestVerifiedReadOnlyBody|TestUnverifiedScriptRetainsWritableIndependentBody|TestBundledYouTubeThreeMiBWatchWithinBorrowedLedger|TestBundledYouTubeReadOnlyInputThroughFourMiB|TestSlowDownstreamReaderDoesNotBlockSubsequentBodyLease)'
-  CGO_ENABLED=1 "$hotfix_go" test -tags "$hotfix_tags" ./route -run '^TestOpenBox(ScriptDial|FilterDial)' -count=1
+  CGO_ENABLED=1 "$hotfix_go" test -ldflags='-checklinkname=0' -tags "$hotfix_tags" ./route -run '^TestOpenBox(ScriptDial|FilterDial)' -count=1
   hotfix_packages="$hotfix_packages ./experimental/obfilter"
 fi
 
@@ -110,9 +110,8 @@ EOF
   hotfix_bundle="$hotfix_output/libbox-$hotfix_version-ios"
   rm -rf "$hotfix_bundle"
   mkdir -p "$hotfix_bundle"
-  # 框架叫 Libbox(类 / 函数前缀 Libbox* / Obclient*),真机 + 模拟器两片;-iosversion 和 App 的最低系统一致。
-  # 不限 GOMAXPROCS:三片(真机、模拟器 arm64 / x86_64)各链接一遍整个 sing-box,限成 2 核要二十来分钟(用户 2026-10-09:用满所有核)
-  gomobile bind -v -o "$hotfix_bundle/Libbox.xcframework" -target ios,iossimulator -iosversion 17.0 \
+  # 必须显式指定架构。SagerNet gomobile 对裸 -target ios 会自动追加模拟器。
+  gomobile bind -v -o "$hotfix_bundle/Libbox.xcframework" -target ios/arm64 -iosversion 17.0 \
     -trimpath -buildvcs=false -ldflags "$hotfix_ldflags" -tags "$hotfix_tags" $hotfix_packages
   cp LICENSE "$hotfix_bundle/LICENSE"
   OPENBOX_LIBBOX_EXTRA_TAGS=with_low_memory,with_content_filter python3 "$hotfix_dir/manifest.py" create-libbox "$hotfix_bundle" ios-arm64 "$hotfix_version" "$hotfix_go" "$hotfix_client_dir"

@@ -1,6 +1,8 @@
+diff --git a/common/urltest/urltest.go b/common/urltest/urltest.go
+index 12d7c1f..c18fd7a 100644
 --- a/common/urltest/urltest.go
 +++ b/common/urltest/urltest.go
-@@ -171,7 +171,7 @@
+@@ -181,7 +181,7 @@ func urlTestMethod(ctx context.Context, link string, expected ExpectedStatus, de
  		return
  	}
  	defer instance.Close()
@@ -9,7 +11,7 @@
  		start = time.Now()
  	}
  	req, err := http.NewRequest(method, link, nil)
-@@ -215,3 +215,32 @@
+@@ -225,3 +225,32 @@ func urlTestMethod(ctx context.Context, link string, expected ExpectedStatus, de
  	t = uint16(max(1, time.Since(start)/time.Millisecond))
  	return
  }

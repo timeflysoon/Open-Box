@@ -128,7 +128,7 @@ func TestFullFlow(t *testing.T) {
 	if session.Secure {
 		t.Fatal("HTTP 访问时不应带 Secure(浏览器会丢掉 Cookie)")
 	}
-	e.do(c, "POST", "/api/auth/setup", `{"password":"another"}`).want(t, 409, "error", "PASSWORD_ALREADY_SET")
+	e.do(c, "POST", "/api/auth/setup", `{"password":"another1"}`).want(t, 409, "error", "PASSWORD_ALREADY_SET")
 
 	// 已登录
 	e.do(c, "GET", "/api/private", "").want(t, 200, "", "")
@@ -231,7 +231,7 @@ func TestChangePasswordNonPostIs404(t *testing.T) {
 	e := newEnv(t)
 	c := e.client()
 	// 先设好密码,确保走的是「设了密码」这条分支
-	e.do(c, "POST", "/api/auth/setup", `{"password":"1111"}`).want(t, 200, "", "")
+	e.do(c, "POST", "/api/auth/setup", `{"password":"11111111"}`).want(t, 200, "", "")
 	for _, m := range []string{"GET", "PUT", "DELETE", "PATCH"} {
 		r := e.do(c, m, "/api/auth/change-password", "")
 		// 路由层 404 是纯文本,解析不出 JSON,所以 body 是 nil
@@ -251,7 +251,7 @@ func TestChangePasswordNonPostIs404(t *testing.T) {
 // 实测 v0.1.509 对这两种请求体都回 401 ACCESS_PASSWORD_INVALID(并计入失败次数),不是 400。
 func TestLoginBodyErrors(t *testing.T) {
 	e := newEnv(t)
-	e.do(e.client(), "POST", "/api/auth/setup", `{"password":"1111"}`).want(t, 200, "", "")
+	e.do(e.client(), "POST", "/api/auth/setup", `{"password":"11111111"}`).want(t, 200, "", "")
 	// 511:空体按空密码试一次 → 401,带 authenticated/enabled
 	r := e.do(e.client(), "POST", "/api/auth/login", "")
 	r.want(t, 401, "code", "ACCESS_PASSWORD_INVALID")
@@ -275,7 +275,7 @@ func TestOversizedBodyRejected(t *testing.T) {
 
 func TestChangePassword511NoSessionAndBadJSON(t *testing.T) {
 	e := newEnv(t)
-	e.do(e.client(), "POST", "/api/auth/setup", `{"password":"1111"}`).want(t, 200, "", "")
+	e.do(e.client(), "POST", "/api/auth/setup", `{"password":"11111111"}`).want(t, 200, "", "")
 	// 坏 JSON:400 INVALID_JSON,不要求会话
 	r := e.do(e.client(), "POST", "/api/auth/change-password", `{`)
 	r.want(t, 400, "error", "INVALID_JSON")
@@ -287,6 +287,6 @@ func TestChangePassword511NoSessionAndBadJSON(t *testing.T) {
 	r = e.do(e.client(), "POST", "/api/auth/change-password", `[]`)
 	r.want(t, 400, "error", "INVALID_JSON")
 	// 没有会话+原密码正确也能改(511 实测)
-	e.do(e.client(), "POST", "/api/auth/change-password", `{"currentPassword":"1111","newPassword":"2222"}`).wantAuth(t, true, true)
-	e.do(e.client(), "POST", "/api/auth/login", `{"password":"2222"}`).wantAuth(t, true, true)
+	e.do(e.client(), "POST", "/api/auth/change-password", `{"currentPassword":"11111111","newPassword":"22222222"}`).wantAuth(t, true, true)
+	e.do(e.client(), "POST", "/api/auth/login", `{"password":"22222222"}`).wantAuth(t, true, true)
 }

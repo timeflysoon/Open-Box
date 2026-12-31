@@ -2,8 +2,11 @@ package cachefile
 
 import (
 	"context"
+	"errors"
 	"net/netip"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,11 +31,6 @@ func openboxPersistenceCache(t *testing.T, path string) (*CacheFile, func()) {
 			return
 		}
 		closed = true
-		c.saveMetadataAccess.Lock()
-		if c.saveMetadataTimer != nil {
-			c.saveMetadataTimer.Stop()
-		}
-		c.saveMetadataAccess.Unlock()
 		if err := db.Close(); err != nil {
 			t.Error(err)
 		}
@@ -44,7 +42,10 @@ func openboxPersistenceCache(t *testing.T, path string) (*CacheFile, func()) {
 func openboxPersistenceStore(t *testing.T, c *CacheFile) *fakeip.Store {
 	t.Helper()
 	ctx := service.ContextWith[adapter.CacheFile](context.Background(), c)
-	s := fakeip.NewStore(ctx, logger.NOP(), netip.MustParsePrefix("198.19.0.0/16"), netip.MustParsePrefix("fc00::/18"))
+	s, err := fakeip.NewStore(ctx, logger.NOP(), netip.MustParsePrefix("198.19.0.0/16"), netip.MustParsePrefix("fc00::/18"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,10 @@ func TestOpenBoxFakeIPOneFamilyRangeChangeKeepsOtherMappings(t *testing.T) {
 				range4 = netip.MustParsePrefix("198.18.0.0/16")
 			}
 			ctx := service.ContextWith[adapter.CacheFile](context.Background(), c)
-			next := fakeip.NewStore(ctx, logger.NOP(), range4, range6)
+			next, err := fakeip.NewStore(ctx, logger.NOP(), range4, range6)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := next.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -176,5 +180,107 @@ func TestOpenBoxFakeIPOneFamilyRangeChangeKeepsOtherMappings(t *testing.T) {
 				t.Fatalf("unchanged cursor was reused: %v, %v", address, err)
 			}
 		})
+	}
+}
+
+func TestOpenBoxFakeIPFirstAnswerDoesNotWaitForBatch(t *testing.T) {
+	c, _ := openboxPersistenceCache(t, filepath.Join(t.TempDir(), "cache.db"))
+	s := openboxPersistenceStore(t, c)
+	// No second writer can join an allocation while Store.Create owns its lock.
+	// Make accidental batching distinguishable from the cost of syncing disk.
+	c.DB.MaxBatchDelay = 4 * time.Second
+	start := time.Now()
+	ip, err := s.Create("cold.test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed >= c.DB.MaxBatchDelay {
+		t.Fatalf("first answer waited for the batch window: %v", elapsed)
+	}
+	if cursor := c.FakeIPMetadata(); cursor == nil || cursor.Inet4Current != ip {
+		t.Fatalf("cursor was not committed for %v", ip)
+	}
+	if name, ok := s.Lookup(ip); !ok || name != "cold.test" {
+		t.Fatalf("reverse mapping was not committed for %v", ip)
+	}
+}
+
+// Pause an allocation between the optimistic domain lookup and the cursor
+// lock. Close must fence that miss even if its final metadata write is slow.
+type openboxClosingFakeIPCache struct {
+	*CacheFile
+	miss, resume, saving, finish chan struct{}
+	once                         sync.Once
+}
+
+func (c *openboxClosingFakeIPCache) FakeIPLoadDomain(host string, v6 bool) (netip.Addr, bool) {
+	ip, ok := c.CacheFile.FakeIPLoadDomain(host, v6)
+	if host == "late.test" {
+		c.once.Do(func() { close(c.miss); <-c.resume })
+	}
+	return ip, ok
+}
+func (c *openboxClosingFakeIPCache) FakeIPSaveMetadata(m *adapter.FakeIPMetadata) error {
+	close(c.saving)
+	<-c.finish
+	return c.CacheFile.FakeIPSaveMetadata(m)
+}
+
+func TestOpenBoxFakeIPCloseFencesInflightMiss(t *testing.T) {
+	for _, v6 := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "cache.db")
+		backend, closeDB := openboxPersistenceCache(t, path)
+		cache := &openboxClosingFakeIPCache{CacheFile: backend, miss: make(chan struct{}), resume: make(chan struct{}), saving: make(chan struct{}), finish: make(chan struct{})}
+		ctx := service.ContextWith[adapter.CacheFile](context.Background(), cache)
+		s, err := fakeip.NewStore(ctx, logger.NOP(), netip.MustParsePrefix("198.19.0.0/16"), netip.MustParsePrefix("fc00::/18"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Start(); err != nil {
+			t.Fatal(err)
+		}
+		first, err := s.Create("first.test", v6)
+		if err != nil {
+			t.Fatal(err)
+		}
+		created := make(chan error, 1)
+		go func() { _, err := s.Create("late.test", v6); created <- err }()
+		<-cache.miss
+		closed := make(chan error, 1)
+		go func() { closed <- s.Close() }()
+		<-cache.saving
+		close(cache.resume)
+		close(cache.finish)
+		if err = <-closed; err != nil {
+			t.Fatal(err)
+		}
+		if err = <-created; !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("in-flight cache miss committed after close began: %v", err)
+		}
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.Create("first.test", v6); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("answered from closed store: %v", err)
+		}
+		if err = s.Reset(); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("reset on closed store: %v", err)
+		}
+		closeDB()
+		after, _ := openboxPersistenceCache(t, path)
+		next := openboxPersistenceStore(t, after)
+		if ip, ok := after.FakeIPLoadDomain("late.test", v6); ok {
+			t.Fatalf("late mutation survived reopen: %v", ip)
+		}
+		newIP, err := next.Create("new.test", v6)
+		if err != nil || newIP != first.Next() {
+			t.Fatalf("unexpected cursor after reopening %v: %v, %v", first, newIP, err)
+		}
+		if domain, ok := next.Lookup(first); !ok || domain != "first.test" {
+			t.Fatalf("lost mapping for %v: %q", first, domain)
+		}
+		if ip, ok := after.FakeIPLoadDomain("first.test", v6); !ok || ip != first {
+			t.Fatalf("lost reverse mapping for first.test: %v", ip)
+		}
 	}
 }

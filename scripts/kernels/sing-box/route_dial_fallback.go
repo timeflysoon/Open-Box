@@ -35,8 +35,16 @@ func urlTestFallbackDialer(original N.Dialer, chain []adapter.Outbound) N.Dialer
 	}
 	var owner urlTestFallback
 	for _, o := range chain {
-		if group, ok := o.(urlTestFallback); ok && owner == nil {
-			owner = group
+		if group, ok := o.(urlTestFallback); ok {
+			if owner == nil {
+				owner = group
+			}
+			// An outer URLTest without business preference must not swallow a
+			// selected inner group's policy. One owner still holds the dial budget.
+			if business, ok := o.(interface{ BusinessPreferenceEnabled() bool }); ok && business.BusinessPreferenceEnabled() {
+				owner = group
+				break
+			}
 		}
 	}
 	if owner != nil {

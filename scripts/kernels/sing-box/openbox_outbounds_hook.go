@@ -9,6 +9,7 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/protocol/group"
 	E "github.com/sagernet/sing/common/exceptions"
 	F "github.com/sagernet/sing/common/format"
 	"github.com/sagernet/sing/common/json"
@@ -40,8 +41,33 @@ func openboxRouter(server *Server, logFactory log.ObservableFactory) http.Handle
 	r.Post("/probes/snapshot", openboxProbeSnapshot(server))
 	r.Put("/bandwidth", openboxBandwidthUpdate(server))
 	r.Post("/bandwidth/probe", openboxBandwidthProbe(server))
+	r.Put("/wan-exits", openboxUpdateWanExits(server))
+	r.Post("/wan-probe", openboxWanProbe(server))
 	r.Get("/probes", func(w http.ResponseWriter, r *http.Request) {
 		render.JSON(w, r, server.urlTestHistory.ProbeQueue())
+	})
+	r.Get("/business-preference", func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
+		groups := make(map[string]*group.BusinessPreferenceStatus)
+		selected := make(map[string]string)
+		for _, outbound := range server.outbound.Outbounds() {
+			switch outbound := outbound.(type) {
+			case *group.URLTest:
+				if status := outbound.BusinessPreferenceStatus(now); status != nil {
+					groups[outbound.Tag()] = status
+				}
+			case *group.LoadBalance:
+				if status := outbound.BusinessPreferenceStatus(now); status != nil {
+					groups[outbound.Tag()] = status
+				}
+			case *group.Selector:
+				if active := outbound.Selected("tcp"); active != nil {
+					selected[outbound.Tag()] = active.Tag()
+				}
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		render.JSON(w, r, render.M{"windowMinutes": group.BusinessPreferenceWindowMinutes, "groups": groups, "selected": selected})
 	})
 	return r
 }
@@ -54,12 +80,13 @@ type openboxOutboundsRequest struct {
 }
 
 type openboxOutboundsResult struct {
-	Created  []string `json:"created"`
-	Replaced []string `json:"replaced"`
-	Removed  []string `json:"removed"`
-	Ms       int64    `json:"ms"`
-	Message  string   `json:"message,omitempty"`
-	Runtime  bool     `json:"runtime,omitempty"`
+	Created             []string `json:"created"`
+	Replaced            []string `json:"replaced"`
+	Removed             []string `json:"removed"`
+	Ms                  int64    `json:"ms"`
+	Message             string   `json:"message,omitempty"`
+	Runtime             bool     `json:"runtime,omitempty"`
+	DirectAnswerManaged bool     `json:"directAnswerManaged,omitempty"`
 }
 
 type openboxPendingOutbound struct {
@@ -135,6 +162,10 @@ func openboxApplyOutbounds(server *Server, logFactory log.ObservableFactory, req
 		return result, http.StatusInternalServerError, err
 	}
 	result.Runtime = request.Runtime != nil
+	// commitRuntime has either fenced and cleared the previous DNS generation,
+	// or verified the DNS rules are unchanged. A second reset by the panel
+	// would discard leases obtained immediately after publishing these rules.
+	result.DirectAnswerManaged = result.Runtime
 	for _, tag := range request.Remove {
 		if _, isEndpoint := server.endpoint.Get(tag); isEndpoint {
 			err = server.endpoint.Remove(tag)

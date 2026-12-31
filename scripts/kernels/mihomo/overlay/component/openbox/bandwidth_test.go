@@ -1,15 +1,11 @@
 //go:build go1.25
 
 package openbox
-
-import (
-	"fmt"
-	"math"
-	"sync"
-	"testing"
-	"time"
-)
-
+import("fmt"
+"math"
+"sync"
+"testing"
+"time")
 func TestOpenBoxBandwidthQualityScoreAndExpiry(t *testing.T) {
 	s := NewBandwidthState()
 	now := time.Now()
@@ -186,7 +182,7 @@ func TestOpenBoxBandwidthAliasesShareLoad(t *testing.T) {
 		t.Fatal("released reservations retained")
 	}
 }
-func TestOpenBoxBandwidthAtomicOccupancyPreference(t *testing.T) {
+func TestOpenBoxBandwidthBusinessPreferenceSharesAtomicOccupancy(t *testing.T) {
 	s := NewBandwidthState()
 	s.SetAliases(map[string]string{"a": "physical-a", "alias-a": "physical-a", "b": "physical-b", "c": "physical-c"})
 	tags := []string{"a", "b", "c"}
@@ -212,7 +208,7 @@ func TestOpenBoxBandwidthAtomicOccupancyPreference(t *testing.T) {
 		t.Fatal("preference escaped alias occupancy guard")
 	}
 }
-func TestOpenBoxBandwidthConcurrentReservationsStayBalanced(t *testing.T) {
+func TestOpenBoxBandwidthBusinessConcurrentReservationsStayBalanced(t *testing.T) {
 	s := NewBandwidthState()
 	tags := []string{"a", "b", "c"}
 	weights := map[string]float64{"a": 1, "b": 1, "c": 1}
@@ -270,7 +266,7 @@ func TestOpenBoxBandwidthFailedProbeCannotBorrowMedianAndWeightedTierPreference(
 
 	// Weighted occupancy tier: when high-weight A has 4 active connections and
 	// peer-tier B has 3 active connections (lower weighted load ratio 3/wB < 5/wA),
-	// PickWithPreference must expose B in eligible for the weighted occupancy tier.
+	// PickWithPreference must expose B in eligible so businessPreference keeps working.
 	ws := NewBandwidthState()
 	tags := []string{"a", "b"}
 	weights := LoadBalanceWeightsFromScores(map[string]float64{"a": 95, "b": 82})
@@ -289,7 +285,7 @@ func TestOpenBoxBandwidthFailedProbeCannotBorrowMedianAndWeightedTierPreference(
 		return baseline
 	})
 	if picked != 1 {
-		t.Fatalf("weighted steady-state blocked lower-ratio peer B from preference tier: picked=%d weights=%v", picked, weights)
+		t.Fatalf("weighted steady-state blocked lower-ratio peer B from businessPreference tier: picked=%d weights=%v", picked, weights)
 	}
 }
 func TestOpenBoxBandwidthThreeTierHierarchyAndFallbacks(t *testing.T) {
@@ -756,5 +752,182 @@ func TestOpenBoxQualityBaselineMatchesPanelScore(t *testing.T) {
 	zeroScores, ok := s.QualityScores(map[string]ProbeQuality{"hk-zero": zeroMerged}, now, nil)
 	if !ok || zeroScores["hk-zero"] != 0 {
 		t.Fatalf("expected hk-zero=0, got %v (ok=%v)", zeroScores, ok)
+	}
+}
+func BenchmarkOpenBoxBandwidthScoring(b *testing.B) {
+	const n = 85
+	now := time.Now()
+	probes := make(map[string]ProbeQuality, n)
+	measured := make(map[string]BandwidthSample, n)
+	failures := make(map[string]BandwidthSample)
+	for i := 0; i < n; i++ {
+		tag := fmt.Sprintf("node-%d", i)
+		probes[tag] = ProbeQuality{Delay: float64(70 + i), Jitter: float64(i % 22), HasJitter: true, BaselineApplied: true}
+		if i%4 == 1 {
+			failures[tag] = BandwidthSample{At: now.UnixMilli(), PeriodMs: 300000}
+		} else if i%4 != 0 {
+			measured[tag] = BandwidthSample{At: now.UnixMilli(), PeriodMs: 300000, Mbps: float64(1 + i)}
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		mixed bool
+		tried map[string]bool
+	}{
+		{"Cold", false, nil},
+		{"Mixed", true, nil},
+		{"Hedge", true, map[string]bool{"node-82": true, "node-83": true}},
+	} {
+		s := NewBandwidthState()
+		if tc.mixed {
+			s.Replace(measured)
+			s.SetFailed(failures)
+		}
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				_, _, ok := s.LoadBalanceWeightsForUntried(probes, tc.tried, now, nil)
+				if !ok {
+					b.Fatal("missing weights")
+				}
+			}
+		})
+		b.Run(tc.name+"Business", func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				_, weights, all, _ := s.SelectionScores(probes, tc.tried, now, nil, true)
+				if len(weights) == 0 || len(all) != n {
+					b.Fatal("missing weights or fallback")
+				}
+			}
+		})
+	}
+}
+func TestOpenBoxBandwidthSelectionSnapshotTiersAndExpiry(t *testing.T) {
+	s := NewBandwidthState()
+	now := time.Unix(1_700_000_000, 0)
+	s.Replace(map[string]BandwidthSample{"measured": {At: now.UnixMilli(), PeriodMs: 1000, Mbps: 250}})
+	s.SetFailed(map[string]BandwidthSample{
+		"failed":   {At: now.UnixMilli(), PeriodMs: 1000},
+		"measured": {At: now.UnixMilli(), PeriodMs: 1000}, // valid measurement wins
+	})
+	probes := map[string]ProbeQuality{"measured": {Delay: 20}, "new": {Delay: 30}, "failed": {Delay: 40}}
+	dl := &NodeScoreWeights{Download: 100}
+	tried := map[string]bool{"measured": true, "new": false}
+	scores, weights, all, failed := s.SelectionScores(probes, tried, now, dl, true)
+	if len(scores) != 1 || scores["new"] != 100 || len(weights) != 1 || weights["new"] <= 0 ||
+		len(all) != 3 || all["new"] != 0 || all["measured"] != 100 || len(failed) != 1 || !failed["failed"] {
+		t.Fatalf("mixed fallback: %v %v %v %v", scores, weights, all, failed)
+	}
+	// The same call after expiry must not retain measurements or failure state.
+	scores, weights, all, failed = s.SelectionScores(probes, tried, now.Add(2*time.Second), dl, true)
+	if len(scores)+len(weights)+len(failed) != 0 || len(all) != 3 || all["measured"] != 0 {
+		t.Fatalf("expired hints: %v %v %v %v", scores, weights, all, failed)
+	}
+	// Retry filters must leave the complete fallback intact even when the
+	// unfiltered main tier could reuse the same table.
+	scores, weights, all, failed = s.SelectionScores(probes, tried, now, &NodeScoreWeights{Latency: 100}, false)
+	if len(scores) != 2 || scores["measured"] != 0 || all["measured"] != 100 || len(weights) != 0 || len(failed) != 0 {
+		t.Fatalf("tried filter mutated fallback: %v %v %v %v", scores, weights, all, failed)
+	}
+	s.Forget("measured")
+	scores, weights, _, failed = s.SelectionScores(probes, nil, now, nil, true)
+	if len(scores) != 2 || len(weights) != 2 || !failed["failed"] {
+		t.Fatalf("forgotten measurement kept ranking: %v %v %v", scores, weights, failed)
+	}
+}
+func TestOpenBoxBandwidthBatchBaselineIsolation(t *testing.T) {
+	s := NewBandwidthState()
+	now := time.Unix(1_700_000_000, 0)
+	cond := ProbeCondition{URL: "https://probe.invalid", Expected: "*"}
+	s.SetQuality(cond, map[string]ProbeQualityBaseline{
+		"a": {At: now.UnixMilli(), Delay: 280},
+		"b": {At: now.Add(-25 * time.Hour).UnixMilli(), Delay: 780},
+	})
+	for _, expected := range []string{"", "*", "200"} {
+		probes := map[string]ProbeQuality{"a": {Delay: 80}, "b": {Delay: 70}}
+		s.MergeQualities(probes, cond.URL, expected, now)
+		want := 280.0
+		if expected == "200" {
+			want = 80
+		}
+		if probes["a"].Delay != want || probes["b"].Delay != 70 || !probes["a"].BaselineApplied || !probes["b"].BaselineApplied {
+			t.Fatalf("unexpected paired baseline %s: %+v", expected, probes)
+		}
+	}
+}
+func TestOpenBoxBandwidthSelectionSnapshotConcurrent(t *testing.T) {
+	s := NewBandwidthState()
+	now := time.Unix(1_700_000_000, 0)
+	probes := map[string]ProbeQuality{"a": {Delay: 20}, "b": {Delay: 20}}
+	sample := BandwidthSample{At: now.UnixMilli(), PeriodMs: 1000, Mbps: 250}
+	s.Replace(map[string]BandwidthSample{"a": sample})
+	var wg sync.WaitGroup
+	for worker := 0; worker < 4; worker++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				scores, weights, all, _ := s.SelectionScores(probes, nil, now, &NodeScoreWeights{Download: 100}, true)
+				if len(scores) != 1 || len(weights) != 1 || len(all) != 2 {
+					t.Errorf("incoherent tier: %v %v %v", scores, weights, all)
+					return
+				}
+				for tag := range scores {
+					if all[tag] != 100 || weights[tag] != 5 || all["a"]+all["b"] != 100 {
+						t.Errorf("stale paired scores: %v %v %v", scores, weights, all)
+						return
+					}
+					weights[tag] = 0
+				}
+			}
+		}()
+	}
+	for i := 0; i < 100; i++ {
+		tag := "a"
+		if i%2 != 0 {
+			tag = "b"
+		}
+		s.Replace(map[string]BandwidthSample{tag: sample})
+	}
+	wg.Wait()
+}
+func TestOpenBoxBandwidthOccupancyTracksAliasReload(t *testing.T) {
+	s := NewBandwidthState()
+	g := []string{"active"}
+	s.Reserve("old", g)
+	s.Reserve("stable", g)
+	aliases := map[string]string{"old": "one", "stable": "one", "new": "one"}
+	if !s.SetAliases(aliases) || s.byIdentity["one"] != 2 {
+		t.Fatal("existing reservations lost on alias install", s.byIdentity)
+	}
+	aliases["stable"] = "two"
+	delete(aliases, "old")
+	if !s.SetAliases(aliases) || len(aliases) != 2 || s.byIdentity["one"] != 1 || s.byIdentity["two"] != 1 {
+		t.Fatal("failed to remap active reservations", s.byIdentity, aliases)
+	}
+	s.Release("absent", g)
+	pick := func(want int) {
+		t.Helper()
+		tags := []string{"new", "unused"}
+		i := s.Pick(tags, map[string]float64{"new": 1, "unused": 1}, "pick")
+		if i != want {
+			t.Fatalf("got %d want %d, loads %v", i, want, s.byIdentity)
+		}
+		s.Release(tags[i], []string{"pick"})
+	}
+	pick(1)
+	s.SetAliases(nil)
+	if s.byIdentity["one"] != 1 || s.byIdentity["two"] != 1 {
+		t.Fatal("reset lost running sessions")
+	}
+	s.SetAliases(map[string]string{"new": "one"})
+	pick(1)
+	s.Release("old", g)
+	pick(0)
+	s.Release("stable", g)
+	s.SetAliases(nil)
+	if len(s.active) > 0 || len(s.byIdentity) > 0 || len(s.groups) > 0 || len(s.aliases) > 0 {
+		t.Fatal("stale occupancy or alias")
 	}
 }

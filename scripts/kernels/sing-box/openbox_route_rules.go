@@ -1,6 +1,7 @@
 package route
 
 import (
+	"sync"
 	"sync/atomic"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -9,20 +10,78 @@ import (
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
+// The router owns one reference to the published rule slice. Sniff, resolve
+// and inspection readers pin that generation, without holding a lock over I/O.
+// Only shutdown waits for all generations before closing shared rule sets.
+type openboxRouteRules struct {
+	rules   []adapter.Rule
+	refs    atomic.Int64
+	drained *sync.WaitGroup
+}
+
+func (r *Router) openboxNewRulesLocked(rules []adapter.Rule) *openboxRouteRules {
+	g := &openboxRouteRules{rules: rules, drained: &r.openboxRulesDrained}
+	g.drained.Add(1)
+	g.refs.Store(1)
+	return g
+}
+
+func (g *openboxRouteRules) release() {
+	if g == nil || g.refs.Add(-1) != 0 {
+		return
+	}
+	for _, rule := range g.rules {
+		_ = rule.Close()
+	}
+	g.drained.Done()
+}
+
+// Initial rules come from Initialize. Wrap them lazily, after construction.
+func (r *Router) openboxCurrentRulesLocked() *openboxRouteRules {
+	if r.openboxRules == nil {
+		r.openboxRules = r.openboxNewRulesLocked(r.rules)
+	}
+	return r.openboxRules
+}
+
+func (r *Router) openboxAcquireRules() ([]adapter.Rule, *openboxRouteRules) {
+	r.openboxRulesAccess.RLock()
+	if g := r.openboxRules; g != nil {
+		g.refs.Add(1)
+		r.openboxRulesAccess.RUnlock()
+		return g.rules, g
+	}
+	r.openboxRulesAccess.RUnlock()
+
+	r.openboxRulesAccess.Lock()
+	defer r.openboxRulesAccess.Unlock()
+	if r.openboxRulesClosed {
+		return nil, nil
+	}
+	g := r.openboxCurrentRulesLocked()
+	g.refs.Add(1)
+	return g.rules, g
+}
+
 // Callers which inspect rules must hold the snapshot until rendering is complete.
 func (r *Router) OpenboxReadRules() ([]adapter.Rule, func()) {
-	r.openboxRulesAccess.RLock()
-	return r.rules, r.openboxRulesAccess.RUnlock
+	rules, g := r.openboxAcquireRules()
+	var once sync.Once
+	return rules, func() { once.Do(g.release) }
 }
 
 func (r *Router) openboxCloseRules() error {
 	r.openboxRulesAccess.Lock()
-	defer r.openboxRulesAccess.Unlock()
-	r.openboxRulesClosed = true
-	for _, rule := range r.rules {
-		_ = rule.Close()
+	if !r.openboxRulesClosed {
+		r.openboxRulesClosed = true
+		old := r.openboxCurrentRulesLocked()
+		r.rules, r.openboxRules = nil, nil
+		r.openboxRulesAccess.Unlock()
+		old.release()
+	} else {
+		r.openboxRulesAccess.Unlock()
 	}
-	r.rules = nil
+	r.openboxRulesDrained.Wait()
 	return nil
 }
 
@@ -68,17 +127,16 @@ func (r *Router) OpenboxPrepareRules(raw []option.Rule) (func(), func(), error) 
 			return
 		}
 		r.openboxRulesAccess.Lock()
-		defer r.openboxRulesAccess.Unlock()
 		if r.openboxRulesClosed {
+			r.openboxRulesAccess.Unlock()
 			closeNext()
 			return
 		}
-		old := r.rules
-		r.rules = next
+		old := r.openboxCurrentRulesLocked()
+		r.rules, r.openboxRules = next, r.openboxNewRulesLocked(next)
+		r.openboxRulesAccess.Unlock()
 		// Readers finish matching before their rule-set references are released.
-		for _, rule := range old {
-			_ = rule.Close()
-		}
+		old.release()
 	}
 	return commit, discard, nil
 }

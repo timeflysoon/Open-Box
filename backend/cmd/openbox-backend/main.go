@@ -3985,7 +3985,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 	// 站点延迟 GET 用面板设置里的「测试站点」,与客户端页 / App 的 regions 用同一份
 	clientTestSites = clientAppSvc.TestSites
-	clientappapi.Register(srv.Mux(), clientappapi.Deps{Service: clientAppSvc, Config: clientAppSvc, File: clientAppSvc, Pair: clientAppSvc, Share: clientAppSvc, Egress: clientAppSvc})
+	clientappapi.Register(srv.Mux(), clientappapi.Deps{Service: clientAppSvc, Config: clientAppSvc, File: clientAppSvc, Pair: clientAppSvc, Share: clientAppSvc, Devices: clientAppSvc, ShareDevices: clientAppSvc, Egress: clientAppSvc})
 	// 启动 60 秒后补跑一次出口国家探测(上游 509 的行为):只更新缓存,失败不影响面板。
 	go func() {
 		time.Sleep(60 * time.Second)

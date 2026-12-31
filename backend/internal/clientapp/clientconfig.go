@@ -56,20 +56,27 @@ func (s *Service) ClientConfigEnabled() (bool, error) {
 // routerName / lanAddresses / panelPort。v0.1.462 那版还会回 token / key / device
 // (码里带凭据),509 改成配对码那套以后不再从这条接口给凭据 —— token 是配对成功时才发的。
 type Issue struct {
-	Enabled      bool     `json:"enabled"`
-	PairCode     string   `json:"pairCode"`
-	Nonce        string   `json:"nonce"`
-	LastSyncAt   int64    `json:"lastSyncAt"`
-	RouterID     string   `json:"routerId"`
-	RouterName   string   `json:"routerName"`
-	LanAddresses []string `json:"lanAddresses"`
-	PanelPort    int      `json:"panelPort"`
+	Enabled      bool         `json:"enabled"`
+	PairCode     string       `json:"pairCode"`
+	Nonce        string       `json:"nonce"`
+	LastSyncAt   int64        `json:"lastSyncAt"`
+	RouterID     string       `json:"routerId"`
+	RouterName   string       `json:"routerName"`
+	LanAddresses []string     `json:"lanAddresses"`
+	PanelPort    int          `json:"panelPort"`
+	Devices      []DeviceView `json:"devices"`
 }
 
 // Device 是界面上要看的设备信息(不带 token 和密钥)。
-type Device struct {
+type Device = DeviceView
+
+// DeviceView 是已配对客户端在接口里的外形(v0.1.527 起含自定义名与来源)。
+type DeviceView struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
+	CustomName   bool   `json:"customName"`
+	Origin       string `json:"origin"`
+	Via          string `json:"via"`
 	CreatedAt    int64  `json:"createdAt"`
 	LastSyncAt   int64  `json:"lastSyncAt"`
 	LastSyncFrom string `json:"lastSyncFrom"`
@@ -164,9 +171,14 @@ func (s *Service) issueFor(info Info, st state) (Issue, error) {
 		return Issue{}, err
 	}
 	c := st.Config
+	devices, err := s.localDeviceViews(&st)
+	if err != nil {
+		return Issue{}, err
+	}
 	return Issue{
 		Enabled: enabled, PairCode: c.PairCode, Nonce: c.Nonce, LastSyncAt: c.LastSyncAt,
 		RouterID: info.RouterID, RouterName: info.RouterName, LanAddresses: info.LanAddresses, PanelPort: info.PanelPort,
+		Devices: devices,
 	}, nil
 }
 

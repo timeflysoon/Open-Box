@@ -5,6 +5,7 @@ package openbox
 import (
 	"net/netip"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/mdlayher/netlink"
@@ -45,58 +46,14 @@ func RecordDirectAnswersAtEpoch(answers []DirectAnswer, epoch uint64) (int, erro
 	return directAnswers.recordWith(answers, time.Now(), epoch, true, os.ReadFile, directAnswers.flushItemsLocked)
 }
 
-// RestoreDirectAnswers 在内核装好入口规则之后调一次:把上一个内核留下的存档按剩余时间写回集合,读完就删。
-// 钥匙对不上(分流设置改过 / 站点集从直连切到代理过)、此刻入口不会送进内核的地址都不恢复
+// RestoreDirectAnswers restores only active leases from the current policy.
 func RestoreDirectAnswers() (int, error) {
-	w := directAnswers
-	if w.flagPath == "" {
-		return 0, nil
-	}
-	w.access.Lock()
-	defer w.access.Unlock()
-	data, err := os.ReadFile(w.statePath)
-	if err != nil {
-		return 0, nil
-	}
-	_ = os.Remove(w.statePath)
-	now := time.Now()
-	if !w.syncFlagLocked(now, true, os.ReadFile) {
-		return 0, nil
-	}
-	var items []directAnswerItem
-	for addr, expiry := range restorableEntries(data, w.flagKey, now) {
-		if WouldEnterKernel(addr) {
-			items = append(items, directAnswerItem{addr: addr, timeout: expiry.Sub(now)})
-		}
-	}
-	if len(items) == 0 {
-		return 0, nil
-	}
-	return w.writeBatchLocked(items, now, w.flushItemsLocked)
+	return directAnswers.restoreWith(time.Now, directAnswers.flushItemsLocked)
 }
 
-// SaveDirectAnswers 在内核退出时调:把还没到期的元素写进存档(开关关着就删掉存档)
+// SaveDirectAnswers preserves any unfinished restore across shutdown.
 func SaveDirectAnswers() error {
-	w := directAnswers
-	if w.flagPath == "" {
-		return nil
-	}
-	w.access.Lock()
-	defer w.access.Unlock()
-	now := time.Now()
-	if !w.syncFlagLocked(now, true, os.ReadFile) || len(w.added) == 0 {
-		_ = os.Remove(w.statePath)
-		return nil
-	}
-	data, err := encodeDirectAnswerState(w.flagKey, now, w.added)
-	if err != nil {
-		return err
-	}
-	tmp := w.statePath + ".tmp"
-	if err = os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, w.statePath)
+	return directAnswers.saveWith(time.Now)
 }
 
 // ResetDirectAnswers is called with the DNS rule publisher locked. Incrementing
@@ -110,10 +67,14 @@ func ResetDirectAnswers() error {
 	}
 	w.access.Lock()
 	defer w.access.Unlock()
+	w.stopRestoreLocked()
 	now := time.Now()
-	if !w.syncFlagLocked(now, true, os.ReadFile) {
+	if enabled, err := w.syncFlagLocked(now, true, os.ReadFile); !enabled {
 		w.resetEpoch.Add(1)
-		return nil
+		if err != nil {
+			return err
+		}
+		return w.removeArchiveLocked()
 	}
 	if err := w.flushLocked(nil, nil, nil, nil); err != nil {
 		w.nftBackoffUntil = now.Add(directAnswerNFTBackoff)
@@ -128,13 +89,7 @@ func ResetDirectAnswers() error {
 		w.lastNFTErr = err
 		return err
 	}
-	w.resetEpoch.Add(1)
-	w.nftBackoffUntil = time.Time{}
-	w.lastNFTErr = nil
-	w.added = make(map[netip.Addr]time.Time)
-	w.expiries = w.expiries[:0]
-	_ = os.Remove(w.statePath)
-	return nil
+	return w.finishResetLocked()
 }
 
 // PruneDirectAnswers 在入口名单(tun 的 route_address_set / route_exclude_address_set)变过之后调:站点集从代理 /
@@ -143,20 +98,10 @@ func ResetDirectAnswers() error {
 // 面板翻面时先写要进内核的、最后才把离开的那几份换成占位(panel/server/system/flip-files.mjs 的 applyFlipDiff),
 // 中途不会把还该放行的删掉;从直连切到代理 / 拒绝的方向由面板换钥匙、整个清空
 func PruneDirectAnswers() (int, error) {
-	w := directAnswers
-	if w.flagPath == "" {
-		return 0, nil
-	}
-	w.access.Lock()
-	defer w.access.Unlock()
-	now := time.Now()
-	if len(w.added) == 0 || !w.syncFlagLocked(now, true, os.ReadFile) {
-		return 0, nil
-	}
-	prune := directAnswersToPrune(w.added, now, WouldEnterKernel)
-	if len(prune) == 0 {
-		return 0, nil
-	}
+	return directAnswers.pruneWith(os.ReadFile, directAnswers.flushPruneLocked)
+}
+
+func (w *directAnswerWriter) flushPruneLocked(prune []netip.Addr) (directAnswerLookup, error) {
 	var del4, del6 []nftables.SetElement
 	for _, addr := range prune {
 		element := nftables.SetElement{Key: addrKey(addr)}
@@ -166,26 +111,21 @@ func PruneDirectAnswers() (int, error) {
 			del6 = append(del6, element)
 		}
 	}
-	if err := w.flushLocked(del4, nil, del6, nil); err != nil {
-		// 一批里有已经不在的(刚好到期)整批会被拒:逐个删,不在的跳过
-		w.conn, w.set4, w.set6 = nil, nil, nil
-		for _, addr := range prune {
-			element := []nftables.SetElement{{Key: addrKey(addr)}}
-			var one error
-			if addr.Is4() {
-				one = w.flushLocked(element, nil, nil, nil)
-			} else {
-				one = w.flushLocked(nil, nil, element, nil)
-			}
-			if one != nil {
-				w.conn, w.set4, w.set6 = nil, nil, nil
-			}
+	err := w.flushLocked(del4, nil, del6, nil)
+	if err == nil || w.conn == nil {
+		return nil, err
+	}
+	// Detach this connection before releasing the writer for keyed lookups.
+	// A retry must successfully reopen the sets, even if every key is gone.
+	conn, set4, set6 := w.conn, w.set4, w.set6
+	w.conn, w.set4, w.set6 = nil, nil, nil
+	return func(addr netip.Addr, deadline time.Time) error {
+		set := set4
+		if addr.Is6() {
+			set = set6
 		}
-	}
-	for _, addr := range prune {
-		delete(w.added, addr)
-	}
-	return len(prune), nil
+		return conn.OpenBoxLookupSetElement(set, addrKey(addr), deadline)
+	}, err
 }
 
 // flushItemsLocked 把一批地址写进集合:我们记着还在的先删再加(刷新超时),其余直接加。
@@ -283,23 +223,26 @@ func (w *directAnswerWriter) flushLocked(del4, add4, del6, add6 []nftables.SetEl
 		}
 		w.conn, w.set4, w.set6 = conn, set4, set6
 	}
-	if len(del4) > 0 {
-		if err := w.conn.SetDeleteElements(w.set4, del4); err != nil {
+	// Bound each nested list while keeping a live reply's evictions and
+	// additions in one atomic transaction. Restore separately limits the
+	// number of items per transaction to bound startup memory.
+	for chunk := range slices.Chunk(del4, directAnswerWriteChunk) {
+		if err := w.conn.SetDeleteElements(w.set4, chunk); err != nil {
 			return err
 		}
 	}
-	if len(add4) > 0 {
-		if err := w.conn.SetAddElements(w.set4, add4); err != nil {
+	for chunk := range slices.Chunk(add4, directAnswerWriteChunk) {
+		if err := w.conn.SetAddElements(w.set4, chunk); err != nil {
 			return err
 		}
 	}
-	if len(del6) > 0 {
-		if err := w.conn.SetDeleteElements(w.set6, del6); err != nil {
+	for chunk := range slices.Chunk(del6, directAnswerWriteChunk) {
+		if err := w.conn.SetDeleteElements(w.set6, chunk); err != nil {
 			return err
 		}
 	}
-	if len(add6) > 0 {
-		if err := w.conn.SetAddElements(w.set6, add6); err != nil {
+	for chunk := range slices.Chunk(add6, directAnswerWriteChunk) {
+		if err := w.conn.SetAddElements(w.set6, chunk); err != nil {
 			return err
 		}
 	}

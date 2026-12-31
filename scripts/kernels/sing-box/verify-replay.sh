@@ -1,5 +1,5 @@
 #!/bin/sh
-# Replay scripts/kernels/sing-box against official sing-box v1.14.4 and compare
+# Replay scripts/kernels/sing-box against official sing-box v1.14.11 and compare
 # the result with the patched source bundle locked in the own fixed release.
 #
 # Inputs come from scripts/kernels/kernels.lock.json:
@@ -108,7 +108,7 @@ mkdir -p "$WORK/golden"
 tar -xzf "$GOLDEN" -C "$WORK/golden" || die "解包锁定重放整树失败"
 [ -d "$WORK/golden/$SB_BASE_TOP" ] || die "锁定重放整树缺少顶层目录 $SB_BASE_TOP"
 
-# 3. replay official v1.14.4 + scripts/kernels/sing-box
+# 3. replay official v1.14.11 + scripts/kernels/sing-box
 hotfix_dir="$HERE"
 hotfix_go="${OPENBOX_GO_BINARY:-go}"
 command -v "$hotfix_go" >/dev/null 2>&1 || die "找不到 Go: $hotfix_go"

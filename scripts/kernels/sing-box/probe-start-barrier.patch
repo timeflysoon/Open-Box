@@ -1,0 +1,116 @@
+diff --git a/common/urltest/probe.go b/common/urltest/probe.go
+index 7580f76..3252ea4 100644
+--- a/common/urltest/probe.go
++++ b/common/urltest/probe.go
+@@ -8,14 +8,14 @@ import (
+ 	"github.com/sagernet/sing-box/adapter"
+ )
+ 
+-// ProbeResult keeps the original completion time when another consumer reuses
+-// a result. A cache read must never manufacture a second history sample.
++// ProbeResult keeps both original timestamps across shared and cached reads.
+ type ProbeResult struct {
+-	Status int
+-	Time   time.Time
+-	Delay  uint16
+-	Err    error
+-	Reused bool
++	Status    int
++	StartedAt time.Time
++	Time      time.Time
++	Delay     uint16
++	Err       error
++	Reused    bool
+ }
+ type probeKey struct{ tag, link string }
+ 
+@@ -23,6 +23,33 @@ type newerThanKey struct{}
+ 
+ type confirmingKey struct{}
+ 
++type probeStartedAfterKey struct{}
++
++// WithProbeStartedAfter prevents a TCP recovery check from repeatedly reusing
++// a cached pass that was already running when the dial failed. In-flight work
++// remains shared. Callers must also check StartedAt against the latest failure
++// after the probe returns, since another dial can fail while they wait.
++func WithProbeStartedAfter(ctx context.Context, after time.Time) context.Context {
++	return context.WithValue(ctx, probeStartedAfterKey{}, after)
++}
++
++func (r ProbeResult) reusable(ctx context.Context, interval time.Duration, force bool) bool {
++	if r.Err == nil && !r.StartedAt.IsZero() {
++		if after, ok := ctx.Value(probeStartedAfterKey{}).(time.Time); ok && !r.StartedAt.After(after) {
++			return false
++		}
++	}
++	if newerThan(r.Time, newerThanOf(ctx)) {
++		return true
++	}
++	if force {
++		return false
++	}
++	now := time.Now()
++	age, startAge := now.Sub(r.Time), now.Sub(r.StartedAt)
++	return age >= 0 && age < interval && (r.StartedAt.IsZero() || (startAge >= 0 && startAge < interval))
++}
++
+ // A pending recheck must not publish results for an outbound replaced in place.
+ type probeEpochKey struct{}
+ 
+@@ -67,7 +94,6 @@ func confirmingOf(ctx context.Context) bool {
+ type probeEntry struct {
+ 	quality *recentProbeQuality
+ 	generation  uint64
+-	startedAt   time.Time
+ 	previous    ProbeResult
+ 	done        chan struct{}
+ 	result      ProbeResult
+@@ -107,9 +133,7 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
+ 	if entry := s.probes[key]; entry != nil {
+ 		select {
+ 		case <-entry.done:
+-			age := time.Since(entry.result.Time)
+-			freshByStart := entry.startedAt.IsZero() || (time.Since(entry.startedAt) >= 0 && time.Since(entry.startedAt) < interval)
+-			if newerThan(entry.result.Time, newerThanOf(ctx)) || (!force && age >= 0 && age < interval && freshByStart) {
++			if entry.result.reusable(ctx, interval, force) {
+ 				result := entry.result
+ 				result.Reused = true
+ 				s.probeAccess.Unlock()
+@@ -163,9 +187,7 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
+ 	if entry := s.probes[key]; entry != nil {
+ 		select {
+ 		case <-entry.done:
+-			age := time.Since(entry.result.Time)
+-			freshByStart := entry.startedAt.IsZero() || (time.Since(entry.startedAt) >= 0 && time.Since(entry.startedAt) < interval)
+-			if newerThan(entry.result.Time, newerThanOf(ctx)) || (!force && age >= 0 && age < interval && freshByStart) {
++			if entry.result.reusable(ctx, interval, force) {
+ 				result := entry.result
+ 				result.Reused = true
+ 				s.probeAccess.Unlock()
+@@ -222,15 +244,14 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
+ 	entry.ticket = ticket
+ 	s.probeAccess.Unlock()
+ 	result := ProbeResult{Err: context.Canceled}
+-	var startedAt time.Time
+ 	if s.probePacer().waitValid(ticket, entry.invalidated) {
+ 		// Anchor fixed-cadence reuse to actual probe execution start (after slot
+ 		// admission), never enqueue time, so multi-group callers reuse a freshly
+ 		// completed probe instead of re-enqueueing duplicates behind a long queue.
+-		startedAt = time.Now()
++		startedAt := time.Now()
+ 		status := 0
+ 		delay, err := run(context.WithValue(ctx, httpStatusKey{}, &status))
+-		result = ProbeResult{Time: time.Now(), Delay: delay, Err: err, Status: status}
++		result = ProbeResult{StartedAt: startedAt, Time: time.Now(), Delay: delay, Err: err, Status: status}
+ 		if errors.Is(err, context.Canceled) {
+ 			result = ProbeResult{Err: context.Canceled}
+ 		}
+@@ -253,7 +274,6 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
+ 		}
+ 		entry.quality.record(entry.previous, result)
+ 	}
+-	entry.startedAt = startedAt
+ 	entry.result = result
+ 	close(entry.done)
+ 	s.probeAccess.Unlock()

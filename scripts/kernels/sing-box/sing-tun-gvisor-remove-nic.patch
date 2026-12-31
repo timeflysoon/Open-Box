@@ -1,6 +1,8 @@
+diff --git a/stack_gvisor.go b/stack_gvisor.go
+index b09ec30..5e3eab5 100644
 --- a/stack_gvisor.go
 +++ b/stack_gvisor.go
-@@ -160,6 +160,11 @@
+@@ -162,6 +162,11 @@ func (t *GVisor) Close() error {
  	for _, endpoint := range t.stack.CleanupEndpoints() {
  		endpoint.Abort()
  	}

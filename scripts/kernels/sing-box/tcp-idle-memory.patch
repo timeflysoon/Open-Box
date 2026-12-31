@@ -1,6 +1,8 @@
+diff --git a/common/bufio/copy_direct_posix.go b/common/bufio/copy_direct_posix.go
+index d093ae2..ec8d43f 100644
 --- a/common/bufio/copy_direct_posix.go
 +++ b/common/bufio/copy_direct_posix.go
-@@ -137,9 +137,11 @@
+@@ -135,9 +135,11 @@ func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOpt
  		}
  		//goland:noinspection GoDirectComparisonOfErrors
  		if readErrno == unix.EAGAIN || readErrno == unix.EWOULDBLOCK {
@@ -12,7 +14,7 @@
  		} else {
  			w.readErr = nil
  		}
-@@ -166,15 +168,26 @@
+@@ -164,15 +166,26 @@ func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOpt
  	return false
  }
  
@@ -39,7 +41,7 @@
  		if w.readErr == io.EOF {
  			return nil, io.EOF
  		}
-@@ -184,6 +197,7 @@
+@@ -182,6 +195,7 @@ func (w *vectorisedSyscallReadWaiter) WaitReadBuffers() (buffers []*buf.Buffer,
  	for i := 0; i < w.readBuffers; i++ {
  		buffers[i] = w.buffers[i]
  		w.buffers[i] = nil

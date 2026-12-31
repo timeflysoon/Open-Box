@@ -21,7 +21,7 @@ hotfix_version=$SINGBOX_VERSION
 hotfix_tags=$SINGBOX_BUILD_TAGS
 hotfix_run_patch_tests
 # common/openbox 的 nftables / 连接跟踪那半只在 Linux 下编译:本机测试跑的是另一半,这里再按目标平台 vet 一遍
-CGO_ENABLED=0 GOOS=linux GOARCH="$hotfix_arch" "$hotfix_go" vet -tags "$hotfix_tags" ./common/openbox ./dns ./experimental/clashapi ./protocol/tun ./adapter/outbound ./common/dialer
+CGO_ENABLED=0 GOOS=linux GOARCH="$hotfix_arch" "$hotfix_go" vet -tags "$hotfix_tags" ./common/openbox ./dns ./experimental/clashapi ./protocol/tun ./adapter/outbound ./adapter/endpoint ./common/dialer ./common/urltest ./protocol/hysteria2 ./protocol/tuic ./protocol/anytls ./protocol/wireguard ./transport/wireguard
 hotfix_bundle="$hotfix_output/sing-box-$hotfix_version-linux-$hotfix_arch-musl"
 mkdir -p "$hotfix_bundle"
 hotfix_binary="$hotfix_bundle/sing-box"

@@ -1,25 +1,127 @@
+diff --git a/adapter/lifecycle.go b/adapter/lifecycle.go
+index 1e9922e..d8609bc 100644
+--- a/adapter/lifecycle.go
++++ b/adapter/lifecycle.go
+@@ -59,12 +59,17 @@ type LifecycleService interface {
+ 	Lifecycle
+ }
+ 
++type scopeCleanup struct {
++	component Lifecycle
++	close     func() error
++}
++
+ type Scope struct {
+ 	ctx      context.Context
+ 	cancel   context.CancelFunc
+ 	logger   log.ContextLogger
+ 	access   sync.Mutex
+-	cleanups []func() error
++	cleanups []scopeCleanup
+ 	children map[Lifecycle]*Scope
+ }
+ 
+@@ -84,7 +89,7 @@ func (s *Scope) Context() context.Context {
+ 
+ func (s *Scope) Add(cleanup func() error) {
+ 	s.access.Lock()
+-	s.cleanups = append(s.cleanups, cleanup)
++	s.cleanups = append(s.cleanups, scopeCleanup{close: cleanup})
+ 	s.access.Unlock()
+ }
+ 
+@@ -99,7 +104,7 @@ func (s *Scope) Start(name string, component Lifecycle, stage StartStage) error
+ 	if !loaded {
+ 		child = NewScope(s.ctx, s.logger)
+ 		s.children[component] = child
+-		s.cleanups = append(s.cleanups, func() error {
++		s.cleanups = append(s.cleanups, scopeCleanup{component: component, close: func() error {
+ 			done := LogElapsed(s.logger, "close ", name)
+ 			monitor := taskmonitor.New(s.logger, C.StopTimeout)
+ 			monitor.Start("close ", name)
+@@ -110,7 +115,7 @@ func (s *Scope) Start(name string, component Lifecycle, stage StartStage) error
+ 				return E.Cause(closeErr, "close ", name)
+ 			}
+ 			return nil
+-		})
++		}})
+ 	}
+ 	s.access.Unlock()
+ 	done := LogElapsed(s.logger, stage, " ", name)
+@@ -134,7 +139,7 @@ func (s *Scope) Close() error {
+ 	s.access.Unlock()
+ 	var cleanupErrors []error
+ 	for _, cleanup := range slices.Backward(cleanups) {
+-		cleanupErrors = append(cleanupErrors, E.Expand(cleanup())...)
++		cleanupErrors = append(cleanupErrors, E.Expand(cleanup.close())...)
+ 	}
+ 	return E.Errors(common.Filter(cleanupErrors, func(it error) bool {
+ 		return !E.IsClosed(it) && !E.IsCanceled(it)
+@@ -154,3 +159,23 @@ func LogElapsed(logger log.ContextLogger, description ...any) func() {
+ 		logger.Trace(prefix, " completed (", F.Seconds(time.Since(startTime).Seconds()), "s)")
+ 	}
+ }
++
++// CloseComponent detaches a runtime replacement from its parent before closing
++// it, releasing both cleanup closures and the component's child scope.
++func (s *Scope) CloseComponent(component Lifecycle) error {
++	s.access.Lock()
++	child := s.children[component]
++	delete(s.children, component)
++	cleanups := make([]scopeCleanup, 0, len(s.cleanups))
++	for _, cleanup := range s.cleanups {
++		if cleanup.component != component {
++			cleanups = append(cleanups, cleanup)
++		}
++	}
++	s.cleanups = cleanups
++	s.access.Unlock()
++	if child == nil {
++		return nil
++	}
++	return child.Close()
++}
+diff --git a/adapter/outbound.go b/adapter/outbound.go
+index 70c4be5..5e7e1e6 100644
+--- a/adapter/outbound.go
++++ b/adapter/outbound.go
+@@ -47,6 +47,7 @@ type OutboundManager interface {
+ 	Outbounds() []Outbound
+ 	Outbound(tag string) (Outbound, bool)
+ 	Default() Outbound
++	Remove(tag string) error
+ 	Create(ctx context.Context, router Router, logger log.ContextLogger, tag string, outboundType string, options any) error
+ }
+ 
+diff --git a/adapter/outbound/manager.go b/adapter/outbound/manager.go
+index e05d7aa..1ec8120 100644
 --- a/adapter/outbound/manager.go
 +++ b/adapter/outbound/manager.go
-@@ -15,6 +15,9 @@
+@@ -16,6 +16,9 @@ import (
  var _ adapter.OutboundManager = (*Manager)(nil)
  
  type Manager struct {
-+	updateAccess            sync.Mutex
-+	scope                   *adapter.Scope
-+	stage                   adapter.StartStage
- 	registry                adapter.OutboundRegistry
- 	endpoint                adapter.EndpointManager
- 	defaultTag              string
-@@ -40,6 +43,8 @@
++	updateAccess    sync.Mutex
++	scope           *adapter.Scope
++	stage           adapter.StartStage
+ 	registry        adapter.OutboundRegistry
+ 	endpoint        adapter.EndpointManager
+ 	defaultTag      string
+@@ -63,9 +66,11 @@ func (m *Manager) Initialize(defaultOutboundFallback func() (adapter.Outbound, e
+ }
  
  func (m *Manager) Start(stage adapter.StartStage, scope *adapter.Scope) error {
- 	m.access.Lock()
+-	m.access.RLock()
++	m.access.Lock()
 +	m.scope = scope
 +	m.stage = stage
- 	if stage == adapter.StartStateInitialize {
- 		if m.defaultTag != "" && m.defaultOutbound == nil {
- 			defaultEndpoint, loaded := m.endpoint.Get(m.defaultTag)
-@@ -166,24 +171,132 @@
+ 	sortedOutbounds := m.sortedOutbounds
+-	m.access.RUnlock()
++	m.access.Unlock()
+ 	for _, outbound := range sortedOutbounds {
+ 		if endpoint, isEndpoint := outbound.(adapter.Endpoint); isEndpoint {
+ 			if stage == adapter.StartStateStart {
+@@ -162,24 +167,140 @@ func (m *Manager) Default() adapter.Outbound {
  	return m.defaultOutbound
  }
  
@@ -61,8 +163,6 @@
 -	_, loaded := m.outboundByTag[tag]
  	if loaded {
 -		return E.New("duplicate outbound tag: ", tag)
--	}
--	m.outbounds = append(m.outbounds, outbound)
 +		index := common.Index(m.outbounds, func(it adapter.Outbound) bool { return it == old })
 +		if index < 0 {
 +			m.access.Unlock()
@@ -72,10 +172,16 @@
 +			return E.New("replaced outbound disappeared: ", tag)
 +		}
 +		m.outbounds = openboxWithout(m.outbounds, index)
-+	}
+ 	}
+-	m.outbounds = append(m.outbounds, outbound)
 +	m.outbounds = append(append([]adapter.Outbound(nil), m.outbounds...), outbound)
  	m.outboundByTag[tag] = outbound
 -	if tag == m.defaultTag || (m.defaultTag == "" && m.defaultOutbound == nil) {
++	if loaded {
++		if sortedIndex := common.Index(m.sortedOutbounds, func(it adapter.Outbound) bool { return it == old }); sortedIndex >= 0 {
++			m.sortedOutbounds = openboxWithout(m.sortedOutbounds, sortedIndex)
++		}
++	}
 +	if tag == m.defaultTag || (loaded && m.defaultOutbound == old) || (m.defaultTag == "" && m.defaultOutbound == nil) {
  		m.defaultOutbound = outbound
  	}
@@ -113,6 +219,9 @@
 +	}
 +	delete(m.outboundByTag, tag)
 +	m.outbounds = openboxWithout(m.outbounds, index)
++	if sortedIndex := common.Index(m.sortedOutbounds, func(it adapter.Outbound) bool { return it == outbound }); sortedIndex >= 0 {
++		m.sortedOutbounds = openboxWithout(m.sortedOutbounds, sortedIndex)
++	}
 +	if m.defaultOutbound == outbound {
 +		m.defaultOutbound = nil
 +		if len(m.outbounds) > 0 {
@@ -160,9 +269,11 @@
 +	defer m.access.RUnlock()
 +	return m.openboxDependents(tag)
 +}
+diff --git a/common/dialer/detour.go b/common/dialer/detour.go
+index b2fc3ef..aac3bfc 100644
 --- a/common/dialer/detour.go
 +++ b/common/dialer/detour.go
-@@ -51,7 +51,21 @@
+@@ -51,7 +51,21 @@ func InitializeDetour(dialer N.Dialer) error {
  
  func (d *DetourDialer) Dialer() (N.Dialer, error) {
  	d.initOnce.Do(d.init)
@@ -185,9 +296,11 @@
  }
  
  func (d *DetourDialer) init() {
+diff --git a/experimental/clashapi/server.go b/experimental/clashapi/server.go
+index a8c99af..227bc4a 100644
 --- a/experimental/clashapi/server.go
 +++ b/experimental/clashapi/server.go
-@@ -127,6 +127,8 @@
+@@ -127,6 +127,8 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
  		r.Mount("/profile", profileRouter())
  		r.Mount("/cache", cacheRouter(ctx))
  		r.Mount("/dns", dnsRouter(s.dnsRouter))
@@ -196,94 +309,3 @@
  
  		s.setupMetaAPI(r)
  	})
---- a/adapter/outbound.go
-+++ b/adapter/outbound.go
-@@ -47,6 +47,7 @@
- 	Outbounds() []Outbound
- 	Outbound(tag string) (Outbound, bool)
- 	Default() Outbound
-+	Remove(tag string) error
- 	Create(ctx context.Context, router Router, logger log.ContextLogger, tag string, outboundType string, options any) error
- }
- 
---- a/adapter/lifecycle.go
-+++ b/adapter/lifecycle.go
-@@ -59,12 +59,17 @@
- 	Lifecycle
- }
- 
-+type scopeCleanup struct {
-+	component Lifecycle
-+	close     func() error
-+}
-+
- type Scope struct {
- 	ctx      context.Context
- 	cancel   context.CancelFunc
- 	logger   log.ContextLogger
- 	access   sync.Mutex
--	cleanups []func() error
-+	cleanups []scopeCleanup
- 	children map[Lifecycle]*Scope
- }
- 
-@@ -84,7 +89,7 @@
- 
- func (s *Scope) Add(cleanup func() error) {
- 	s.access.Lock()
--	s.cleanups = append(s.cleanups, cleanup)
-+	s.cleanups = append(s.cleanups, scopeCleanup{close: cleanup})
- 	s.access.Unlock()
- }
- 
-@@ -99,7 +104,7 @@
- 	if !loaded {
- 		child = NewScope(s.ctx, s.logger)
- 		s.children[component] = child
--		s.cleanups = append(s.cleanups, func() error {
-+		s.cleanups = append(s.cleanups, scopeCleanup{component: component, close: func() error {
- 			done := LogElapsed(s.logger, "close ", name)
- 			monitor := taskmonitor.New(s.logger, C.StopTimeout)
- 			monitor.Start("close ", name)
-@@ -110,7 +115,7 @@
- 				return E.Cause(closeErr, "close ", name)
- 			}
- 			return nil
--		})
-+		}})
- 	}
- 	s.access.Unlock()
- 	done := LogElapsed(s.logger, stage, " ", name)
-@@ -134,7 +139,7 @@
- 	s.access.Unlock()
- 	var cleanupErrors []error
- 	for _, cleanup := range slices.Backward(cleanups) {
--		cleanupErrors = append(cleanupErrors, E.Expand(cleanup())...)
-+		cleanupErrors = append(cleanupErrors, E.Expand(cleanup.close())...)
- 	}
- 	return E.Errors(common.Filter(cleanupErrors, func(it error) bool {
- 		return !E.IsClosed(it) && !E.IsCanceled(it)
-@@ -154,3 +159,23 @@
- 		logger.Trace(prefix, " completed (", F.Seconds(time.Since(startTime).Seconds()), "s)")
- 	}
- }
-+
-+// CloseComponent detaches a runtime replacement from its parent before closing
-+// it, releasing both cleanup closures and the component's child scope.
-+func (s *Scope) CloseComponent(component Lifecycle) error {
-+	s.access.Lock()
-+	child := s.children[component]
-+	delete(s.children, component)
-+	cleanups := make([]scopeCleanup, 0, len(s.cleanups))
-+	for _, cleanup := range s.cleanups {
-+		if cleanup.component != component {
-+			cleanups = append(cleanups, cleanup)
-+		}
-+	}
-+	s.cleanups = cleanups
-+	s.access.Unlock()
-+	if child == nil {
-+		return nil
-+	}
-+	return child.Close()
-+}

@@ -1,6 +1,8 @@
+diff --git a/common/urltest/probe.go b/common/urltest/probe.go
+index 9ddcc1d..4c6a79a 100644
 --- a/common/urltest/probe.go
 +++ b/common/urltest/probe.go
-@@ -65,6 +65,7 @@
+@@ -65,6 +65,7 @@ func confirmingOf(ctx context.Context) bool {
  }
  
  type probeEntry struct {
@@ -8,7 +10,7 @@
  	generation  uint64
  	previous    ProbeResult
  	done        chan struct{}
-@@ -140,6 +141,7 @@
+@@ -140,6 +141,7 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  		if previous.invalidated != nil {
  			entry.invalidated = previous.invalidated
  		}
@@ -16,16 +18,16 @@
  		entry.previous = previous.result
  		if entry.previous.Time.IsZero() {
  			entry.previous = previous.previous
-@@ -173,6 +175,12 @@
- 	if current && result.Err == nil {
+@@ -174,6 +176,12 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  		entry.history = &adapter.URLTestHistory{Time: result.Time, Delay: result.Delay}
  		s.StoreURLTestHistory(tag, entry.history)
-+	}
+ 	}
 +	if current && !errors.Is(result.Err, context.Canceled) && s.Bandwidth().Enabled() {
 +		if entry.quality == nil {
 +			entry.quality = new(recentProbeQuality)
 +		}
 +		entry.quality.record(entry.previous, result)
- 	}
++	}
  	entry.result = result
  	close(entry.done)
+ 	s.probeAccess.Unlock()

@@ -10,8 +10,8 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
 
-// 随包快照必须保持 526 的默认外观:这几个值是面板「前端面板」页签上看得见的默认值,
-// 改动它们等于改默认外观,测试盯住它们。上游 526 新装默认开启面板背景。
+// 随包快照必须保持 530 的默认外观:这几个值是面板「前端面板」页签上看得见的默认值,
+// 改动它们等于改默认外观,测试盯住它们。上游 530 新装默认开启面板背景。
 func TestDefaultEntriesMatchUpstream509(t *testing.T) {
 	e, err := DefaultEntries()
 	if err != nil {
@@ -19,11 +19,11 @@ func TestDefaultEntriesMatchUpstream509(t *testing.T) {
 	}
 	want := map[string]string{
 		"config/corner-radius":              "16",
-		"config/dashboard-transparent":      "75",
-		"config/blur-intensity":             "7",
+		"config/dashboard-transparent":      "80",
+		"config/blur-intensity":             "10",
 		"config/theme-mode":                 "system",
 		"config/custom-background-enabled":  "true",
-		"config/custom-background-image":    "local-image-1788361724032",
+		"config/custom-background-image":    "local-image-bg-seed-06",
 		"config/use-large-proxy-group-icon": "true",
 	}
 	for k, v := range want {
@@ -31,8 +31,8 @@ func TestDefaultEntriesMatchUpstream509(t *testing.T) {
 			t.Errorf("%s = %q(存在=%v),上游是 %q", k, got, ok, v)
 		}
 	}
-	if len(e) != 81 {
-		t.Errorf("随包默认设置应为 81 条(上游 80 条 + 面板背景开启),实际 %d", len(e))
+	if len(e) != 84 {
+		t.Errorf("随包默认设置应为 84 条(上游 530 快照),实际 %d", len(e))
 	}
 	for k := range e {
 		if !strings.HasPrefix(k, SettingPrefix) || strings.HasPrefix(k, "config/access-") {
@@ -41,7 +41,7 @@ func TestDefaultEntriesMatchUpstream509(t *testing.T) {
 	}
 }
 
-// 默认背景图必须是随包那张 JPEG,与上游 v0.1.526 的 background-image.txt 字节一致。
+// 默认背景图必须是随包那张 JPEG,与上游 v0.1.530 的 background-image.txt 字节一致。
 func TestDefaultBackgroundIsUpstreamJPEG(t *testing.T) {
 	b := DefaultBackground()
 	const prefix = "data:image/jpeg;base64,"
@@ -55,9 +55,9 @@ func TestDefaultBackgroundIsUpstreamJPEG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("默认背景图 base64 解码失败: %v", err)
 	}
-	const wantSHA256 = "77479b6de9584e4a904de9e9215179dd2e9b3da4ebdd0e648c79d01207a066e8"
+	const wantSHA256 = "9e1f19dcbead9bc3c1b64647f612e1335c25bc762f42c5c314423955953cb0a5"
 	if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != wantSHA256 {
-		t.Fatalf("默认背景图 SHA256 = %s,应为 526 随包值 %s", got, wantSHA256)
+		t.Fatalf("默认背景图 SHA256 = %s,应为 530 随包值 %s", got, wantSHA256)
 	}
 }
 
@@ -94,14 +94,14 @@ func TestSeedOnFreshInstall(t *testing.T) {
 	if got := rows["config/corner-radius"]; got != "16" {
 		t.Errorf("corner-radius 落库为 %q,应为 16", got)
 	}
-	if got := rows["config/dashboard-transparent"]; got != "75" {
-		t.Errorf("dashboard-transparent 落库为 %q,应为 75", got)
+	if got := rows["config/dashboard-transparent"]; got != "80" {
+		t.Errorf("dashboard-transparent 落库为 %q,应为 80", got)
 	}
 	if got := rows["config/custom-background-enabled"]; got != "true" {
 		t.Errorf("custom-background-enabled 落库为 %q,应为 true", got)
 	}
-	if got := rows["config/custom-background-image"]; got != "local-image-1788361724032" {
-		t.Errorf("custom-background-image 落库为 %q,应为 526 默认背景", got)
+	if got := rows["config/custom-background-image"]; got != "local-image-bg-seed-06" {
+		t.Errorf("custom-background-image 落库为 %q,应为 530 默认背景", got)
 	}
 	// 背景图:上游写裸 data URL(不是 JSON),main 读的时候自己兼容
 	raw, ok, err := st.SettingRaw(BackgroundKey)
@@ -181,11 +181,11 @@ func TestRepairAddsDefaultBackgroundOnce(t *testing.T) {
 	if got, _, _ := st.SettingRaw("config/custom-background-enabled"); got != "true" {
 		t.Fatalf("默认背景开关应写成 true,实际 %q", got)
 	}
-	if got, _, _ := st.SettingRaw("config/dashboard-transparent"); got != "75" {
-		t.Errorf("透明度应改成 75,实际 %q", got)
+	if got, _, _ := st.SettingRaw("config/dashboard-transparent"); got != "80" {
+		t.Errorf("透明度应改成 80,实际 %q", got)
 	}
-	if got, _, _ := st.SettingRaw("config/blur-intensity"); got != "7" {
-		t.Errorf("模糊应改成 7,实际 %q", got)
+	if got, _, _ := st.SettingRaw("config/blur-intensity"); got != "10" {
+		t.Errorf("模糊应改成 10,实际 %q", got)
 	}
 	if _, done, _ := st.SettingRaw(RepairKey); !done {
 		t.Error("没打标记,下次启动会再补一遍")

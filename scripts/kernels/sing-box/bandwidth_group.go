@@ -131,9 +131,10 @@ func (s *LoadBalance) BandwidthHealthy(tag string) bool {
 	s.access.Lock()
 	defer s.access.Unlock()
 	window := s.freshWindow()
-	for _, m := range s.members {
+	for i := range s.members {
+		m := &s.members[i]
 		if m.outbound.Tag() == tag {
-			return m.state == balanceHealthy && m.failed[0].IsZero() && time.Since(m.checked) <= window
+			return m.tcpHealthyAt(time.Now(), window)
 		}
 	}
 	return false
@@ -162,28 +163,81 @@ func (g *URLTestGroup) collectHealthyProbesLocked(network string, now time.Time)
 		if probe.Delay == 0 {
 			probe.Delay = float64(h.Delay)
 		}
-		probe = g.history.Bandwidth().MergeQuality(tag, g.link, g.expected.String(), probe, now)
 		probes[tag] = probe
 		byTag[tag] = o
 	}
+	g.history.Bandwidth().MergeQualities(probes, g.link, g.expected.String(), now)
 	return probes, byTag
 }
 
-func (g *URLTestGroup) leafInterruptGroup(leafTag string) *interrupt.Group {
+func (g *URLTestGroup) qualityScoreContext(network string, now time.Time) businessScoreContext {
+	if g == nil || !g.bandwidthEnabled || g.history == nil {
+		return businessScoreContext{}
+	}
 	g.bandwidthAccess.Lock()
 	defer g.bandwidthAccess.Unlock()
-	if g.leafInterrupts == nil {
-		g.leafInterrupts = map[string]*interrupt.Group{}
+	probes, _ := g.collectHealthyProbesLocked(network, now)
+	if len(probes) == 0 {
+		return businessScoreContext{}
 	}
-	ig := g.leafInterrupts[leafTag]
+	bw := g.history.Bandwidth()
+	scores, _, fallback, downloadFail := bw.SelectionScores(probes, nil, now, g.nodeScoreWeights, false)
+	return businessScoreContext{scores: scores, fallback: fallback, downloadFail: downloadFail}
+}
+
+func (g *URLTestGroup) leafInterruptGroup(leafTag string, packet bool) *interrupt.Group {
+	g.leafAccess.Lock()
+	defer g.leafAccess.Unlock()
+	groups := &g.leafInterrupts
+	if packet {
+		groups = &g.packetInterrupts
+	}
+	if *groups == nil {
+		*groups = make(map[string]*interrupt.Group)
+	}
+	ig := (*groups)[leafTag]
 	if ig == nil {
 		ig = interrupt.NewGroup()
-		g.leafInterrupts[leafTag] = ig
+		(*groups)[leafTag] = ig
 	}
 	return ig
 }
 
+// A sticky lease, a fallback, or a dial finishing after a rank change may
+// attach to an already displaced member. Register after the flow is visible
+// so a concurrent recheck cannot discard an apparently empty group.
+func (g *URLTestGroup) trackDisplaced(tag string, ig *interrupt.Group, packet bool) {
+	if !g.interruptExternalConnections || g.history == nil {
+		return
+	}
+	network := N.NetworkTCP
+	if packet {
+		network = N.NetworkUDP
+	}
+	if tag == RealTag(g.current(network), network) {
+		return
+	}
+	link := g.ProbeLink()
+	if h := g.history.LoadProbeHistory(tag, link); (h == nil || h.Delay == 0) && !g.history.ProbePassRetired(tag, link) {
+		return
+	}
+	g.leafAccess.Lock()
+	defer g.leafAccess.Unlock()
+	retained := &g.retainedLeaves
+	if packet {
+		retained = &g.retainedPackets
+	}
+	if *retained == nil {
+		*retained = make(map[string]*interrupt.Group)
+	}
+	(*retained)[tag] = ig
+}
+
 func (g *URLTestGroup) attachLeafConn(leafTag string, conn net.Conn, isExternal bool) net.Conn {
+	return g.attachNetworkConn(leafTag, conn, isExternal, false)
+}
+
+func (g *URLTestGroup) attachNetworkConn(leafTag string, conn net.Conn, isExternal, packet bool) net.Conn {
 	if g == nil {
 		return conn
 	}
@@ -193,31 +247,148 @@ func (g *URLTestGroup) attachLeafConn(leafTag string, conn net.Conn, isExternal 
 		}
 		return conn
 	}
-	return g.leafInterruptGroup(leafTag).NewConn(conn, isExternal)
+	ig := g.leafInterruptGroup(leafTag, packet)
+	wrapped := ig.NewConn(conn, isExternal)
+	if isExternal {
+		g.trackDisplaced(leafTag, ig, packet)
+	}
+	return wrapped
+}
+
+func (g *URLTestGroup) attachPacketConn(leafTag string, conn net.PacketConn, isExternal bool) net.PacketConn {
+	if leafTag == "" {
+		return g.interruptGroup.NewPacketConn(conn, isExternal)
+	}
+	ig := g.leafInterruptGroup(leafTag, true)
+	wrapped := ig.NewPacketConn(conn, isExternal)
+	if isExternal {
+		g.trackDisplaced(leafTag, ig, true)
+	}
+	return wrapped
 }
 
 func (g *URLTestGroup) attachLeafCloser(leafTag string, closer io.Closer, isExternal bool) func() {
+	return g.attachNetworkCloser(leafTag, closer, isExternal, false)
+}
+
+func (g *URLTestGroup) attachNetworkCloser(leafTag string, closer io.Closer, isExternal, packet bool) func() {
 	if g == nil || leafTag == "" {
 		return func() {}
 	}
-	return g.leafInterruptGroup(leafTag).Add(closer, isExternal)
+	ig := g.leafInterruptGroup(leafTag, packet)
+	remove := ig.Add(closer, isExternal)
+	if isExternal {
+		g.trackDisplaced(leafTag, ig, packet)
+	}
+	return remove
+}
+
+// UsesExternalLeaf lets failure confirmation protect a connection even
+// after its leaf has lost the latency race, without changing SelectedTags.
+func (g *URLTestGroup) UsesExternalLeaf(tag string) bool {
+	if !g.interruptExternalConnections {
+		return false
+	}
+	g.leafAccess.Lock()
+	tcp, udp := g.leafInterrupts[tag], g.packetInterrupts[tag]
+	g.leafAccess.Unlock()
+	return tcp != nil && tcp.HasExternal() || udp != nil && udp.HasExternal()
+}
+
+func (g *URLTestGroup) hasHealthyReplacement(keep string) bool {
+	if !g.interruptExternalConnections || keep == "" || g.history == nil {
+		return false
+	}
+	h := g.history.LoadProbeHistory(keep, g.ProbeLink())
+	if h == nil || h.Delay == 0 {
+		return false
+	}
+	age := time.Since(h.Time)
+	return age >= 0 && age <= g.freshWindow()
+}
+
+// Only revisit displaced leaves with live flows, not every group member.
+// Keep TCP and UDP isolated: a healthy TCP winner need not support UDP.
+func (g *URLTestGroup) recheckRetainedLeaves(keepTCP, keepUDP string) {
+	g.leafAccess.Lock()
+	var failed []*interrupt.Group
+	recheck := func(retained map[string]*interrupt.Group, keep string) {
+		if len(retained) == 0 || !g.hasHealthyReplacement(keep) {
+			return
+		}
+		link := g.ProbeLink()
+		for tag, ig := range retained {
+			if tag == keep || !ig.HasExternal() {
+				delete(retained, tag)
+				continue
+			}
+			if h := g.history.LoadProbeHistory(tag, link); h == nil || h.Delay == 0 {
+				delete(retained, tag)
+				failed = append(failed, ig)
+			}
+		}
+	}
+	recheck(g.retainedLeaves, keepTCP)
+	recheck(g.retainedPackets, keepUDP)
+	g.leafAccess.Unlock()
+	for _, ig := range failed {
+		ig.InterruptExternal()
+	}
 }
 
 func (g *URLTestGroup) interruptStaleLeaves(keepTCP, keepUDP string) {
 	if g == nil {
 		return
 	}
-	g.bandwidthAccess.Lock()
-	var groups []*interrupt.Group
-	for tag, ig := range g.leafInterrupts {
-		if ig == nil || tag == keepTCP || tag == keepUDP {
-			continue
-		}
-		groups = append(groups, ig)
+	var activeWinners []string
+	if g.business != nil {
+		activeWinners = g.business.activeWinnerTags(time.Now())
 	}
-	g.bandwidthAccess.Unlock()
-	for _, ig := range groups {
-		ig.Interrupt(g.interruptExternalConnections)
+	link := g.ProbeLink()
+	g.leafAccess.Lock()
+	var healthy, failed []*interrupt.Group
+	collect := func(groups map[string]*interrupt.Group, retained *map[string]*interrupt.Group, keep string) {
+		if len(groups) == 0 {
+			return
+		}
+		canEvict := g.hasHealthyReplacement(keep)
+		for tag, ig := range groups {
+			if ig == nil || tag == keep {
+				delete(*retained, tag)
+				continue
+			}
+			if g.interruptExternalConnections && g.history != nil && ig.HasExternal() {
+				h := g.history.LoadProbeHistory(tag, link)
+				passed := h != nil && h.Delay > 0
+				if passed || (*retained)[tag] != nil || g.history.ProbePassRetired(tag, link) {
+					if !passed && canEvict {
+						delete(*retained, tag)
+						failed = append(failed, ig)
+						continue
+					}
+					if *retained == nil {
+						*retained = make(map[string]*interrupt.Group)
+					}
+					(*retained)[tag] = ig
+				}
+			} else {
+				delete(*retained, tag)
+			}
+			if !slices.Contains(activeWinners, tag) {
+				healthy = append(healthy, ig)
+			}
+		}
+	}
+	collect(g.leafInterrupts, &g.retainedLeaves, keepTCP)
+	collect(g.packetInterrupts, &g.retainedPackets, keepUDP)
+	g.leafAccess.Unlock()
+	// A ranking change only moves new traffic. Internal streams still
+	// follow the winner, while confirmed failures retain hard eviction.
+	for _, ig := range healthy {
+		ig.Interrupt(false)
+	}
+	for _, ig := range failed {
+		ig.Interrupt(true)
 	}
 }
 
@@ -233,10 +404,7 @@ func (g *URLTestGroup) triggerColdStartProbe(outbound adapter.Outbound) {
 	if g.history.UpgradeProbe(tag, probeLink, urltest.PriorityCritical) {
 		return
 	}
-	g.access.Lock()
-	started := g.started
-	g.access.Unlock()
-	if !started || g.ctx == nil || g.ctx.Err() != nil || g.outbound == nil {
+	if !g.started.Load() || g.ctx == nil || g.ctx.Err() != nil || g.outbound == nil {
 		return
 	}
 	leaf, ok := g.outbound.Outbound(tag)
@@ -448,8 +616,66 @@ func (g *URLTestGroup) selectBandwidth(network string, old adapter.Outbound) (ad
 	}
 	return selected, true
 }
-func (s *LoadBalance) reserveBandwidthLocked(network string, tried map[int]bool, destination ...M.Socksaddr) (int, int, bool, string) {
+func (s *LoadBalance) reserveBandwidthLocked(network string, tried map[int]bool, destination ...M.Socksaddr) (int, int, bool) {
+	picked, candidates, ok, _ := s.reserveBandwidthBusinessLocked(network, tried, nil, destination...)
+	return picked, candidates, ok
+}
+
+// Scratch lives only for one synchronous pick. Keep the complete probes
+// (including tried members) for the score floor, but only order untried tags.
+// Reusing storage must never reuse a ranking, an exclusion or a node name.
+type balanceCandidates struct {
+	indices []int
+	tags    []string
+	probes  map[string]urltest.ProbeQuality
+	tried   map[string]bool
+}
+
+func (c *balanceCandidates) add(i int, tag string, probe urltest.ProbeQuality, tried bool) {
+	if c.probes == nil {
+		c.probes = make(map[string]urltest.ProbeQuality)
+	}
+	c.probes[tag] = probe
+	if tried {
+		if c.tried == nil {
+			c.tried = make(map[string]bool)
+		}
+		c.tried[tag] = true
+		return
+	}
+	c.indices = append(c.indices, i)
+	c.tags = append(c.tags, tag)
+}
+
+func (c *balanceCandidates) reset() {
+	clear(c.probes)
+	clear(c.tried)
+	clear(c.tags)
+	c.tags = c.tags[:0]
+	c.indices = c.indices[:0]
+}
+
+type balancePickScratch struct {
+	known, unknown balanceCandidates
+	eligible       []int
+}
+
+// A few concurrent reservations can cover many groups. Avoid permanently
+// retaining a full candidate table per group, especially after hot replacement.
+const maxPooledBalanceMembers = 512
+
+var balancePickPool = sync.Pool{New: func() any { return new(balancePickScratch) }}
+
+func (b *balancePickScratch) release() {
+	b.known.reset()
+	b.unknown.reset()
+	b.eligible = b.eligible[:0]
+	balancePickPool.Put(b)
+}
+
+func (s *LoadBalance) reserveBandwidthBusinessLocked(network string, tried map[int]bool, business *balanceBusinessSelection, destination ...M.Socksaddr) (int, int, bool, string) {
 	now := time.Now()
+	conditions := s.business.balanceConditions(business, now)
 	window := s.freshWindow()
 	ni := 0
 	if N.NetworkName(network) == N.NetworkUDP {
@@ -457,23 +683,30 @@ func (s *LoadBalance) reserveBandwidthLocked(network string, tried map[int]bool,
 	}
 	bw := s.history.Bandwidth()
 	useDownloadTier := urltest.DownloadWeightEnabled(s.nodeScoreWeights)
+	var scratch *balancePickScratch
+	if len(s.members) <= maxPooledBalanceMembers {
+		scratch = balancePickPool.Get().(*balancePickScratch)
+		defer scratch.release()
+	} else {
+		scratch = new(balancePickScratch)
+	}
+	known, unknown := &scratch.known, &scratch.unknown
 	for failedPass := 0; failedPass < 2; failedPass++ {
 		wantZeroFailed := failedPass == 0
-		knownIndices := []int{}
-		knownTags := []string{}
-		knownProbes := map[string]urltest.ProbeQuality{}
-		var knownTriedTags map[string]bool
-		unknownIndices := []int{}
-		unknownTags := []string{}
-		unknownProbes := map[string]urltest.ProbeQuality{}
-		var unknownTriedTags map[string]bool
+		if !wantZeroFailed {
+			known.reset()
+			unknown.reset()
+		}
 		for step := 0; step < len(s.members); step++ {
 			i := (s.cursor + step) % len(s.members)
 			m := &s.members[i]
 			if !slices.Contains(m.outbound.Network(), N.NetworkName(network)) || m.state == balanceDown || m.state == balanceRecovering {
 				continue
 			}
-			if ni == 0 && len(destination) > 0 && s.targetExcludedLocked(i, destination[0], now) {
+			if ni == 0 && len(destination) > 0 && s.targetExcludedBusinessLocked(i, destination[0], now, business) {
+				continue
+			}
+			if conditions[m.outbound] == balanceExcluded {
 				continue
 			}
 			s.clearExpiredUDPFailureLocked(m, now)
@@ -482,66 +715,50 @@ func (s *LoadBalance) reserveBandwidthLocked(network string, tried map[int]bool,
 			}
 			tag := m.outbound.Tag()
 			if m.state == balanceUnknown {
-				unknownProbes[tag] = bw.MergeQuality(tag, s.link, s.expected.String(), urltest.ProbeQuality{}, now)
-				if tried[i] {
-					if unknownTriedTags == nil {
-						unknownTriedTags = make(map[string]bool)
-					}
-					unknownTriedTags[tag] = true
-					continue
-				}
-				unknownIndices = append(unknownIndices, i)
-				unknownTags = append(unknownTags, tag)
+				unknown.add(i, tag, urltest.ProbeQuality{}, tried[i])
 				continue
 			}
 			probe := urltest.ProbeQuality{}
-			if now.Sub(m.checked) <= window {
+			if !m.checked.After(now) && now.Sub(m.checked) <= window {
 				probe = m.quality
 				if probe.Delay == 0 {
 					probe.Delay = float64(m.delay)
 				}
 			}
-			probe = bw.MergeQuality(tag, s.link, s.expected.String(), probe, now)
-			knownProbes[tag] = probe
-			if tried[i] {
-				if knownTriedTags == nil {
-					knownTriedTags = make(map[string]bool)
-				}
-				knownTriedTags[tag] = true
-				continue
-			}
-			knownIndices = append(knownIndices, i)
-			knownTags = append(knownTags, tag)
+			known.add(i, tag, probe, tried[i])
 		}
-		if len(knownIndices) == 0 && len(unknownIndices) == 0 {
+		if len(known.indices) == 0 && len(unknown.indices) == 0 {
 			continue
 		}
+		expected := s.expected.String()
+		bw.MergeQualities(known.probes, s.link, expected, now)
+		bw.MergeQualities(unknown.probes, s.link, expected, now)
 		coldUpgradeTag := ""
-		if useDownloadTier && len(unknownIndices) > 0 {
+		if useDownloadTier && len(unknown.indices) > 0 {
 			maxKnownTier := -1
-			for _, tag := range knownTags {
+			for _, tag := range known.tags {
 				if tier := bw.BandwidthTier(tag, now, s.nodeScoreWeights); tier > maxKnownTier {
 					maxKnownTier = tier
 				}
 			}
 			maxUnknownTier := -1
-			for _, tag := range unknownTags {
+			for _, tag := range unknown.tags {
 				if tier := bw.BandwidthTier(tag, now, s.nodeScoreWeights); tier > maxUnknownTier {
 					maxUnknownTier = tier
 				}
 			}
 			if maxUnknownTier > maxKnownTier {
-				coldIndices := make([]int, 0, len(unknownIndices))
-				coldTags := make([]string, 0, len(unknownTags))
-				coldProbes := make(map[string]urltest.ProbeQuality, len(unknownProbes))
-				for tag, probe := range unknownProbes {
+				coldIndices := make([]int, 0, len(unknown.indices))
+				coldTags := make([]string, 0, len(unknown.tags))
+				coldProbes := make(map[string]urltest.ProbeQuality, len(unknown.probes))
+				for tag, probe := range unknown.probes {
 					if bw.BandwidthTier(tag, now, s.nodeScoreWeights) == maxUnknownTier {
 						coldProbes[tag] = probe
 					}
 				}
-				for idx, tag := range unknownTags {
+				for idx, tag := range unknown.tags {
 					if bw.BandwidthTier(tag, now, s.nodeScoreWeights) == maxUnknownTier {
-						coldIndices = append(coldIndices, unknownIndices[idx])
+						coldIndices = append(coldIndices, unknown.indices[idx])
 						coldTags = append(coldTags, tag)
 					}
 				}
@@ -549,8 +766,8 @@ func (s *LoadBalance) reserveBandwidthLocked(network string, tried map[int]bool,
 					// Only route real traffic to unprobed nodes when no confirmed
 					// healthy node is available. Otherwise keep traffic on healthy
 					// nodes and fast-track probing the top high-bandwidth unknown node.
-					if len(knownIndices) == 0 {
-						_, weights, ok := bw.LoadBalanceWeightsForUntried(coldProbes, unknownTriedTags, now, s.nodeScoreWeights)
+					if len(known.indices) == 0 {
+						_, weights, ok := bw.LoadBalanceWeightsForUntried(coldProbes, unknown.tried, now, s.nodeScoreWeights)
 						if !ok || len(weights) == 0 {
 							weights = make(map[string]float64, len(coldTags))
 							for _, tag := range coldTags {
@@ -604,18 +821,118 @@ func (s *LoadBalance) reserveBandwidthLocked(network string, tried map[int]bool,
 				}
 			}
 		}
-		if len(knownIndices) == 0 {
+		if len(known.indices) == 0 {
 			return -1, 0, false, ""
 		}
-		indices := knownIndices
-		tags := knownTags
-		fullProbes := knownProbes
-		triedTags := knownTriedTags
-		_, weights, ok := bw.LoadBalanceWeightsForUntried(fullProbes, triedTags, now, s.nodeScoreWeights)
+		indices := known.indices
+		tags := known.tags
+		fullProbes := known.probes
+		triedTags := known.tried
+		scores, weights, ok := bw.LoadBalanceWeightsForUntried(fullProbes, triedTags, now, s.nodeScoreWeights)
 		if !ok || len(weights) == 0 {
 			return -1, 0, false, ""
 		}
-		picked := bw.PickWithPreference(tags, weights, s.Tag(), nil)
+		var prefer func(int, []int) int
+		if business != nil && business.downloadKey.destination.IsValid() && len(s.downloads) != 0 {
+			conditions = s.downloadConditionsLocked(business.downloadKey, conditions, weights, now)
+		}
+		if business != nil && (business.observe || len(conditions) != 0) && (business.choose || business.hedge) {
+			degraded := func(idx int) bool {
+				return conditions[s.members[indices[idx]].outbound] == balanceDegraded
+			}
+			scoreCtx := businessScoreContext{scores: scores}
+			origWeights := weights
+			qualifiedBaseline := -1
+			allQualifiedNeedEscape := true
+			for idx, tag := range tags {
+				if weights[tag] > 0 {
+					if qualifiedBaseline < 0 || weights[tag] > weights[tags[qualifiedBaseline]] {
+						qualifiedBaseline = idx
+					}
+					if !degraded(idx) {
+						allQualifiedNeedEscape = false
+					}
+				}
+			}
+			if allQualifiedNeedEscape {
+				// Ordinary picks only admit scored peers. Recompute scores for
+				// omitted bandwidth tiers only when actually opening those tiers.
+				scoreCtx.fallback = bw.AllQualityScores(fullProbes, now, s.nodeScoreWeights)
+				escapeWeights := make(map[string]float64, len(tags))
+				for k, v := range weights {
+					escapeWeights[k] = v
+				}
+				bestFallbackTier := -1
+				for idx, tag := range tags {
+					if escapeWeights[tag] > 0 || degraded(idx) {
+						continue
+					}
+					if tier := bw.BandwidthTier(tag, now, s.nodeScoreWeights); tier > bestFallbackTier {
+						bestFallbackTier = tier
+					}
+				}
+				for _, tag := range tags {
+					if escapeWeights[tag] > 0 {
+						continue
+					}
+					if bestFallbackTier >= 0 && bw.BandwidthTier(tag, now, s.nodeScoreWeights) < bestFallbackTier {
+						continue
+					}
+					escapeWeights[tag] = urltest.LoadBalanceWeightForScore(scoreCtx.fallback[tag])
+					if bw.IsDownloadFailed(tag, now, s.nodeScoreWeights) {
+						if scoreCtx.downloadFail == nil {
+							scoreCtx.downloadFail = make(map[string]bool)
+						}
+						scoreCtx.downloadFail[tag] = true
+					}
+				}
+				weights = escapeWeights
+			}
+			if len(conditions) > 0 {
+				// Cap the penalty relative to a usable peer so a strong generic
+				// probe cannot undo a confirmed problem on this destination.
+				minHealthy := 0.0
+				for idx, tag := range tags {
+					if w := weights[tag]; w > 0 && !degraded(idx) && (minHealthy == 0 || w < minHealthy) {
+						minHealthy = w
+					}
+				}
+				if minHealthy > 0 {
+					for idx, tag := range tags {
+						if w := weights[tag]; w > 0 && degraded(idx) {
+							weights[tag] = min(w, minHealthy) / balanceDegradedCost
+						}
+					}
+				}
+			}
+			prefer = func(baseline int, available []int) int {
+				eligible := scratch.eligible[:0]
+				// PickWithPreference admits idle peers at every weight. Do not
+				// let a retained winner or trial undo the occupancy penalty.
+				spillover := degraded(baseline)
+				for _, index := range available {
+					if spillover || !degraded(index) {
+						eligible = append(eligible, indices[index])
+					}
+				}
+				scratch.eligible = eligible
+				logicalBaseline := indices[baseline]
+				if allQualifiedNeedEscape && qualifiedBaseline >= 0 && origWeights[tags[baseline]] <= 0 {
+					logicalBaseline = indices[qualifiedBaseline]
+				}
+				chosen := s.preferBusinessWithScoresLocked(logicalBaseline, eligible, business, scoreCtx, now, window)
+				for index, member := range indices {
+					if member == chosen {
+						if slices.Contains(eligible, member) {
+							return index
+						}
+						break
+					}
+				}
+				return baseline
+			}
+		}
+		picked := bw.PickWithPreference(tags, weights, s.Tag(), prefer)
 		if picked < 0 {
 			return -1, 0, false, ""
 		}
@@ -638,10 +955,7 @@ func (s *URLTest) AccelerateBandwidthProbes() {
 		return
 	}
 	g := s.group
-	g.access.Lock()
-	started := g.started
-	g.access.Unlock()
-	if !started || g.ctx == nil || g.ctx.Err() != nil || g.outbound == nil {
+	if !g.started.Load() || g.ctx == nil || g.ctx.Err() != nil || g.outbound == nil {
 		return
 	}
 	if !g.accelRunning.CompareAndSwap(false, true) {

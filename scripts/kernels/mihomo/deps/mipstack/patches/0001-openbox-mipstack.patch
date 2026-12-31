@@ -1,5 +1,5 @@
 diff --git a/stack.go b/stack.go
-index 40e0799c0849b8bb459301440be65b948389f7c5..f28e94877e772e498d7482a9035cb388898ed959 100644
+index 40e0799..f28e948 100644
 --- a/stack.go
 +++ b/stack.go
 @@ -1595,6 +1595,31 @@ func (s *fairPacketScheduler) dequeue(closeCh <-chan struct{}) (packetQueueEntry

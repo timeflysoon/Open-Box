@@ -1,9 +1,9 @@
 package dns
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -64,10 +64,10 @@ func compileFilterRule(r filterRule, sets map[string]filterMatch) (filterMatch, 
 			return nil, fmt.Errorf("invalid DNS filter type %q", r.Type)
 		}
 		if len(r.Domain)+len(r.Suffix)+len(r.Keyword)+len(r.Regex) > 0 {
-			var builder trie.DomainSetBuilder
+			builder := trie.NewOpenBoxDomainSetBuilder(len(r.Domain) + 2*len(r.Suffix))
 			var exact, suffix, sub map[string]bool
 			for _, v := range r.Domain {
-				if v != "" && !strings.ContainsAny(v, "*+") && builder.Insert(v) == nil {
+				if v != "" && !strings.ContainsAny(v, "*+") && builder.InsertOpenBoxDNS(v, false) == nil {
 					continue
 				}
 				if exact == nil {
@@ -77,7 +77,7 @@ func compileFilterRule(r filterRule, sets map[string]filterMatch) (filterMatch, 
 			}
 			for _, v := range r.Suffix {
 				if strings.HasPrefix(v, ".") {
-					if len(v) > 1 && !strings.ContainsAny(v[1:], "*+") && builder.Insert(v) == nil {
+					if len(v) > 1 && !strings.ContainsAny(v[1:], "*+") && builder.InsertOpenBoxDNS(v, false) == nil {
 						continue
 					}
 					if sub == nil {
@@ -85,7 +85,7 @@ func compileFilterRule(r filterRule, sets map[string]filterMatch) (filterMatch, 
 					}
 					sub[strings.Clone(v[1:])] = true
 				} else {
-					if v != "" && !strings.ContainsAny(v, "*+") && builder.Insert("+."+v) == nil {
+					if v != "" && !strings.ContainsAny(v, "*+") && builder.InsertOpenBoxDNS(v, true) == nil {
 						continue
 					}
 					if suffix == nil {
@@ -211,16 +211,22 @@ func loadFilterWithStat(file string) (*filterSnapshot, os.FileInfo, error) {
 		return nil, nil, err
 	}
 	defer f.Close()
-	info, _ := f.Stat()
-	var doc filterDocument
-	dec := json.NewDecoder(bufio.NewReaderSize(f, 64*1024))
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	var doc *filterDocument
+	dec := json.NewDecoder(f)
 	dec.DisallowUnknownFields()
 	if err = dec.Decode(&doc); err != nil {
 		return nil, nil, err
 	}
+	if doc == nil || dec.Decode(&struct{}{}) != io.EOF {
+		return nil, nil, fmt.Errorf("expected a single DNS filter document")
+	}
 	sets := map[string]filterMatch{}
 	for tag, rs := range doc.Sets {
-		ms := []filterMatch{}
+		ms := make([]filterMatch, 0, len(rs))
 		for _, r := range rs {
 			m, e := compileFilterRule(r, nil)
 			if e != nil {
@@ -236,6 +242,8 @@ func loadFilterWithStat(file string) (*filterSnapshot, os.FileInfo, error) {
 			}
 			return false
 		}
+		// Release decoded domain lists before compiling subsequent large sets.
+		delete(doc.Sets, tag)
 	}
 	out := &filterSnapshot{}
 	var nameOf func(filterRule) string
@@ -374,8 +382,9 @@ type OpenBoxDNSPolicy struct {
 	snapshot        atomic.Pointer[filterSnapshot]
 	nextCheck       atomic.Int64
 	reloadMu        sync.Mutex
-	modified        time.Time
-	size            int64
+	activeFile      os.FileInfo
+	failedFile      os.FileInfo
+	retryAfter      time.Time
 }
 
 func NewOpenBoxDNSPolicy(o OpenBoxDNSPolicyOptions) (*OpenBoxDNSPolicy, error) {
@@ -397,48 +406,73 @@ func NewOpenBoxDNSPolicy(o OpenBoxDNSPolicyOptions) (*OpenBoxDNSPolicy, error) {
 			return nil, fmt.Errorf("Open-Box DNS filter: %w", err)
 		}
 		c.snapshot.Store(snapshot)
-		if info != nil {
-			c.modified = info.ModTime()
-			c.size = info.Size()
-		}
+		c.activeFile = info
 		c.nextCheck.Store(time.Now().Add(time.Second).UnixNano())
 	}
 	return c, nil
 }
 func (c *OpenBoxDNSPolicy) current() *filterSnapshot {
-	snap := c.snapshot.Load()
-	if c.options.Filter == "" {
-		return snap
-	}
-	nowNs := time.Now().UnixNano()
-	next := c.nextCheck.Load()
-	if nowNs < next {
-		return snap
-	}
-	if !c.nextCheck.CompareAndSwap(next, nowNs+int64(time.Second)) {
-		return snap
-	}
-	if !c.reloadMu.TryLock() {
-		return snap
-	}
-	defer c.reloadMu.Unlock()
-	info, err := os.Stat(c.options.Filter)
-	if err == nil && (!info.ModTime().Equal(c.modified) || info.Size() != c.size) {
-		loaded, loadedInfo, e := loadFilterWithStat(c.options.Filter)
-		if e == nil {
-			c.snapshot.Store(loaded)
-			if loadedInfo != nil {
-				c.modified = loadedInfo.ModTime()
-				c.size = loadedInfo.Size()
-			} else {
-				c.modified = info.ModTime()
-				c.size = info.Size()
-			}
-			return loaded
+	if c.options.Filter != "" {
+		now := time.Now().UnixNano()
+		next := c.nextCheck.Load()
+		// No ticker or permanent watcher. Keep both stat and compilation off
+		// the request path, with at most one outstanding check per policy.
+		if now >= next && c.nextCheck.CompareAndSwap(next, now+int64(time.Second)) {
+			c.startReload(loadFilterWithStat)
 		}
-		log.Warnln("[OpenBox DNS] keeping previous valid filter: %s", e)
 	}
 	return c.snapshot.Load()
+}
+
+func (c *OpenBoxDNSPolicy) startReload(load func(string) (*filterSnapshot, os.FileInfo, error)) {
+	if !c.reloadMu.TryLock() {
+		return
+	}
+	go func() {
+		defer c.reloadMu.Unlock()
+		c.reload(load)
+	}()
+}
+
+func sameFilterFile(a, b os.FileInfo) bool {
+	return a != nil && b != nil && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && os.SameFile(a, b)
+}
+
+// reload runs under reloadMu. A replacement with the same size and timestamp
+// is still a new version, and must not inherit an invalid predecessor's delay.
+func (c *OpenBoxDNSPolicy) reload(load func(string) (*filterSnapshot, os.FileInfo, error)) {
+	info, err := os.Stat(c.options.Filter)
+	if err != nil || !info.Mode().IsRegular() {
+		c.activeFile = nil
+		return
+	}
+	if sameFilterFile(info, c.activeFile) {
+		return
+	}
+	// The known-good snapshot stays live. Retire its old file identity as
+	// soon as it changes, since a later replacement may reuse that inode.
+	c.activeFile = nil
+	if sameFilterFile(info, c.failedFile) && time.Now().Before(c.retryAfter) {
+		return
+	}
+	loaded, opened, err := load(c.options.Filter)
+	// Files can be replaced or rewritten while a large list is compiling.
+	// Never publish a stale build or penalize a newer version for its failure.
+	latest, statErr := os.Stat(c.options.Filter)
+	if statErr != nil || !sameFilterFile(info, latest) {
+		return
+	}
+	if err != nil {
+		c.failedFile = info
+		c.retryAfter = time.Now().Add(time.Minute)
+		log.Warnln("[OpenBox DNS] keeping previous valid filter: %s", err)
+		return
+	}
+	if !sameFilterFile(opened, latest) {
+		return
+	}
+	c.activeFile, c.failedFile, c.retryAfter = latest, nil, time.Time{}
+	c.snapshot.Store(loaded)
 }
 func (c *OpenBoxDNSPolicy) exempt(host string) bool {
 	return (c.options.Local && terminalLocalName(host)) || c.matchesRewrite(host) || c.matchesLocalDomain(host)

@@ -1,6 +1,6 @@
 <template>
   <!-- 对齐 511 CustomDnsFields 的单行布局(协议 + 域名/IP + 端口步进器 + 可选引导 DNS)。
-       按例外 G:不提供「添加 DNS」按钮 / customDnsAdd,始终单条、不支持备用 DNS;
+       按例外 F:不提供「添加 DNS」按钮,始终单条、不支持备用 DNS;
        末尾保留 511 单条时同款的置灰删除按钮占位。 -->
   <div class="flex items-start gap-2">
     <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">

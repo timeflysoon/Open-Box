@@ -60,7 +60,14 @@ func inspectOpenBoxGroupUsage(identity any, c OB.ProbeCondition) (member bool, i
 	return member, false
 }
 
+type automaticRecoveryGroup interface {
+	FailedConnection(string, bool, time.Time) (C.Proxy, C.Proxy, OB.ProbeCondition, time.Duration)
+	ReplacementReady(C.Proxy, bool, time.Time) bool
+}
+
 type openBoxRecovery struct {
+	group               automaticRecoveryGroup
+	udp                 bool
 	failed, replacement C.Proxy
 	condition           OB.ProbeCondition
 	maxAge              time.Duration
@@ -68,6 +75,7 @@ type openBoxRecovery struct {
 
 func (r openBoxRecovery) ready(now time.Time) bool {
 	return r.failed != nil && r.replacement != nil &&
+		(r.group == nil || r.group.ReplacementReady(r.replacement, r.udp, now)) &&
 		!OB.ConfirmedFailure(r.failed, r.condition).IsZero() &&
 		OB.ProbeHealthy(r.replacement, OB.Condition(r.replacement.Name(), r.condition.URL, r.condition.Expected), now, r.maxAge)
 }
@@ -118,9 +126,8 @@ func closeOpenBoxAutomaticConnections() {
 		recovery, ok := checked[k]
 		if !ok {
 			if p := active[group]; p != nil {
-				if g, ok := p.Adapter().(interface {
-					FailedConnection(string, bool, time.Time) (C.Proxy, C.Proxy, OB.ProbeCondition, time.Duration)
-				}); ok {
+				if g, ok := p.Adapter().(automaticRecoveryGroup); ok {
+					recovery.group, recovery.udp = g, udp
 					recovery.failed, recovery.replacement, recovery.condition, recovery.maxAge = g.FailedConnection(leaf, udp, time.Now())
 				}
 			}

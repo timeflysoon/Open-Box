@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "kernel": "mihomo",
-  "official_release": "v1.19.34",
+  "official_release": "v1.19.36",
   "source": "official go.mod",
   "deps": {
     "sing-tun": {
       "module": "github.com/metacubex/sing-tun",
-      "version": "v0.4.29",
-      "module_sum": "h1:KIULEuW0iFXxLegOgrW8orq5Sx4TCBBhwo6j8+CIFBs=",
+      "version": "v0.4.30",
+      "module_sum": "h1:I2uduvwspsREhnEJ3PAOZKE/tIYgwy2TN/ipPWTBjNA=",
       "go_mod_sum": "h1:eCWMOzQLc804EJBORaOxUOHzqTjb8qbCnO2tbsQF1vA=",
       "dir": "deps/sing-tun"
     },

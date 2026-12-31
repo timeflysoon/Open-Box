@@ -1,3 +1,5 @@
+diff --git a/monitor.go b/monitor.go
+index d3f5d9b..5aa1732 100644
 --- a/monitor.go
 +++ b/monitor.go
 @@ -15,7 +15,10 @@
@@ -11,7 +13,7 @@
  	"strings"
  	"sync"
  
-@@ -138,8 +141,11 @@
+@@ -138,8 +141,11 @@ type Monitor struct {
  	object       MonitorObject
  	monitorFlags uint32
  
@@ -25,7 +27,7 @@
  
  	// mu covers eventCh and status
  	mu      sync.Mutex
-@@ -176,6 +182,7 @@
+@@ -176,6 +182,7 @@ func WithMonitorObject(object MonitorObject) MonitorOption {
  func NewMonitor(opts ...MonitorOption) *Monitor {
  	monitor := &Monitor{
  		status: monitorOK,
@@ -33,7 +35,7 @@
  	}
  	for _, opt := range opts {
  		opt(monitor)
-@@ -191,21 +198,37 @@
+@@ -191,21 +198,37 @@ func NewMonitor(opts ...MonitorOption) *Monitor {
  	if !ok {
  		flags = objects[MonitorObjectAny]
  	}
@@ -74,7 +76,7 @@
  				event := &MonitorEvent{
  					Type:  MonitorEventTypeOOB,
  					Data:  nil,
-@@ -214,12 +237,13 @@
+@@ -214,12 +237,13 @@ func (monitor *Monitor) monitor() {
  
  				changesEvents = append(changesEvents, event)
  
@@ -92,7 +94,7 @@
  				break
  			}
  		}
-@@ -228,7 +252,7 @@
+@@ -228,7 +252,7 @@ func (monitor *Monitor) monitor() {
  				continue
  			}
  			msgType := msg.Header.Type & 0x00ff
@@ -101,25 +103,28 @@
  				continue
  			}
  			switch msgType {
-@@ -295,38 +319,68 @@
+@@ -295,38 +319,68 @@ func (monitor *Monitor) monitor() {
  					Header: msg.Header,
  				}
  
 -				monitor.eventCh <- &MonitorEvents{
 -					GeneratedBy: event,
 -					Changes:     changesEvents,
--				}
--
 +				if !monitor.send(&MonitorEvents{GeneratedBy: event, Changes: changesEvents}) {
 +					return
-+				}
+ 				}
+-
  				changesEvents = nil
  			}
  		}
  	}
  
+-	monitor.mu.Lock()
+-	defer monitor.mu.Unlock()
 +}
-+
+ 
+-	if monitor.status != monitorClosed {
+-		monitor.status = monitorClosed
 +// After loss, queued transactions are incomplete and cannot be replayed as a
 +// reliable delta. Drain before asking the consumer for a fresh snapshot: Linux
 +// otherwise keeps its congestion bit set and may drop that reconciliation's
@@ -147,7 +152,8 @@
 +		return true
 +	case <-monitor.stopCh:
 +		return false
-+	}
+ 	}
+-	close(monitor.eventCh)
 +}
 +
 +func (monitor *Monitor) closeConnection() error {
@@ -157,29 +163,18 @@
 +		}
 +	})
 +	return monitor.closeErr
-+}
-+
-+func (monitor *Monitor) Close() error {
+ }
+ 
+ func (monitor *Monitor) Close() error {
  	monitor.mu.Lock()
 -	defer monitor.mu.Unlock()
 -
  	if monitor.status != monitorClosed {
  		monitor.status = monitorClosed
--	}
--	close(monitor.eventCh)
--}
--
--func (monitor *Monitor) Close() error {
--	monitor.mu.Lock()
--	defer monitor.mu.Unlock()
--
--	if monitor.status != monitorClosed {
--		monitor.status = monitorClosed
 -		return monitor.closer()
--	}
--	return nil
 +		close(monitor.stopCh)
-+	}
+ 	}
+-	return nil
 +	monitor.mu.Unlock()
 +	return monitor.closeConnection()
  }
@@ -191,7 +186,7 @@
  // Caller may receive a MonitorEventTypeOOB event which contains an error we didn't
  // handle, for now.
  func (cc *Conn) AddMonitor(monitor *Monitor) (chan *MonitorEvent, error) {
-@@ -354,12 +408,15 @@
+@@ -354,12 +408,15 @@ func (cc *Conn) AddGenerationalMonitor(monitor *Monitor) (chan *MonitorEvents, e
  	if err != nil {
  		return nil, err
  	}

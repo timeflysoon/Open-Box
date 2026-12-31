@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	C "github.com/metacubex/mihomo/constant"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -20,6 +21,7 @@ const (
 	bgRankStandard         = 1
 	bgRankBulk             = 2
 	bgUrgentBurstLimit     = 4
+	probeCacheLimit        = 8192
 )
 
 var defaultProbeTimeoutNs atomic.Int64
@@ -57,6 +59,9 @@ func setEntryConfirmedLocked(entry *probeEntry, confirmed bool) {
 }
 
 func removeEntryLocked(c ProbeCondition, e *probeEntry) {
+	if e != nil {
+		e.unlinkCache()
+	}
 	if e != nil && e.confirmed {
 		e.confirmed = false
 		confirmedFailureCount.Add(-1)
@@ -104,20 +109,86 @@ type ProbeCondition struct {
 	Expected string `json:"expected"`
 }
 type ProbeResult struct {
-	Time  time.Time
-	Delay uint16
-	Err   error
+	// StartedAt is the actual execution start after admission. Time remains
+	// the completion time used for history, freshness and the external API.
+	StartedAt time.Time
+	Time      time.Time
+	Delay     uint16
+	Err       error
 }
 type probeEntry struct {
-	identity  any
-	result    ProbeResult
-	startedAt time.Time
-	quality   recentProbeQuality
-	flight    *probeFlight
-	lastGood  time.Time
-	failedAt  time.Time
-	confirmed bool
+	condition    ProbeCondition
+	queue        *probeCache
+	older, newer *probeEntry
+	automatic    bool
+	identity     any
+	result       ProbeResult
+	quality      recentProbeQuality
+	summary      ProbeQuality
+	summaryAt    int64
+	summaryUntil int64
+	flight       *probeFlight
+	lastGood     time.Time
+	failedAt     time.Time
+	confirmed    bool
 }
+
+// Only idle entries participate in eviction. Intrusive links avoid allocating
+// another list node on each periodic refresh. All operations hold state.
+type probeCache struct {
+	oldest, newest *probeEntry
+	size           int
+}
+
+func (e *probeEntry) unlinkCache() {
+	q := e.queue
+	if q == nil {
+		return
+	}
+	if e.older == nil {
+		q.oldest = e.newer
+	} else {
+		e.older.newer = e.newer
+	}
+	if e.newer == nil {
+		q.newest = e.older
+	} else {
+		e.newer.older = e.older
+	}
+	e.older, e.newer, e.queue = nil, nil, nil
+	q.size--
+}
+
+func cacheProbeLocked(c ProbeCondition, e *probeEntry, now time.Time) {
+	q := &state.manual
+	if e.automatic {
+		q = &state.automatic
+	}
+	if q.newest == e {
+		return
+	}
+	e.unlinkCache()
+	e.condition, e.older, e.queue = c, q.newest, q
+	if q.newest == nil {
+		q.oldest = e
+	} else {
+		q.newest.newer = e
+	}
+	q.newest = e
+	q.size++
+	if state.manual.size+state.automatic.size <= probeCacheLimit {
+		return
+	}
+	// Prefer evicting one-off interactive conditions over active automatic
+	// groups. An obsolete group must not monopolize capacity forever.
+	victim := state.manual.oldest
+	if old := state.automatic.oldest; victim == nil || (old != nil && !old.result.Time.IsZero() && now.Sub(old.result.Time) > time.Hour) {
+		victim = old
+	}
+	removeEntryLocked(victim.condition, victim)
+	invalidateFreshWindowCache()
+}
+
 type probeFlight struct {
 	waiter    *slotWaiter
 	done      chan struct{}
@@ -135,12 +206,15 @@ var ConfirmDelay = 10 * time.Second
 
 var state = struct {
 	sync.Mutex
-	entries   map[ProbeCondition]*probeEntry
-	revision  uint64
-	instance  string
-	running   int
-	waiting   [3]int
-	inspector func(identity any, c ProbeCondition) (member bool, inUse bool)
+	entries    map[ProbeCondition]*probeEntry
+	manual     probeCache
+	automatic  probeCache
+	configured map[string]C.Proxy
+	revision   uint64
+	instance   string
+	running    int
+	waiting    [3]int
+	inspector  func(identity any, c ProbeCondition) (member bool, inUse bool)
 }{entries: map[ProbeCondition]*probeEntry{}, instance: fmt.Sprint(time.Now().UnixNano())}
 var Bandwidth = &BandwidthState{active: map[string]int{}, groups: map[string]map[string]int{}}
 
@@ -165,6 +239,7 @@ type slotWaiter struct {
 	priority                   int
 	bgRank                     int
 	owner                      string
+	stateless                  bool
 	granted, cancelled, queued bool
 }
 
@@ -289,7 +364,7 @@ func popBackgroundLocked() *slotWaiter {
 	}
 	for i, w := range q {
 		if min(max(w.bgRank, bgRankActive), bgRankBulk) == chosenRank && w.owner == owner {
-			admission.queues[2] = append(q[:i], q[i+1:]...)
+			admission.queues[2] = slices.Delete(q, i, i+1)
 			admission.lastBgOwner[chosenRank] = owner
 			return w
 		}
@@ -309,6 +384,7 @@ func pump() {
 			} else {
 				for len(admission.queues[priority]) > 0 {
 					w := admission.queues[priority][0]
+					admission.queues[priority][0] = nil
 					admission.queues[priority] = admission.queues[priority][1:]
 					if !w.cancelled && w.priority == priority {
 						next = w
@@ -342,6 +418,47 @@ func pump() {
 		close(next.ready)
 	}
 }
+
+const (
+	ProbePriorityCritical    = 0
+	ProbePriorityInteractive = 1
+	ProbePriorityBackground  = 2
+)
+
+// PaceStateless acquires a global probe admission slot obeying concurrency and
+// start-spacing limits, runs fn, and releases the slot. It selects on ctx.Done()
+// while waiting and never mutates state.entries, URLTest history, or Bandwidth
+// caches.
+func PaceStateless(ctx context.Context, priority int, fn func(context.Context) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if priority < ProbePriorityCritical {
+		priority = ProbePriorityCritical
+	} else if priority > ProbePriorityBackground {
+		priority = ProbePriorityBackground
+	}
+	w := &slotWaiter{
+		ready:     make(chan struct{}),
+		priority:  priority,
+		bgRank:    bgRankStandard,
+		owner:     "openbox-wan-probe",
+		stateless: true,
+	}
+	release, err := acquireWaiter(ctx, w)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if fn == nil {
+		return nil
+	}
+	return fn(ctx)
+}
+
 func acquire(ctx context.Context, priority int) (func(), error) {
 	return acquireWaiter(ctx, &slotWaiter{ready: make(chan struct{}), priority: priority, bgRank: bgRankStandard})
 }
@@ -394,7 +511,7 @@ func acquireWaiter(ctx context.Context, w *slotWaiter) (func(), error) {
 				return nil, ctx.Err()
 			}
 		}
-		if w.priority == 2 && !w.enqueuedAt.IsZero() {
+		if !w.stateless && w.priority == 2 && !w.enqueuedAt.IsZero() {
 			now := time.Now()
 			admission.Lock()
 			changed := admission.bgWait.record(now, now.Sub(w.enqueuedAt))
@@ -418,10 +535,13 @@ func acquireWaiter(ctx context.Context, w *slotWaiter) (func(), error) {
 
 type probeKey struct{}
 type ProbeOptions struct {
-	Interval    time.Duration
-	Timeout     time.Duration
-	Force       bool
-	Since       int64
+	Interval time.Duration
+	Timeout  time.Duration
+	Force    bool
+	Since    int64
+	// After is a per-failure recovery barrier. Even forced callers may
+	// share evidence started strictly after this failure, never before.
+	After       time.Time
 	Priority    string
 	Owner       string
 	ActiveGroup bool
@@ -430,6 +550,10 @@ type ProbeOptions struct {
 
 func WithProbeOptions(ctx context.Context, o ProbeOptions) context.Context {
 	return context.WithValue(ctx, probeKey{}, o)
+}
+func ProbeOptionsFromContext(ctx context.Context) ProbeOptions {
+	o, _ := ctx.Value(probeKey{}).(ProbeOptions)
+	return o
 }
 func Condition(tag, url, expected string) ProbeCondition {
 	if expected == "*" {
@@ -564,127 +688,155 @@ func ReconcileBackgroundQueue(now time.Time) {
 	admission.Unlock()
 }
 
+func (r ProbeResult) reusable(o ProbeOptions) bool {
+	if r.Time.IsZero() {
+		return false
+	}
+	if !o.After.IsZero() {
+		return r.StartedAt.After(o.After) && (o.Since <= 0 || r.Time.UnixMilli() > o.Since)
+	}
+	if o.Since > 0 && r.Time.UnixMilli() > o.Since {
+		return true
+	}
+	if o.Force || o.Interval <= 0 {
+		return false
+	}
+	now := time.Now()
+	age, startAge := now.Sub(r.Time), now.Sub(r.StartedAt)
+	return age >= 0 && age < o.Interval && (r.StartedAt.IsZero() || (startAge >= 0 && startAge < o.Interval))
+}
+
 func ProbeDetailed(ctx context.Context, identity any, c ProbeCondition, run func(context.Context) (uint16, error)) (uint16, error, bool) {
-	o, _ := ctx.Value(probeKey{}).(ProbeOptions)
-	priority := 2
+	return probeDetailed(ctx, identity, c, run, nil)
+}
+
+func probeDetailed(ctx context.Context, identity any, c ProbeCondition, run func(context.Context) (uint16, error), expected *probeEntry) (uint16, error, bool) {
+	o := ProbeOptionsFromContext(ctx)
+	priority := ProbePriorityBackground
 	if o.Priority == "critical" {
-		priority = 0
+		priority = ProbePriorityCritical
 	} else if o.Priority == "interactive" {
-		priority = 1
+		priority = ProbePriorityInteractive
 	}
 	owner := o.Owner
 	if owner == "" {
 		owner = c.URL
 	}
-	state.Lock()
-	entry := state.entries[c]
-	if entry == nil || entry.identity != identity {
-		setEntryConfirmedLocked(entry, false)
-		entry = &probeEntry{identity: identity}
-		state.entries[c] = entry
-		invalidateFreshWindowCache()
-	}
-	if !entry.result.Time.IsZero() && ((!o.Force && o.Interval > 0 && time.Since(entry.result.Time) < o.Interval && (entry.startedAt.IsZero() || time.Since(entry.startedAt) < o.Interval)) || (o.Since > 0 && entry.result.Time.UnixMilli() > o.Since)) {
-		result := entry.result
-		state.Unlock()
-		return result.Delay, result.Err, true
-	}
-	inspector := state.inspector
-	hasPrevGood := !entry.result.Time.IsZero() && entry.result.Err == nil && entry.result.Delay > 0
-	if entry.flight != nil {
-		flight := entry.flight
-		flight.waiters++
-		state.Unlock()
-		bgRank := bgRankStandard
-		if priority == 2 {
-			bgRank = backgroundRank(identity, c, o, hasPrevGood, inspector)
-		}
-		promote(flight.waiter, priority, owner, bgRank)
+	if !o.After.IsZero() && !time.Now().After(o.After) {
+		timer := time.NewTimer(time.Until(o.After.Add(time.Nanosecond)))
+		defer timer.Stop()
 		select {
 		case <-ctx.Done():
-			state.Lock()
-			flight.waiters--
-			if flight.waiters == 0 && !flight.started {
-				flight.cancel()
-			}
-			state.Unlock()
 			return 0, ctx.Err(), false
-		case <-flight.done:
-			return flight.result.Delay, flight.result.Err, true
+		case <-timer.C:
 		}
 	}
-	if ctx.Err() != nil {
-		state.Unlock()
-		return 0, ctx.Err(), false
-	}
-	state.Unlock()
-	bgRank := bgRankStandard
-	if priority == 2 {
-		bgRank = backgroundRank(identity, c, o, hasPrevGood, inspector)
-	}
-	state.Lock()
-	entry = state.entries[c]
-	if entry == nil || entry.identity != identity {
-		setEntryConfirmedLocked(entry, false)
-		entry = &probeEntry{identity: identity}
-		state.entries[c] = entry
-		invalidateFreshWindowCache()
-	}
-	if !entry.result.Time.IsZero() && ((!o.Force && o.Interval > 0 && time.Since(entry.result.Time) < o.Interval && (entry.startedAt.IsZero() || time.Since(entry.startedAt) < o.Interval)) || (o.Since > 0 && entry.result.Time.UnixMilli() > o.Since)) {
-		result := entry.result
-		state.Unlock()
-		return result.Delay, result.Err, true
-	}
-	if entry.flight != nil {
-		flight := entry.flight
-		flight.waiters++
-		state.Unlock()
-		promote(flight.waiter, priority, owner, bgRank)
-		select {
-		case <-ctx.Done():
-			state.Lock()
-			flight.waiters--
-			if flight.waiters == 0 && !flight.started {
-				flight.cancel()
-			}
-			state.Unlock()
-			return 0, ctx.Err(), false
-		case <-flight.done:
-			return flight.result.Delay, flight.result.Err, true
+	bgRank, ranked := bgRankStandard, priority != ProbePriorityBackground
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err, false
 		}
-	}
-	if ctx.Err() != nil {
-		state.Unlock()
-		return 0, ctx.Err(), false
-	}
-	flightCtx, flightCancel := context.WithCancel(context.Background())
-	flight := &probeFlight{
-		done:     make(chan struct{}),
-		waiter:   &slotWaiter{ready: make(chan struct{}), priority: priority, bgRank: bgRank, owner: owner},
-		cancel:   flightCancel,
-		waiters:  1,
-		priority: priority,
-	}
-	entry.flight = flight
-	if entry.result.Time.IsZero() || time.Since(entry.result.Time) > maxDynamicFreshWindow {
-		invalidateFreshWindowCache()
-	}
-	state.waiting[priority]++
-	state.Unlock()
-
-	go runProbeFlight(flightCtx, identity, c, entry, flight, o.Timeout, run)
-
-	select {
-	case <-ctx.Done():
 		state.Lock()
-		flight.waiters--
-		if flight.waiters == 0 && !flight.started {
-			flight.cancel()
+		// An old group's delayed dial failure can initiate a brand-new probe
+		// after Reset. Reject it before replacing or cancelling any live entry.
+		// Dynamic provider members may be absent from the static config.
+		if active := state.configured[c.Tag]; active != nil && active != identity {
+			state.Unlock()
+			return 0, context.Canceled, false
 		}
-		state.Unlock()
-		return 0, ctx.Err(), false
-	case <-flight.done:
-		return flight.result.Delay, flight.result.Err, false
+		entry := state.entries[c]
+		if expected != nil && entry != expected {
+			// Reset or a same-name replacement retired the observed identity
+			// while we waited. Never resurrect it with a delayed retry.
+			state.Unlock()
+			return 0, context.Canceled, false
+		}
+		if entry == nil || entry.identity != identity {
+			if entry != nil && entry.flight != nil && !entry.flight.started {
+				entry.flight.cancel()
+			}
+			if entry != nil {
+				removeEntryLocked(c, entry)
+			}
+			entry = &probeEntry{identity: identity}
+			state.entries[c] = entry
+			invalidateFreshWindowCache()
+		}
+		expected = entry
+		if priority != ProbePriorityInteractive {
+			entry.automatic = true
+		}
+		if entry.result.reusable(o) {
+			result := entry.result
+			if entry.flight == nil {
+				cacheProbeLocked(c, entry, time.Now())
+			}
+			state.Unlock()
+			return result.Delay, result.Err, true
+		}
+		flight := entry.flight
+		if flight != nil && ((flight.started && !o.After.IsZero() && !flight.startedAt.After(o.After)) ||
+			(!flight.started && flight.waiters == 0)) {
+			// An old execution may still serve its original callers. Wait for
+			// it to retire and coalesce post-failure rechecks under the lock.
+			// A queued execution with live waiters is safe to promote instead.
+			state.Unlock()
+			select {
+			case <-ctx.Done():
+				return 0, ctx.Err(), false
+			case <-flight.done:
+				continue
+			}
+		}
+		if !ranked {
+			inspector := state.inspector
+			hasPrevGood := !entry.result.Time.IsZero() && entry.result.Err == nil && entry.result.Delay > 0
+			if flight == nil {
+				// The caller can cancel while the inspector runs outside the
+				// lock. Keep this idle entry bounded even in that case.
+				cacheProbeLocked(c, entry, time.Now())
+			}
+			state.Unlock()
+			// The inspector can enter a group lock. Never call it under state.
+			bgRank = backgroundRank(identity, c, o, hasPrevGood, inspector)
+			ranked = true
+			continue
+		}
+		shared := flight != nil
+		if shared {
+			flight.waiters++
+			state.Unlock()
+			promote(flight.waiter, priority, owner, bgRank)
+		} else {
+			flightCtx, flightCancel := context.WithCancel(context.Background())
+			flight = &probeFlight{
+				done:     make(chan struct{}),
+				waiter:   &slotWaiter{ready: make(chan struct{}), priority: priority, bgRank: bgRank, owner: owner},
+				cancel:   flightCancel,
+				waiters:  1,
+				priority: priority,
+			}
+			entry.unlinkCache()
+			entry.flight = flight
+			if entry.result.Time.IsZero() || time.Since(entry.result.Time) > maxDynamicFreshWindow {
+				invalidateFreshWindowCache()
+			}
+			state.waiting[priority]++
+			state.Unlock()
+			go runProbeFlight(flightCtx, identity, c, entry, flight, o.Timeout, run)
+		}
+		select {
+		case <-ctx.Done():
+			state.Lock()
+			flight.waiters--
+			if flight.waiters == 0 && !flight.started {
+				flight.cancel()
+			}
+			state.Unlock()
+			return 0, ctx.Err(), false
+		case <-flight.done:
+			return flight.result.Delay, flight.result.Err, shared
+		}
 	}
 }
 
@@ -695,11 +847,11 @@ func runProbeFlight(flightCtx context.Context, identity any, c ProbeCondition, e
 	state.Lock()
 	state.waiting[flight.priority]--
 	if acquired {
-		if flight.waiters == 0 && flightCtx.Err() != nil {
+		if flightCtx.Err() != nil || state.entries[c] != entry {
 			state.Unlock()
 			release()
 			acquired = false
-			err = flightCtx.Err()
+			err = context.Canceled
 			state.Lock()
 		} else {
 			flight.started = true
@@ -725,8 +877,11 @@ func runProbeFlight(flightCtx context.Context, identity any, c ProbeCondition, e
 		cancel()
 	}
 
+	// Local socket pressure says nothing about the remote member. Return the
+	// original error to callers without replacing its last health or quality.
+	publish := acquired && !errors.Is(err, context.Canceled) && !IsLocalResourceError(err)
 	var member, inUse bool
-	if acquired && (err != nil || delay == 0) && !errors.Is(err, context.Canceled) && inspector != nil {
+	if publish && (err != nil || delay == 0) && inspector != nil {
 		member, inUse = inspector(identity, c)
 	}
 
@@ -734,13 +889,13 @@ func runProbeFlight(flightCtx context.Context, identity any, c ProbeCondition, e
 	state.Lock()
 	now := time.Now()
 	current := state.entries[c] == entry
-	if acquired && current && !errors.Is(err, context.Canceled) {
+	r := ProbeResult{StartedAt: flight.startedAt, Time: now, Delay: delay, Err: err}
+	if publish && current {
 		wasGood := !entry.result.Time.IsZero() && entry.result.Err == nil && entry.result.Delay > 0
 		wasActiveInWindow := !entry.result.Time.IsZero() && now.Sub(entry.result.Time) <= maxDynamicFreshWindow
-		r := ProbeResult{Time: now, Delay: delay, Err: err}
 		entry.quality.record(entry.result, r)
 		entry.result = r
-		entry.startedAt = flight.startedAt
+		entry.refreshSummary(now)
 		if err == nil && delay > 0 {
 			entry.lastGood = r.Time
 			entry.failedAt = time.Time{}
@@ -767,26 +922,16 @@ func runProbeFlight(flightCtx context.Context, identity any, c ProbeCondition, e
 			invalidateFreshWindowCache()
 		}
 	}
-	flight.result = ProbeResult{Time: now, Delay: delay, Err: err}
+	flight.result = r
 	close(flight.done)
 	if entry.flight == flight {
 		entry.flight = nil
+		if current {
+			cacheProbeLocked(c, entry, now)
+		}
 	}
 	if acquired {
 		state.running--
-	}
-	// Bound condition growth from manual probes. Never evict in-flight entries.
-	if len(state.entries) > 8192 {
-		evicted := false
-		for k, e := range state.entries {
-			if e.flight == nil && time.Since(e.result.Time) > time.Hour {
-				removeEntryLocked(k, e)
-				evicted = true
-			}
-		}
-		if evicted {
-			invalidateFreshWindowCache()
-		}
 	}
 	state.Unlock()
 }
@@ -819,7 +964,12 @@ func scheduleConfirmRecheck(identity any, c ProbeCondition, entry *probeEntry, f
 		}
 		since := failed.Add(threshold).UnixMilli()
 		retry := WithProbeOptions(context.Background(), ProbeOptions{Force: true, Since: since, Priority: "critical", Timeout: recheckTimeout})
-		_, err := Probe(retry, identity, c, run)
+		_, err, _ := probeDetailed(retry, identity, c, run, entry)
+		if IsLocalResourceError(err) {
+			// Leave this suspicion for the next real sample. Even after a
+			// canceled first retry, resource exhaustion cannot confirm it.
+			return
+		}
 		state.Lock()
 		stuck := state.entries[c] == entry && entry.failedAt.Equal(failed) && !entry.confirmed
 		if stuck && attempt == 1 {
@@ -834,6 +984,16 @@ func scheduleConfirmRecheck(identity any, c ProbeCondition, entry *probeEntry, f
 	}
 }
 
+// ResultFor scopes a health read to the exact proxy used for dialing.
+func ResultFor(proxy C.Proxy, c ProbeCondition) ProbeResult {
+	state.Lock()
+	defer state.Unlock()
+	if e := state.entries[c]; e != nil && e.identity == proxy {
+		return e.result
+	}
+	return ProbeResult{}
+}
+
 func Result(c ProbeCondition) ProbeResult {
 	state.Lock()
 	defer state.Unlock()
@@ -842,6 +1002,13 @@ func Result(c ProbeCondition) ProbeResult {
 	}
 	return ProbeResult{}
 }
+func HoldCurrentFor(proxy C.Proxy, c ProbeCondition) bool {
+	state.Lock()
+	defer state.Unlock()
+	e := state.entries[c]
+	return e != nil && e.identity == proxy && !e.failedAt.IsZero() && !e.confirmed
+}
+
 func HoldCurrent(c ProbeCondition) bool {
 	state.Lock()
 	defer state.Unlock()
@@ -881,67 +1048,128 @@ type CandidateProbeState struct {
 // SnapshotCandidates reads probe results and confirmed-failure flags for all
 // candidate proxies under a single state lock acquisition.
 func SnapshotCandidates(proxies []C.Proxy, url, expected string) []CandidateProbeState {
+	return SnapshotCandidatesInto(nil, proxies, url, expected)
+}
+
+// SnapshotCandidatesInto reuses a caller-owned buffer. Every slot, including
+// references in the unused tail, must be cleared when membership changes.
+func SnapshotCandidatesInto(dst []CandidateProbeState, proxies []C.Proxy, url, expected string) []CandidateProbeState {
 	if expected == "*" {
 		expected = ""
 	}
-	out := make([]CandidateProbeState, len(proxies))
+	if cap(dst) < len(proxies) {
+		dst = make([]CandidateProbeState, len(proxies))
+	} else {
+		clear(dst[:cap(dst)])
+		dst = dst[:len(proxies)]
+	}
 	state.Lock()
 	for i, p := range proxies {
 		if p == nil {
 			continue
 		}
 		e := state.entries[ProbeCondition{Tag: p.Name(), URL: url, Expected: expected}]
-		if e == nil {
+		if e == nil || e.identity != p {
 			continue
 		}
-		out[i] = CandidateProbeState{
+		dst[i] = CandidateProbeState{
 			Result: e.result,
-			ConfirmedFail: e.identity == p && e.confirmed && !e.failedAt.IsZero() &&
+			ConfirmedFail: e.confirmed && !e.failedAt.IsZero() &&
 				e.result.Err != nil && !errors.Is(e.result.Err, context.Canceled),
 		}
 	}
 	state.Unlock()
-	return out
+	return dst
 }
 
-// SnapshotHealthyQualities reads raw probe qualities for healthy members under
-// a single state lock acquisition and summarizes them outside the lock.
+// Summaries are immutable between observations and sample-window boundaries.
+// Track the earliest change across all three series, including future samples
+// that re-enter the window after a wall clock correction. Must hold state.
+func (e *probeEntry) refreshSummary(now time.Time) {
+	e.summary = e.quality.summarize(now)
+	e.summaryAt = now.UnixMilli()
+	e.summaryUntil = math.MaxInt64
+	const window = int64(24 * time.Hour / time.Millisecond)
+	for _, series := range []*[qualitySamples]qualitySample{&e.quality.delays, &e.quality.jitters, &e.quality.outcomes} {
+		for _, sample := range series {
+			if sample.at == 0 {
+				continue
+			}
+			if sample.at > e.summaryAt {
+				e.summaryUntil = min(e.summaryUntil, sample.at)
+			} else if expires := sample.at + window; expires > e.summaryAt {
+				e.summaryUntil = min(e.summaryUntil, expires)
+			}
+		}
+	}
+}
+
+func (e *probeEntry) qualityAt(now time.Time) ProbeQuality {
+	if ms := now.UnixMilli(); ms < e.summaryAt || ms >= e.summaryUntil {
+		e.refreshSummary(now)
+	}
+	return e.summary
+}
+
+// SnapshotHealthyQualities reads precomputed summaries under one lock. Raw
+// probe histories stay with the entry instead of being copied for every pick.
 func SnapshotHealthyQualities(tags []string, url, expected string, now time.Time, window time.Duration) map[string]ProbeQuality {
-	if len(tags) == 0 {
-		return map[string]ProbeQuality{}
+	return snapshotQualities(nil, tags, nil, url, expected, now, window)
+}
+
+// SnapshotProxyQualities also rejects evidence from a replaced proxy.
+func SnapshotProxyQualities(proxies []C.Proxy, url, expected string, now time.Time, window time.Duration) map[string]ProbeQuality {
+	return SnapshotProxyQualitiesInto(nil, proxies, url, expected, now, window)
+}
+
+// SnapshotProxyQualitiesInto clears and fills a caller-owned scratch map.
+// The caller must finish using the previous snapshot before reuse.
+func SnapshotProxyQualitiesInto(dst map[string]ProbeQuality, proxies []C.Proxy, url, expected string, now time.Time, window time.Duration) map[string]ProbeQuality {
+	return snapshotQualities(dst, nil, proxies, url, expected, now, window)
+}
+
+func snapshotQualities(probes map[string]ProbeQuality, tags []string, proxies []C.Proxy, url, expected string, now time.Time, window time.Duration) map[string]ProbeQuality {
+	n := max(len(tags), len(proxies))
+	if probes == nil {
+		probes = make(map[string]ProbeQuality, n)
+	} else {
+		clear(probes)
+	}
+	if n == 0 {
+		return probes
 	}
 	if expected == "*" {
 		expected = ""
 	}
-	type rawSample struct {
-		tag     string
-		quality recentProbeQuality
-		delay   uint16
-	}
-	raw := make([]rawSample, 0, len(tags))
 	state.Lock()
-	for _, tag := range tags {
+	for i := range n {
+		var tag string
+		if proxies != nil {
+			if proxies[i] == nil {
+				continue
+			}
+			tag = proxies[i].Name()
+		} else {
+			tag = tags[i]
+		}
 		e := state.entries[ProbeCondition{Tag: tag, URL: url, Expected: expected}]
-		if e == nil {
+		if e == nil || (proxies != nil && e.identity != proxies[i]) {
 			continue
 		}
 		r := e.result
-		if !r.Time.IsZero() && r.Err == nil && r.Delay > 0 {
-			age := now.Sub(r.Time)
-			if age >= 0 && age <= window {
-				raw = append(raw, rawSample{tag: tag, quality: e.quality, delay: r.Delay})
-			}
+		if r.Time.IsZero() || r.Err != nil || r.Delay == 0 {
+			continue
 		}
+		if age := now.Sub(r.Time); age < 0 || age > window {
+			continue
+		}
+		probe := e.qualityAt(now)
+		if probe.Delay == 0 {
+			probe.Delay = float64(r.Delay)
+		}
+		probes[tag] = probe
 	}
 	state.Unlock()
-	probes := make(map[string]ProbeQuality, len(raw))
-	for _, item := range raw {
-		probe := item.quality.summarize(now)
-		if probe.Delay == 0 && item.delay > 0 {
-			probe.Delay = float64(item.delay)
-		}
-		probes[item.tag] = probe
-	}
 	return probes
 }
 
@@ -1023,9 +1251,9 @@ func Quality(c ProbeCondition, now time.Time) ProbeQuality {
 		state.Unlock()
 		return ProbeQuality{}
 	}
-	q := e.quality
+	q := e.qualityAt(now)
 	state.Unlock()
-	return q.summarize(now)
+	return q
 }
 func Snapshot(conditions []ProbeCondition) map[string]any {
 	state.Lock()
@@ -1063,10 +1291,14 @@ func (s *BandwidthState) Active(tag, group string) int {
 }
 
 func Reset(proxies map[string]C.Proxy) {
+	// Keep only the current generation. The caller owns the input map and
+	// may reuse it after installation. Reset(nil) drops all references.
+	configured := maps.Clone(proxies)
 	state.Lock()
+	state.configured = configured
 	var forgotten []string
 	for c, e := range state.entries {
-		if p, ok := proxies[c.Tag]; !ok || p != e.identity {
+		if p, ok := configured[c.Tag]; !ok || p != e.identity {
 			if e.flight != nil && !e.flight.started {
 				e.flight.cancel()
 			}

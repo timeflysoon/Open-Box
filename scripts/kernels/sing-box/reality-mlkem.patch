@@ -1,6 +1,45 @@
+diff --git a/common/tls/client.go b/common/tls/client.go
+index 991e8f1..1857781 100644
+--- a/common/tls/client.go
++++ b/common/tls/client.go
+@@ -122,6 +122,20 @@ func ClientHandshake(ctx context.Context, conn net.Conn, config Config) (Conn, e
+ 	return tlsConn, nil
+ }
+ 
++// Open-Box tcp23:REALITY 校验失败(reality_client.go)。Retry = 换了一种 key share、值得再试一次,Dialer 据此重新拨号。
++// 放在这里而不是 reality_client.go:不带 with_utls 的构建也要认得这个类型
++type RealityVerificationError struct {
++	Retry bool
++}
++
++func (e *RealityVerificationError) Error() string {
++	return errRealityVerificationFailed.Error()
++}
++
++func (e *RealityVerificationError) Unwrap() error {
++	return errRealityVerificationFailed
++}
++
+ type Dialer interface {
+ 	N.Dialer
+ 	DialTLSContext(ctx context.Context, destination M.Socksaddr) (Conn, error)
+@@ -152,6 +166,11 @@ func (d *defaultDialer) DialTLSContext(ctx context.Context, destination M.Socksa
+ 	if err == nil {
+ 		return tlsConn, nil
+ 	}
++	// Open-Box tcp23(GitHub #527 #555):REALITY 换了一种 key share(带 / 不带 X25519MLKEM768)、值得再试时,重新拨一次
++	var realityErr *RealityVerificationError
++	if errors.As(err, &realityErr) && realityErr.Retry {
++		return d.dialContext(ctx, destination, d.config)
++	}
+ 	var echErr *tls.ECHRejectionError
+ 	if !errors.As(err, &echErr) || len(echErr.RetryConfigList) == 0 {
+ 		return nil, err
+diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
+index c280e49..459e9c6 100644
 --- a/common/tls/reality_client.go
 +++ b/common/tls/reality_client.go
-@@ -24,6 +24,7 @@
+@@ -24,11 +24,13 @@ import (
  	"net/http"
  	"reflect"
  	"strings"
@@ -8,7 +47,13 @@
  	"time"
  	"unsafe"
  
-@@ -50,6 +51,9 @@
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common"
+ 	"github.com/sagernet/sing/common/debug"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	"github.com/sagernet/sing/common/logger"
+@@ -47,6 +49,9 @@ type RealityClientConfig struct {
  	uClient   *UTLSClientConfig
  	publicKey []byte
  	shortID   [8]byte
@@ -18,7 +63,7 @@
  }
  
  func NewRealityClient(ctx context.Context, logger logger.ContextLogger, serverAddress string, options option.OutboundTLSOptions) (Config, error) {
-@@ -85,7 +89,7 @@
+@@ -82,7 +87,7 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
  		return nil, E.New("invalid short_id")
  	}
  
@@ -27,7 +72,7 @@
  	if options.KernelRx || options.KernelTx {
  		if !C.IsLinux {
  			return nil, E.New("kTLS is only supported on Linux")
-@@ -142,25 +146,25 @@
+@@ -147,18 +152,37 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  	uConfig.VerifyPeerCertificate = verifier.VerifyPeerCertificate
  	uConn := utls.UClient(conn, uConfig, e.uClient.id)
  	verifier.UConn = uConn
@@ -42,21 +87,6 @@
  	if err != nil {
  		return nil, err
  	}
--	for _, extension := range uConn.Extensions {
--		if ce, ok := extension.(*utls.SupportedCurvesExtension); ok {
--			ce.Curves = common.Filter(ce.Curves, func(curveID utls.CurveID) bool {
--				return curveID != utls.X25519MLKEM768
--			})
--		}
--		if ks, ok := extension.(*utls.KeyShareExtension); ok {
--			ks.KeyShares = common.Filter(ks.KeyShares, func(share utls.KeyShare) bool {
--				return share.Group != utls.X25519MLKEM768
--			})
--		}
--	}
--	err = uConn.BuildHandshakeState()
--	if err != nil {
--		return nil, err
 +	withoutMLKEM := e.withoutMLKEM.Load()
 +	mlkemOptional := realityMLKEMOptional(uConn.Extensions)
 +	if withoutMLKEM && mlkemOptional {
@@ -65,26 +95,25 @@
 +		if err != nil {
 +			return nil, err
 +		}
- 	}
++	}
  
- 	if len(uConfig.NextProtos) > 0 {
-@@ -184,9 +188,12 @@
- 	}
- 	binary.BigEndian.PutUint64(hello.SessionId, uint64(nowTime.Unix()))
+ 	hello := uConn.HandshakeState.Hello
+ 	hello.SessionId = make([]byte, 32)
+ 	copy(hello.Raw[39:], hello.SessionId)
  
 -	hello.SessionId[0] = 1
 -	hello.SessionId[1] = 8
--	hello.SessionId[2] = 1
-+	// Open-Box tcp18:报一个当前的 Xray 版本(26.9.30)。上游写死报 1.8.1,而 Xray 26.3.27 ~ 26.9.7 的 REALITY 服务端
+-	hello.SessionId[2] = 2
++	// Open-Box tcp18:报一个当前的 Xray 版本(26.9.30)。上游写死报 1.8.2,而 Xray 26.3.27 ~ 26.9.7 的 REALITY 服务端
 +	// 默认拒绝版本低于 26.3.27 的客户端(启动时警告 "The default minimal client version is Xray-core v26.3.27"),
 +	// 没改过 minClientVer 的服务端就连不上。Xray 客户端报的是它自己的版本;26.9.8 起服务端不再默认卡版本、改成要求 MLKEM
 +	hello.SessionId[0] = 26
 +	hello.SessionId[1] = 9
 +	hello.SessionId[2] = 30
- 	binary.BigEndian.PutUint32(hello.SessionId[4:], uint32(time.Now().Unix()))
+ 	binary.BigEndian.PutUint32(hello.SessionId[4:], uint32(nowTime.Unix()))
  	copy(hello.SessionId[8:], e.shortID[:])
  	if debug.Enabled {
-@@ -201,6 +208,11 @@
+@@ -173,6 +197,11 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  		return nil, E.New("nil KeyShareKeys")
  	}
  	ecdheKey := keyShareKeys.Ecdhe
@@ -96,17 +125,17 @@
  	if ecdheKey == nil {
  		return nil, E.New("nil ecdheKey")
  	}
-@@ -236,10 +248,61 @@
+@@ -208,12 +237,63 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  
  	if !verifier.verified {
- 		go realityClientFallback(e.ctx, uConn, e.uClient.ServerName(), e.uClient.id)
--		return nil, E.New("reality verification failed")
+ 		go realityClientFallback(e.ctx, e.HandshakeTimeout(), uConn, e.uClient.ServerName(), e.uClient.id)
+-		return nil, errRealityVerificationFailed
 +		return nil, &RealityVerificationError{Retry: e.switchMLKEM(ctx, withoutMLKEM, mlkemOptional)}
  	}
  
  	return &realityClientConnWrapper{uConn}, nil
-+}
-+
+ }
+ 
 +// Open-Box tcp23:校验失败后换一种 key share(带 / 不带 X25519MLKEM768)。tried = 这次是不是去掉了 MLKEM;指纹里没有 MLKEM、
 +// 或去掉后没有别的 key share,就没得换。几条连接同时失败只换一次(CompareAndSwap);回 true = 换了,值得马上再拨一次
 +func (e *RealityClientConfig) switchMLKEM(ctx context.Context, tried bool, optional bool) bool {
@@ -156,10 +185,12 @@
 +			})
 +		}
 +	}
- }
- 
- func realityClientFallback(ctx context.Context, uConn net.Conn, serverName string, fingerprint utls.ClientHelloID) {
-@@ -280,6 +343,9 @@
++}
++
+ func realityClientFallback(ctx context.Context, timeout time.Duration, uConn net.Conn, serverName string, fingerprint utls.ClientHelloID) {
+ 	if timeout > 0 {
+ 		var cancel context.CancelFunc
+@@ -255,6 +335,9 @@ func (e *RealityClientConfig) Clone() Config {
  		e.uClient.Clone().(*UTLSClientConfig),
  		e.publicKey,
  		e.shortID,
@@ -169,34 +200,3 @@
  	}
  }
  
---- a/common/tls/client.go
-+++ b/common/tls/client.go
-@@ -122,6 +122,16 @@
- 	return tlsConn, nil
- }
- 
-+// Open-Box tcp23:REALITY 校验失败(reality_client.go)。Retry = 换了一种 key share、值得再试一次,Dialer 据此重新拨号。
-+// 放在这里而不是 reality_client.go:不带 with_utls 的构建也要认得这个类型
-+type RealityVerificationError struct {
-+	Retry bool
-+}
-+
-+func (e *RealityVerificationError) Error() string {
-+	return "reality verification failed"
-+}
-+
- type Dialer interface {
- 	N.Dialer
- 	DialTLSContext(ctx context.Context, destination M.Socksaddr) (Conn, error)
-@@ -166,6 +176,11 @@
- 				return d.dialContext(ctx, destination, false)
- 			}
- 		}
-+		// Open-Box tcp23(GitHub #527 #555):REALITY 换了一种 key share(带 / 不带 X25519MLKEM768)、值得再试时,重新拨一次
-+		var realityErr *RealityVerificationError
-+		if echRetry && errors.As(err, &realityErr) && realityErr.Retry {
-+			return d.dialContext(ctx, destination, false)
-+		}
- 		return nil, err
- 	}
- 	return tlsConn, nil

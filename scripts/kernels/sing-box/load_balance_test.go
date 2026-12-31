@@ -8,7 +8,9 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -18,6 +20,313 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
+
+func businessBalanceFixture(t *testing.T, scoring bool) (*LoadBalance, []*balanceTestLeaf, businessTarget) {
+	t.Helper()
+	s, leaves := balanceFixture(t, 3)
+	s.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+	s.history = urltest.NewHistoryStorage()
+	t.Cleanup(func() { s.history.Close() })
+	s.bandwidthEnabled = scoring
+	now := time.Now()
+	for i := range s.members {
+		delay := uint32(20 + 10*i)
+		s.members[i].state, s.members[i].checked, s.members[i].delay = balanceHealthy, now, delay
+		s.members[i].quality = urltest.ProbeQuality{Delay: float64(delay), Jitter: 3, HasJitter: true}
+	}
+	s.history.Bandwidth().Replace(map[string]urltest.BandwidthSample{
+		"node-0": {Mbps: 200, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-1": {Mbps: 100, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-2": {Mbps: 50, At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	key := businessTarget{M.ParseSocksaddr("business.example:443"), 4}
+	for _, ago := range []int{45, 30, 15, 5} {
+		at := now.Add(-time.Duration(ago) * time.Second)
+		for i, latency := range []time.Duration{220, 200, 60} {
+			s.business.record(key, leaves[i], at, latency*time.Millisecond)
+		}
+	}
+	return s, leaves, key
+}
+
+func TestOpenBoxLoadBalanceBusinessPrefersThirdNodeWithinCapacity(t *testing.T) {
+	for _, scoring := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scoring=%t", scoring), func(t *testing.T) {
+			s, leaves, key := businessBalanceFixture(t, scoring)
+			selection := balanceBusinessSelection{target: key, observe: true, choose: true}
+			i, member, _ := s.reserveBusiness(N.NetworkTCP, nil, &selection, key.address)
+			if member != leaves[2] || selection.choice != businessPerformance || selection.from != leaves[0].Tag() {
+				t.Fatalf("third member not chosen: %v %+v", member.Tag(), selection)
+			}
+			// Keep that connection active. The next one must use an idle member,
+			// despite the retained target winner and its stronger performance.
+			next := balanceBusinessSelection{target: key, observe: true, choose: true}
+			j, other, _ := s.reserveBusiness(N.NetworkTCP, nil, &next, key.address)
+			if other == leaves[2] {
+				t.Fatal("business preference bypassed occupancy")
+			}
+			s.release(i, N.NetworkTCP, false)
+			s.release(j, N.NetworkTCP, false)
+			// An unrelated host has no target evidence and keeps the baseline.
+			s.cursor = 0
+			unseen := balanceBusinessSelection{target: businessTarget{M.ParseSocksaddr("other.example:443"), 4}, observe: true, choose: true}
+			k, first, _ := s.reserveBusiness(N.NetworkTCP, nil, &unseen, unseen.target.address)
+			if first != leaves[0] || unseen.choice != businessOriginal {
+				t.Fatal("target evidence escaped host scope", first.Tag())
+			}
+			s.release(k, N.NetworkTCP, false)
+		})
+	}
+}
+
+func TestOpenBoxLoadBalanceUnknownDelayPreservesFreshLatencyWindow(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stale=%t", stale), func(t *testing.T) {
+			s, _ := balanceFixture(t, 3)
+			now := time.Now()
+			for i, delay := range []uint32{3000, 20, 0} {
+				s.members[i].state, s.members[i].checked, s.members[i].delay = balanceHealthy, now, delay
+			}
+			if stale {
+				s.members[2].checked, s.members[2].delay = now.Add(-time.Hour), 4000
+			}
+			// The unmeasured peer still rotates, but it cannot make a known
+			// three-second peer competitive with a fresh 20 ms peer.
+			for _, want := range []int{1, 2, 1, 2} {
+				i, _, _ := s.reserveBusiness(N.NetworkTCP, nil, nil)
+				if i != want {
+					t.Fatalf("rotation selected node-%d, want node-%d", i, want)
+				}
+				s.release(i, N.NetworkTCP, false)
+			}
+		})
+	}
+}
+
+func TestOpenBoxLoadBalanceDemotesDegradedTargetBeforeOccupancy(t *testing.T) {
+	for _, scoring := range []bool{false, true} {
+		for _, flapping := range []bool{false, true} {
+			t.Run(fmt.Sprintf("scoring=%t/flapping=%t", scoring, flapping), func(t *testing.T) {
+				s, leaves := balanceFixture(t, 2)
+				s.history = urltest.NewHistoryStorage()
+				t.Cleanup(func() { s.history.Close() })
+				s.bandwidthEnabled = scoring
+				s.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+				now := time.Now()
+				for i := range s.members {
+					s.members[i].state, s.members[i].checked, s.members[i].delay = balanceHealthy, now, 20
+					s.members[i].quality = urltest.ProbeQuality{Delay: 20, Jitter: 2, HasJitter: true}
+				}
+				s.history.Bandwidth().Replace(map[string]urltest.BandwidthSample{
+					"node-0": {Mbps: 100, At: now.UnixMilli(), PeriodMs: 7200000},
+					"node-1": {Mbps: 100, At: now.UnixMilli(), PeriodMs: 7200000},
+				})
+				key := businessTarget{M.ParseSocksaddr("degraded.example:443"), 4}
+				record := func(key businessTarget, i int, at time.Time) {
+					samples := []time.Duration{1800, 1800}
+					if flapping {
+						samples = []time.Duration{50, 0, 50, 0, 50}
+					}
+					for j, ms := range samples {
+						s.business.record(key, leaves[i], at.Add(-time.Duration(len(samples)-j)*6*time.Second), ms*time.Millisecond)
+					}
+				}
+				record(key, 0, now)
+				reserve := func(target businessTarget, tried map[int]bool) int {
+					selection := balanceBusinessSelection{target: target, observe: true, choose: len(tried) == 0, hedge: len(tried) != 0}
+					i, _, _ := s.reserveBusiness(N.NetworkTCP, tried, &selection, target.address)
+					if i < 0 {
+						t.Fatal("no usable member")
+					}
+					return i
+				}
+				for range 2 {
+					if i := reserve(key, nil); i != 1 {
+						t.Fatalf("idle degraded member displaced healthy member: node-%d", i)
+					}
+					defer s.release(1, N.NetworkTCP, false)
+				}
+				// The penalty must not force unlimited traffic through one member.
+				for attempt := 0; ; attempt++ {
+					i := reserve(key, nil)
+					defer s.release(i, N.NetworkTCP, false)
+					if i == 0 {
+						break
+					}
+					if attempt >= 3 {
+						t.Fatal("degraded member never admitted under sustained load")
+					}
+				}
+				if i := reserve(key, map[int]bool{1: true}); i != 0 {
+					t.Fatal("hedge lost its only eligible fallback")
+				}
+				s.release(0, N.NetworkTCP, false)
+				for _, name := range []string{"unrelated", "all-degraded", "expired"} {
+					other := businessTarget{M.ParseSocksaddr(name + ".example:443"), 4}
+					switch name {
+					case "all-degraded":
+						record(other, 0, now)
+						record(other, 1, now)
+					case "expired":
+						record(other, 0, now.Add(-6*time.Minute))
+					}
+					s.cursor = 0
+					if i := reserve(other, nil); i != 0 {
+						t.Fatalf("%s lost least-loaded member", name)
+					}
+					s.release(0, N.NetworkTCP, false)
+				}
+			})
+		}
+	}
+}
+
+func TestOpenBoxLoadBalanceBusinessObservesResponseAndKeepsSession(t *testing.T) {
+	s, leaves, key := businessBalanceFixture(t, true)
+	leaves[2].dial = func(context.Context) (net.Conn, error) {
+		left, right := net.Pipe()
+		go func() {
+			defer right.Close()
+			for {
+				var b [1]byte
+				if _, err := io.ReadFull(right, b[:]); err != nil {
+					return
+				}
+				if _, err := right.Write(b[:]); err != nil {
+					return
+				}
+			}
+		}()
+		return left, nil
+	}
+	metadata := &adapter.InboundContext{Inbound: "tun-in", IPVersion: 4, OutboundChain: []adapter.Outbound{s}}
+	conn, err := s.DialContext(adapter.WithContext(context.Background(), metadata), N.NetworkTCP, key.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	if got := metadata.OutboundChain[len(metadata.OutboundChain)-1]; got != leaves[2] {
+		t.Fatal(got.Tag())
+	}
+	if got := s.BusinessPreferenceStatus(time.Now()); got.Performance != 0 || !got.HasBackup {
+		t.Fatalf("premature hit: %+v", got)
+	}
+	for _, value := range []byte{1, 2} {
+		if _, err = conn.Write([]byte{value}); err != nil {
+			t.Fatal(err)
+		}
+		var reply [1]byte
+		if _, err = io.ReadFull(conn, reply[:]); err != nil || reply[0] != value {
+			t.Fatal(err, reply)
+		}
+		// Hot group closure must not interrupt an established business session.
+		s.Close()
+	}
+	if got := s.business.snapshot(time.Now()); got.Performance != 1 || got.Last == nil || got.Last.From != leaves[0].Tag() || got.Last.To != leaves[2].Tag() {
+		t.Fatalf("incorrect observed hit: %+v", got)
+	}
+}
+
+func TestOpenBoxLoadBalanceBusinessFirstResponseFailureAndCancellation(t *testing.T) {
+	for _, canceled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canceled=%t", canceled), func(t *testing.T) {
+			s, leaves := balanceFixture(t, 1)
+			s.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+			key := businessTarget{M.ParseSocksaddr("eof.example:443"), 4}
+			leaves[0].dial = func(context.Context) (net.Conn, error) {
+				left, right := net.Pipe()
+				go func() { defer right.Close(); _, _ = io.ReadFull(right, make([]byte, 1)) }()
+				return left, nil
+			}
+			for attempt := 0; attempt < 2; attempt++ {
+				ctx, cancel := context.WithCancel(context.Background())
+				meta := &adapter.InboundContext{Inbound: "tun-in", IPVersion: 4}
+				conn, err := s.DialContext(adapter.WithContext(ctx, meta), N.NetworkTCP, key.address)
+				if err != nil {
+					cancel()
+					t.Fatal(err)
+				}
+				_ = conn.SetDeadline(time.Now().Add(time.Second))
+				if canceled {
+					cancel()
+				}
+				if _, err = conn.Write([]byte{1}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = conn.Read(make([]byte, 1)); err != io.EOF {
+					t.Fatal(err)
+				}
+				conn.Close()
+				cancel()
+			}
+			if got := s.business.excluded(key, leaves[0], time.Now()); got == canceled {
+				t.Fatal("wrong cancellation/failure attribution", got)
+			}
+		})
+	}
+}
+
+func TestOpenBoxLoadBalanceBusinessDialFailureDoesNotCountHedgeCancellation(t *testing.T) {
+	s, leaves := balanceFixture(t, 2)
+	s.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+	key := businessTarget{M.ParseSocksaddr("dial.example:443"), 4}
+	leaves[0].dial = func(context.Context) (net.Conn, error) { return nil, syscall.ECONNREFUSED }
+	meta := &adapter.InboundContext{Inbound: "tun-in", IPVersion: 4}
+	conn, err := s.DialContext(adapter.WithContext(context.Background(), meta), N.NetworkTCP, key.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	state := s.business.targets[key]
+	if state == nil || state.member(leaves[0]) == nil || len(state.member(leaves[0]).samples) != 1 || state.member(leaves[0]).samples[0].response != 0 {
+		t.Fatal("classified dial failure missing")
+	}
+	// A stalled first dial loses to a staggered success. Its cancellation is
+	// cleanup of a successful request, not a second destination failure.
+	s2, other := balanceFixture(t, 2)
+	s2.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+	finished := make(chan struct{})
+	other[0].dial = func(ctx context.Context) (net.Conn, error) { <-ctx.Done(); close(finished); return nil, ctx.Err() }
+	meta2 := &adapter.InboundContext{Inbound: "tun-in", IPVersion: 4}
+	conn, err = s2.DialContext(adapter.WithContext(context.Background(), meta2), N.NetworkTCP, key.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("losing dial not canceled")
+	}
+	if s2.business.excluded(key, other[0], time.Now()) {
+		t.Fatal("hedge cancellation counted as failure")
+	}
+}
+
+func TestOpenBoxLoadBalanceBusinessOptionAndUDPRemainSeparate(t *testing.T) {
+	o, err := NewLoadBalance(context.Background(), nil, nil, "business", option.LoadBalanceOutboundOptions{Outbounds: []string{"a", "b"}, BusinessPreference: &option.BusinessPreferenceOptions{}})
+	if err != nil || o.(*LoadBalance).business == nil {
+		t.Fatal("business option not active", err)
+	}
+	s, _, key := businessBalanceFixture(t, false)
+	meta := &adapter.InboundContext{Inbound: "tun-in", IPVersion: 4}
+	conn, err := s.DialContext(adapter.WithContext(context.Background(), meta), N.NetworkUDP, key.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if s.business.starts != 0 || s.business.snapshot(time.Now()).Performance != 0 {
+		t.Fatal("UDP used TCP business evidence")
+	}
+	s.business = nil
+	s.cursor = 0
+	i, leaf, _ := s.reserve(N.NetworkTCP, nil, key.address)
+	if leaf.Tag() != "node-0" {
+		t.Fatal("off switch changed baseline", leaf.Tag())
+	}
+	s.release(i, N.NetworkTCP, false)
+}
 
 type balanceTestLeaf struct {
 	adapter.Outbound
@@ -585,7 +894,7 @@ func TestOpenBoxLoadBalanceHealthStateAndFreshRecovery(t *testing.T) {
 	}
 	s.finishCheck(0, sample(5, true), base.Add(11*time.Second))
 	s.finishCheck(0, sample(6, true), base.Add(12*time.Second))
-	if s.members[0].state != balanceHealthy || !*s.Status()[0].Healthy {
+	if s.members[0].state != balanceHealthy || !*s.Status()[0].ProbeHealthy || *s.Status()[0].Healthy {
 		t.Fatal(s.Status())
 	}
 }
@@ -629,6 +938,79 @@ func TestOpenBoxLoadBalanceStalePassAndCancellationDoNotConfirmRecovery(t *testi
 	}
 }
 
+func TestOpenBoxLoadBalanceRecoveryWithinFailureMillisecond(t *testing.T) {
+	s, _ := balanceFixture(t, 1)
+	m := &s.members[0]
+	base := time.Now().Truncate(time.Millisecond)
+	m.state, m.checked, m.failed[0] = balanceDown, base, base.Add(100*time.Microsecond)
+	pass := urltest.ProbeResult{Time: base.Add(500 * time.Microsecond), Delay: 1}
+	for _, started := range []time.Time{time.Time{}, base, m.failed[0], pass.Time.Add(time.Microsecond)} {
+		pass.StartedAt = started
+		s.finishCheck(0, pass, pass.Time)
+		if m.state != balanceDown || !m.checked.Equal(base) {
+			t.Fatal("accepted an ambiguous, stale or invalid start", started)
+		}
+	}
+	pass.StartedAt = base.Add(300 * time.Microsecond)
+	s.finishCheck(0, pass, pass.Time)
+	pass.Reused = true
+	s.finishCheck(0, pass, pass.Time)
+	if m.state != balanceRecovering || !m.checked.Equal(pass.Time) || m.successes != 1 {
+		t.Fatal("same-millisecond pass must count exactly once", s.Status())
+	}
+	pass.StartedAt, pass.Time = base.Add(600*time.Microsecond), base.Add(900*time.Microsecond)
+	s.finishCheck(0, pass, pass.Time)
+	if m.state != balanceHealthy || !m.failed[0].IsZero() {
+		t.Fatal("distinct confirmed pass failed to restore member", s.Status())
+	}
+}
+
+func TestOpenBoxLoadBalanceSharedProbeCannotClearLaterTCPFailure(t *testing.T) {
+	s, leaves := balanceFixture(t, 1)
+	history := urltest.NewHistoryStorage()
+	defer history.Close()
+	const link = "http://test"
+	var failedAt time.Time
+	ctx := context.Background()
+	owner := history.Probe(ctx, leaves[0].Tag(), link, time.Minute, false, func(context.Context) (uint16, error) {
+		failedAt = time.Now()
+		time.Sleep(2 * time.Millisecond) // Completion falls in a newer millisecond.
+		return 20, nil
+	})
+	cached := history.Probe(urltest.WithNewerThan(ctx, failedAt), leaves[0].Tag(), link, time.Minute, true, func(context.Context) (uint16, error) {
+		t.Fatal("ordinary completion-based reuse was lost")
+		return 0, nil
+	})
+	if owner.Reused || !cached.Reused || owner.Time.UnixMilli() <= failedAt.UnixMilli() ||
+		owner.StartedAt.IsZero() || owner.StartedAt.After(failedAt) || owner.StartedAt != cached.StartedAt {
+		t.Fatal("expected a shared probe spanning the dial failure", owner, cached)
+	}
+	m := &s.members[0]
+	m.state, m.failed[0], m.delay = balanceHealthy, failedAt, 100
+	for _, result := range []urltest.ProbeResult{owner, cached} {
+		s.finishCheck(0, result, time.Now())
+		if m.failed[0] != failedAt || !m.checked.IsZero() || m.successes != 0 || m.delay != 100 {
+			t.Fatalf("reused=%v: stale pass overwrote newer TCP failure", result.Reused)
+		}
+	}
+	// A forced recheck must not keep returning that same pass indefinitely.
+	recheck := urltest.WithProbeStartedAfter(urltest.WithNewerThan(ctx, failedAt), failedAt)
+	fresh := history.Probe(recheck, leaves[0].Tag(), link, time.Minute, true, func(context.Context) (uint16, error) {
+		return 15, nil
+	})
+	if fresh.Reused || !fresh.StartedAt.After(failedAt) {
+		t.Fatal("recheck reused the pre-failure pass", fresh)
+	}
+	shared := history.Probe(recheck, leaves[0].Tag(), link, time.Minute, true, func(context.Context) (uint16, error) {
+		t.Fatal("post-failure pass should remain reusable")
+		return 0, nil
+	})
+	s.finishCheck(0, shared, time.Now())
+	if !shared.Reused || !m.failed[0].IsZero() || !m.checked.Equal(fresh.Time) || m.successes != 1 {
+		t.Fatal("fresh shared pass did not restore TCP health", shared)
+	}
+}
+
 func TestOpenBoxLoadBalanceIndependentCheckSchedule(t *testing.T) {
 	s, _ := balanceFixture(t, 3)
 	now := time.Now().Truncate(time.Millisecond)
@@ -653,6 +1035,44 @@ func TestOpenBoxLoadBalanceIndependentCheckSchedule(t *testing.T) {
 	}
 	if s.checkInterval(&balanceMember{state: balanceHealthy}) != time.Minute || s.checkInterval(&balanceMember{state: balanceRecovering}) != 5*time.Second {
 		t.Fatal("normal and recovery intervals were mixed")
+	}
+}
+
+func TestOpenBoxLoadBalanceBusinessAllDownHasBoundedRecovery(t *testing.T) {
+	for _, scoring := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scoring=%t", scoring), func(t *testing.T) {
+			s, leaves, key := businessBalanceFixture(t, scoring)
+			s.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+			now := time.Now()
+			for _, leaf := range leaves {
+				s.business.record(key, leaf, now.Add(-70*time.Second), 0)
+				s.business.record(key, leaf, now.Add(-65*time.Second), 0)
+			}
+			selection := balanceBusinessSelection{target: key, observe: true, choose: true}
+			i, member, _ := s.reserveBusiness(N.NetworkTCP, nil, &selection, key.address)
+			if member == nil || selection.choice != businessTrial || selection.lease == 0 {
+				t.Fatal("no bounded recovery path for all business-down nodes", selection)
+			}
+			s.business.finishAttempt(key, member, selection.lease)
+			s.release(i, N.NetworkTCP, false)
+			next := balanceBusinessSelection{target: key, observe: true, choose: true}
+			if _, again, _ := s.reserveBusiness(N.NetworkTCP, nil, &next, key.address); again != nil {
+				t.Fatal("recovery retried without target cooldown")
+			}
+			s.business.record(key, member, time.Now(), 60*time.Millisecond)
+			restored := balanceBusinessSelection{target: key, observe: true, choose: true}
+			j, recovered, _ := s.reserveBusiness(N.NetworkTCP, nil, &restored, key.address)
+			if recovered != member {
+				t.Fatal("successful business recovery not admitted")
+			}
+			s.release(j, N.NetworkTCP, false)
+			for k := range s.members {
+				s.members[k].state = balanceDown
+			}
+			if _, bad, _ := s.reserveBusiness(N.NetworkTCP, nil, &restored, key.address); bad != nil {
+				t.Fatal("business recovery bypassed confirmed generic failure")
+			}
+		})
 	}
 }
 
@@ -730,6 +1150,296 @@ func TestOpenBoxLoadBalanceTCPProbePreservesUDPFailure(t *testing.T) {
 	if s.members[0].failed[1].IsZero() {
 		t.Fatal("HTTP TCP probe cleared newer UDP failure")
 	}
+}
+
+func TestOpenBoxLoadBalanceDownBackoffAndScoredBusinessGate(t *testing.T) {
+	s, leaves, key := businessBalanceFixture(t, true)
+	now := time.Now()
+	// Make node-2 a throttled 2 Mbps low-score node with fast 20ms first-byte response.
+	s.members[2].delay = 250
+	s.members[2].quality = urltest.ProbeQuality{Delay: 250, Jitter: 45, HasJitter: true}
+	s.history.Bandwidth().Replace(map[string]urltest.BandwidthSample{
+		"node-0": {Mbps: 300, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-1": {Mbps: 250, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-2": {Mbps: 2, At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	for _, ago := range []int{20, 8} {
+		at := now.Add(-time.Duration(ago) * time.Second)
+		s.business.record(key, leaves[0], at, 200*time.Millisecond)
+		s.business.record(key, leaves[1], at, 190*time.Millisecond)
+		s.business.record(key, leaves[2], at, 20*time.Millisecond)
+	}
+	for range 6 {
+		sel := balanceBusinessSelection{target: key, observe: true, choose: true}
+		idx, member, _ := s.reserveBusiness(N.NetworkTCP, nil, &sel, key.address)
+		if member == leaves[2] {
+			t.Fatal("eliminated throttled node was chosen during normal load balancing")
+		}
+		defer s.release(idx, N.NetworkTCP, false)
+	}
+	// When node-0 and node-1 are in tried, node-2 still acts as fallback.
+	fallbackSel := balanceBusinessSelection{target: key, observe: true, choose: true}
+	idx, fbMember, _ := s.reserveBusiness(N.NetworkTCP, map[int]bool{0: true, 1: true}, &fallbackSel, key.address)
+	if fbMember != leaves[2] {
+		t.Fatalf("expected throttled node-2 as all-tried fallback, got %v", fbMember)
+	}
+	s.release(idx, N.NetworkTCP, false)
+
+	// Policy 1 x Policy 3: if all qualified top-tier nodes flap (unstable, not yet down)
+	// on a specific target, businessReliability can escape across tiers to healthy node-2.
+	unstableKey := businessTarget{M.ParseSocksaddr("flapping-top-tier.example:443"), 4}
+	for _, m := range []adapter.Outbound{leaves[0], leaves[1]} {
+		s.business.record(unstableKey, m, now.Add(-15*time.Second), 50*time.Millisecond)
+		s.business.record(unstableKey, m, now.Add(-12*time.Second), 0)
+		s.business.record(unstableKey, m, now.Add(-9*time.Second), 50*time.Millisecond)
+		s.business.record(unstableKey, m, now.Add(-6*time.Second), 0)
+		s.business.record(unstableKey, m, now.Add(-3*time.Second), 50*time.Millisecond)
+	}
+	s.business.record(unstableKey, leaves[2], now.Add(-3*time.Second), 60*time.Millisecond)
+	escapeSel := balanceBusinessSelection{target: unstableKey, observe: true, choose: true}
+	escIdx, escMember, _ := s.reserveBusiness(N.NetworkTCP, nil, &escapeSel, unstableKey.address)
+	if escMember != leaves[2] || escapeSel.choice != businessReliability {
+		t.Fatalf("expected unstable top-tier nodes to escape to healthy fallback node-2, got %v (%v)", escMember, escapeSel.choice)
+	}
+	s.release(escIdx, N.NetworkTCP, false)
+
+	// Confirmed down members back off exponentially after repeated down failures and reset on recovery.
+	base := now.Truncate(time.Millisecond)
+	s.members[2].state = balanceDown
+	s.members[2].downStreak = 0
+	s.finishCheck(2, urltest.ProbeResult{Time: base.Add(time.Second), Err: errors.New("down")}, base.Add(time.Second))
+	if got := s.checkInterval(&s.members[2]); got != 5*time.Second {
+		t.Fatalf("first down check interval = %v, want 5s", got)
+	}
+	s.finishCheck(2, urltest.ProbeResult{Time: base.Add(6 * time.Second), Err: errors.New("down")}, base.Add(6*time.Second))
+	if got := s.checkInterval(&s.members[2]); got != 10*time.Second {
+		t.Fatalf("second down check interval = %v, want 10s", got)
+	}
+	s.finishCheck(2, urltest.ProbeResult{Time: base.Add(16 * time.Second), Delay: 30}, base.Add(16*time.Second))
+	if s.members[2].downStreak != 0 || s.checkInterval(&s.members[2]) != 5*time.Second {
+		t.Fatalf("recovering member did not reset downStreak: %+v", s.members[2])
+	}
+}
+
+func TestOpenBoxLoadBalanceExcludesUnmeasuredFromMainPoolAndAllowsEscape(t *testing.T) {
+	s, leaves := balanceFixture(t, 5)
+	s.history = urltest.NewHistoryStorage()
+	s.bandwidthEnabled = true
+	s.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+	now := time.Now()
+	delays := []uint32{155, 165, 94, 374, 25}
+	for i := range s.members {
+		s.members[i].state = balanceHealthy
+		s.members[i].checked = now
+		s.members[i].delay = delays[i]
+		s.members[i].quality = urltest.ProbeQuality{Delay: float64(delays[i]), Jitter: 5, HasJitter: true}
+	}
+	s.history.Bandwidth().Replace(map[string]urltest.BandwidthSample{
+		"node-0": {Mbps: 240, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-1": {Mbps: 160, At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	s.history.Bandwidth().SetFailed(map[string]urltest.BandwidthSample{
+		"node-4": {At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+
+	// Seed fast first-byte responses on unmeasured node-2 and failed-bw node-4.
+	perfKey := businessTarget{M.ParseSocksaddr("lb-unmeasured.example:443"), 4}
+	for _, ago := range []int{20, 8} {
+		at := now.Add(-time.Duration(ago) * time.Second)
+		s.business.record(perfKey, leaves[0], at, 200*time.Millisecond)
+		s.business.record(perfKey, leaves[1], at, 190*time.Millisecond)
+		s.business.record(perfKey, leaves[2], at, 20*time.Millisecond)
+		s.business.record(perfKey, leaves[4], at, 15*time.Millisecond)
+	}
+	for range 12 {
+		sel := balanceBusinessSelection{target: perfKey, observe: true, choose: true}
+		idx, member, _ := s.reserveBusiness(N.NetworkTCP, nil, &sel, perfKey.address)
+		if member != leaves[0] && member != leaves[1] {
+			t.Fatalf("unmeasured or failed-bw node leaked into main LoadBalance pool: %v (%v)", member, sel.choice)
+		}
+		s.release(idx, N.NetworkTCP, false)
+	}
+
+	// If both measured nodes flap (unstable) on a target, reliability escape must rescue
+	// via unmeasured node-2/node-3 ahead of failed-bw node-4 (even with cursor pointing at node-4).
+	flapKey := businessTarget{M.ParseSocksaddr("lb-flap-escape.example:443"), 4}
+	for _, m := range []adapter.Outbound{leaves[0], leaves[1]} {
+		s.business.record(flapKey, m, now.Add(-15*time.Second), 50*time.Millisecond)
+		s.business.record(flapKey, m, now.Add(-12*time.Second), 0)
+		s.business.record(flapKey, m, now.Add(-9*time.Second), 50*time.Millisecond)
+		s.business.record(flapKey, m, now.Add(-6*time.Second), 0)
+		s.business.record(flapKey, m, now.Add(-3*time.Second), 50*time.Millisecond)
+	}
+	s.cursor = 4
+	escSel := balanceBusinessSelection{target: flapKey, observe: true, choose: true}
+	escIdx, escMember, _ := s.reserveBusiness(N.NetworkTCP, nil, &escSel, flapKey.address)
+	if (escMember != leaves[2] && escMember != leaves[3]) || escSel.choice != businessReliability {
+		t.Fatalf("expected unstable measured nodes to escape to unmeasured ahead of failed-bw, got %v (%v)", escMember, escSel.choice)
+	}
+	s.release(escIdx, N.NetworkTCP, false)
+
+	// When all measured nodes go down, unmeasured nodes take over (skipping failed-bw node-4).
+	s.members[0].state = balanceDown
+	s.members[1].state = balanceDown
+	for range 4 {
+		idx, member, _ := s.reserve(N.NetworkTCP, nil)
+		if member == leaves[4] || member == nil {
+			t.Fatalf("expected unmeasured fallback ahead of failed-bw when measured nodes are down, got %v", member)
+		}
+		s.release(idx, N.NetworkTCP, false)
+	}
+
+	// When unmeasured nodes also go down, failed-bw node-4 still acts as last-resort fallback.
+	s.members[2].state = balanceDown
+	s.members[3].state = balanceDown
+	idx, lastMember, _ := s.reserve(N.NetworkTCP, nil)
+	if lastMember != leaves[4] {
+		t.Fatalf("expected failed-bw node-4 as last-resort fallback, got %v", lastMember)
+	}
+	s.release(idx, N.NetworkTCP, false)
+}
+
+func TestOpenBoxLoadBalanceEscapeUsesScoreWeightGradientAndSevereSlowEscape(t *testing.T) {
+	s, leaves := balanceFixture(t, 5)
+	s.history = urltest.NewHistoryStorage()
+	s.bandwidthEnabled = true
+	s.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+	now := time.Now()
+	// node-0, node-1: qualified top-tier measured nodes (score ~99, ~98)
+	// node-2: unmeasured high-score node (40ms / 2ms -> 96 pts, w=4.54, 2/4.54=0.44 < 1.40)
+	// node-3: unmeasured low-score node (650ms / 120ms -> 36 pts, w=1.19, 2/1.19=1.68 >= 1.40)
+	// node-4: failed-bw node (15ms / 2ms -> excluded while non-failed escape exists)
+	qualities := []urltest.ProbeQuality{
+		{Delay: 30, Jitter: 2, HasJitter: true},
+		{Delay: 40, Jitter: 3, HasJitter: true},
+		{Delay: 40, Jitter: 2, HasJitter: true},
+		{Delay: 650, Jitter: 120, HasJitter: true},
+		{Delay: 15, Jitter: 2, HasJitter: true},
+	}
+	for i := range s.members {
+		s.members[i].state = balanceHealthy
+		s.members[i].checked = now
+		s.members[i].delay = uint32(qualities[i].Delay)
+		s.members[i].quality = qualities[i]
+	}
+	s.history.Bandwidth().Replace(map[string]urltest.BandwidthSample{
+		"node-0": {Mbps: 300, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-1": {Mbps: 220, At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	s.history.Bandwidth().SetFailed(map[string]urltest.BandwidthSample{
+		"node-4": {At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+
+	// Make both qualified nodes flap on flapKey, and give them external background load
+	// so escape candidates compete by graded weights (not flat 1.0).
+	flapKey := businessTarget{M.ParseSocksaddr("lb-escape-gradient.example:443"), 4}
+	for _, m := range []adapter.Outbound{leaves[0], leaves[1]} {
+		s.business.record(flapKey, m, now.Add(-15*time.Second), 50*time.Millisecond)
+		s.business.record(flapKey, m, now.Add(-12*time.Second), 0)
+		s.business.record(flapKey, m, now.Add(-9*time.Second), 50*time.Millisecond)
+		s.business.record(flapKey, m, now.Add(-6*time.Second), 0)
+		s.business.record(flapKey, m, now.Add(-3*time.Second), 50*time.Millisecond)
+	}
+	// Reserve 2 active conns on both escape candidates and 6 on qualified nodes:
+	// node-0 cost = 7/5.0 = 1.40. node-2 (score 70, w=2.37) has ratio 2/2.37 = 0.84 < 1.40 (eligible!),
+	// while node-3 (score 34, w=1.16) has ratio 2/1.16 = 1.73 >= 1.40 (filtered out by gradient!).
+	for range 6 {
+		s.history.Bandwidth().Reserve("node-0", []string{"ext"})
+		s.history.Bandwidth().Reserve("node-1", []string{"ext"})
+	}
+	for range 2 {
+		s.history.Bandwidth().Reserve("node-2", []string{"ext"})
+		s.history.Bandwidth().Reserve("node-3", []string{"ext"})
+	}
+	s.cursor = 3 // point cursor at low-score node-3 to verify score gradient wins
+	escSel := balanceBusinessSelection{target: flapKey, observe: true, choose: true}
+	escIdx, escMember, _ := s.reserveBusiness(N.NetworkTCP, nil, &escSel, flapKey.address)
+	if escMember != leaves[2] || escSel.choice != businessReliability {
+		t.Fatalf("expected graded escape weight to prefer high-score node-2 over low-score node-3/failed node-4, got %v (%v)", escMember, escSel.choice)
+	}
+	s.release(escIdx, N.NetworkTCP, false)
+
+	// Severe-slow escape on LoadBalance: when all qualified nodes are stably >= 1500ms slow
+	// on slowKey, LB opens the escape tier and promotes fast lower-score measured node-2.
+	s2, leaves2 := balanceFixture(t, 3)
+	s2.history = urltest.NewHistoryStorage()
+	s2.bandwidthEnabled = true
+	s2.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+	for i := range s2.members {
+		s2.members[i].state = balanceHealthy
+		s2.members[i].checked = now
+		s2.members[i].delay = 50
+		s2.members[i].quality = urltest.ProbeQuality{Delay: 50, Jitter: 5, HasJitter: true}
+	}
+	s2.members[2].delay = 250
+	s2.members[2].quality = urltest.ProbeQuality{Delay: 250, Jitter: 45, HasJitter: true}
+	s2.history.Bandwidth().Replace(map[string]urltest.BandwidthSample{
+		"node-0": {Mbps: 300, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-1": {Mbps: 250, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-2": {Mbps: 10, At: now.UnixMilli(), PeriodMs: 7200000}, // eliminated from normal pool (gap > 25)
+	})
+	slowKey := businessTarget{M.ParseSocksaddr("lb-severe-slow.example:443"), 4}
+	for _, ago := range []int{25, 10} {
+		at := now.Add(-time.Duration(ago) * time.Second)
+		s2.business.record(slowKey, leaves2[0], at, 1800*time.Millisecond)
+		s2.business.record(slowKey, leaves2[1], at, 1750*time.Millisecond)
+		s2.business.record(slowKey, leaves2[2], at, 70*time.Millisecond)
+	}
+	slowSel := balanceBusinessSelection{target: slowKey, observe: true, choose: true}
+	slowIdx, slowMember, _ := s2.reserveBusiness(N.NetworkTCP, nil, &slowSel, slowKey.address)
+	if slowMember != leaves2[2] || slowSel.choice != businessPerformance {
+		t.Fatalf("expected severe-slow LoadBalance top tier to promote fast node-2, got %v (%v)", slowMember, slowSel.choice)
+	}
+	s2.release(slowIdx, N.NetworkTCP, false)
+	// Unrelated targets must still exclude low-score node-2 from the normal pool.
+	normalKey := businessTarget{M.ParseSocksaddr("lb-normal.example:443"), 4}
+	for range 6 {
+		nSel := balanceBusinessSelection{target: normalKey, observe: true, choose: true}
+		nIdx, nMember, _ := s2.reserveBusiness(N.NetworkTCP, nil, &nSel, normalKey.address)
+		if nMember == leaves2[2] {
+			t.Fatal("low-score node-2 leaked into unrelated normal LB traffic")
+		}
+		s2.release(nIdx, N.NetworkTCP, false)
+	}
+
+	// Severe-slow cascade across tiers: when qualified Tier 2 nodes AND low-score
+	// measured Tier 2 node are ALL stably >= 1500ms slow, escape must descend to
+	// healthy Tier 1 (unmeasured) while still excluding Tier 0 (download-failed).
+	s3, leaves3 := balanceFixture(t, 5)
+	s3.history = urltest.NewHistoryStorage()
+	s3.bandwidthEnabled = true
+	s3.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+	for i := range s3.members {
+		s3.members[i].state = balanceHealthy
+		s3.members[i].checked = now
+		s3.members[i].delay = 50
+		s3.members[i].quality = urltest.ProbeQuality{Delay: 50, Jitter: 5, HasJitter: true}
+	}
+	s3.members[2].delay = 250
+	s3.members[2].quality = urltest.ProbeQuality{Delay: 250, Jitter: 45, HasJitter: true}
+	s3.history.Bandwidth().Replace(map[string]urltest.BandwidthSample{
+		"node-0": {Mbps: 300, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-1": {Mbps: 250, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-2": {Mbps: 10, At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	s3.history.Bandwidth().SetFailed(map[string]urltest.BandwidthSample{
+		"node-4": {At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	cascadeKey := businessTarget{M.ParseSocksaddr("lb-severe-cascade.example:443"), 4}
+	for _, ago := range []int{25, 10} {
+		at := now.Add(-time.Duration(ago) * time.Second)
+		s3.business.record(cascadeKey, leaves3[0], at, 1900*time.Millisecond)
+		s3.business.record(cascadeKey, leaves3[1], at, 1850*time.Millisecond)
+		s3.business.record(cascadeKey, leaves3[2], at, 1800*time.Millisecond)
+		s3.business.record(cascadeKey, leaves3[3], at, 60*time.Millisecond)
+		s3.business.record(cascadeKey, leaves3[4], at, 20*time.Millisecond)
+	}
+	cascSel := balanceBusinessSelection{target: cascadeKey, observe: true, choose: true}
+	cascIdx, cascMember, _ := s3.reserveBusiness(N.NetworkTCP, nil, &cascSel, cascadeKey.address)
+	if cascMember != leaves3[3] || cascSel.choice != businessPerformance {
+		t.Fatalf("expected severe-slow cascade across all Tier 2 nodes to admit unmeasured node-3 (skipping failed-bw node-4), got %v (%v)", cascMember, cascSel.choice)
+	}
+	s3.release(cascIdx, N.NetworkTCP, false)
 }
 
 func TestOpenBoxLoadBalanceHedgePreservesBest25FloorAndFallsBackCleanly(t *testing.T) {
@@ -872,6 +1582,268 @@ func TestOpenBoxLoadBalanceLargeGroupAntiStarvationFreshWindow(t *testing.T) {
 	}
 }
 
+func TestOpenBoxLoadBalanceColdStart15NodesRealConnectionsMultiSiteConvergence(t *testing.T) {
+	// Real cold-start test: ZERO manual s.business.record() calls.
+	// Run unscored and scored 15-node pools concurrently so they share one 5.1s spacing wait.
+	runMode := func(t *testing.T, scoring bool) {
+		t.Helper()
+		s, leaves := balanceFixture(t, 15)
+		s.business = newBusinessPreference(&option.BusinessPreferenceOptions{
+			ReliabilityHalfLifeMinutes: 60,
+			PerformanceTTLSeconds:      60,
+		}, 0)
+		s.history = urltest.NewHistoryStorage()
+		t.Cleanup(func() { s.history.Close() })
+		s.bandwidthEnabled = scoring
+		now := time.Now()
+		samples := make(map[string]urltest.BandwidthSample, len(leaves))
+		for i, leaf := range leaves {
+			idx := i
+			s.members[i].state = balanceHealthy
+			s.members[i].checked = now
+			s.members[i].delay = 40
+			s.members[i].quality = urltest.ProbeQuality{Delay: 40, Jitter: 2, HasJitter: true}
+			// Give all 15 nodes peer-tier bandwidth scores within 15 pts.
+			samples[leaf.tag] = urltest.BandwidthSample{Mbps: 150, At: now.UnixMilli(), PeriodMs: 7200000}
+			leaf.dialTarget = func(_ context.Context, dst M.Socksaddr) (net.Conn, error) {
+				left, right := net.Pipe()
+				go func() {
+					defer right.Close()
+					var b [1]byte
+					if _, err := io.ReadFull(right, b[:]); err != nil {
+						return
+					}
+					delay := 90 * time.Millisecond
+					switch dst.Fqdn {
+					case "aaa.cold.example":
+						if idx == 3 {
+							delay = 5 * time.Millisecond
+						} else if idx == 7 {
+							delay = 35 * time.Millisecond
+						}
+					case "bbb.cold.example":
+						if idx == 11 {
+							delay = 5 * time.Millisecond
+						}
+					}
+					time.Sleep(delay)
+					_, _ = right.Write([]byte{byte(idx)})
+				}()
+				return left, nil
+			}
+		}
+		if scoring {
+			s.history.Bandwidth().Replace(samples)
+		}
+
+		dialAndExchange := func(host string, hold bool) (net.Conn, string) {
+			meta := &adapter.InboundContext{Inbound: "tun-in", IPVersion: 4, OutboundChain: []adapter.Outbound{s}}
+			conn, err := s.DialContext(adapter.WithContext(context.Background(), meta), N.NetworkTCP, M.ParseSocksaddr(host+":443"))
+			if err != nil {
+				t.Fatalf("scoring=%t dial %s failed: %v", scoring, host, err)
+			}
+			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+			if _, err := conn.Write([]byte{1}); err != nil {
+				conn.Close()
+				t.Fatalf("scoring=%t write %s failed: %v", scoring, host, err)
+			}
+			var reply [1]byte
+			if _, err := io.ReadFull(conn, reply[:]); err != nil {
+				conn.Close()
+				t.Fatalf("scoring=%t read %s failed: %v", scoring, host, err)
+			}
+			tag := meta.OutboundChain[len(meta.OutboundChain)-1].Tag()
+			if !hold {
+				_ = conn.Close()
+			}
+			return conn, tag
+		}
+
+		// Round 1: cold concurrent wave across all 15 nodes for both sites (no synthetic record()).
+		wave := func(host string) {
+			var wg sync.WaitGroup
+			conns := make([]net.Conn, 15)
+			for i := 0; i < 15; i++ {
+				i := i
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					c, _ := dialAndExchange(host, true)
+					conns[i] = c
+				}()
+			}
+			wg.Wait()
+			for _, c := range conns {
+				if c != nil {
+					_ = c.Close()
+				}
+			}
+		}
+		wave("aaa.cold.example")
+		wave("bbb.cold.example")
+
+		// Wait past the 5-second independent-flow spacing window.
+		time.Sleep(5100 * time.Millisecond)
+
+		// Round 2: collect 2nd spaced real observation across the 15-node pool.
+		wave("aaa.cold.example")
+		wave("bbb.cold.example")
+
+		// Sequential traffic must now converge: aaa -> node-3, bbb -> node-11.
+		for step := 0; step < 6; step++ {
+			_, tagA := dialAndExchange("aaa.cold.example", false)
+			if tagA != "node-3" {
+				t.Fatalf("scoring=%t step=%d aaa.cold.example routed to %s, want node-3", scoring, step, tagA)
+			}
+			_, tagB := dialAndExchange("bbb.cold.example", false)
+			if tagB != "node-11" {
+				t.Fatalf("scoring=%t step=%d bbb.cold.example routed to %s, want node-11", scoring, step, tagB)
+			}
+		}
+
+		status := s.BusinessPreferenceStatus(time.Now())
+		if !status.HasBackup || !status.Ready || status.Performance == 0 || status.Last == nil || status.Last.Reason != businessPerformance {
+			t.Fatalf("scoring=%t unexpected cold-start BP status: %+v", scoring, status)
+		}
+
+		// High-concurrency overflow: hold node-3 active on aaa.cold.example -> next concurrent
+		// connection must spill over to 2nd-fastest healthy node-7 without losing winner node-3.
+		held1, tag1 := dialAndExchange("aaa.cold.example", true)
+		if tag1 != "node-3" {
+			held1.Close()
+			t.Fatalf("scoring=%t first held aaa conn routed to %s, want node-3", scoring, tag1)
+		}
+		held2, tag2 := dialAndExchange("aaa.cold.example", true)
+		held1.Close()
+		held2.Close()
+		if tag2 != "node-7" {
+			t.Fatalf("scoring=%t concurrent overflow aaa conn routed to %s, want 2nd-fastest node-7", scoring, tag2)
+		}
+		_, tagBack := dialAndExchange("aaa.cold.example", false)
+		if tagBack != "node-3" {
+			t.Fatalf("scoring=%t after overflow release, aaa conn routed to %s, want node-3", scoring, tagBack)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for _, scoring := range []bool{false, true} {
+		scoring := scoring
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runMode(t, scoring)
+		}()
+	}
+	wg.Wait()
+}
+
+func TestOpenBoxLoadBalanceBusinessHasBackupRespectsScoreGating(t *testing.T) {
+	s, _ := balanceFixture(t, 4)
+	s.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+	s.history = urltest.NewHistoryStorage()
+	t.Cleanup(func() { s.history.Close() })
+	s.bandwidthEnabled = true
+	now := time.Now()
+	for i := range s.members {
+		s.members[i].state = balanceHealthy
+		s.members[i].checked = now
+		s.members[i].delay = 40
+		s.members[i].quality = urltest.ProbeQuality{Delay: 40, Jitter: 2, HasJitter: true}
+	}
+	// Only 1 node has a bandwidth sample -> QualityScores collapses eligible set to 1 -> HasBackup must be false.
+	s.history.Bandwidth().Replace(map[string]urltest.BandwidthSample{
+		"node-0": {Mbps: 250, At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	if st := s.BusinessPreferenceStatus(now); st.HasBackup {
+		t.Fatalf("HasBackup lied true with only 1 measured node: %+v", st)
+	}
+	// Second node is within 25-pt LB main pool (e.g. gap 18 > 15-pt peer margin) -> still only 1 peer-tier candidate.
+	s.members[1].delay = 320
+	s.members[1].quality = urltest.ProbeQuality{Delay: 320, Jitter: 30, HasJitter: true}
+	s.history.Bandwidth().Replace(map[string]urltest.BandwidthSample{
+		"node-0": {Mbps: 250, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-1": {Mbps: 25, At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	if st := s.BusinessPreferenceStatus(now); st.HasBackup {
+		t.Fatalf("HasBackup lied true when #2 trailed by >15 pts: %+v", st)
+	}
+	// Bring node-1 within 15 pts of node-0 -> now >=2 real BP competitors exist.
+	s.members[1].delay = 60
+	s.members[1].quality = urltest.ProbeQuality{Delay: 60, Jitter: 5, HasJitter: true}
+	s.history.Bandwidth().Replace(map[string]urltest.BandwidthSample{
+		"node-0": {Mbps: 250, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-1": {Mbps: 150, At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	if st := s.BusinessPreferenceStatus(now); !st.HasBackup {
+		t.Fatalf("HasBackup stayed false with 2 peer-tier measured nodes: %+v", st)
+	}
+}
+
+func TestOpenBoxLoadBalanceHedgeWinnerObservesAndAttributesBusiness(t *testing.T) {
+	s, leaves := balanceFixture(t, 3)
+	s.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+	now := time.Now()
+	for i := range s.members {
+		s.members[i].state = balanceHealthy
+		s.members[i].checked = now
+		s.members[i].delay = 30
+	}
+	key := businessTarget{M.ParseSocksaddr("hedge-attr.example:443"), 4}
+	// Seed node-0 (stalls during dial, 40ms winner), node-1 (70ms 2nd fastest), node-2 (220ms slow).
+	for _, ago := range []int{25, 10} {
+		at := now.Add(-time.Duration(ago) * time.Second)
+		s.business.record(key, leaves[0], at, 40*time.Millisecond)
+		s.business.record(key, leaves[1], at, 70*time.Millisecond)
+		s.business.record(key, leaves[2], at, 220*time.Millisecond)
+	}
+	// Attempt 1 selects node-0 (winner), which stalls > 200ms.
+	// Attempt 2 (200ms hedge) rotates baseline to node-2, but hedge BP lookup redirects to node-1 (70ms < 220ms).
+	leaves[0].dial = func(ctx context.Context) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	for _, idx := range []int{1, 2} {
+		idx := idx
+		leaves[idx].dial = func(context.Context) (net.Conn, error) {
+			left, right := net.Pipe()
+			go func() {
+				defer right.Close()
+				var b [1]byte
+				if _, err := io.ReadFull(right, b[:]); err == nil {
+					_, _ = right.Write([]byte{byte(idx)})
+				}
+			}()
+			return left, nil
+		}
+	}
+	// Point cursor at 1 so Attempt 1 (baseline=node-1, winner=node-0) advances cursor to 2;
+	// Attempt 2 baseline is node-2, hedge BP redirects node-2 -> node-1!
+	s.cursor = 1
+	meta := &adapter.InboundContext{Inbound: "tun-in", IPVersion: 4, OutboundChain: []adapter.Outbound{s}}
+	conn, err := s.DialContext(adapter.WithContext(context.Background(), meta), N.NetworkTCP, key.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	var reply [1]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		t.Fatal(err)
+	}
+	if got := meta.OutboundChain[len(meta.OutboundChain)-1]; got != leaves[1] {
+		t.Fatalf("expected 200ms hedge to choose 2nd-fastest node-1 over slow baseline node-2, got %v", got.Tag())
+	}
+	if got := len(s.business.targets[key].member(leaves[1]).samples); got != 3 {
+		t.Fatalf("winning hedge leg did not observe sample: got %d samples, want 3", got)
+	}
+	if st := s.business.snapshot(time.Now()); st.Performance != 1 || st.Last == nil || st.Last.From != "node-2" || st.Last.To != "node-1" {
+		t.Fatalf("winning hedge leg lost BP attribution: %+v", st)
+	}
+}
+
 func TestOpenBoxLoadBalanceUDPFailureCooldownExpiresWithoutProbeStorm(t *testing.T) {
 	s, _ := balanceFixture(t, 2)
 	s.interval = 60 * time.Second
@@ -934,4 +1906,301 @@ func TestOpenBoxLoadBalanceUDPFailureCooldownExpiresWithoutProbeStorm(t *testing
 	if !s.members[0].failed[1].IsZero() {
 		t.Fatal("checkIntervalLocked did not clear expired m.failed[1]")
 	}
+}
+
+type balanceCountingLeaf struct {
+	*balanceTestLeaf
+	scans int
+}
+
+func (o *balanceCountingLeaf) Network() []string {
+	o.scans++
+	return o.balanceTestLeaf.Network()
+}
+
+func TestOpenBoxLoadBalanceStalledDialAvoidsRepeatedEmptyScans(t *testing.T) {
+	for _, count := range []int{1, 84} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, leaves := balanceFixture(t, count)
+				s.bandwidthEnabled = true
+				s.history = urltest.NewHistoryStorage()
+				defer s.history.Close()
+				watch := &balanceCountingLeaf{balanceTestLeaf: leaves[count-1]}
+				s.members[count-1].outbound = watch
+				for i := 1; i < count; i++ {
+					s.members[i].state = balanceDown
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 1900*time.Millisecond)
+				defer cancel()
+				_, _, _, _, _, err := balanceConnect(s, ctx, N.NetworkTCP, func(ctx context.Context, _ time.Duration, _ adapter.Outbound) (net.Conn, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				})
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatal(err)
+				}
+				// Initial selection visits the last member once. A temporarily
+				// unhealthy pool may be rechecked, but never every 200ms.
+				limit := 1
+				if count > 1 {
+					limit = 13 // two unsuccessful passes, each with 2+4 tiers
+				}
+				t.Logf("last member network checks: %d", watch.scans)
+				if watch.scans > limit {
+					t.Fatalf("rescanned exhausted pool %d times (limit %d)", watch.scans, limit)
+				}
+			})
+		})
+	}
+}
+
+func TestOpenBoxLoadBalanceStalledDialRechecksRecoveringPeer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, leaves := balanceFixture(t, 2)
+		s.members[1].state = balanceDown
+		time.AfterFunc(400*time.Millisecond, func() {
+			s.access.Lock()
+			s.members[1].state = balanceHealthy
+			s.access.Unlock()
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		conn, _, index, release, _, err := balanceConnect(s, ctx, N.NetworkTCP, func(ctx context.Context, _ time.Duration, out adapter.Outbound) (net.Conn, error) {
+			if out == leaves[0] {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return out.DialContext(ctx, N.NetworkTCP, M.Socksaddr{})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		release()
+		if index != 1 {
+			t.Fatal("did not use recovered peer")
+		}
+	})
+}
+
+func TestOpenBoxLoadBalanceCompletedDownloadsPreferFastEligiblePeer(t *testing.T) {
+	s, peers, target := businessBalanceFixture(t, true)
+	s.business = nil // Bandwidth scoring can run without first-response learning.
+	now := time.Now()
+	key := balanceDownloadKey{target.address, "tun-in", 4}
+	slow := peers[0]
+	fast := peers[1]
+	pick := func(k balanceDownloadKey, tried map[int]bool) int {
+		t.Helper()
+		selection := balanceBusinessSelection{downloadKey: k, choose: true}
+		i, _, _ := s.reserveBusiness(N.NetworkTCP, tried, &selection, k.destination)
+		if i < 0 {
+			t.Fatal("no usable peer")
+		}
+		s.release(i, N.NetworkTCP, false)
+		s.cursor = 0
+		return i
+	}
+	s.recordDownload(key, fast, 1<<20, time.Second, now.Add(-40*time.Second))
+	s.recordDownload(key, slow, 1<<20, 12*time.Second, now.Add(-30*time.Second))
+	s.recordDownload(key, slow, 1<<20, 12*time.Second, now.Add(-29*time.Second))
+	if pick(key, nil) != 0 {
+		t.Fatal("overlapping downloads counted as independent evidence")
+	}
+	s.recordDownload(key, slow, 1<<20, 12*time.Second, now.Add(-5*time.Second))
+	if pick(key, nil) != 1 {
+		t.Fatal("historical bandwidth still masked two slow downloads")
+	}
+	for _, other := range []balanceDownloadKey{
+		{target.address, "panel-in", 4},
+		{target.address, "tun-in", 6},
+		{M.ParseSocksaddr("different.example:443"), "tun-in", 4},
+	} {
+		if pick(other, nil) != 0 {
+			t.Fatal("download evidence escaped its target", other)
+		}
+	}
+	if pick(key, map[int]bool{1: true, 2: true}) != 0 {
+		t.Fatal("slow member unavailable as last resort")
+	}
+	weights := map[string]float64{"node-0": 3, "node-1": 2}
+	if s.downloadConditionsLocked(key, nil, weights, now.Add(balanceDownloadTTL)) != nil {
+		t.Fatal("expired evidence still affected selection")
+	}
+	if s.downloadConditionsLocked(key, nil, map[string]float64{"node-0": 1}, now) != nil {
+		t.Fatal("no available fast alternative")
+	}
+	s.recordDownload(key, slow, 1<<20, time.Second, now)
+	if pick(key, nil) != 0 {
+		t.Fatal("a completed fast transfer did not restore the node")
+	}
+}
+
+func TestOpenBoxLoadBalanceBoundedDownloadHistory(t *testing.T) {
+	s, leaves := balanceFixture(t, balanceDownloadPeers+2)
+	now := time.Now()
+	for i := 0; i < balanceDownloadLimit+5; i++ {
+		k := balanceDownloadKey{M.ParseSocksaddr(fmt.Sprintf("site%d.example:443", i)), "tun-in", 4}
+		for _, leaf := range leaves {
+			s.recordDownload(k, leaf, 1<<20, time.Second, now)
+		}
+		if len(s.downloads[k]) > balanceDownloadPeers {
+			t.Fatal("too many saved peers for a target")
+		}
+	}
+	if len(s.downloads) != balanceDownloadLimit {
+		t.Fatal("unexpected target count", len(s.downloads))
+	}
+	k := balanceDownloadKey{M.ParseSocksaddr("later.example:443"), "tun-in", 4}
+	s.recordDownload(k, leaves[0], 1<<20, time.Second, now.Add(balanceDownloadTTL))
+	if len(s.downloads) != 1 || len(s.downloads[k]) != 1 {
+		t.Fatal("expired targets not reclaimed")
+	}
+	ctx := adapter.WithContext(context.Background(), &adapter.InboundContext{Inbound: "openbox-probe-1"})
+	if downloadDestination(ctx, k.destination, k.destination).destination.IsValid() {
+		t.Fatal("synthetic probe entered traffic history")
+	}
+	s.Close()
+	s.recordDownload(k, leaves[0], 1<<20, time.Second, now)
+	if s.downloads != nil {
+		t.Fatal("closed group retained traffic history")
+	}
+}
+
+func TestOpenBoxLoadBalanceDialHealthSeparateFromProbe(t *testing.T) {
+	s, _ := balanceFixture(t, 1)
+	now := time.Now().Truncate(time.Millisecond)
+	s.finishCheck(0, urltest.ProbeResult{Time: now, Delay: 10}, now)
+	i, m, _ := s.reserve(N.NetworkTCP, nil)
+	s.release(i, N.NetworkTCP, true)
+	status := s.Status()[i]
+	if !*status.ProbeHealthy || *status.Healthy || s.BandwidthHealthy(m.Tag()) || status.DialFailedAt == 0 {
+		t.Fatalf("probe and effective TCP health not distinguished: %+v", status)
+	}
+}
+
+func TestOpenBoxLoadBalanceKeepsStreamsWithoutFreshBackup(t *testing.T) {
+	for _, backup := range []string{"none", "unknown", "stale", "failed", "suspect"} {
+		t.Run(backup, func(t *testing.T) {
+			count := 2
+			if backup == "none" {
+				count = 1
+			}
+			s, leaves := balanceFixture(t, count)
+			now := time.Now().Truncate(time.Millisecond)
+			s.finishCheck(0, urltest.ProbeResult{Time: now, Delay: 20}, now)
+			c, _ := balanceDial(t, s)
+			defer c.Close()
+			p := <-leaves[0].peers
+			defer p.Close()
+			if count == 2 {
+				m := &s.members[1]
+				m.state, m.checked = balanceHealthy, now
+				switch backup {
+				case "unknown":
+					m.state = balanceUnknown
+				case "stale":
+					m.checked = now.Add(-time.Hour)
+				case "failed":
+					m.failed[0] = now
+				case "suspect":
+					m.failures = 1
+				}
+			}
+			for i := 1; i <= 2; i++ {
+				at := now.Add(time.Duration(i) * time.Second)
+				s.finishCheck(0, urltest.ProbeResult{Time: at, Err: errors.New("probe failed")}, at)
+			}
+			if s.members[0].state != balanceDown {
+				t.Fatal("failed probe did not quarantine new dials")
+			}
+			done := make(chan error, 1)
+			go func() { _, err := c.Write([]byte("ok")); done <- err }()
+			_ = p.SetReadDeadline(time.Now().Add(time.Second))
+			b := make([]byte, 2)
+			if _, err := io.ReadFull(p, b); err != nil || string(b) != "ok" {
+				t.Fatalf("lost working stream without replacement: %v", err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestOpenBoxLoadBalanceConcurrentTargetAttribution(t *testing.T) {
+	s, leaves := balanceFixture(t, 2)
+	dst := M.ParseSocksaddr("cdn.example:443")
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for range 100 {
+			c := &balanceConn{group: s, member: leaves[1], memberIndex: 1, tcp: true, destination: dst, dialDestination: dst, ctx: context.Background()}
+			c.ReportCopyResult(true, 0, errors.New("protocol reset"))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for range 100 {
+			i, _, _ := s.reserve(N.NetworkTCP, nil)
+			s.release(i, N.NetworkTCP, false)
+		}
+	}()
+	close(start)
+	wg.Wait()
+	if len(s.targets) != 1 || s.targets[balanceTargetKey{index: 1, destination: dst}] == nil {
+		t.Fatal("incorrect target attribution")
+	}
+}
+
+func TestOpenBoxLoadBalanceRevisitsDeferredStreams(t *testing.T) {
+	s, leaves := balanceFixture(t, 2)
+	now := time.Now().Truncate(time.Millisecond)
+	s.finishCheck(0, urltest.ProbeResult{Time: now, Delay: 12}, now)
+	c, _ := balanceDial(t, s)
+	defer c.Close()
+	p := <-leaves[0].peers
+	defer p.Close()
+	for i := 1; i <= 2; i++ {
+		at := now.Add(time.Duration(i) * time.Second)
+		s.finishCheck(0, urltest.ProbeResult{Time: at, Err: errors.New("failed")}, at)
+	}
+	if s.members[0].state != balanceDown || len(s.members[0].streams) != 1 {
+		t.Fatal("a stream without a usable alternative must survive")
+	}
+	at := now.Add(3 * time.Second)
+	s.finishCheck(1, urltest.ProbeResult{Time: at, Delay: 15}, at)
+	_ = p.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := p.Read(make([]byte, 1)); !errors.Is(err, io.EOF) || len(s.deferredStreams) != 0 {
+		t.Fatalf("stream not retired when backup recovered, peer error=%v deferred=%d", err, len(s.deferredStreams))
+	}
+}
+
+func TestOpenBoxLoadBalanceLocalResourceError(t *testing.T) {
+	s, leaves := balanceFixture(t, 2)
+	now := time.Now().Truncate(time.Millisecond)
+	s.finishCheck(0, urltest.ProbeResult{Time: now, Delay: 12}, now)
+	s.finishCheck(1, urltest.ProbeResult{Time: now, Delay: 14}, now)
+	conn, tag := balanceDial(t, s)
+	defer conn.Close()
+	if tag != "node-0" {
+		t.Fatal(tag)
+	}
+	peer := <-leaves[0].peers
+	defer peer.Close()
+	for i := 1; i <= 2; i++ {
+		at := now.Add(time.Duration(i) * time.Second)
+		s.members[0].checking = true
+		s.finishCheck(0, urltest.ProbeResult{Time: at, Err: fmt.Errorf("socket: %w", syscall.EMFILE)}, at)
+		m := s.members[0]
+		if m.failures != 0 || m.checked != now || m.state != balanceHealthy || m.checking || m.nextCheck != at.Add(s.recoveryInterval()) {
+			t.Fatalf("local error changed member health or stalled scheduler: %+v", m)
+		}
+	}
+	assertRankedStreamAlive(t, conn, peer)
 }

@@ -1,0 +1,624 @@
+diff --git a/adapter/endpoint/manager.go b/adapter/endpoint/manager.go
+index ffb5d56..c827f13 100644
+--- a/adapter/endpoint/manager.go
++++ b/adapter/endpoint/manager.go
+@@ -7,7 +7,9 @@ import (
+ 	"sync"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/openbox"
+ 	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ )
+ 
+@@ -70,6 +72,9 @@ func (m *Manager) Get(tag string) (adapter.Endpoint, bool) {
+ func (m *Manager) Create(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, endpointType string, options any) error {
+ 	m.updateAccess.Lock()
+ 	defer m.updateAccess.Unlock()
++	if metadata := adapter.ContextFrom(ctx); metadata == nil || metadata.Outbound == "" {
++		ctx = adapter.WithContext(ctx, &adapter.InboundContext{Outbound: tag})
++	}
+ 	endpoint, err := m.registry.Create(ctx, router, logger, tag, endpointType, options)
+ 	if err != nil {
+ 		return err
+@@ -106,6 +111,7 @@ func (m *Manager) Create(ctx context.Context, router adapter.Router, logger log.
+ 	}
+ 	m.endpoints = append(append([]adapter.Endpoint(nil), m.endpoints...), endpoint)
+ 	m.endpointByTag[tag] = endpoint
++	openbox.SetWanOutboundMeta(tag, openboxExtractEndpointWanMeta(options))
+ 	m.access.Unlock()
+ 	if loaded && scope != nil {
+ 		if closeErr := scope.CloseComponent(old); closeErr != nil {
+@@ -130,6 +136,7 @@ func (m *Manager) Remove(tag string) error {
+ 	}
+ 	m.endpoints = openboxWithout(m.endpoints, index)
+ 	delete(m.endpointByTag, tag)
++	openbox.DeleteWanOutboundMeta(tag)
+ 	scope := m.scope
+ 	m.access.Unlock()
+ 	if scope != nil {
+@@ -142,3 +149,23 @@ func openboxWithout(endpoints []adapter.Endpoint, index int) []adapter.Endpoint
+ 	next = append(next, endpoints[:index]...)
+ 	return append(next, endpoints[index+1:]...)
+ }
++
++func openboxExtractEndpointWanMeta(options any) openbox.WanOutboundMeta {
++	var meta openbox.WanOutboundMeta
++	if wrapper, ok := options.(option.DialerOptionsWrapper); ok {
++		if wrapper.TakeDialerOptions().Detour != "" {
++			meta.HasDetour = true
++		}
++	}
++	if wgOptions, ok := options.(*option.WireGuardEndpointOptions); ok && wgOptions != nil {
++		for _, peer := range wgOptions.Peers {
++			if peer.Address != "" {
++				meta.ServerHosts = append(meta.ServerHosts, peer.Address)
++				if openbox.IsLocalOrPrivateHost(peer.Address) {
++					meta.LocalOrPriv = true
++				}
++			}
++		}
++	}
++	return meta
++}
+diff --git a/adapter/outbound/manager.go b/adapter/outbound/manager.go
+index 1ec8120..1f52374 100644
+--- a/adapter/outbound/manager.go
++++ b/adapter/outbound/manager.go
+@@ -8,9 +8,12 @@ import (
+ 	"sync"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/openbox"
+ 	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
+ 	"github.com/sagernet/sing/common"
+ 	E "github.com/sagernet/sing/common/exceptions"
++	"github.com/sagernet/sing/common/json"
+ )
+ 
+ var _ adapter.OutboundManager = (*Manager)(nil)
+@@ -25,6 +28,7 @@ type Manager struct {
+ 	access          sync.RWMutex
+ 	outbounds       []adapter.Outbound
+ 	outboundByTag   map[string]adapter.Outbound
++	wanProbeOptions map[string][]byte
+ 	defaultOutbound adapter.Outbound
+ 	sortedOutbounds []adapter.Outbound
+ }
+@@ -175,6 +179,18 @@ func (m *Manager) Create(ctx context.Context, router adapter.Router, logger log.
+ 	}
+ 	m.updateAccess.Lock()
+ 	defer m.updateAccess.Unlock()
++	if metadata := adapter.ContextFrom(ctx); metadata == nil || metadata.Outbound == "" {
++		ctx = adapter.WithContext(ctx, &adapter.InboundContext{Outbound: tag})
++	}
++	// Preserve compact, immutable constructor input only for eligible router
++	// leaves. Do not retain request contexts, live pools or mutable TLS options.
++	meta := openboxExtractOutboundWanMeta(options)
++	var probeOptions []byte
++	if openbox.WanExitsSupported() && !meta.HasDetour && !meta.LocalOrPriv && len(meta.ServerHosts) != 0 {
++		if data, encodeErr := json.MarshalContext(ctx, options); encodeErr == nil {
++			probeOptions = data
++		}
++	}
+ 	outbound, err := m.registry.CreateOutbound(ctx, router, logger, tag, outboundType, options)
+ 	if err != nil {
+ 		return err
+@@ -217,6 +233,15 @@ func (m *Manager) Create(ctx context.Context, router adapter.Router, logger log.
+ 			m.sortedOutbounds = openboxWithout(m.sortedOutbounds, sortedIndex)
+ 		}
+ 	}
++	openbox.SetWanOutboundMeta(tag, meta)
++	if len(probeOptions) != 0 {
++		if m.wanProbeOptions == nil {
++			m.wanProbeOptions = make(map[string][]byte)
++		}
++		m.wanProbeOptions[tag] = probeOptions
++	} else {
++		delete(m.wanProbeOptions, tag)
++	}
+ 	if tag == m.defaultTag || (loaded && m.defaultOutbound == old) || (m.defaultTag == "" && m.defaultOutbound == nil) {
+ 		m.defaultOutbound = outbound
+ 	}
+@@ -253,6 +278,8 @@ func (m *Manager) Remove(tag string) error {
+ 		return E.New("outbound missing from list: ", tag)
+ 	}
+ 	delete(m.outboundByTag, tag)
++	delete(m.wanProbeOptions, tag)
++	openbox.DeleteWanOutboundMeta(tag)
+ 	m.outbounds = openboxWithout(m.outbounds, index)
+ 	if sortedIndex := common.Index(m.sortedOutbounds, func(it adapter.Outbound) bool { return it == outbound }); sortedIndex >= 0 {
+ 		m.sortedOutbounds = openboxWithout(m.sortedOutbounds, sortedIndex)
+@@ -304,3 +331,45 @@ func (m *Manager) OpenboxDependents(tag string) []string {
+ 	defer m.access.RUnlock()
+ 	return m.openboxDependents(tag)
+ }
++
++func openboxExtractOutboundWanMeta(options any) openbox.WanOutboundMeta {
++	var meta openbox.WanOutboundMeta
++	if wrapper, ok := options.(option.DialerOptionsWrapper); ok {
++		if wrapper.TakeDialerOptions().Detour != "" {
++			meta.HasDetour = true
++		}
++	}
++	if wrapper, ok := options.(option.ServerOptionsWrapper); ok {
++		server := wrapper.TakeServerOptions().Server
++		if server != "" {
++			meta.ServerHosts = []string{server}
++			if openbox.IsLocalOrPrivateHost(server) {
++				meta.LocalOrPriv = true
++			}
++		}
++	}
++	return meta
++}
++
++// OpenboxWANProbe creates an unregistered, one-shot transport. Its caller owns
++// the entire lifecycle. An endpoint (in particular WireGuard) must never be
++// cloned since it would take over the remote peer's active session.
++func (m *Manager) OpenboxWANProbe(ctx context.Context, router adapter.Router, live adapter.Outbound) (adapter.Outbound, error) {
++	tag := live.Tag()
++	m.access.RLock()
++	raw := m.wanProbeOptions[tag]
++	current := m.outboundByTag[tag]
++	m.access.RUnlock()
++	if current != live || len(raw) == 0 {
++		return nil, openbox.ErrWanProbeUnavailable
++	}
++	if _, ok := openbox.WanProbeOverrideForTag(ctx, tag); !ok {
++		return nil, openbox.ErrWanProbeUnavailable
++	}
++	options, ok := m.registry.CreateOptions(live.Type())
++	if !ok || json.UnmarshalContext(ctx, raw, options) != nil {
++		return nil, openbox.ErrWanProbeUnavailable
++	}
++	ctx = adapter.WithContext(ctx, &adapter.InboundContext{Outbound: tag})
++	return m.registry.CreateOutbound(ctx, router, log.NewNOPFactory().Logger(), tag, live.Type(), options)
++}
+diff --git a/common/dialer/default.go b/common/dialer/default.go
+index cadc34f..6c4bff3 100644
+--- a/common/dialer/default.go
++++ b/common/dialer/default.go
+@@ -13,6 +13,7 @@ import (
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/common/listener"
++	"github.com/sagernet/sing-box/common/openbox"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/option"
+ 	"github.com/sagernet/sing-box/service/powerreport"
+@@ -43,6 +44,7 @@ type DefaultDialer struct {
+ 	netns                  string
+ 	tcpFastOpen            bool
+ 	bindInterface          string
++	wanExit                openbox.WanExitBinding
+ 	autoDetectBindFunc     control.Func
+ 	connectionManager      adapter.ConnectionManager
+ 	networkManager         adapter.NetworkManager
+@@ -63,6 +65,15 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
+ 	networkManager := service.FromContext[adapter.NetworkManager](ctx)
+ 	platformInterface := service.FromContext[adapter.PlatformInterface](ctx)
+ 
++	var outboundTag string
++	if options.Detour == "" {
++		if metadata := adapter.ContextFrom(ctx); metadata != nil {
++			outboundTag = metadata.Outbound
++		}
++	}
++
++	wanExit := openbox.NewWanExitBinding(ctx, outboundTag)
++
+ 	var (
+ 		dialer                 net.Dialer
+ 		listener               net.ListenConfig
+@@ -133,6 +144,15 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
+ 				listener.Control = control.Append(listener.Control, bindFunc)
+ 			} else {
+ 				bindFunc := networkManager.AutoDetectInterfaceFunc()
++				if bindFunc != nil && outboundTag != "" && openbox.WanExitsSupported() {
++					rawBind := bindFunc
++					bindFunc = func(network, address string, conn syscall.RawConn) error {
++						if _, active := wanExit.Resolve(); active {
++							return nil
++						}
++						return rawBind(network, address, conn)
++					}
++				}
+ 				dialer.Control = control.Append(dialer.Control, bindFunc)
+ 				autoDetectBindFunc = bindFunc
+ 			}
+@@ -152,6 +172,16 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
+ 		dialer.Control = control.Append(dialer.Control, markFunc)
+ 		listener.Control = control.Append(listener.Control, markFunc)
+ 	}
++	if outboundTag != "" && openbox.WanExitsSupported() {
++		wanMarkFunc := func(network, address string, conn syscall.RawConn) error {
++			if target, ok := wanExit.Resolve(); ok && target.Mark != 0 {
++				return openbox.ApplyWanExitMark(conn, target.Mark)
++			}
++			return nil
++		}
++		dialer.Control = control.Append(dialer.Control, wanMarkFunc)
++		listener.Control = control.Append(listener.Control, wanMarkFunc)
++	}
+ 	if options.ReuseAddr {
+ 		listener.Control = control.Append(listener.Control, control.ReuseAddr())
+ 	}
+@@ -252,6 +282,7 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
+ 		netns:                  options.NetNs,
+ 		tcpFastOpen:            options.TCPFastOpen,
+ 		bindInterface:          bindInterface,
++		wanExit:                wanExit,
+ 		autoDetectBindFunc:     autoDetectBindFunc,
+ 		connectionManager:      connectionManager,
+ 		networkManager:         networkManager,
+@@ -290,6 +321,9 @@ func (d *DefaultDialer) DialContext(ctx context.Context, network string, address
+ 	} else if address.IsDomain() {
+ 		return nil, E.New("domain not resolved")
+ 	}
++	if target, ok := d.wanExit.Resolve(); ok && target.IPv4Only && address.Addr.IsValid() && address.Addr.Unmap().Is6() {
++		return nil, E.Extend(openbox.ErrWanOffline, "ipv4-only wan exit")
++	}
+ 	if d.networkStrategy == nil || !d.canUseNetworkStrategy.Load() {
+ 		if d.netns == "" && address.Addr.Zone() == "" && isLinkScoped(address.Addr) {
+ 			if d.bindInterface != "" {
+@@ -380,10 +414,15 @@ func (d *DefaultDialer) DialParallelNetwork(ctx context.Context, network string,
+ }
+ 
+ func (d *DefaultDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
++	target, active := d.wanExit.Resolve()
++	if active && target.IPv4Only && destination.Addr.IsValid() && destination.Addr.Unmap().Is6() {
++		return nil, E.Extend(openbox.ErrWanOffline, "ipv4-only wan exit")
++	}
++	wanActive := active && openbox.WanExitsSupported() && target.Mark != 0
+ 	if d.networkStrategy == nil || !d.canUseNetworkStrategy.Load() {
+ 		packetConn, err := listener.ListenNetworkNamespace[net.PacketConn](ctx, d.netns, func() (net.PacketConn, error) {
+ 			listenConfig := d.udpListener
+-			if d.autoDetectBindFunc != nil {
++			if d.autoDetectBindFunc != nil && !wanActive {
+ 				listenConfig.Control = control.Append(listenConfig.Control, func(network, address string, conn syscall.RawConn) error {
+ 					if destination.Addr.IsValid() {
+ 						return d.autoDetectBindFunc(network, destination.String(), conn)
+diff --git a/common/dialer/resolve.go b/common/dialer/resolve.go
+index 0dd36af..841d1e0 100644
+--- a/common/dialer/resolve.go
++++ b/common/dialer/resolve.go
+@@ -8,8 +8,10 @@ import (
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/openbox"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing/common"
+ 	"github.com/sagernet/sing/common/bufio"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	M "github.com/sagernet/sing/common/metadata"
+@@ -39,9 +41,16 @@ type resolveDialer struct {
+ 	initErr       error
+ 	queryOptions  adapter.DNSQueryOptions
+ 	fallbackDelay time.Duration
++	wanExit       openbox.WanExitBinding
+ }
+ 
+ func NewResolveDialer(ctx context.Context, dialer N.Dialer, parallel bool, server string, queryOptions adapter.DNSQueryOptions, fallbackDelay time.Duration) ResolveDialer {
++	var outboundTag string
++	if _, isDetour := common.Cast[*DetourDialer](dialer); !isDetour {
++		if metadata := adapter.ContextFrom(ctx); metadata != nil {
++			outboundTag = metadata.Outbound
++		}
++	}
+ 	if parallelDialer, isParallel := dialer.(ParallelNetworkDialer); isParallel {
+ 		return &resolveParallelNetworkDialer{
+ 			resolveDialer{
+@@ -52,6 +61,7 @@ func NewResolveDialer(ctx context.Context, dialer N.Dialer, parallel bool, serve
+ 				server:        server,
+ 				queryOptions:  queryOptions,
+ 				fallbackDelay: fallbackDelay,
++				wanExit:       openbox.NewWanExitBinding(ctx, outboundTag),
+ 			},
+ 			parallelDialer,
+ 		}
+@@ -64,6 +74,7 @@ func NewResolveDialer(ctx context.Context, dialer N.Dialer, parallel bool, serve
+ 		server:        server,
+ 		queryOptions:  queryOptions,
+ 		fallbackDelay: fallbackDelay,
++		wanExit:       openbox.NewWanExitBinding(ctx, outboundTag),
+ 	}
+ }
+ 
+@@ -89,6 +100,32 @@ func (d *resolveDialer) initServer() {
+ 	d.queryOptions.Transport = transport
+ }
+ 
++func (d *resolveDialer) lookupAddresses(ctx context.Context, fqdn string) ([]netip.Addr, error) {
++	queryOptions := d.queryOptions
++	target, active := d.wanExit.Resolve()
++	ipv4Only := active && target.IPv4Only
++	if ipv4Only {
++		queryOptions.Strategy = C.DomainStrategyIPv4Only
++	}
++	addresses, err := d.router.Lookup(ctx, fqdn, queryOptions)
++	if err != nil {
++		return nil, err
++	}
++	if ipv4Only {
++		filtered := make([]netip.Addr, 0, len(addresses))
++		for _, addr := range addresses {
++			if addr.IsValid() && addr.Unmap().Is4() {
++				filtered = append(filtered, addr.Unmap())
++			}
++		}
++		if len(filtered) == 0 {
++			return nil, E.Extend(openbox.ErrWanOffline, "no ipv4 address for ", fqdn)
++		}
++		addresses = filtered
++	}
++	return addresses, nil
++}
++
+ func (d *resolveDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+ 	err := d.initialize()
+ 	if err != nil {
+@@ -98,7 +135,7 @@ func (d *resolveDialer) DialContext(ctx context.Context, network string, destina
+ 		return d.dialer.DialContext(ctx, network, destination)
+ 	}
+ 	ctx = log.ContextWithOverrideLevel(ctx, log.LevelDebug)
+-	addresses, err := d.router.Lookup(ctx, destination.Fqdn, d.queryOptions)
++	addresses, err := d.lookupAddresses(ctx, destination.Fqdn)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -130,7 +167,7 @@ func (d *resolveDialer) ListenPacketWithDestination(ctx context.Context, destina
+ 		return conn, netip.Addr{}, err
+ 	}
+ 	ctx = log.ContextWithOverrideLevel(ctx, log.LevelDebug)
+-	addresses, err := d.router.Lookup(ctx, destination.Fqdn, d.queryOptions)
++	addresses, err := d.lookupAddresses(ctx, destination.Fqdn)
+ 	if err != nil {
+ 		return nil, netip.Addr{}, err
+ 	}
+@@ -163,7 +200,7 @@ func (d *resolveParallelNetworkDialer) DialParallelNetwork(ctx context.Context,
+ 	}
+ 	if len(destinationAddresses) == 0 && destination.IsDomain() {
+ 		ctx = log.ContextWithOverrideLevel(ctx, log.LevelDebug)
+-		destinationAddresses, err = d.router.Lookup(ctx, destination.Fqdn, d.queryOptions)
++		destinationAddresses, err = d.lookupAddresses(ctx, destination.Fqdn)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -192,7 +229,7 @@ func (d *resolveParallelNetworkDialer) ListenSerialNetworkPacket(ctx context.Con
+ 	}
+ 	if len(destinationAddresses) == 0 && destination.IsDomain() {
+ 		ctx = log.ContextWithOverrideLevel(ctx, log.LevelDebug)
+-		destinationAddresses, err = d.router.Lookup(ctx, destination.Fqdn, d.queryOptions)
++		destinationAddresses, err = d.lookupAddresses(ctx, destination.Fqdn)
+ 		if err != nil {
+ 			return nil, netip.Addr{}, err
+ 		}
+diff --git a/common/urltest/pacer.go b/common/urltest/pacer.go
+index 56372bf..b789a8e 100644
+--- a/common/urltest/pacer.go
++++ b/common/urltest/pacer.go
+@@ -454,3 +454,34 @@ func (s *HistoryStorage) ProbeQueue() ProbeQueue {
+ 		Limit:       p.limit,
+ 	}
+ }
++
++// PaceStateless acquires a slot from the kernel-wide probe pacer with ctx.Done()
++// cancellation and spacing, executes fn, and releases the slot without mutating
++// urlTestHistory, confirmation state, or bandwidth caches.
++func (s *HistoryStorage) PaceStateless(ctx context.Context, priority ProbePriority, fn func(context.Context) error) error {
++	if fn == nil {
++		return nil
++	}
++	if ctx == nil {
++		ctx = context.Background()
++	}
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	if s == nil {
++		return fn(ctx)
++	}
++	p := s.probePacer()
++	ticket := p.enqueueRanked(priority, "openbox-wan-probe", bgRankStandard, ctx.Done())
++	if !p.waitValid(ticket, ctx.Done()) {
++		if err := ctx.Err(); err != nil {
++			return err
++		}
++		return context.Canceled
++	}
++	defer p.release(ticket)
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	return fn(ctx)
++}
+diff --git a/protocol/anytls/outbound.go b/protocol/anytls/outbound.go
+index f7d4ff2..d058117 100644
+--- a/protocol/anytls/outbound.go
++++ b/protocol/anytls/outbound.go
+@@ -193,6 +193,24 @@ func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
+ 	return h.uotClient.ListenPacket(ctx, destination)
+ }
+ 
++func (h *Outbound) CloseIdleConnections() {
++	h.clientAccess.Lock()
++	sessionClient := h.sessionClient
++	h.clientAccess.Unlock()
++	if sessionClient != nil {
++		sessionClient.CloseIdleSessions()
++	}
++}
++
++func (h *Outbound) InterfaceUpdated(ctx context.Context) {
++	h.CloseIdleConnections()
++}
++
++func (h *Outbound) ResetWANExit(ctx context.Context) error {
++	h.CloseIdleConnections()
++	return nil
++}
++
+ func (h *Outbound) Close() error {
+ 	h.clientAccess.Lock()
+ 	h.closed = true
+diff --git a/protocol/hysteria/outbound.go b/protocol/hysteria/outbound.go
+index a8d26d2..63248c6 100644
+--- a/protocol/hysteria/outbound.go
++++ b/protocol/hysteria/outbound.go
+@@ -125,6 +125,10 @@ func (h *Outbound) InterfaceUpdated(ctx context.Context) {
+ 	h.client.CloseWithError(E.New("network changed"))
+ }
+ 
++func (h *Outbound) ResetWANExit(ctx context.Context) error {
++	return h.client.CloseWithError(E.New("wan exit changed"))
++}
++
+ func (h *Outbound) MultiplexEnabled() bool {
+ 	return true
+ }
+diff --git a/protocol/hysteria2/outbound.go b/protocol/hysteria2/outbound.go
+index 8376810..7f5b623 100644
+--- a/protocol/hysteria2/outbound.go
++++ b/protocol/hysteria2/outbound.go
+@@ -217,6 +217,10 @@ func (h *Outbound) InterfaceUpdated(ctx context.Context) {
+ 	h.client.CloseWithError(E.New("network changed"))
+ }
+ 
++func (h *Outbound) ResetWANExit(ctx context.Context) error {
++	return h.client.CloseWithError(E.New("wan exit changed"))
++}
++
+ func (h *Outbound) MultiplexEnabled() bool {
+ 	return true
+ }
+diff --git a/protocol/tuic/outbound.go b/protocol/tuic/outbound.go
+index 4d81a62..f3a7e68 100644
+--- a/protocol/tuic/outbound.go
++++ b/protocol/tuic/outbound.go
+@@ -155,6 +155,10 @@ func (h *Outbound) InterfaceUpdated(ctx context.Context) {
+ 	_ = h.client.CloseWithError(E.New("network changed"))
+ }
+ 
++func (h *Outbound) ResetWANExit(ctx context.Context) error {
++	return h.client.CloseWithError(E.New("wan exit changed"))
++}
++
+ func (h *Outbound) MultiplexEnabled() bool {
+ 	return true
+ }
+diff --git a/protocol/wireguard/endpoint.go b/protocol/wireguard/endpoint.go
+index c9ad939..423f6da 100644
+--- a/protocol/wireguard/endpoint.go
++++ b/protocol/wireguard/endpoint.go
+@@ -4,7 +4,6 @@ import (
+ 	"context"
+ 	"net"
+ 	"net/netip"
+-	"sync"
+ 	"sync/atomic"
+ 	"time"
+ 
+@@ -12,6 +11,7 @@ import (
+ 	"github.com/sagernet/sing-box/adapter/endpoint"
+ 	"github.com/sagernet/sing-box/common/dialer"
+ 	"github.com/sagernet/sing-box/common/iponly"
++	"github.com/sagernet/sing-box/common/openbox"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/log"
+ 	"github.com/sagernet/sing-box/option"
+@@ -45,7 +45,7 @@ type Endpoint struct {
+ 	logger         logger.ContextLogger
+ 	localAddresses []netip.Prefix
+ 	endpoint       *wireguard.Endpoint
+-	bindAccess     sync.Mutex
++	bindAccess     openbox.OfflineWanTrial
+ 	started        atomic.Bool
+ }
+ 
+@@ -61,8 +61,10 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+ 	if options.Detour != "" && options.ListenPort != 0 {
+ 		return nil, E.New("`listen_port` is conflict with `detour`")
+ 	}
++	peerCtx := ep.bindAccess.Context(ctx, tag)
++	peerExit := openbox.NewWanExitBinding(peerCtx, tag)
+ 	outboundDialer, err := dialer.NewWithOptions(dialer.Options{
+-		Context: ctx,
++		Context: peerCtx,
+ 		Options: options.DialerOptions,
+ 		RemoteIsDomain: common.Any(options.Peers, func(it option.WireGuardPeer) bool {
+ 			return !M.ParseAddr(it.Address).IsValid()
+@@ -114,7 +116,25 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		PrivateKey: options.PrivateKey,
+ 		ListenPort: options.ListenPort,
+ 		ResolvePeer: func(domain string) ([]netip.Addr, error) {
+-			return ep.dnsRouter.Lookup(ctx, domain, outboundDialer.(dialer.ResolveDialer).QueryOptions())
++			queryOptions := outboundDialer.(dialer.ResolveDialer).QueryOptions()
++			if target, ok := peerExit.Resolve(); ok && target.IPv4Only {
++				queryOptions.Strategy = C.DomainStrategyIPv4Only
++				addresses, lookupErr := ep.dnsRouter.Lookup(ctx, domain, queryOptions)
++				if lookupErr != nil {
++					return nil, lookupErr
++				}
++				filtered := make([]netip.Addr, 0, len(addresses))
++				for _, addr := range addresses {
++					if addr.IsValid() && addr.Unmap().Is4() {
++						filtered = append(filtered, addr.Unmap())
++					}
++				}
++				if len(filtered) == 0 {
++					return nil, E.Extend(openbox.ErrWanOffline, "no ipv4 address for ", domain)
++				}
++				return filtered, nil
++			}
++			return ep.dnsRouter.Lookup(ctx, domain, queryOptions)
+ 		},
+ 		Peers: common.Map(options.Peers, func(it option.WireGuardPeer) wireguard.PeerOptions {
+ 			return wireguard.PeerOptions{
+@@ -180,6 +200,21 @@ func (w *Endpoint) updateBind(ctx context.Context) {
+ 	}
+ }
+ 
++func (w *Endpoint) ProbeOfflineWAN(offlineMark uint32, target openbox.WanExitTarget, test func() error) error {
++	return w.bindAccess.Probe(w.Tag(), offlineMark, target, w.rebindWANExit, test)
++}
++
++func (w *Endpoint) ResetWANExit(ctx context.Context) error {
++	return w.bindAccess.Reset(w.rebindWANExit)
++}
++
++func (w *Endpoint) rebindWANExit() error {
++	if !w.started.Load() {
++		return nil
++	}
++	return w.endpoint.ResetWANExit()
++}
++
+ func (w *Endpoint) PreMatchFlow(network string, destination netip.Addr) adapter.PreMatchAction {
+ 	return adapter.PreMatchFlow
+ }
+diff --git a/transport/wireguard/endpoint.go b/transport/wireguard/endpoint.go
+index 8c64ffd..7e1a96d 100644
+--- a/transport/wireguard/endpoint.go
++++ b/transport/wireguard/endpoint.go
+@@ -312,6 +312,16 @@ func (e *Endpoint) BindUpdate() error {
+ 	return e.device.BindUpdate()
+ }
+ 
++func (e *Endpoint) ResetWANExit() error {
++	e.stateAccess.Lock()
++	dev := e.device
++	e.stateAccess.Unlock()
++	if dev == nil {
++		return nil
++	}
++	return dev.OpenBoxRebindAndHandshake()
++}
++
+ func (e *Endpoint) onPauseUpdated(event int) {
+ 	switch event {
+ 	case pause.EventNetworkPause, pause.EventNetworkWake:

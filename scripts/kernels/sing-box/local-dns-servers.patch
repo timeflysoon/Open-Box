@@ -1,37 +1,24 @@
---- a/option/dns.go
-+++ b/option/dns.go
-@@ -187,8 +187,10 @@
- 
- type LocalDNSServerOptions struct {
- 	RawLocalDNSServerOptions
--	PreferGo       bool                       `json:"prefer_go,omitempty"`
--	NeighborDomain badoption.Listable[string] `json:"neighbor_domain,omitempty"`
-+	// Open-Box: explicit pre-tunnel resolver list supplied by the desktop helper.
-+	Servers        badoption.Listable[netip.Addr] `json:"servers,omitempty"`
-+	PreferGo       bool                           `json:"prefer_go,omitempty"`
-+	NeighborDomain badoption.Listable[string]     `json:"neighbor_domain,omitempty"`
- }
- 
- type RemoteDNSServerOptions struct {
+diff --git a/dns/transport/local/local.go b/dns/transport/local/local.go
+index 86ff655..c5d940b 100644
 --- a/dns/transport/local/local.go
 +++ b/dns/transport/local/local.go
-@@ -4,6 +4,7 @@
- 	"context"
+@@ -5,6 +5,7 @@ import (
+ 	"strconv"
  	"sync"
  	"sync/atomic"
 +	"time"
  
  	"github.com/sagernet/sing-box/adapter"
  	C "github.com/sagernet/sing-box/constant"
-@@ -14,6 +15,7 @@
- 	"github.com/sagernet/sing-box/option"
+@@ -16,6 +17,7 @@ import (
+ 	"github.com/sagernet/sing-tun"
  	E "github.com/sagernet/sing/common/exceptions"
  	"github.com/sagernet/sing/common/logger"
 +	M "github.com/sagernet/sing/common/metadata"
  	N "github.com/sagernet/sing/common/network"
+ 	"github.com/sagernet/sing/service"
  
- 	mDNS "github.com/miekg/dns"
-@@ -40,6 +42,7 @@
+@@ -44,6 +46,7 @@ type Transport struct {
  	mdnsTransport     adapter.DNSTransport
  	mdnsScope         *adapter.Scope
  	configSource      *systemconfig.Source
@@ -39,11 +26,10 @@
  	system            systemResolver
  	serverSet         atomic.Pointer[localServerSet]
  	serverSetAccess   sync.Mutex
-@@ -53,6 +56,22 @@
- 	preferredResolver, err := NewPreferredDomainResolver(ctx, logger, options)
+@@ -58,6 +61,26 @@ func NewTransport(ctx context.Context, logger log.ContextLogger, tag string, opt
  	if err != nil {
  		return nil, err
-+	}
+ 	}
 +	var explicitConfig *systemconfig.Config
 +	if len(options.Servers) > 0 {
 +		// A Windows stub query may expire after two seconds. Leave time for
@@ -59,14 +45,21 @@
 +	var configSource *systemconfig.Source
 +	if explicitConfig == nil {
 +		configSource = systemconfig.NewSource(ctx)
- 	}
++	}
++	var interfaceMonitor tun.DefaultInterfaceMonitor
++	if networkManager := service.FromContext[adapter.NetworkManager](ctx); networkManager != nil {
++		interfaceMonitor = networkManager.InterfaceMonitor()
++	}
  	return &Transport{
  		TransportAdapter:  dns.NewTransportAdapterWithLocalOptions(C.DNSTypeLocal, tag, options),
-@@ -61,16 +80,21 @@
+ 		ctx:               ctx,
+@@ -65,17 +88,22 @@ func NewTransport(ctx context.Context, logger log.ContextLogger, tag string, opt
  		preferredResolver: preferredResolver,
  		dialer:            transportDialer,
  		preferGo:          options.PreferGo,
+-		interfaceMonitor:  service.FromContext[adapter.NetworkManager](ctx).InterfaceMonitor(),
 -		configSource:      systemconfig.NewSource(ctx),
++		interfaceMonitor:  interfaceMonitor,
 +		configSource:      configSource,
 +		explicitConfig:    explicitConfig,
  	}, nil
@@ -88,7 +81,7 @@
  			resolvedResolver, err := NewResolvedResolver(t.ctx, t.logger)
  			if err == nil {
  				scope.Add(resolvedResolver.Close)
-@@ -94,7 +118,7 @@
+@@ -99,7 +127,7 @@ func (t *Transport) Start(stage adapter.StartStage, scope *adapter.Scope) error
  			}
  			return nil
  		})
@@ -97,7 +90,7 @@
  			t.mdnsTransport = mdns.NewRawTransport(t.TransportAdapter, t.ctx, t.logger)
  			t.mdnsScope = adapter.NewScope(t.ctx, t.logger)
  			scope.Add(t.mdnsScope.Close)
-@@ -119,7 +143,9 @@
+@@ -124,7 +152,9 @@ func (t *Transport) Reset() {
  		}
  	}
  	t.system.reset()
@@ -108,16 +101,26 @@
  	if t.resolved != nil {
  		t.resolved.Reset()
  	}
-@@ -133,7 +159,7 @@
+@@ -138,6 +168,9 @@ func (t *Transport) PreferredDomain(domain string) bool {
  }
  
- func (t *Transport) Environment() []string {
+ func (t *Transport) useSystemResolver() bool {
++	if t.explicitConfig != nil {
++		return false
++	}
+ 	return C.IsDarwin && (!t.preferGo || C.IsIos || (t.interfaceMonitor != nil && len(t.interfaceMonitor.MyInterfaces()) > 0))
+ }
+ 
+@@ -151,7 +184,7 @@ func (t *Transport) Environment() []string {
+ 		}
+ 		return nil
+ 	}
 -	systemConfig := t.configSource.Configuration()
 +	systemConfig := t.localConfiguration()
  	if t.resolved != nil && systemConfig.SystemdResolved {
  		return t.resolved.Environment()
  	}
-@@ -157,6 +183,10 @@
+@@ -175,6 +208,10 @@ func (t *Transport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg,
  
  func (t *Transport) ExchangeAsync(ctx context.Context, message *mDNS.Msg, callback func(response *mDNS.Msg, err error)) {
  	question := message.Question[0]
@@ -128,7 +131,7 @@
  	response := t.preferredResolver.Lookup(message)
  	if response != nil {
  		callback(response, nil)
-@@ -170,10 +200,19 @@
+@@ -188,10 +225,19 @@ func (t *Transport) ExchangeAsync(ctx context.Context, message *mDNS.Msg, callba
  		t.mdnsTransport.ExchangeAsync(ctx, message, callback)
  		return
  	}
@@ -149,3 +152,20 @@
 +	}
 +	return t.configSource.Configuration()
 +}
+diff --git a/option/dns.go b/option/dns.go
+index 299c734..da7922d 100644
+--- a/option/dns.go
++++ b/option/dns.go
+@@ -187,8 +187,10 @@ type RawLocalDNSServerOptions struct {
+ 
+ type LocalDNSServerOptions struct {
+ 	RawLocalDNSServerOptions
+-	PreferGo       bool                       `json:"prefer_go,omitempty"`
+-	NeighborDomain badoption.Listable[string] `json:"neighbor_domain,omitempty"`
++	// Open-Box: explicit pre-tunnel resolver list supplied by the desktop helper.
++	Servers        badoption.Listable[netip.Addr] `json:"servers,omitempty"`
++	PreferGo       bool                           `json:"prefer_go,omitempty"`
++	NeighborDomain badoption.Listable[string]     `json:"neighbor_domain,omitempty"`
+ }
+ 
+ type RemoteDNSServerOptions struct {

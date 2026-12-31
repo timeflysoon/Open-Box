@@ -13,8 +13,10 @@ import (
 )
 
 const (
-	// ClientFakeIPV4 是客户端的 FakeIP 段,不能和路由器的 198.19.0.0/16 重叠。
-	ClientFakeIPV4 = "198.18.0.0/16"
+	// ClientFakeIPV4 是客户端 FakeIP 缺省段（上游 530 #1145），可被档案 clientFakeIpRange 覆盖。
+	ClientFakeIPV4 = "198.19.0.0/16"
+	// RouterFakeIPV4 是上游 530 路由器侧的缺省 FakeIP 段（用于冲突提示与 App 同步字段）。
+	RouterFakeIPV4 = "198.18.0.0/16"
 	// ClientRulesetDir / ClientFlipDir / ClientCacheFile 是客户端内核工作目录下的相对路径。
 	ClientRulesetDir = "rulesets"
 	ClientFlipDir    = "flip"
@@ -113,6 +115,8 @@ type TemplateOptions struct {
 	// KeepDirect 为真时保留路由器的 dns-direct 原样(用户关掉了「客户端直连 DNS 使用当前网络」);
 	// 否则换成 {type: local} = 用手机此刻网络的系统 DNS。对齐上游 clientSystemDns。
 	KeepDirect bool
+	// ClientFakeIPRange 是写入客户端 fakeip 服务器的 IPv4 段（#1145），空则用 ClientFakeIPV4。
+	ClientFakeIPRange string
 }
 
 // Template 把路由器配置改写成客户端模板。对齐上游 toClientTemplate。
@@ -187,7 +191,11 @@ func Template(cfg map[string]any, opt TemplateOptions) (map[string]any, []Flag, 
 					continue
 				}
 				if m["type"] == "fakeip" {
-					m["inet4_range"] = ClientFakeIPV4
+					clientRange := opt.ClientFakeIPRange
+					if clientRange == "" {
+						clientRange = ClientFakeIPV4
+					}
+					m["inet4_range"] = clientRange
 				}
 			}
 			dns["servers"] = servers

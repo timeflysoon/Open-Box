@@ -37,12 +37,12 @@ func mustRaw(t *testing.T, st *store.Store, key string) string {
 // 面板里设置密码后,官方那两行要跟着写好(LuCI「查看密码」读的就是它)。
 func TestSetupMirrorsPanelPassword(t *testing.T) {
 	m, _, dir := newMgr(t)
-	if _, err := m.Setup("1111"); err != nil {
+	if _, err := m.Setup("11111111"); err != nil {
 		t.Fatal(err)
 	}
 	st := openStore(t, dir)
-	if got := mustRaw(t, st, PanelPasswordKey); got != "1111" {
-		t.Fatalf("明文镜像 = %q,期望 1111", got)
+	if got := mustRaw(t, st, PanelPasswordKey); got != "11111111" {
+		t.Fatalf("明文镜像 = %q,期望 11111111", got)
 	}
 	if got := mustRaw(t, st, PanelPasswordEnabledKey); got != "true" {
 		t.Fatalf("启用开关 = %q,期望 true", got)
@@ -52,14 +52,14 @@ func TestSetupMirrorsPanelPassword(t *testing.T) {
 // 改密码要同步覆盖镜像,不能留旧密码。
 func TestChangePasswordUpdatesMirror(t *testing.T) {
 	m, _, dir := newMgr(t)
-	if _, err := m.Setup("1111"); err != nil {
+	if _, err := m.Setup("11111111"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.ChangePassword("1111", "2222", "c"); err != nil {
+	if _, err := m.ChangePassword("11111111", "22222222", "c"); err != nil {
 		t.Fatal(err)
 	}
-	if got := mustRaw(t, openStore(t, dir), PanelPasswordKey); got != "2222" {
-		t.Fatalf("改密后镜像 = %q,期望 2222", got)
+	if got := mustRaw(t, openStore(t, dir), PanelPasswordKey); got != "22222222" {
+		t.Fatalf("改密后镜像 = %q,期望 22222222", got)
 	}
 }
 
@@ -116,7 +116,7 @@ func TestAdoptSkipsDisabledPassword(t *testing.T) {
 // 恢复出厂:本地哈希和官方两行一起清掉,重启后不能再按官方密码把哈希重建回来。
 func TestResetClearsPanelPassword(t *testing.T) {
 	m, _, dir := newMgr(t)
-	if _, err := m.Setup("1111"); err != nil {
+	if _, err := m.Setup("11111111"); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Reset(); err != nil {

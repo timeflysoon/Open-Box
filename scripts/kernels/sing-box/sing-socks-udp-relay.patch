@@ -1,7 +1,9 @@
+diff --git a/protocol/socks/client.go b/protocol/socks/client.go
+index 1e07a0d..7663bb4 100644
 --- a/protocol/socks/client.go
 +++ b/protocol/socks/client.go
-@@ -159,7 +159,7 @@
- 			return tcpConn, nil
+@@ -163,7 +163,7 @@ func (c *Client) DialContext(ctx context.Context, network string, address M.Sock
+ 			response.Bind.Fqdn = c.serverAddr.Fqdn
  		}
  		var udpConn net.Conn
 -		udpConn, err = c.dialer.DialContext(ctx, N.NetworkUDP, response.Bind)
@@ -9,6 +11,9 @@
  		if err != nil {
  			tcpConn.Close()
  			return nil, err
+diff --git a/protocol/socks/openbox_relay.go b/protocol/socks/openbox_relay.go
+new file mode 100644
+index 0000000..0d1920b
 --- /dev/null
 +++ b/protocol/socks/openbox_relay.go
 @@ -0,0 +1,39 @@

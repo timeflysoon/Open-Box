@@ -1,47 +1,19 @@
+diff --git a/redirect_linux.go b/redirect_linux.go
+index bbe1513..a0fbd69 100644
 --- a/redirect_linux.go
 +++ b/redirect_linux.go
-@@ -165,23 +165,28 @@
- 	}
+@@ -207,11 +207,9 @@ func (r *autoRedirect) Start() error {
  	if r.useNFTables {
  		if r.handler != nil {
--			var handler *nfqueueHandler
--			handler, err = newNFQueueHandler(nfqueueOptions{
--				Context:    r.ctx,
--				Handler:    r.handler,
--				Logger:     r.logger,
--				Queue:      r.effectiveNFQueue(),
--				InputMark:  r.tunOptions.AutoRedirectInputMark,
--				OutputMark: r.effectiveOutputMark(),
--				ResetMark:  r.effectiveResetMark(),
+ 			var handler *nfqueueHandler
+-			err = runInNetworkNamespace(r.tunOptions.NetNs, func() error {
+-				return r.nftablesProbe(nftables.ChainTypeFilter, &expr.Queue{Num: r.effectiveNFQueue(), Flag: expr.QueueFlagBypass})
 -			})
 -			if err != nil {
--				r.logger.Warn("nfqueue not available, pre-match disabled (missing nfnetlink_queue and nft_queue kernel module?): ", err)
--			} else if err = runInNetworkNamespace(r.tunOptions.NetNs, handler.Start); err != nil {
--				r.logger.Warn("nfqueue start failed, pre-match disabled (missing nfnetlink_queue and nft_queue kernel module?): ", err)
+-				r.logger.Warn("nfqueue not available, pre-match disabled (missing nft_queue kernel module?): ", err)
 +			queueErr := runInNetworkNamespace(r.tunOptions.NetNs, r.checkNFTQueue)
 +			if queueErr != nil {
 +				r.logger.Warn("nft queue expression unavailable, pre-match disabled; keeping auto-redirect: ", queueErr)
- 			} else {
--				r.nfqueueHandler = handler
--				r.nfqueueEnabled = true
-+				var handler *nfqueueHandler
-+				handler, err = newNFQueueHandler(nfqueueOptions{
-+					Context:    r.ctx,
-+					Handler:    r.handler,
-+					Logger:     r.logger,
-+					Queue:      r.effectiveNFQueue(),
-+					InputMark:  r.tunOptions.AutoRedirectInputMark,
-+					OutputMark: r.effectiveOutputMark(),
-+					ResetMark:  r.effectiveResetMark(),
-+				})
-+				if err != nil {
-+					r.logger.Warn("nfqueue not available, pre-match disabled (missing nfnetlink_queue and nft_queue kernel module?): ", err)
-+				} else if err = runInNetworkNamespace(r.tunOptions.NetNs, handler.Start); err != nil {
-+					r.logger.Warn("nfqueue start failed, pre-match disabled (missing nfnetlink_queue and nft_queue kernel module?): ", err)
-+				} else {
-+					r.nfqueueHandler = handler
-+					r.nfqueueEnabled = true
-+				}
- 			}
- 		}
- 		if r.tunOptions.NetNs != "" {
+ 			} else if handler, err = newNFQueueHandler(nfqueueOptions{
+ 				Context:    r.ctx,
+ 				Handler:    r.handler,

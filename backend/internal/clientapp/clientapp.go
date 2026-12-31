@@ -53,6 +53,8 @@ type state struct {
 	Shares map[string]*shareState `json:"shareCodes,omitempty"`
 	// Devices 是 App 在线配对后的设备(token 哈希 + 密钥),见 devices.go。
 	Devices []*device `json:"clientDevices,omitempty"`
+	// ShareDevices 是共享网络服务器配对过的客户端设备。
+	ShareDevices []*shareDevice `json:"shareClientDevices,omitempty"`
 }
 
 // ClientBuilt 是「客户端那一份内核配置」及其附带信息,字段与 internal/clientbuild.Built 一一对应。

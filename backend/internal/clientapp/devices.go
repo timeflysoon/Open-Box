@@ -35,6 +35,8 @@ const (
 type device struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
+	CustomName   bool   `json:"customName,omitempty"`
+	Origin       string `json:"origin,omitempty"`
 	Via          string `json:"via,omitempty"`
 	Token        string `json:"token,omitempty"`
 	TokenHash    string `json:"tokenHash"`
@@ -179,7 +181,7 @@ func (s *Service) PairPost(ctx context.Context, routerID string, nonce, proof st
 		return "", err
 	}
 	dev := device{
-		ID: id, Name: "app", Via: "pair",
+		ID: id, Name: "", Origin: "new", Via: "pair",
 		Token: tok, TokenHash: sha256Hex(tok), Key: devKey,
 		CreatedAt: now.UnixMilli(),
 	}
@@ -430,6 +432,100 @@ func randomDeviceID(r io.Reader) (string, error) {
 		return "", err
 	}
 	return "d" + hex.EncodeToString(b), nil
+}
+
+// localDeviceViews 把库里的已配对客户端转成接口外形。旧记录没有 origin 时按 legacy 处理。
+func (s *Service) localDeviceViews(st *state) ([]DeviceView, error) {
+	out := make([]DeviceView, 0, len(st.Devices))
+	for _, d := range st.Devices {
+		if d == nil || d.ID == "" {
+			continue
+		}
+		out = append(out, toLocalDeviceView(d))
+	}
+	return out, nil
+}
+
+func toLocalDeviceView(d *device) DeviceView {
+	name := d.Name
+	if name == "app" && !d.CustomName {
+		name = ""
+	}
+	origin := d.Origin
+	if origin == "" {
+		origin = "legacy"
+	}
+	return DeviceView{ID: d.ID, Name: name, CustomName: d.CustomName, Origin: origin, Via: d.Via,
+		CreatedAt: d.CreatedAt, LastSyncAt: d.LastSyncAt, LastSyncFrom: d.LastSyncFrom}
+}
+
+// LocalDevices 列出本地分流(客户端)的已配对设备。
+func (s *Service) LocalDevices(ctx context.Context) ([]DeviceView, error) {
+	if _, err := s.ClientConfig(ctx); err != nil {
+		return nil, err
+	}
+	var st state
+	if _, err := s.Store.Load(stateFile, &st); err != nil {
+		return nil, err
+	}
+	return s.localDeviceViews(&st)
+}
+
+var ErrDeviceNotFound = errors.New("device not found")
+
+// RenameLocalDevice 设置或清除已配对客户端的显示名;name 为空表示恢复默认名。
+func (s *Service) RenameLocalDevice(ctx context.Context, id, name string) (DeviceView, error) {
+	var view DeviceView
+	found := false
+	err := s.updateState(func(st *state) error {
+		for _, d := range st.Devices {
+			if d != nil && d.ID == id {
+				d.Name = name
+				d.CustomName = name != ""
+				if d.Origin == "" {
+					d.Origin = "new"
+				}
+				view = toLocalDeviceView(d)
+				found = true
+				return nil
+			}
+		}
+		return ErrDeviceNotFound
+	})
+	if err != nil {
+		if errors.Is(err, ErrDeviceNotFound) {
+			return DeviceView{}, ErrDeviceNotFound
+		}
+		return DeviceView{}, err
+	}
+	if !found {
+		return DeviceView{}, ErrDeviceNotFound
+	}
+	return view, nil
+}
+
+// DeleteLocalDevice 删除一个已配对客户端。
+func (s *Service) DeleteLocalDevice(ctx context.Context, id string) error {
+	found := false
+	err := s.updateState(func(st *state) error {
+		for i, d := range st.Devices {
+			if d != nil && d.ID == id {
+				st.Devices = append(st.Devices[:i], st.Devices[i+1:]...)
+				found = true
+				return nil
+			}
+		}
+		return ErrDeviceNotFound
+	})
+	if errors.Is(err, ErrDeviceNotFound) || !found {
+		return ErrDeviceNotFound
+	}
+	return err
+}
+
+func (s *Service) updateState(fn func(*state) error) error {
+	var st state
+	return s.Store.Update(stateFile, &st, func() error { return fn(&st) })
 }
 
 // clearDevices 换配对码时清掉已配对设备(上游 rotate 时 Ip(t,[])).

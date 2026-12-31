@@ -10,37 +10,37 @@
   },
   "kernels": {
     "sing-box": {
-      "version": "1.14.4-openbox-72",
-      "upstream_ref": "v1.14.4",
-      "patchset_sha256": "87a3bd073a6dcdc36d1e7423dd3a07629b44716a27fde24e63430ef70b3375d7",
-      "asset": "sing-box-1.14.4-openbox-72-source.tar.gz",
-      "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/sing-box-1.14.4-openbox-72-source.tar.gz",
-      "sha256": "b1a1bb0e5234a91ec5a4d21346c0f6eeba44ce0d4a128f7b575db844464ed5e0",
+      "version": "1.14.11-openbox-78",
+      "upstream_ref": "v1.14.11",
+      "patchset_sha256": "0060114f4196c9324f0e0f949f565ab738ab543e4df5baaec8e2d75b6a65c569",
+      "asset": "sing-box-1.14.11-openbox-78-source.tar.gz",
+      "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/sing-box-1.14.11-openbox-78-source.tar.gz",
+      "sha256": "3632d24084632bedbf8ba7abc94dc68bebd6ff5cfb8799724a526ad3f95d93dd",
       "top_dir": "source-bundle",
       "upstream": {
-        "version": "v1.14.4",
-        "asset": "sing-box-v1.14.4-upstream.tar.gz",
-        "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/sing-box-v1.14.4-upstream.tar.gz",
-        "upstream_url": "https://codeload.github.com/SagerNet/sing-box/tar.gz/refs/tags/v1.14.4",
-        "sha256": "0958ccd23b1ea9a141d715d15478b1e040fd04bcca19d8ff5529636b1b753e18",
-        "top_dir": "sing-box-1.14.4"
+        "version": "v1.14.11",
+        "asset": "sing-box-v1.14.11-upstream.tar.gz",
+        "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/sing-box-v1.14.11-upstream.tar.gz",
+        "upstream_url": "https://codeload.github.com/SagerNet/sing-box/tar.gz/refs/tags/v1.14.11",
+        "sha256": "908c737fe93e1c30c68ab3603cb0967db2b29f87027c072ca5fc26ca607336be",
+        "top_dir": "sing-box-1.14.11"
       }
     },
     "mihomo": {
-      "version": "v1.19.34-openbox.33",
-      "upstream_ref": "v1.19.34",
-      "patchset_sha256": "f69a636f657eb16db8ddbe8bd939721758c2364f7c7fe1c7e367007642bd441c",
-      "asset": "mihomo-v1.19.34-openbox.33-source.tar.gz",
-      "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/mihomo-v1.19.34-openbox.33-source.tar.gz",
-      "sha256": "6a05fc93b0ff1953f927e5f4dee1135cb7a25f4b0a1a3a253de48178724d5483",
-      "top_dir": "mihomo-v1.19.34-openbox.33",
+      "version": "v1.19.36-openbox.37",
+      "upstream_ref": "v1.19.36",
+      "patchset_sha256": "0e04118217317b283f96748886222d4b1b96f80db8a05ae091a43a04fe29bdd0",
+      "asset": "mihomo-v1.19.36-openbox.37-source.tar.gz",
+      "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/mihomo-v1.19.36-openbox.37-source.tar.gz",
+      "sha256": "f201988b0a9908aa87079a12fd6767389a2779794f3e17469c23890be3742151",
+      "top_dir": "mihomo-v1.19.36-openbox.37",
       "upstream": {
-        "version": "v1.19.34",
-        "asset": "mihomo-v1.19.34-upstream.tar.gz",
-        "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/mihomo-v1.19.34-upstream.tar.gz",
-        "upstream_url": "https://codeload.github.com/MetaCubeX/mihomo/tar.gz/refs/tags/v1.19.34",
-        "sha256": "e3284a44f1052f1c454c90d418faa244516c2470bf232b455ea18fc4f5fa6028",
-        "top_dir": "mihomo-1.19.34"
+        "version": "v1.19.36",
+        "asset": "mihomo-v1.19.36-upstream.tar.gz",
+        "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/mihomo-v1.19.36-upstream.tar.gz",
+        "upstream_url": "https://codeload.github.com/MetaCubeX/mihomo/tar.gz/refs/tags/v1.19.36",
+        "sha256": "5aa7833cb1aa17b39131f6423da2c87180d7a7e18a556634b3339b809b00122a",
+        "top_dir": "mihomo-1.19.36"
       }
     }
   }

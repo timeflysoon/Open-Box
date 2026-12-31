@@ -179,13 +179,18 @@ func TestOpenBoxECHFallbackDNSFailureZeroRedial(t *testing.T) {
 	}
 	ctx := service.ContextWith[adapter.DNSRouter](context.Background(), dnsRouter)
 
-	tlsDialer, err := NewDialerFromOptions(ctx, logger.NOP(), dialer, "ech.example.test", option.OutboundTLSOptions{
-		Enabled:    true,
-		ServerName: "ech.example.test",
-		Insecure:   true,
-		ECH: &option.OutboundECHOptions{
-			Enabled:         true,
-			QueryServerName: "cloudflare-ech.com",
+	tlsDialer, err := NewDialerFromOptions(dialer, ClientOptions{
+		Context:       ctx,
+		Logger:        logger.NOP(),
+		ServerAddress: "ech.example.test",
+		Options: option.OutboundTLSOptions{
+			Enabled:    true,
+			ServerName: "ech.example.test",
+			Insecure:   true,
+			ECH: &option.OutboundECHOptions{
+				Enabled:         true,
+				QueryServerName: "cloudflare-ech.com",
+			},
 		},
 	})
 	if err != nil {
@@ -226,13 +231,18 @@ func TestOpenBoxECHFallbackHandshakeRejectRedialsPlainTLS(t *testing.T) {
 		},
 	}
 	ctx := service.ContextWith[adapter.DNSRouter](context.Background(), dnsRouter)
-	tlsDialer, err := NewDialerFromOptions(ctx, logger.NOP(), dialer, "ech.example.test", option.OutboundTLSOptions{
-		Enabled:    true,
-		ServerName: "ech.example.test",
-		Insecure:   true,
-		ECH: &option.OutboundECHOptions{
-			Enabled:         true,
-			QueryServerName: "cloudflare-ech.com",
+	tlsDialer, err := NewDialerFromOptions(dialer, ClientOptions{
+		Context:       ctx,
+		Logger:        logger.NOP(),
+		ServerAddress: "ech.example.test",
+		Options: option.OutboundTLSOptions{
+			Enabled:    true,
+			ServerName: "ech.example.test",
+			Insecure:   true,
+			ECH: &option.OutboundECHOptions{
+				Enabled:         true,
+				QueryServerName: "cloudflare-ech.com",
+			},
 		},
 	})
 	if err != nil {
@@ -262,13 +272,18 @@ func TestOpenBoxECHFallbackStaticConfigRejectRedialsPlainTLS(t *testing.T) {
 	serverCfg, echList := openBoxTestCertAndConfig(t, "static.example.test")
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "ECH CONFIGS", Bytes: echList})
 	dialer := &openBoxECHTestDialer{t: t, server: serverCfg}
-	tlsDialer, err := NewDialerFromOptions(context.Background(), logger.NOP(), dialer, "static.example.test", option.OutboundTLSOptions{
-		Enabled:    true,
-		ServerName: "static.example.test",
-		Insecure:   true,
-		ECH: &option.OutboundECHOptions{
-			Enabled: true,
-			Config:  []string{string(pemBytes)},
+	tlsDialer, err := NewDialerFromOptions(dialer, ClientOptions{
+		Context:       context.Background(),
+		Logger:        logger.NOP(),
+		ServerAddress: "static.example.test",
+		Options: option.OutboundTLSOptions{
+			Enabled:    true,
+			ServerName: "static.example.test",
+			Insecure:   true,
+			ECH: &option.OutboundECHOptions{
+				Enabled: true,
+				Config:  []string{string(pemBytes)},
+			},
 		},
 	})
 	if err != nil {

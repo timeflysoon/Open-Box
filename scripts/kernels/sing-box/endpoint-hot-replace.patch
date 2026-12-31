@@ -1,6 +1,19 @@
+diff --git a/adapter/endpoint.go b/adapter/endpoint.go
+index 81d9403..fe3399d 100644
+--- a/adapter/endpoint.go
++++ b/adapter/endpoint.go
+@@ -25,5 +25,6 @@ type EndpointManager interface {
+ 	StartEndpoint(endpoint Endpoint) error
+ 	Endpoints() []Endpoint
+ 	Get(tag string) (Endpoint, bool)
++	Remove(tag string) error
+ 	Create(ctx context.Context, router Router, logger log.ContextLogger, tag string, endpointType string, options any) error
+ }
+diff --git a/adapter/endpoint/manager.go b/adapter/endpoint/manager.go
+index c4abc31..ffb5d56 100644
 --- a/adapter/endpoint/manager.go
 +++ b/adapter/endpoint/manager.go
-@@ -2,6 +2,8 @@
+@@ -2,6 +2,8 @@ package endpoint
  
  import (
  	"context"
@@ -9,7 +22,7 @@
  	"sync"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -12,6 +14,8 @@
+@@ -12,6 +14,8 @@ import (
  var _ adapter.EndpointManager = (*Manager)(nil)
  
  type Manager struct {
@@ -18,7 +31,7 @@
  	registry      adapter.EndpointRegistry
  	access        sync.Mutex
  	scope         *adapter.Scope
-@@ -29,6 +33,7 @@
+@@ -29,6 +33,7 @@ func NewManager(registry adapter.EndpointRegistry) *Manager {
  func (m *Manager) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  	m.access.Lock()
  	defer m.access.Unlock()
@@ -26,7 +39,7 @@
  	if stage == adapter.StartStateInitialize {
  		m.scope = scope
  	}
-@@ -62,18 +67,78 @@
+@@ -62,18 +67,78 @@ func (m *Manager) Get(tag string) (adapter.Endpoint, bool) {
  	return endpoint, found
  }
  
@@ -111,12 +124,3 @@
 +	next = append(next, endpoints[:index]...)
 +	return append(next, endpoints[index+1:]...)
 +}
---- a/adapter/endpoint.go
-+++ b/adapter/endpoint.go
-@@ -24,5 +24,6 @@
- 	StartEndpoint(endpoint Endpoint) error
- 	Endpoints() []Endpoint
- 	Get(tag string) (Endpoint, bool)
-+	Remove(tag string) error
- 	Create(ctx context.Context, router Router, logger log.ContextLogger, tag string, endpointType string, options any) error
- }

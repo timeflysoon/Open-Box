@@ -3,11 +3,64 @@ package openbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	C "github.com/metacubex/mihomo/constant"
 )
+
+func TestProbeLocalPressurePreservesHealthAndConfirmation(t *testing.T) {
+	Reset(nil)
+	defer Reset(nil)
+	prevSpacing := ProbeSpacing
+	ProbeSpacing = 0
+	defer func() { ProbeSpacing = prevSpacing }()
+	ctx := WithProbeOptions(context.Background(), ProbeOptions{Force: true, Priority: "critical"})
+	for _, active := range []bool{false, true} {
+		SetGroupInspector(func(any, ProbeCondition) (bool, bool) { return true, active })
+		defer SetGroupInspector(nil)
+		c := Condition(fmt.Sprint(t.Name(), active), "https://test.invalid", "204")
+		if _, err := Probe(ctx, c.Tag, c, func(context.Context) (uint16, error) { return 15, nil }); err != nil {
+			t.Fatal(err)
+		}
+		before := Result(c)
+		for _, cause := range []error{syscall.EMFILE, syscall.ENFILE, syscall.ENOMEM, syscall.ENOBUFS, syscall.EADDRNOTAVAIL} {
+			_, err := Probe(ctx, c.Tag, c, func(context.Context) (uint16, error) {
+				return 0, fmt.Errorf("local socket: %w", cause)
+			})
+			if !errors.Is(err, cause) || Result(c) != before || HasConfirmedFailures() || HoldCurrent(c) {
+				t.Fatalf("pressure changed health, active=%v cause=%v got=%+v err=%v", active, cause, Result(c), err)
+			}
+		}
+	}
+
+	// A canceled recheck followed by local pressure must not turn one
+	// remote failure into a confirmed outage on the final attempt.
+	c := Condition(t.Name(), "https://test.invalid", "204")
+	failed := time.Now().Add(-time.Second)
+	e := &probeEntry{identity: c.Tag, failedAt: failed, result: ProbeResult{Time: failed, Err: syscall.ECONNRESET}}
+	state.Lock()
+	state.entries[c] = e
+	state.Unlock()
+	var calls atomic.Int32
+	scheduleConfirmRecheck(c.Tag, c, e, failed, 0, time.Second, func(context.Context) (uint16, error) {
+		if calls.Add(1) == 1 {
+			return 0, context.Canceled
+		}
+		return 0, syscall.EMFILE
+	})
+	if calls.Load() != 2 || !HoldCurrent(c) || HasConfirmedFailures() || !errors.Is(Result(c).Err, syscall.ECONNRESET) {
+		t.Fatalf("local retry confirmed a remote failure: calls=%d, result=%+v", calls.Load(), Result(c))
+	}
+	_, _ = Probe(ctx, c.Tag, c, func(context.Context) (uint16, error) { return 16, nil })
+	if HoldCurrent(c) || Result(c).Delay != 16 {
+		t.Fatal("real recovery did not clear suspicion")
+	}
+}
 
 func TestProbeCacheKeepsConditionsAndCompletionTime(t *testing.T) {
 	var calls atomic.Int32
@@ -30,6 +83,74 @@ func TestProbeCacheKeepsConditionsAndCompletionTime(t *testing.T) {
 	Probe(ctx, "replacement", c, run)
 	if calls.Load() != 3 {
 		t.Fatal("replacement reused prior node health")
+	}
+}
+
+func TestProbeCacheBoundsIdleAndProtectsInFlight(t *testing.T) {
+	Reset(nil)
+	defer Reset(nil)
+	prevSpacing := ProbeSpacing
+	ProbeSpacing = 0
+	defer func() { ProbeSpacing = prevSpacing }()
+	run := func(context.Context) (uint16, error) { return 15, nil }
+	auto := Condition(t.Name(), "https://auto.invalid", "204")
+	if _, err := Probe(context.Background(), "auto", auto, run); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithProbeOptions(context.Background(), ProbeOptions{Priority: "interactive", Force: true, Timeout: time.Minute})
+	held := Condition(t.Name(), "https://held.invalid", "")
+	started, resume, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	go func() {
+		_, err := Probe(ctx, "held", held, func(ctx context.Context) (uint16, error) {
+			close(started)
+			select {
+			case <-resume:
+				return 9, nil
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		})
+		done <- err
+	}()
+	<-started
+	manual := func(i int) ProbeCondition {
+		return Condition(t.Name(), fmt.Sprintf("https://manual.invalid/%d", i), "")
+	}
+	for i := 0; i < probeCacheLimit+5; i++ {
+		if _, err := Probe(ctx, "manual", manual(i), run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state.Lock()
+	size, pending := len(state.entries), state.entries[held]
+	queued := state.manual.size + state.automatic.size
+	state.Unlock()
+	if size != probeCacheLimit+1 || queued != probeCacheLimit || pending == nil ||
+		!Result(manual(0)).Time.IsZero() || Result(auto).Delay != 15 || Result(manual(probeCacheLimit)).Delay != 15 {
+		t.Fatalf("bad cache under pressure: size=%d idle=%d", size, queued)
+	}
+	unblock()
+	if err := <-done; err != nil || Result(held).Delay != 9 {
+		t.Fatalf("active probe evicted: %v", err)
+	}
+	// A same-condition identity change cannot leave an obsolete link
+	// that later evicts the replacement or double-counts it.
+	if _, err := Probe(ctx, "new", held, run); err != nil {
+		t.Fatal(err)
+	}
+	state.Lock()
+	size, queued = len(state.entries), state.manual.size+state.automatic.size
+	state.Unlock()
+	if size != probeCacheLimit || size != queued || Result(held).Delay != 15 {
+		t.Fatalf("bad replacement: entries=%d queued=%d", size, queued)
+	}
+	Reset(nil)
+	state.Lock()
+	defer state.Unlock()
+	if len(state.entries) != 0 || state.manual != (probeCache{}) || state.automatic != (probeCache{}) {
+		t.Fatal("reset retained cache entries")
 	}
 }
 
@@ -130,7 +251,11 @@ func TestProbeCriticalPromotesQueuedSharedFlight(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	_, err := Probe(WithProbeOptions(ctx, ProbeOptions{Priority: "critical"}), "node", c, run)
+	failed := time.Now()
+	_, err := Probe(WithProbeOptions(ctx, ProbeOptions{Priority: "critical", Force: true, After: failed}), "node", c, run)
+	if !Result(c).StartedAt.After(failed) {
+		t.Fatal("queued probe used enqueue time instead of actual start")
+	}
 	if err != nil {
 		t.Fatal("critical did not take the reserved slot", err)
 	}
@@ -680,5 +805,349 @@ func TestEffectiveFreshWindowCacheAndConfirmedFailureVersion(t *testing.T) {
 	}
 	if HasConfirmedFailures() {
 		t.Fatal("expected HasConfirmedFailures=false after failed node recovered")
+	}
+}
+
+// Observe when a caller enters its wait without sleeping or changing probe state.
+type probeWaitingContext struct {
+	context.Context
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (c *probeWaitingContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+func TestProbeRecoveryRejectsPreFailureFlightAndCoalesces(t *testing.T) {
+	Reset(nil)
+	SetGroupInspector(func(any, ProbeCondition) (bool, bool) { return true, false })
+	defer func() { Reset(nil); SetGroupInspector(nil) }()
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	c := Condition(t.Name(), "http://probe.invalid", "")
+	ready, release := make(chan struct{}), make(chan struct{})
+	first := make(chan uint16, 1)
+	go func() {
+		delay, _ := Probe(ctx, "node", c, func(ctx context.Context) (uint16, error) {
+			close(ready)
+			select {
+			case <-release:
+				return 21, nil
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		})
+		first <- delay
+	}()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("probe did not start")
+	}
+	failed := time.Now()
+	opt := ProbeOptions{After: failed, Force: true, Priority: "critical", Interval: time.Hour}
+	freshError := errors.New("still failing")
+	var calls atomic.Int32
+	fresh := func(context.Context) (uint16, error) { calls.Add(1); return 0, freshError }
+	const count = 12
+	type outcome struct {
+		delay  uint16
+		err    error
+		reused bool
+	}
+	results := make(chan outcome, count)
+	for range count {
+		waiter := &probeWaitingContext{Context: WithProbeOptions(ctx, opt), waiting: make(chan struct{})}
+		go func() {
+			d, err, reused := ProbeDetailed(waiter, "node", c, fresh)
+			results <- outcome{d, err, reused}
+		}()
+		select {
+		case <-waiter.waiting:
+		case <-ctx.Done():
+			t.Fatal("caller did not wait")
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("overlapping recheck ran before the old flight finished")
+	}
+	close(release)
+	if d := <-first; d != 21 {
+		t.Fatalf("original caller got %d", d)
+	}
+	owners := 0
+	for range count {
+		got := <-results
+		if got.delay != 0 || !errors.Is(got.err, freshError) {
+			t.Fatalf("recheck got stale success %+v", got)
+		}
+		if !got.reused {
+			owners++
+		}
+	}
+	r := Result(c)
+	if calls.Load() != 1 || owners != 1 || !r.StartedAt.After(failed) || r.Time.Before(r.StartedAt) {
+		t.Fatalf("runs=%d owners=%d observed=%+v", calls.Load(), owners, r)
+	}
+	if _, err, reused := ProbeDetailed(WithProbeOptions(ctx, opt), "node", c, fresh); !reused || !errors.Is(err, freshError) || calls.Load() != 1 {
+		t.Fatal("fresh failure was not shared with a concurrent recovery")
+	}
+	// A later dial failure must not use the same result again, even in the
+	// presence of a long interval and an earlier completion-time threshold.
+	opt.After = r.Time
+	opt.Force = false
+	opt.Since = r.Time.UnixMilli() - 1
+	d, err, reused := ProbeDetailed(WithProbeOptions(ctx, opt), "node", c, func(context.Context) (uint16, error) { return 42, nil })
+	if err != nil || d != 42 || reused || !Result(c).StartedAt.After(r.Time) {
+		t.Fatal("second failure reused older evidence")
+	}
+}
+
+func TestProbeRecoveryCancelAndReset(t *testing.T) {
+	Reset(nil)
+	defer Reset(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := Condition(t.Name(), "http://probe.invalid", "")
+	ready, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		_, _ = Probe(ctx, "old", c, func(ctx context.Context) (uint16, error) {
+			close(ready)
+			select {
+			case <-release:
+				return 34, nil
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		})
+	}()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("probe did not start")
+	}
+	opt := ProbeOptions{After: time.Now(), Priority: "critical", Force: true}
+	var unexpected atomic.Int32
+	wait := func(parent context.Context) <-chan error {
+		w := &probeWaitingContext{Context: WithProbeOptions(parent, opt), waiting: make(chan struct{})}
+		done := make(chan error, 1)
+		go func() {
+			_, err := Probe(w, "old", c, func(context.Context) (uint16, error) { unexpected.Add(1); return 11, nil })
+			done <- err
+		}()
+		select {
+		case <-w.waiting:
+		case <-ctx.Done():
+			t.Fatal("recovery did not wait")
+		}
+		return done
+	}
+	short, stop := context.WithCancel(ctx)
+	done := wait(short)
+	stop()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled caller got %v", err)
+	}
+	done = wait(ctx)
+	Reset(nil)
+	if _, err := Probe(ctx, "new", c, func(context.Context) (uint16, error) { return 78, nil }); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-finished
+	if err := <-done; !errors.Is(err, context.Canceled) || unexpected.Load() != 0 || Result(c).Delay != 78 {
+		t.Fatalf("stale retry overwrote replacement: err=%v runs=%d result=%+v", err, unexpected.Load(), Result(c))
+	}
+}
+
+func TestProbeRecoveryMonotonicBarrier(t *testing.T) {
+	at := time.Unix(1_700_000_000, 0)
+	opt := ProbeOptions{Force: true, After: at.Add(200 * time.Microsecond)}
+	r := ProbeResult{Time: at.Add(800 * time.Microsecond), Delay: 10}
+	for _, start := range []time.Time{{}, at, opt.After} {
+		r.StartedAt = start
+		if r.reusable(opt) {
+			t.Fatal("accepted missing, earlier or equal start")
+		}
+	}
+	r.StartedAt = at.Add(201 * time.Microsecond)
+	if !r.reusable(opt) {
+		t.Fatal("same-millisecond recovery was discarded")
+	}
+}
+
+type identityProbeLeaf struct {
+	C.Proxy
+	tag string
+}
+
+func (p *identityProbeLeaf) Name() string { return p.tag }
+
+func TestProbeSameNameIdentityAndBufferReuse(t *testing.T) {
+	Reset(nil)
+	defer Reset(nil)
+	c := Condition(t.Name(), "http://probe.invalid", "*")
+	a, b := &identityProbeLeaf{tag: c.Tag}, &identityProbeLeaf{tag: c.Tag}
+	if _, err := Probe(context.Background(), a, c, func(context.Context) (uint16, error) { return 23, nil }); err != nil {
+		t.Fatal(err)
+	}
+	got := SnapshotCandidates([]C.Proxy{a, b, nil}, c.URL, "*")
+	if got[0].Result.Delay != 23 || !got[1].Result.Time.IsZero() || !ResultFor(b, c).Time.IsZero() || HoldCurrentFor(b, c) {
+		t.Fatalf("identity mixup %+v", got)
+	}
+	now := time.Now()
+	if len(SnapshotProxyQualities([]C.Proxy{b}, c.URL, "*", now, time.Hour)) != 0 {
+		t.Fatal("replacement borrowed old quality")
+	}
+	if q := SnapshotProxyQualities([]C.Proxy{a}, c.URL, "*", now, time.Hour)[c.Tag]; q.Delay != 23 {
+		t.Fatalf("wrong current quality %+v", q)
+	}
+	scratch := map[string]ProbeQuality{"stale": {Delay: 50}}
+	qs := SnapshotProxyQualitiesInto(scratch, []C.Proxy{a, nil}, c.URL, "*", now, time.Hour)
+	if len(qs) != 1 || scratch[c.Tag].Delay != 23 {
+		t.Fatalf("quality map was not cleared and reused: %+v", scratch)
+	}
+	qs = SnapshotProxyQualitiesInto(scratch, []C.Proxy{b}, c.URL, "*", now, time.Hour)
+	if len(qs) > 0 || len(scratch) > 0 {
+		t.Fatal("replacement retained old data in scratch map")
+	}
+	got[2].Result.Err = context.Canceled
+	next := SnapshotCandidatesInto(got[:0], []C.Proxy{b}, c.URL, "*")
+	if len(next) != 1 || &next[0] != &got[0] {
+		t.Fatal("failed to reuse snapshot buffer")
+	}
+	for _, v := range got {
+		if v != (CandidateProbeState{}) {
+			t.Fatalf("snapshot retained stale values %+v", v)
+		}
+	}
+}
+
+func TestProbeSummaryWindowAndClockCorrection(t *testing.T) {
+	var e probeEntry
+	start := time.Unix(1_700_000_000, 0)
+	for i, delay := range []uint16{100, 0, 0, 20, 15, 50} {
+		r := ProbeResult{Time: start.Add(time.Duration(i) * time.Minute), Delay: delay}
+		e.quality.record(e.result, r)
+		e.result = r
+		e.refreshSummary(r.Time)
+	}
+	for _, offset := range []time.Duration{6 * time.Minute, 24*time.Hour - time.Millisecond, 24 * time.Hour, 24*time.Hour + time.Minute, 25 * time.Hour, 3 * time.Minute, 4 * time.Minute, 6 * time.Minute} {
+		now := start.Add(offset)
+		want := e.quality.summarize(now)
+		if got := e.qualityAt(now); got != want {
+			t.Fatalf("at %v cached=%+v raw=%+v", offset, got, want)
+		}
+	}
+}
+
+func BenchmarkProbeHealthyQualities85(b *testing.B) {
+	now := time.Now()
+	tags := make([]string, 85)
+	proxies := make([]C.Proxy, len(tags))
+	state.Lock()
+	for i := range tags {
+		tags[i] = fmt.Sprintf("node-%d", i)
+		proxies[i] = &identityProbeLeaf{tag: tags[i]}
+		e := &probeEntry{identity: proxies[i]}
+		for j := range 10 {
+			r := ProbeResult{Time: now.Add(-time.Duration(10-j) * time.Minute), Delay: uint16(100 + i + j)}
+			e.quality.record(e.result, r)
+			e.result = r
+		}
+		e.refreshSummary(now)
+		state.entries[Condition(tags[i], "url", "")] = e
+	}
+	state.Unlock()
+	b.Cleanup(func() { Reset(nil) })
+	b.Run("allocate", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			if len(SnapshotHealthyQualities(tags, "url", "", now, 2*time.Minute)) != len(tags) {
+				b.Fatal("missing qualities")
+			}
+		}
+	})
+	b.Run("reuse", func(b *testing.B) {
+		scratch := make(map[string]ProbeQuality, len(tags))
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			if len(SnapshotProxyQualitiesInto(scratch, proxies, "url", "", now, 2*time.Minute)) != len(tags) {
+				b.Fatal("missing proxy qualities")
+			}
+		}
+	})
+}
+
+func TestProbeRejectsLateOldGroupAfterReset(t *testing.T) {
+	Reset(nil)
+	defer Reset(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	c := Condition(t.Name(), "http://probe.invalid", "")
+	old, current := &identityProbeLeaf{tag: c.Tag}, &identityProbeLeaf{tag: c.Tag}
+	Reset(map[string]C.Proxy{c.Tag: current})
+	if _, err := Probe(ctx, current, c, func(context.Context) (uint16, error) { return 18, nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	// All background slots are busy. A retired group's critical recovery
+	// could otherwise evict the current entry and cancel its queued refresh.
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+	for range 3 {
+		release, err := acquire(ctx, ProbePriorityBackground)
+		if err != nil {
+			t.Fatal(err)
+		}
+		releases = append(releases, release)
+	}
+	queued := &probeWaitingContext{Context: WithProbeOptions(ctx, ProbeOptions{Force: true}), waiting: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := Probe(queued, current, c, func(context.Context) (uint16, error) { return 37, nil })
+		done <- err
+	}()
+	select {
+	case <-queued.waiting:
+	case <-ctx.Done():
+		t.Fatal("refresh did not queue")
+	}
+	var staleCalls atomic.Int32
+	retry := WithProbeOptions(ctx, ProbeOptions{Priority: "critical", Force: true, After: time.Now()})
+	for _, cond := range []ProbeCondition{c, Condition(c.Tag, "http://other.invalid", "204")} {
+		_, err, reused := ProbeDetailed(retry, old, cond, func(context.Context) (uint16, error) { staleCalls.Add(1); return 99, nil })
+		if !errors.Is(err, context.Canceled) || reused || staleCalls.Load() != 0 || ResultFor(current, c).Delay != 18 {
+			t.Fatalf("retired proxy accepted: err=%v reused=%v calls=%d current=%+v", err, reused, staleCalls.Load(), ResultFor(current, c))
+		}
+	}
+	for _, release := range releases {
+		release()
+	}
+	releases = nil
+	if err := <-done; err != nil || ResultFor(current, c).Delay != 37 {
+		t.Fatalf("current refresh lost: %v", err)
+	}
+
+	// Provider members outside the static config map can still be replaced.
+	dynamic := Condition(c.Tag+"-provider", c.URL, "")
+	for _, delay := range []uint16{14, 24} {
+		proxy := &identityProbeLeaf{tag: dynamic.Tag}
+		got, err := Probe(ctx, proxy, dynamic, func(context.Context) (uint16, error) { return delay, nil })
+		if err != nil || got != delay {
+			t.Fatalf("provider replacement rejected: delay=%d err=%v", got, err)
+		}
+	}
+	Reset(map[string]C.Proxy{c.Tag: old})
+	if _, err := Probe(ctx, old, c, func(context.Context) (uint16, error) { return 31, nil }); err != nil || ResultFor(old, c).Delay != 31 {
+		t.Fatalf("next config did not supersede the registry: %v", err)
 	}
 }

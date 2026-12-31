@@ -1,16 +1,20 @@
+diff --git a/dns/router.go b/dns/router.go
+index 94855fd..5eaa0d6 100644
 --- a/dns/router.go
 +++ b/dns/router.go
-@@ -1119,6 +1119,7 @@
+@@ -1119,6 +1119,7 @@ func (r *Router) prepareExchange(ctx context.Context, message *mDNS.Msg) (*dnsEx
  }
  
  func (r *Router) recordReverseMapping(message *mDNS.Msg, response *mDNS.Msg, transport adapter.DNSTransport) {
 +	r.openboxRecordDirectAnswer(response, transport)
- 	if r.dnsReverseMapping != nil && len(message.Question) > 0 && response != nil && len(response.Answer) > 0 {
- 		if transport == nil || transport.Type() != C.DNSTypeFakeIP {
- 			for _, answer := range response.Answer {
+ 	if r.dnsReverseMapping == nil || len(message.Question) == 0 || response == nil || response.Rcode != mDNS.RcodeSuccess {
+ 		return
+ 	}
+diff --git a/experimental/clashapi/connections.go b/experimental/clashapi/connections.go
+index 2cf0a71..0db5102 100644
 --- a/experimental/clashapi/connections.go
 +++ b/experimental/clashapi/connections.go
-@@ -164,6 +164,7 @@
+@@ -164,6 +164,7 @@ func closeConnection(trafficManager *trafficcontrol.Manager) func(w http.Respons
  		id := uuid.FromStringOrNil(chi.URLParam(r, "id"))
  		targetConnection := trafficManager.Connection(id)
  		if targetConnection != nil {
@@ -18,7 +22,7 @@
  			targetConnection.Close()
  		}
  		render.NoContent(w, r)
-@@ -172,6 +173,7 @@
+@@ -172,6 +173,7 @@ func closeConnection(trafficManager *trafficcontrol.Manager) func(w http.Respons
  
  func closeAllConnections(ctx context.Context, network adapter.NetworkManager, trafficManager *trafficcontrol.Manager) func(w http.ResponseWriter, r *http.Request) {
  	return func(w http.ResponseWriter, r *http.Request) {
@@ -26,9 +30,11 @@
  		trafficManager.CloseAllConnections()
  		network.ResetNetwork(ctx)
  		render.NoContent(w, r)
+diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go
+index 9595637..e958a35 100644
 --- a/protocol/tun/inbound.go
 +++ b/protocol/tun/inbound.go
-@@ -13,6 +13,7 @@
+@@ -13,6 +13,7 @@ import (
  
  	"github.com/sagernet/sing-box/adapter"
  	"github.com/sagernet/sing-box/adapter/inbound"
@@ -36,7 +42,7 @@
  	"github.com/sagernet/sing-box/common/taskmonitor"
  	C "github.com/sagernet/sing-box/constant"
  	"github.com/sagernet/sing-box/log"
-@@ -165,6 +166,7 @@
+@@ -168,6 +169,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
  	if inputMark == 0 {
  		inputMark = tun.DefaultAutoRedirectInputMark
  	}
@@ -44,7 +50,7 @@
  	outputMark := uint32(options.AutoRedirectOutputMark)
  	if outputMark == 0 {
  		outputMark = tun.DefaultAutoRedirectOutputMark
-@@ -505,11 +507,32 @@
+@@ -508,12 +510,33 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  		}
  		if t.autoRedirect != nil {
  			scope.Add(t.autoRedirect.Close)
@@ -59,7 +65,7 @@
  			monitor.Finish()
  			if err != nil {
  				return E.Cause(err, "auto-redirect")
-+			}
+ 			}
 +			openbox.SetRouteAddressSets(t.routeAddressSet, t.routeExcludeAddressSet)
 +			scope.Add(func() error {
 +				if err := openbox.SaveDirectAnswers(); err != nil {
@@ -74,10 +80,11 @@
 +				t.logger.Warn("open-box: restore direct answers: ", restoreErr)
 +			} else if restored > 0 {
 +				t.logger.Info("open-box: restored ", restored, " direct answer address(es) to the entry pass set")
- 			}
++			}
  		}
  		t.routeAddressSet = nil
-@@ -524,6 +547,13 @@
+ 		t.routeExcludeAddressSet = nil
+@@ -527,6 +550,13 @@ func (t *Inbound) updateRouteAddressSet(it adapter.RuleSet) {
  	t.routeAddressSet = common.FlatMap(t.routeRuleSet, adapter.RuleSet.ExtractIPSet)
  	t.routeExcludeAddressSet = common.FlatMap(t.routeExcludeRuleSet, adapter.RuleSet.ExtractIPSet)
  	t.autoRedirect.UpdateRouteAddressSet()

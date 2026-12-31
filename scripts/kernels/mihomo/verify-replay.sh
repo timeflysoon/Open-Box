@@ -1,6 +1,6 @@
 #!/bin/sh
 # Replay scripts/kernels/mihomo (main module + deps/) against official mihomo
-# v1.19.34 and compare the whole tree with the patched source bundle locked in the own fixed release.
+# v1.19.36 and compare the whole tree with the patched source bundle locked in the own fixed release.
 #
 # Inputs from scripts/kernels/kernels.lock.json:
 #   - kernels.mihomo.upstream.url/sha256/top_dir : official source archive (own mirror)

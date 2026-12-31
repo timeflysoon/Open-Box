@@ -57,7 +57,7 @@ func TestSetupThenLogin(t *testing.T) {
 	if !m.PasswordSet() || !m.Authenticated(tok) {
 		t.Fatal("设置后应已登录")
 	}
-	if _, err := m.Setup("another"); !errors.Is(err, ErrAlreadySet) {
+	if _, err := m.Setup("another1"); !errors.Is(err, ErrAlreadySet) {
 		t.Fatalf("重复设置应返回 ErrAlreadySet: %v", err)
 	}
 	if _, err := m.Login("wrong", "c"); !errors.Is(err, ErrInvalidPassword) {
@@ -79,7 +79,7 @@ func TestPasswordLengthRules(t *testing.T) {
 		{"", ErrTooShort},
 		{"汉字汉", ErrTooShort}, // 3 个字符,按字符数而不是字节数
 		{strings.Repeat("x", MaxPasswordBytes+1), ErrTooLong},
-		{"汉字汉字", nil},
+		{"汉字汉字汉字汉字", nil},
 		{strings.Repeat("x", MaxPasswordBytes), nil},
 	}
 	for _, c := range cases {

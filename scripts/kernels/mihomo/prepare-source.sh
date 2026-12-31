@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build a patched mihomo source tree from an official v1.19.34 source archive:
+# Build a patched mihomo source tree from an official v1.19.36 source archive:
 #   official tar -> main overlay + patches/series -> deps/<name> overlay + series
 # Usage: prepare-source.sh <official.tar.gz> <dest-dir> [go-bin]
 # Prints logs to stderr; exits non-zero on any verification/patch failure.

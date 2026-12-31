@@ -10,12 +10,15 @@ import (
 	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
+	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"io"
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -64,12 +67,12 @@ func TestOpenBoxBandwidthURLTestStableSingleAndHealth(t *testing.T) {
 	now := time.Now()
 	state := g.history.Bandwidth()
 	state.Replace(map[string]urltest.BandwidthSample{"a": {Mbps: 200, At: now.UnixMilli(), PeriodMs: 7200000}, "b": {Mbps: 50, At: now.UnixMilli(), PeriodMs: 7200000}})
-	g.selectedOutboundTCP = nil
+	g.selectedOutboundTCP.Store(nil)
 	selected, ok := g.Select("tcp")
 	if !ok || selected.Tag() != "a" {
 		t.Fatal("did not prefer usable bandwidth", selected, ok)
 	}
-	g.selectedOutboundTCP = a
+	g.selectedOutboundTCP.Store(a)
 	for i := 0; i < 100; i++ {
 		state.Reserve("a", []string{"test"})
 	}
@@ -111,7 +114,7 @@ func TestOpenBoxBandwidthURLTestStableSingleAndHealth(t *testing.T) {
 func TestOpenBoxBandwidthToleranceOnlyWithoutSamples(t *testing.T) {
 	a, b := &recoveryLeaf{tag: "a"}, &recoveryLeaf{tag: "b"}
 	g := recoveryGroup(t, a, b).group
-	g.selectedOutboundTCP = a
+	g.selectedOutboundTCP.Store(a)
 	g.tolerance = 100
 	for tag, delay := range map[string]uint16{"a": 150, "b": 100} {
 		g.history.Probe(context.Background(), tag, g.ProbeLink(), time.Hour, true, func(context.Context) (uint16, error) {
@@ -163,7 +166,7 @@ func TestOpenBoxBandwidthAllUnmeasuredContinuesScoringAndLoadBalance(t *testing.
 		delay := d
 		g.history.Probe(context.Background(), "steady", g.ProbeLink(), time.Hour, true, func(context.Context) (uint16, error) { return delay, nil })
 	}
-	g.selectedOutboundTCP = nil
+	g.selectedOutboundTCP.Store(nil)
 	if got, ok := g.Select("tcp"); !ok || got.Tag() != "steady" {
 		t.Fatalf("expected all-unmeasured URLTest to score steady over jittery, got %v (ok=%v)", got, ok)
 	}
@@ -203,10 +206,198 @@ func TestOpenBoxBandwidthURLTestSevereDropBypassesHold(t *testing.T) {
 		"a": {Mbps: 3, At: now.UnixMilli(), PeriodMs: 7200000},
 		"b": {Mbps: 300, At: now.UnixMilli(), PeriodMs: 7200000},
 	})
-	g.selectedOutboundTCP = a
+	g.selectedOutboundTCP.Store(a)
 	g.bandwidthSince[0] = now
 	if got, ok := g.Select("tcp"); !ok || got.Tag() != "b" {
 		t.Fatalf("severe quality gap should bypass 1m hold, got %v ok=%v", got, ok)
+	}
+}
+
+func TestOpenBoxBandwidthURLTestMinorScoreJitterDoesNotSwitchAndPreservesBusinessConn(t *testing.T) {
+	a, b, c := &recoveryLeaf{tag: "a"}, &recoveryLeaf{tag: "b"}, &recoveryLeaf{tag: "c"}
+	s := recoveryGroup(t, a, b, c)
+	s.bandwidthEnabled = true
+	g := s.group
+	g.bandwidthEnabled = true
+	g.interruptExternalConnections = true
+	for _, tag := range []string{"a", "b", "c"} {
+		seedRecovery(s, tag, g.ProbeLink())
+	}
+	now := time.Now()
+	state := g.history.Bandwidth()
+	// 200 Mbps (score ~97) vs 225 Mbps (score ~98 -> 1 point difference): should NOT churn after 1m hold.
+	state.Replace(map[string]urltest.BandwidthSample{
+		"a": {Mbps: 200, At: now.UnixMilli(), PeriodMs: 7200000},
+		"b": {Mbps: 225, At: now.UnixMilli(), PeriodMs: 7200000},
+		"c": {Mbps: 200, At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	g.selectedOutboundTCP.Store(a)
+	g.bandwidthSince[0] = now.Add(-2 * time.Minute)
+	if got, ok := g.Select("tcp"); !ok || got.Tag() != "a" {
+		t.Fatalf("1-point score jitter caused unnecessary switch to %v", got)
+	}
+
+	// Active businessPreference winner on leaf c must survive default switch from a to b.
+	s.business = newBusinessPreference(nil, 24)
+	g.business = s.business
+	key := businessTarget{M.ParseSocksaddr("keepalive.example:443"), 4}
+	s.business.record(key, a, now.Add(-20*time.Second), 250*time.Millisecond)
+	s.business.record(key, a, now.Add(-10*time.Second), 250*time.Millisecond)
+	s.business.record(key, c, now.Add(-20*time.Second), 40*time.Millisecond)
+	s.business.record(key, c, now.Add(-10*time.Second), 40*time.Millisecond)
+	if winner, _ := s.business.chooseCandidates(key, a, []adapter.Outbound{a, b, c}, now); winner != c {
+		t.Fatalf("expected c as business winner, got %v", winner)
+	}
+	connA1, connA2 := net.Pipe()
+	defer connA1.Close()
+	defer connA2.Close()
+	connC1, connC2 := net.Pipe()
+	defer connC1.Close()
+	defer connC2.Close()
+	wrappedA := g.attachLeafConn("a", connA1, true)
+	wrappedC := g.attachLeafConn("c", connC1, true)
+	g.selectedOutboundUDP.Store(nil)
+	state.Replace(map[string]urltest.BandwidthSample{
+		"a": {Mbps: 3, At: now.UnixMilli(), PeriodMs: 7200000},
+		"b": {Mbps: 300, At: now.UnixMilli(), PeriodMs: 7200000},
+		"c": {Mbps: 60, At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	g.performUpdateCheck()
+	if s.Selected(N.NetworkTCP) != b {
+		t.Fatal("expected b to win before testing the displaced connections")
+	}
+	assertRankedStreamAlive(t, wrappedA, connA2)
+	g.history.DeleteURLTestHistory("a")
+	g.performUpdateCheck()
+	_ = connA2.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := connA2.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected confirmed loss of a to close its stream, got %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := wrappedC.Write([]byte("ok")); done <- err }()
+	buf := make([]byte, 2)
+	_ = connC2.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := io.ReadFull(connC2, buf); err != nil || string(buf) != "ok" {
+		t.Fatalf("healthy businessPreference winner c connection was interrupted: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	_ = wrappedA.Close()
+	_ = wrappedC.Close()
+
+	// Active keepTCP (such as a nested LoadBalance tag not directly in leaf history) must never self-interrupt.
+	lb1, lb2 := net.Pipe()
+	defer lb1.Close()
+	defer lb2.Close()
+	wrappedLB := g.attachLeafConn("nested-lb", lb1, true)
+	g.interruptStaleLeaves("nested-lb", "nested-lb")
+	doneLB := make(chan error, 1)
+	go func() { _, err := wrappedLB.Write([]byte("lb")); doneLB <- err }()
+	bufLB := make([]byte, 2)
+	_ = lb2.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := io.ReadFull(lb2, bufLB); err != nil || string(bufLB) != "lb" {
+		t.Fatalf("current keepTCP nested-lb connection was self-interrupted: %v", err)
+	}
+	if err := <-doneLB; err != nil {
+		t.Fatal(err)
+	}
+	_ = wrappedLB.Close()
+}
+
+func TestOpenBoxBandwidthURLTestUnmeasuredNeverHijacksMeasuredAndFallsBackSafely(t *testing.T) {
+	measured := &recoveryLeaf{tag: "hk-measured"}
+	unmeasured := &recoveryLeaf{tag: "hk-unmeasured"}
+	failedBW := &recoveryLeaf{tag: "hk-failed-bw"}
+	// Put failedBW and unmeasured before measured in group order to ensure order cannot bypass tiering.
+	s := recoveryGroup(t, failedBW, unmeasured, measured)
+	s.bandwidthEnabled = true
+	g := s.group
+	g.bandwidthEnabled = true
+	for tag, delay := range map[string]uint16{
+		"hk-measured":   160,
+		"hk-unmeasured": 94,
+		"hk-failed-bw":  25,
+	} {
+		g.history.Probe(context.Background(), tag, g.ProbeLink(), time.Hour, true, func(context.Context) (uint16, error) {
+			return delay, nil
+		})
+	}
+	now := time.Now()
+	state := g.history.Bandwidth()
+	state.Replace(map[string]urltest.BandwidthSample{
+		"hk-measured": {Mbps: 200, At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	state.SetFailed(map[string]urltest.BandwidthSample{
+		"hk-failed-bw": {At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+
+	// Even if current was cold-started on unmeasured within the 60s hold, measured takes over immediately.
+	g.selectedOutboundTCP.Store(unmeasured)
+	g.bandwidthSince[0] = now
+	if got, ok := g.Select("tcp"); !ok || got.Tag() != "hk-measured" {
+		t.Fatalf("unmeasured or failed node hijacked measured Now(): got %v ok=%v", got, ok)
+	}
+
+	// BusinessPreference on URLTest: unmeasured with fast 20ms RTT cannot win performance over measured,
+	// while reliability escape chooses unmeasured ahead of failed-bw even though failed-bw is listed first.
+	s.business = newBusinessPreference(nil, 24)
+	g.business = s.business
+	perfKey := businessTarget{M.ParseSocksaddr("perf-urltest.example:443"), 0}
+	for _, age := range []int{25, 10} {
+		at := now.Add(-time.Duration(age) * time.Second)
+		s.business.record(perfKey, measured, at, 200*time.Millisecond)
+		s.business.record(perfKey, unmeasured, at, 20*time.Millisecond)
+	}
+	var dialTag string
+	for _, leaf := range []*recoveryLeaf{measured, unmeasured, failedBW} {
+		tag := leaf.tag
+		leaf.dial = func(context.Context) (net.Conn, error) {
+			dialTag = tag
+			left, right := net.Pipe()
+			go func() { _ = right.Close() }()
+			return left, nil
+		}
+	}
+	meta := adapter.InboundContext{Inbound: "tun-in", OutboundChain: []adapter.Outbound{s, measured}}
+	conn, err := s.DialContextWithFallback(adapter.WithContext(context.Background(), &meta), "tcp", perfKey.address, measured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if dialTag != "hk-measured" {
+		t.Fatalf("unmeasured node stole URLTest businessPerformance from measured primary: dialed %s", dialTag)
+	}
+
+	escKey := businessTarget{M.ParseSocksaddr("escape-urltest.example:443"), 0}
+	s.business.record(escKey, measured, now.Add(-4*time.Second), 0)
+	s.business.record(escKey, measured, now.Add(-2*time.Second), 0)
+	metaEsc := adapter.InboundContext{Inbound: "tun-in", OutboundChain: []adapter.Outbound{s, measured}}
+	connEsc, err := s.DialContextWithFallback(adapter.WithContext(context.Background(), &metaEsc), "tcp", escKey.address, measured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = connEsc.Close()
+	if dialTag != "hk-unmeasured" {
+		t.Fatalf("expected URLTest reliability escape to pick unmeasured ahead of failed-bw, dialed %s", dialTag)
+	}
+
+	// When measured goes down, URLTest falls back to unmeasured (ahead of lower-latency failed-bw).
+	g.history.DeleteURLTestHistory("hk-measured")
+	g.history.Probe(context.Background(), "hk-measured", g.ProbeLink(), time.Hour, true, func(context.Context) (uint16, error) {
+		return 0, errors.New("down")
+	})
+	if got, ok := g.Select("tcp"); !ok || got.Tag() != "hk-unmeasured" {
+		t.Fatalf("expected fallback to unmeasured ahead of failed-bw when measured is down, got %v ok=%v", got, ok)
+	}
+
+	// When unmeasured also goes down, failed-bw still serves as last-resort fallback (never nil/outage).
+	g.history.DeleteURLTestHistory("hk-unmeasured")
+	g.history.Probe(context.Background(), "hk-unmeasured", g.ProbeLink(), time.Hour, true, func(context.Context) (uint16, error) {
+		return 0, errors.New("down")
+	})
+	if got, ok := g.Select("tcp"); !ok || got.Tag() != "hk-failed-bw" {
+		t.Fatalf("expected last-resort fallback to failed-bw when measured and unmeasured are down, got %v ok=%v", got, ok)
 	}
 }
 
@@ -386,7 +577,6 @@ func tcpOnlyURLTest(t *testing.T, tag string, h *urltest.HistoryStorage, m *isol
 	t.Helper()
 	g := &URLTestGroup{
 		ctx:                          context.Background(),
-		started:                      true,
 		history:                      h,
 		outbound:                     m,
 		link:                         "http://probe.example/tcp-only",
@@ -395,13 +585,14 @@ func tcpOnlyURLTest(t *testing.T, tag string, h *urltest.HistoryStorage, m *isol
 		interruptGroup:               interrupt.NewGroup(),
 		interruptExternalConnections: true,
 	}
+	g.started.Store(true)
 	for _, o := range leaves {
 		m.leaves[o.tag] = o
 		g.outbounds = append(g.outbounds, o)
 	}
-	g.selectedOutboundTCP = leaves[0]
+	g.selectedOutboundTCP.Store(leaves[0])
 	// Pure TCP-only group (like HTTP outbounds): selectedOutboundUDP stays nil.
-	g.selectedOutboundUDP = nil
+	g.selectedOutboundUDP.Store(nil)
 	s := &URLTest{
 		Adapter: O.NewAdapter("urltest", tag, []string{N.NetworkTCP, N.NetworkUDP}, nil),
 		group:   g,
@@ -435,12 +626,15 @@ func TestOpenBoxBandwidthTCPOnlyURLTestSwitchAndReselect(t *testing.T) {
 
 	// Issue #1007 main crash path: TCP switches A -> B while selectedOutboundUDP == nil.
 	g.performUpdateCheck()
-	if g.selectedOutboundTCP != b || g.selectedOutboundUDP != nil {
-		t.Fatalf("expected switch to http-b with nil UDP, got tcp=%v udp=%v", g.selectedOutboundTCP, g.selectedOutboundUDP)
+	if g.selectedOutboundTCP.Load() != b || g.selectedOutboundUDP.Load() != nil {
+		t.Fatalf("expected switch to http-b with nil UDP, got tcp=%v udp=%v", g.selectedOutboundTCP.Load(), g.selectedOutboundUDP.Load())
 	}
+	assertRankedStreamAlive(t, wrappedA, connA2)
+	h.DeleteURLTestHistory("http-a")
+	g.performUpdateCheck()
 	_ = connA2.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 	if _, err := connA2.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		t.Fatalf("expected stale leaf http-a connection to close on switch, got %v", err)
+		t.Fatalf("expected confirmed loss of http-a to close its stream, got %v", err)
 	}
 	if tags := g.SelectedTags(); !slices.Equal(tags, []string{"http-b"}) {
 		t.Fatalf("unexpected SelectedTags for TCP-only group: %v", tags)
@@ -450,8 +644,8 @@ func TestOpenBoxBandwidthTCPOnlyURLTestSwitchAndReselect(t *testing.T) {
 	h.Probe(context.Background(), "http-b", g.ProbeLink(), time.Hour, true, func(context.Context) (uint16, error) { return 220, nil })
 	h.Probe(context.Background(), "http-a", g.ProbeLink(), time.Hour, true, func(context.Context) (uint16, error) { return 10, nil })
 	g.Reselect()
-	if g.selectedOutboundTCP != a || g.selectedOutboundUDP != nil {
-		t.Fatalf("expected Reselect back to http-a with nil UDP, got tcp=%v udp=%v", g.selectedOutboundTCP, g.selectedOutboundUDP)
+	if g.selectedOutboundTCP.Load() != a || g.selectedOutboundUDP.Load() != nil {
+		t.Fatalf("expected Reselect back to http-a with nil UDP, got tcp=%v udp=%v", g.selectedOutboundTCP.Load(), g.selectedOutboundUDP.Load())
 	}
 	// Calling confirmFailure with nil outbound must safely no-op without panic or empty-tag history mutation.
 	g.confirmFailure(nil, N.NetworkUDP)
@@ -493,18 +687,18 @@ func TestOpenBoxBandwidthRealTagNilNestedAndCycle(t *testing.T) {
 	// Selector.Network() delegates to sub.Network() which advertises [tcp, udp],
 	// so outer.selectedOutboundUDP can hold sel whose RealTag(..., udp) is "".
 	outer := &URLTestGroup{
-		ctx:                 context.Background(),
-		started:             true,
-		history:             h,
-		outbound:            m,
-		outbounds:           []adapter.Outbound{sel, b},
-		link:                sub.group.link,
-		interval:            time.Hour,
-		tolerance:           50,
-		selectedOutboundTCP: sel,
-		selectedOutboundUDP: sel,
-		interruptGroup:      interrupt.NewGroup(),
+		ctx:            context.Background(),
+		history:        h,
+		outbound:       m,
+		outbounds:      []adapter.Outbound{sel, b},
+		link:           sub.group.link,
+		interval:       time.Hour,
+		tolerance:      50,
+		interruptGroup: interrupt.NewGroup(),
 	}
+	outer.started.Store(true)
+	outer.selectedOutboundTCP.Store(sel)
+	outer.selectedOutboundUDP.Store(sel)
 	h.Probe(context.Background(), "http-a", outer.ProbeLink(), time.Hour, true, func(context.Context) (uint16, error) { return 30, nil })
 	h.Probe(context.Background(), "http-b", outer.ProbeLink(), time.Hour, true, func(context.Context) (uint16, error) { return 100, nil })
 	if tags := outer.SelectedTags(); !slices.Equal(tags, []string{"http-a"}) {
@@ -515,8 +709,8 @@ func TestOpenBoxBandwidthRealTagNilNestedAndCycle(t *testing.T) {
 		t.Fatal("nested UDP confirmFailure registered empty-tag confirmation")
 	}
 	outer.Reselect()
-	if outer.selectedOutboundTCP != sel {
-		t.Fatalf("unexpected outer TCP selection after Reselect: %v", outer.selectedOutboundTCP)
+	if outer.selectedOutboundTCP.Load() != sel {
+		t.Fatalf("unexpected outer TCP selection after Reselect: %v", outer.selectedOutboundTCP.Load())
 	}
 
 	// Cyclic outbound group graph must terminate cleanly via depth limit and return "".
@@ -561,13 +755,161 @@ func TestOpenBoxBandwidthConfirmReselectAllTCPOnly(t *testing.T) {
 	if h.Confirming("http-a", primary.group.ProbeLink()) {
 		t.Fatal("confirmation for http-a did not finish in time")
 	}
-	if primary.Selected(N.NetworkTCP) != b || primary.group.selectedOutboundUDP != nil {
-		t.Fatalf("primary TCP-only group did not safely switch to http-b: tcp=%v udp=%v", primary.Selected(N.NetworkTCP), primary.group.selectedOutboundUDP)
+	if primary.Selected(N.NetworkTCP) != b || primary.group.selectedOutboundUDP.Load() != nil {
+		t.Fatalf("primary TCP-only group did not safely switch to http-b: tcp=%v udp=%v", primary.Selected(N.NetworkTCP), primary.group.selectedOutboundUDP.Load())
 	}
-	if peer.Selected(N.NetworkTCP) != b || peer.group.selectedOutboundUDP != nil {
-		t.Fatalf("peer TCP-only group did not safely switch to http-b via reselectAll: tcp=%v udp=%v", peer.Selected(N.NetworkTCP), peer.group.selectedOutboundUDP)
+	if peer.Selected(N.NetworkTCP) != b || peer.group.selectedOutboundUDP.Load() != nil {
+		t.Fatalf("peer TCP-only group did not safely switch to http-b via reselectAll: tcp=%v udp=%v", peer.Selected(N.NetworkTCP), peer.group.selectedOutboundUDP.Load())
 	}
 	if a.calls.Load() != 1 {
 		t.Fatalf("expected 1 confirmation probe on http-a, got %d", a.calls.Load())
 	}
+}
+
+func TestOpenBoxBandwidthLoadBalancePreferDoesNotNestProbeLock(t *testing.T) {
+	oldSpacing := urltest.ProbeSpacing
+	urltest.ProbeSpacing = 0
+	t.Cleanup(func() { urltest.ProbeSpacing = oldSpacing })
+
+	s, leaves := balanceFixture(t, 4)
+	s.history = urltest.NewHistoryStorage()
+	t.Cleanup(func() { s.history.Close() })
+	s.bandwidthEnabled = true
+	s.business = newBusinessPreference(&option.BusinessPreferenceOptions{}, 0)
+	now := time.Now()
+	for i := range s.members {
+		s.members[i].state = balanceHealthy
+		s.members[i].checked = now
+		s.members[i].delay = uint32(30 + i*10)
+		s.members[i].quality = urltest.ProbeQuality{Delay: float64(30 + i*10), Jitter: 2, HasJitter: true}
+	}
+	s.history.Bandwidth().Replace(map[string]urltest.BandwidthSample{
+		"node-0": {Mbps: 300, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-1": {Mbps: 260, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-2": {Mbps: 240, At: now.UnixMilli(), PeriodMs: 7200000},
+		"node-3": {Mbps: 220, At: now.UnixMilli(), PeriodMs: 7200000},
+	})
+	key := businessTarget{M.ParseSocksaddr("lock-order.example:443"), 4}
+	for _, ago := range []int{20, 8} {
+		at := now.Add(-time.Duration(ago) * time.Second)
+		s.business.record(key, leaves[0], at, 150*time.Millisecond)
+		s.business.record(key, leaves[1], at, 30*time.Millisecond)
+	}
+
+	// Run concurrent reserveBusiness (which invokes bw.PickWithPreference -> preferBusinessWithScoresLocked)
+	// alongside continuous Probe writes to verify zero lock-order deadlocks or races.
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := 0; n < 80; n++ {
+				sel := balanceBusinessSelection{target: key, observe: true, choose: true}
+				idx, member, _ := s.reserveBusiness(N.NetworkTCP, nil, &sel, key.address)
+				if member == nil || idx < 0 {
+					t.Error("reserveBusiness returned nil member")
+					return
+				}
+				s.release(idx, N.NetworkTCP, false)
+			}
+		}()
+	}
+	for g := 0; g < 2; g++ {
+		g := g
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := 0; n < 40; n++ {
+				tag := fmt.Sprintf("node-%d", (n+g)%4)
+				s.history.Probe(context.Background(), tag, s.link, time.Hour, true, func(context.Context) (uint16, error) {
+					return 25, nil
+				})
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func assertRankedStreamAlive(t *testing.T, conn, peer net.Conn) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { _, err := conn.Write([]byte("ok")); done <- err }()
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	var data [2]byte
+	if _, err := io.ReadFull(peer, data[:]); err != nil || string(data[:]) != "ok" {
+		t.Fatalf("ranking change interrupted healthy flow: %q %v", data, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenBoxBandwidthRetainedLeafRequiresConfirmedFailureAndReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := &recoveryLeaf{tag: "a"}, &recoveryLeaf{tag: "b"}
+		s := recoveryGroup(t, a, b)
+		g := s.group
+		g.selectedOutboundUDP.Store(nil)
+		g.interruptExternalConnections = true
+		h := g.history
+		defer h.Close()
+		defer h.RegisterGroup(g)()
+		open := func(tag string, external bool) (net.Conn, net.Conn) {
+			c, peer := net.Pipe()
+			wrapped := g.attachLeafConn(tag, c, external)
+			t.Cleanup(func() { wrapped.Close(); peer.Close() })
+			return wrapped, peer
+		}
+		old, peer := open("a", true)
+		unknown, unknownPeer := open("unknown", true)
+		winner, winnerPeer := open("b", true)
+		if !h.Failed("unknown", g.ProbeLink(), func(context.Context) (uint16, error) {
+			return 0, errors.New("never passed")
+		}) {
+			t.Fatal("missing confirmation for unmeasured leaf")
+		}
+		seedRecovery(s, "a", g.ProbeLink())
+		h.Probe(context.Background(), "b", g.ProbeLink(), time.Hour, true, func(context.Context) (uint16, error) { return 1, nil })
+		g.performUpdateCheck()
+		if s.Selected(N.NetworkTCP) != b || len(g.retainedLeaves) != 1 || g.retainedLeaves["a"] == nil {
+			t.Fatal("expected only displaced healthy a to be tracked")
+		}
+		internal, internalPeer := open("a", false)
+		g.performUpdateCheck()
+		assertRankedStreamAlive(t, old, peer)
+		assertRankedStreamAlive(t, unknown, unknownPeer)
+		assertRankedStreamAlive(t, internal, internalPeer)
+		// Cancel the unrelated confirmation before taking b offline. Its
+		// reselect could otherwise restore a while a still has its pass.
+		h.DeleteURLTestHistory("unknown")
+		if !h.Failed("a", g.ProbeLink(), func(context.Context) (uint16, error) {
+			return 0, errors.New("confirmed offline")
+		}) {
+			t.Fatal("displaced live leaf did not get confirmation")
+		}
+		g.performUpdateCheck()
+		assertRankedStreamAlive(t, old, peer)
+		h.DeleteURLTestHistory("b")
+		time.Sleep(urltest.ConfirmDelay + time.Second)
+		synctest.Wait()
+		if h.Confirming("a", g.ProbeLink()) || h.LoadProbeHistory("a", g.ProbeLink()) != nil {
+			t.Fatal("failure not confirmed")
+		}
+		if s.Selected(N.NetworkTCP) != b {
+			t.Fatal("winner changed during the no-alternative interval")
+		}
+		assertRankedStreamAlive(t, old, peer) // no healthy alternative
+		seedRecovery(s, "b", g.ProbeLink())
+		g.performUpdateCheck()
+		if len(g.retainedLeaves) != 0 || s.Selected(N.NetworkTCP) != b {
+			t.Fatal("did not retire a with unchanged winner b")
+		}
+		_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatalf("confirmed failed a stayed open: %v", err)
+		}
+		assertRankedStreamAlive(t, internal, internalPeer)
+		assertRankedStreamAlive(t, unknown, unknownPeer)
+		assertRankedStreamAlive(t, winner, winnerPeer)
+	})
 }

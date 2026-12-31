@@ -1,6 +1,8 @@
+diff --git a/common/urltest/confirm.go b/common/urltest/confirm.go
+index 8fe0858..ab8e915 100644
 --- a/common/urltest/confirm.go
 +++ b/common/urltest/confirm.go
-@@ -27,6 +27,7 @@
+@@ -27,6 +27,7 @@ var ConfirmDelay = 10 * time.Second
  // uses right now, and how to make it select again once a confirmation settled.
  type ConfirmGroup interface {
  	SelectedTags() []string
@@ -8,7 +10,7 @@
  	Reselect()
  }
  
-@@ -34,7 +35,7 @@
+@@ -34,7 +35,7 @@ type confirmRegistry struct {
  	access     sync.Mutex
  	groups     map[uint64]ConfirmGroup
  	nextID     uint64
@@ -17,7 +19,7 @@
  	done       chan struct{}
  }
  
-@@ -42,7 +43,7 @@
+@@ -42,7 +43,7 @@ func (s *HistoryStorage) confirmState() *confirmRegistry {
  	s.confirmOnce.Do(func() {
  		s.confirm = &confirmRegistry{
  			groups:     make(map[uint64]ConfirmGroup),
@@ -26,7 +28,7 @@
  			done:       make(chan struct{}),
  		}
  	})
-@@ -68,7 +69,7 @@
+@@ -68,7 +69,7 @@ func (s *HistoryStorage) RegisterGroup(group ConfirmGroup) func() {
  	}
  }
  
@@ -35,7 +37,7 @@
  	r := s.confirmState()
  	r.access.Lock()
  	groups := make([]ConfirmGroup, 0, len(r.groups))
-@@ -77,6 +78,9 @@
+@@ -77,6 +78,9 @@ func (s *HistoryStorage) inUse(tag string) bool {
  	}
  	r.access.Unlock()
  	for _, group := range groups {
@@ -45,7 +47,7 @@
  		for _, selected := range group.SelectedTags() {
  			if selected == tag {
  				return true
-@@ -114,28 +118,49 @@
+@@ -114,28 +118,49 @@ func (s *HistoryStorage) reselectAll() {
  // member is not probed a second time. A recheck is critical: first in the probe
  // queue, inside the same budget.
  func (s *HistoryStorage) Failed(tag, link string, probe func(ctx context.Context) (uint16, error)) bool {
@@ -58,16 +60,11 @@
  	}
 -	if probe == nil || s.LoadURLTestHistory(tag) == nil || !s.inUse(tag) {
 -		s.DeleteURLTestHistory(tag)
--		return false
--	}
--	r := s.confirmState()
--	r.access.Lock()
--	if r.confirming[tag] {
 +	link = probeLinkDefault(link)
 +	history := s.LoadProbeHistory(tag, link)
 +	if history != nil && history.Time.After(failedAt) {
-+		return false
-+	}
+ 		return false
+ 	}
 +	if probe == nil || history == nil || !s.inUse(tag, link) {
 +		s.deleteProbeHistory(tag, link, failedAt)
 +		return false
@@ -80,8 +77,9 @@
 +		return false
 +	}
 +	epoch := entry.epoch
-+	r := s.confirmState()
-+	r.access.Lock()
+ 	r := s.confirmState()
+ 	r.access.Lock()
+-	if r.confirming[tag] {
 +	s.probeAccess.Unlock()
 +	key := probeKey{tag, link}
 +	if r.confirming[key] != nil {
@@ -105,7 +103,7 @@
  			r.access.Unlock()
  		}()
  		timer := time.NewTimer(delay)
-@@ -143,22 +168,24 @@
+@@ -143,22 +168,24 @@ func (s *HistoryStorage) Failed(tag, link string, probe func(ctx context.Context
  		select {
  		case <-done:
  			return
@@ -135,7 +133,7 @@
  		}
  		s.reselectAll()
  	}()
-@@ -166,14 +193,14 @@
+@@ -166,14 +193,14 @@ func (s *HistoryStorage) Failed(tag, link string, probe func(ctx context.Context
  }
  
  // Confirming reports whether tag has a confirmation pending (tests and the Clash API).
@@ -152,19 +150,21 @@
  }
  
  func (s *HistoryStorage) closeConfirm() {
+diff --git a/common/urltest/probe.go b/common/urltest/probe.go
+index 5e30977..793d4aa 100644
 --- a/common/urltest/probe.go
 +++ b/common/urltest/probe.go
-@@ -20,6 +20,9 @@
- type newerThanKey struct{}
+@@ -21,6 +21,9 @@ type newerThanKey struct{}
  
  type confirmingKey struct{}
-+
+ 
 +// A pending recheck must not publish results for an outbound replaced in place.
 +type probeEpochKey struct{}
- 
++
  // WithNewerThan makes Probe accept any result for the member completed after t,
  // even under force, and join one in flight: "a result newer than the failure" is
-@@ -60,8 +63,10 @@
+ // the recheck, whoever produced it (Open-Box tcp14, see confirm.go). "After" counts
+@@ -60,8 +63,10 @@ func confirmingOf(ctx context.Context) bool {
  }
  
  type probeEntry struct {
@@ -177,7 +177,7 @@
  	// ticket is the entry's place in the probe queue (pacer.go) while it waits for
  	// a slot; an interactive caller joining a queued background probe moves it up.
  	ticket *pacerTicket
-@@ -77,6 +82,11 @@
+@@ -77,6 +82,11 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  	}
  	key := probeKey{tag, link}
  	s.probeAccess.Lock()
@@ -189,7 +189,7 @@
  	if s.probes == nil {
  		s.probes = make(map[probeKey]*probeEntry)
  	}
-@@ -105,7 +115,10 @@
+@@ -105,7 +115,10 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  			}
  		}
  	}
@@ -201,7 +201,7 @@
  	s.probes[key] = entry
  	// Kernel-wide probe budget (pacer.go). The entry is registered first, so callers
  	// for the same member join it while it waits for a slot instead of queueing twice.
-@@ -118,18 +131,19 @@
+@@ -118,18 +131,19 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  	delay, err := run(ctx)
  	s.probePacer().release(ticket)
  	result := ProbeResult{Time: time.Now(), Delay: delay, Err: err}
@@ -213,15 +213,15 @@
 -		}
 -	} else {
 -		s.StoreURLTestHistory(tag, &adapter.URLTestHistory{Time: result.Time, Delay: delay})
+-	}
 +	// Publish only if this outbound has not been invalidated during the probe.
 +	// Retain the scoped pass on the first failure until its confirmation settles.
-+	s.probeAccess.Lock()
+ 	s.probeAccess.Lock()
 +	current := s.probes[key] == entry
 +	if current && err == nil {
 +		entry.history = &adapter.URLTestHistory{Time: result.Time, Delay: delay}
 +		s.StoreURLTestHistory(tag, entry.history)
- 	}
--	s.probeAccess.Lock()
++	}
  	entry.result = result
  	close(entry.done)
  	s.probeAccess.Unlock()
@@ -230,9 +230,11 @@
 +	}
  	return result
  }
+diff --git a/common/urltest/urltest.go b/common/urltest/urltest.go
+index 67c766d..36605c2 100644
 --- a/common/urltest/urltest.go
 +++ b/common/urltest/urltest.go
-@@ -61,10 +61,19 @@
+@@ -62,10 +62,19 @@ func (s *HistoryStorage) LoadURLTestHistory(tag string) *adapter.URLTestHistory
  }
  
  func (s *HistoryStorage) DeleteURLTestHistory(tag string) {
@@ -252,9 +254,11 @@
  }
  
  func (s *HistoryStorage) StoreURLTestHistory(tag string, history *adapter.URLTestHistory) {
+diff --git a/daemon/started_service.go b/daemon/started_service.go
+index b2c0a40..25eaaeb 100644
 --- a/daemon/started_service.go
 +++ b/daemon/started_service.go
-@@ -740,19 +740,11 @@
+@@ -741,19 +741,11 @@ func (s *StartedService) URLTest(ctx context.Context, request *URLTestRequest) (
  		go group.URLTestOutbounds(boxService.ctx, boxService.outboundManager, historyStorage, boxService.logFactory.Logger(), outbounds, "", urltest.ExpectedStatus{}, 0, true, 0)
  	} else {
  		go func() {
@@ -279,9 +283,11 @@
  		}()
  	}
  	return &emptypb.Empty{}, nil
+diff --git a/experimental/clashapi/proxies.go b/experimental/clashapi/proxies.go
+index 7e13401..c0f91d7 100644
 --- a/experimental/clashapi/proxies.go
 +++ b/experimental/clashapi/proxies.go
-@@ -149,7 +149,21 @@
+@@ -149,7 +149,21 @@ func getProxies(server *Server) func(w http.ResponseWriter, r *http.Request) {
  func getProxy(server *Server) func(w http.ResponseWriter, r *http.Request) {
  	return func(w http.ResponseWriter, r *http.Request) {
  		proxy := r.Context().Value(CtxKeyProxy).(adapter.Outbound)
@@ -304,26 +310,20 @@
  		if err != nil {
  			render.Status(r, http.StatusInternalServerError)
  			render.JSON(w, r, newError(err.Error()))
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+index c4fc0ea..00060ac 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
-@@ -337,14 +337,14 @@
- 	switch network {
- 	case N.NetworkTCP:
- 		if g.selectedOutboundTCP != nil {
--			if history := g.history.LoadURLTestHistory(RealTag(g.selectedOutboundTCP, N.NetworkTCP)); history != nil {
-+			if history := g.history.LoadProbeHistory(RealTag(g.selectedOutboundTCP, N.NetworkTCP), g.ProbeLink()); history != nil {
- 				minOutbound = g.selectedOutboundTCP
- 				minDelay = history.Delay
- 			}
+@@ -359,7 +359,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+ 		selectedOutbound = g.selectedOutboundUDP.Load()
+ 	}
+ 	if selectedOutbound != nil {
+-		if history := g.history.LoadURLTestHistory(RealTag(selectedOutbound, network)); history != nil {
++		if history := g.history.LoadProbeHistory(RealTag(selectedOutbound, network), g.ProbeLink()); history != nil {
+ 			minOutbound = selectedOutbound
+ 			minDelay = history.Delay
  		}
- 	case N.NetworkUDP:
- 		if g.selectedOutboundUDP != nil {
--			if history := g.history.LoadURLTestHistory(RealTag(g.selectedOutboundUDP, N.NetworkUDP)); history != nil {
-+			if history := g.history.LoadProbeHistory(RealTag(g.selectedOutboundUDP, N.NetworkUDP), g.ProbeLink()); history != nil {
- 				minOutbound = g.selectedOutboundUDP
- 				minDelay = history.Delay
- 			}
-@@ -354,7 +354,7 @@
+@@ -368,7 +368,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  		if !common.Contains(detour.Network(), network) {
  			continue
  		}
@@ -332,7 +332,7 @@
  		if history == nil {
  			continue
  		}
-@@ -493,10 +493,12 @@
+@@ -514,10 +514,12 @@ func urlTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManag
  	// Open-Box (tcp20): ten workers take the queued checks in turn instead of one goroutine
  	// per member parked on a slot (openbox_workers.go); same ten at a time as upstream.
  	workers := 10
@@ -347,7 +347,7 @@
  		if groupHistory != nil {
  			testBatch.result[outboundGroup.Tag()] = groupHistory.Delay
  		}
-@@ -516,9 +518,14 @@
+@@ -537,9 +539,14 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, expected
  			b.groups = append(b.groups, nested)
  			b.tasks = append(b.tasks, func() {
  				nestedResult, _ := nested.group.urlTest(b.ctx, force, b.memberTimeout)
@@ -365,7 +365,7 @@
  			})
  		case adapter.OutboundGroup:
  			b.checked[tag] = true
-@@ -529,33 +536,37 @@
+@@ -550,36 +557,40 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, expected
  			})), link, expected, interval, force)
  		default:
  			b.checked[tag] = true
@@ -395,12 +395,11 @@
 -					b.access.Unlock()
 -				}
 -			})
--		}
 +			b.tasks = append(b.tasks, func() { b.probe(detour, link, expected, interval, force) })
-+		}
-+	}
-+}
-+
+ 		}
+ 	}
+ }
+ 
 +func (b *urlTestBatch) probe(detour adapter.Outbound, link string, expected urltest.ExpectedStatus, interval time.Duration, force bool) {
 +	tag := RealTag(detour, N.NetworkTCP)
 +	if leaf, loaded := b.outbound.Outbound(tag); loaded { detour = leaf }
@@ -427,10 +426,13 @@
 +		b.access.Lock()
 +		b.result[tag] = result.Delay
 +		b.access.Unlock()
- 	}
- }
- 
-@@ -576,6 +587,10 @@
++	}
++}
++
+ // SelectedTags and Reselect register the group with the history storage, which
+ // confirms a failure of a member in use before the group switches (Open-Box,
+ // see common/urltest/confirm.go).
+@@ -597,6 +608,10 @@ func (g *URLTestGroup) SelectedTags() []string {
  	return tags
  }
  
@@ -439,9 +441,9 @@
 +}
 +
  func (g *URLTestGroup) Reselect() {
- 	g.performUpdateCheck()
- }
-@@ -585,7 +600,12 @@
+ 	if g.performUpdateCheck() {
+ 		g.history.NotifyUpdated()
+@@ -608,7 +623,12 @@ func (g *URLTestGroup) Reselect() {
  // delay and only dropped if it fails again.
  func (g *URLTestGroup) confirmFailure(outbound adapter.Outbound, network string) {
  	link, expected := g.link, g.expected

@@ -52,6 +52,20 @@ func writeBandwidthConflict(w http.ResponseWriter, code, msg string) {
 	})
 }
 
+// Preserve local socket errors even if the transfer failed halfway through
+// the sample. The panel accounts for received bytes without penalizing the node.
+func writeBandwidthResourceError(w http.ResponseWriter, err error, received int64) bool {
+	if !openbox.IsLocalResourceError(err) {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadGateway)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"reason": "resource", "error": err.Error(), "bytes": received,
+	})
+	return true
+}
+
 func bandwidthAllowed(tag string, health bool) bool {
 	for _, o := range tunnel.Proxies() {
 		if g, ok := o.Adapter().(bandwidthGroup); ok && slices.Contains(g.BandwidthMembers(), tag) && (!health || g.BandwidthHealthy(tag)) {
@@ -192,8 +206,6 @@ var bandwidthProbeSlot = make(chan struct{}, 1)
 
 var bandwidthProbeTLSConfig *tls.Config
 
-
-
 func resolveBandwidthEndpoint(endpoint, customURL string, maxBytes int64) (string, string, error) {
 	switch endpoint {
 	case "", "cloudflare":
@@ -261,7 +273,6 @@ func validateBandwidthProbeHost(rawHost string) error {
 func isBlockedStaticBandwidthAddr(_ netip.Addr) bool {
 	return false
 }
-
 
 func validateBandwidthDialAddress(address string) error {
 	host, port, err := net.SplitHostPort(address)
@@ -426,7 +437,9 @@ func openboxBandwidthProbe() http.HandlerFunc {
 		}
 		response, err := client.Do(request)
 		if err != nil {
-			http.Error(w, err.Error(), 502)
+			if !writeBandwidthResourceError(w, err, 0) {
+				http.Error(w, err.Error(), 502)
+			}
 			return
 		}
 		defer response.Body.Close()
@@ -491,6 +504,9 @@ func openboxBandwidthProbe() http.HandlerFunc {
 		ctxDone := ctx.Err() != nil
 		timer.Stop()
 		cancel()
+		if writeBandwidthResourceError(w, readErr, n) {
+			return
+		}
 		minBytes := int64(256000)
 		if windowDone.Load() {
 			minBytes = 1

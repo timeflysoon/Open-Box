@@ -69,22 +69,6 @@ func TestActivationRejectsOtherMethods(t *testing.T) {
 	}
 }
 
-func TestTutorialVideosEmptyList(t *testing.T) {
-	rec := call(t, Deps{}, http.MethodGet, "/api/openbox/tutorial-videos", "")
-	var got struct {
-		Videos       []any `json:"videos"`
-		UpdatedAt    int   `json:"updatedAt"`
-		StaleAfterMs int   `json:"staleAfterMs"`
-	}
-	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Videos == nil || len(got.Videos) != 0 || got.UpdatedAt != 0 || got.StaleAfterMs != 86400000 {
-		t.Fatalf("%d %s", rec.Code, rec.Body)
-	}
-	if rec := call(t, Deps{}, http.MethodPost, "/api/openbox/tutorial-videos", ""); rec.Code != 404 {
-		t.Errorf("POST 应 404: %d", rec.Code)
-	}
-}
-
-// 概览顶栏右边跟着当前选中的内核走:切换内核后下一次请求就显示新内核的版本。
 func TestActivationShowsSelectedKernelVersion(t *testing.T) {
 	kernel := "sing-box"
 	var kernelErr error

@@ -1,3 +1,6 @@
+diff --git a/protocol/group/openbox_workers.go b/protocol/group/openbox_workers.go
+new file mode 100644
+index 0000000..d3ffa87
 --- /dev/null
 +++ b/protocol/group/openbox_workers.go
 @@ -0,0 +1,37 @@
@@ -38,9 +41,11 @@
 +	}
 +	wg.Wait()
 +}
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+index fde2215..c4fc0ea 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
-@@ -17,7 +17,6 @@
+@@ -17,7 +17,6 @@ import (
  	"github.com/sagernet/sing-box/log"
  	"github.com/sagernet/sing-box/option"
  	"github.com/sagernet/sing/common"
@@ -48,7 +53,7 @@
  	E "github.com/sagernet/sing/common/exceptions"
  	M "github.com/sagernet/sing/common/metadata"
  	N "github.com/sagernet/sing/common/network"
-@@ -465,7 +464,7 @@
+@@ -480,7 +479,7 @@ type urlTestBatch struct {
  	outbound      adapter.OutboundManager
  	history       *urltest.HistoryStorage
  	logger        log.Logger
@@ -57,7 +62,7 @@
  	checked       map[string]bool
  	groups        []adapter.OutboundGroup
  	access        sync.Mutex
-@@ -481,19 +480,21 @@
+@@ -502,19 +501,21 @@ func urlTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManag
  	if memberTimeout <= 0 {
  		memberTimeout = C.TCPTimeout
  	}
@@ -82,7 +87,7 @@
  	for _, outboundGroup := range testBatch.groups {
  		groupHistory := history.LoadURLTestHistory(RealTag(outboundGroup, N.NetworkTCP))
  		if groupHistory != nil {
-@@ -513,12 +514,11 @@
+@@ -534,12 +535,11 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, expected
  		case *URLTest:
  			b.checked[tag] = true
  			b.groups = append(b.groups, nested)
@@ -96,7 +101,7 @@
  			})
  		case adapter.OutboundGroup:
  			b.checked[tag] = true
-@@ -529,7 +529,7 @@
+@@ -550,7 +550,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, expected
  			})), link, expected, interval, force)
  		default:
  			b.checked[tag] = true
@@ -105,7 +110,7 @@
  				result := b.history.Probe(b.ctx, tag, urltest.ProbeLink(link, expected), interval, force, func(ctx context.Context) (uint16, error) {
  					// Each member gets its own timeout, detached from the request's deadline:
  					// with ten members probed at a time a group with many dead members outlives
-@@ -554,7 +554,6 @@
+@@ -575,7 +575,6 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, expected
  					b.result[tag] = result.Delay
  					b.access.Unlock()
  				}
@@ -113,20 +118,25 @@
  			})
  		}
  	}
---- a/route/rule/rule_set_local.go
-+++ b/route/rule/rule_set_local.go
-@@ -60,6 +60,14 @@
- 		if err != nil {
- 			return nil, err
- 		}
-+		// Open-Box (tcp20): low-memory builds (the iOS network extension, 50 MB) do not watch
-+		// compiled .srs rule sets. Each watcher holds a thread blocked in kevent and two
-+		// goroutines; a client config has dozens of them (the bundled geosite / geoip), and
-+		// they only change between runs: the iOS tunnel restarts the kernel when a downloaded
-+		// one changes. Source rule sets (hot-switch flags, node direct lists) are still watched.
-+		if common.LowMemory && options.Format == C.RuleSetFormatBinary {
-+			return ruleSet, nil
+diff --git a/route/rule/rule_set_updater.go b/route/rule/rule_set_updater.go
+index 26c87fb..acbfae2 100644
+--- a/route/rule/rule_set_updater.go
++++ b/route/rule/rule_set_updater.go
+@@ -9,6 +9,7 @@ import (
+ 
+ 	"github.com/sagernet/fswatch"
+ 	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing/common"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	"github.com/sagernet/sing/common/logger"
+@@ -61,6 +62,9 @@ func (u *RuleSetUpdater) Start() {
+ func (u *RuleSetUpdater) startWatcher() {
+ 	watchedRuleSets := make(map[string][]*LocalRuleSet)
+ 	for _, ruleSet := range u.localRuleSets {
++		if common.LowMemory && ruleSet.fileFormat == C.RuleSetFormatBinary {
++			continue
 +		}
- 		watcher, err := fswatch.NewWatcher(fswatch.Options{
- 			Path: []string{filePath},
- 			Callback: func(path string) {
+ 		if ruleSet.refs.Load() > 0 {
+ 			watchedRuleSets[ruleSet.path] = append(watchedRuleSets[ruleSet.path], ruleSet)
+ 		}

@@ -1,3 +1,6 @@
+diff --git a/common/urltest/confirm.go b/common/urltest/confirm.go
+new file mode 100644
+index 0000000..8fe0858
 --- /dev/null
 +++ b/common/urltest/confirm.go
 @@ -0,0 +1,188 @@
@@ -189,6 +192,9 @@
 +		close(r.done)
 +	}
 +}
+diff --git a/common/urltest/pacer.go b/common/urltest/pacer.go
+new file mode 100644
+index 0000000..80daf8c
 --- /dev/null
 +++ b/common/urltest/pacer.go
 @@ -0,0 +1,244 @@
@@ -436,9 +442,11 @@
 +		Limit:       p.limit,
 +	}
 +}
+diff --git a/common/urltest/probe.go b/common/urltest/probe.go
+index b5a2462..a95d7f0 100644
 --- a/common/urltest/probe.go
 +++ b/common/urltest/probe.go
-@@ -16,9 +16,40 @@
+@@ -16,9 +16,40 @@ type ProbeResult struct {
  	Reused bool
  }
  type probeKey struct{ tag, link string }
@@ -479,7 +487,7 @@
  }
  
  // Probe arbitrates native URLTest batches and Clash API probes in the same
-@@ -38,13 +69,17 @@
+@@ -38,13 +69,17 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  		select {
  		case <-entry.done:
  			age := time.Since(entry.result.Time)
@@ -498,7 +506,7 @@
  			s.probeAccess.Unlock()
  			select {
  			case <-entry.done:
-@@ -58,13 +93,23 @@
+@@ -58,13 +93,23 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  	}
  	entry := &probeEntry{done: make(chan struct{})}
  	s.probes[key] = entry
@@ -523,9 +531,11 @@
  	} else {
  		s.StoreURLTestHistory(tag, &adapter.URLTestHistory{Time: result.Time, Delay: delay})
  	}
+diff --git a/common/urltest/urltest.go b/common/urltest/urltest.go
+index a31433e..8a99232 100644
 --- a/common/urltest/urltest.go
 +++ b/common/urltest/urltest.go
-@@ -26,6 +26,10 @@
+@@ -27,6 +27,10 @@ type HistoryStorage struct {
  	access       sync.RWMutex
  	delayHistory map[string]*adapter.URLTestHistory
  	updateHooks  []*observable.Subscriber[struct{}]
@@ -536,7 +546,7 @@
  }
  
  func NewHistoryStorage() *HistoryStorage {
-@@ -76,6 +80,7 @@
+@@ -86,6 +90,7 @@ func (s *HistoryStorage) notifyUpdated() {
  }
  
  func (s *HistoryStorage) Close() error {
@@ -544,9 +554,11 @@
  	s.access.Lock()
  	defer s.access.Unlock()
  	s.updateHooks = nil
+diff --git a/daemon/started_service.go b/daemon/started_service.go
+index 030a10e..2a506d1 100644
 --- a/daemon/started_service.go
 +++ b/daemon/started_service.go
-@@ -742,7 +742,11 @@
+@@ -743,7 +743,11 @@ func (s *StartedService) URLTest(ctx context.Context, request *URLTestRequest) (
  		go func() {
  			t, err := urltest.URLTest(boxService.ctx, "", outbound)
  			if err != nil {
@@ -559,9 +571,11 @@
  			} else {
  				historyStorage.StoreURLTestHistory(outboundTag, &adapter.URLTestHistory{
  					Time:  time.Now(),
+diff --git a/experimental/clashapi/api_meta_group.go b/experimental/clashapi/api_meta_group.go
+index 8c2fd30..70e3d54 100644
 --- a/experimental/clashapi/api_meta_group.go
 +++ b/experimental/clashapi/api_meta_group.go
-@@ -7,6 +7,7 @@
+@@ -7,6 +7,7 @@ import (
  	"time"
  
  	"github.com/sagernet/sing-box/adapter"
@@ -569,7 +583,7 @@
  	"github.com/sagernet/sing-box/protocol/group"
  	"github.com/sagernet/sing/common"
  	"github.com/sagernet/sing/common/json/badjson"
-@@ -94,16 +95,28 @@
+@@ -94,16 +95,28 @@ func getGroupDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
  		}
  
  		// `timeout` is each member's own probe timeout (the panel's latency test setting),
@@ -606,7 +620,7 @@
  		defer cancel()
  
  		var result map[string]uint16
-@@ -125,6 +138,12 @@
+@@ -125,6 +138,12 @@ func getGroupDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
  			return
  		}
  
@@ -619,9 +633,11 @@
  		render.JSON(w, r, result)
  	}
  }
+diff --git a/experimental/clashapi/proxies.go b/experimental/clashapi/proxies.go
+index 97c7b8e..26436d3 100644
 --- a/experimental/clashapi/proxies.go
 +++ b/experimental/clashapi/proxies.go
-@@ -247,10 +247,38 @@
+@@ -247,10 +247,38 @@ func getProxyDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
  		if leaf, loaded := server.outbound.Outbound(realTag); loaded {
  			proxy = leaf
  		}
@@ -663,7 +679,7 @@
  		})
  		delay, err := result.Delay, result.Err
  		defer func() {
-@@ -266,15 +294,21 @@
+@@ -266,15 +294,21 @@ func getProxyDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
  			}
  		}()
  
@@ -687,55 +703,51 @@
  			return
  		}
  
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+index 4845946..9b6cff2 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
-@@ -7,7 +7,6 @@
- 	"net"
- 	"slices"
- 	"sync"
--	"sync/atomic"
- 	"time"
- 
- 	"github.com/sagernet/sing-box/adapter"
-@@ -197,7 +196,7 @@
- 		return s.group.interruptGroup.NewConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
+@@ -204,8 +204,7 @@ func (s *URLTest) DialContext(ctx context.Context, network string, destination M
  	}
  	s.logger.ErrorContext(ctx, err)
--	s.group.history.DeleteURLTestHistory(outbound.Tag())
-+	s.group.confirmFailure(outbound, network)
+ 	if !E.IsClosedOrCanceled(err) {
+-		s.group.history.DeleteURLTestHistory(RealTag(outbound, N.NetworkName(network)))
+-		s.PerformUpdateCheck()
++		s.group.confirmFailure(outbound, N.NetworkName(network))
+ 	}
  	return nil, err
  }
- 
-@@ -215,7 +214,7 @@
- 		return s.group.interruptGroup.NewPacketConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
+@@ -225,8 +224,7 @@ func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (ne
  	}
  	s.logger.ErrorContext(ctx, err)
--	s.group.history.DeleteURLTestHistory(outbound.Tag())
-+	s.group.confirmFailure(outbound, N.NetworkUDP)
+ 	if !E.IsClosedOrCanceled(err) {
+-		s.group.history.DeleteURLTestHistory(RealTag(outbound, N.NetworkUDP))
+-		s.PerformUpdateCheck()
++		s.group.confirmFailure(outbound, N.NetworkUDP)
+ 	}
  	return nil, err
  }
- 
-@@ -231,7 +230,8 @@
+@@ -243,7 +241,8 @@ type URLTestGroup struct {
  	tolerance                    uint16
  	idleTimeout                  time.Duration
  	history                      *urltest.HistoryStorage
 -	checking                     atomic.Bool
 +	checkAccess                  sync.Mutex
 +	checkRunning                 *groupCheck
- 	selectedOutboundTCP          adapter.Outbound
- 	selectedOutboundUDP          adapter.Outbound
+ 	selectedOutboundTCP          common.TypedValue[adapter.Outbound]
+ 	selectedOutboundUDP          common.TypedValue[adapter.Outbound]
  	interruptGroup               *interrupt.Group
-@@ -242,6 +242,7 @@
- 	close                        chan struct{}
- 	started                      bool
+@@ -255,6 +254,7 @@ type URLTestGroup struct {
+ 	started                      atomic.Bool
+ 	closed                       atomic.Bool
  	lastActive                   common.TypedValue[time.Time]
 +	unregisterConfirm            func()
  }
  
  func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManager, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, tolerance uint16, idleTimeout time.Duration, interruptExternalConnections bool) (*URLTestGroup, error) {
-@@ -283,6 +284,9 @@
+@@ -296,6 +296,9 @@ func (g *URLTestGroup) PostStart() {
  	defer g.access.Unlock()
- 	g.started = true
+ 	g.started.Store(true)
  	g.lastActive.Store(time.Now())
 +	if g.unregisterConfirm == nil {
 +		g.unregisterConfirm = g.history.RegisterGroup(g)
@@ -743,18 +755,18 @@
  	go g.CheckOutbounds(g.ctx, false)
  }
  
-@@ -305,6 +309,10 @@
- func (g *URLTestGroup) Close() error {
- 	g.access.Lock()
- 	defer g.access.Unlock()
+@@ -324,6 +327,10 @@ func (g *URLTestGroup) Close() error {
+ 	if g.closed.Swap(true) {
+ 		return nil
+ 	}
 +	if g.unregisterConfirm != nil {
 +		g.unregisterConfirm()
 +		g.unregisterConfirm = nil
 +	}
- 	if g.ticker == nil {
- 		return nil
- 	}
-@@ -394,13 +402,48 @@
+ 	if g.ticker != nil {
+ 		g.ticker.Stop()
+ 		g.ticker = nil
+@@ -409,14 +416,49 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
  	return g.urlTest(ctx, true, 0)
  }
  
@@ -769,8 +781,6 @@
  func (g *URLTestGroup) urlTest(ctx context.Context, force bool, memberTimeout time.Duration) (map[string]uint16, error) {
 -	if g.checking.Swap(true) {
 -		return make(map[string]uint16), nil
--	}
--	defer g.checking.Store(false)
 +	for {
 +		g.checkAccess.Lock()
 +		running := g.checkRunning
@@ -792,12 +802,14 @@
 +		if running.complete {
 +			return maps.Clone(running.result), nil
 +		}
-+	}
+ 	}
+-	defer g.checking.Store(false)
 +	check := &groupCheck{done: make(chan struct{})}
 +	g.checkRunning = check
 +	g.checkAccess.Unlock()
- 	result := URLTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force, memberTimeout)
+ 	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force, memberTimeout)
  	g.performUpdateCheck()
+ 	g.history.NotifyUpdated()
 +	g.checkAccess.Lock()
 +	check.result = result
 +	check.complete = ctx.Err() == nil
@@ -807,7 +819,7 @@
  	return result, nil
  }
  
-@@ -485,6 +528,8 @@
+@@ -507,6 +549,8 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval
  					// nothing to select (observed on a production router: six live members
  					// recorded as timed out in one second). A member that fails now really
  					// failed within its own timeout.
@@ -816,7 +828,7 @@
  					testCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.memberTimeout)
  					defer cancel()
  					return urltest.URLTest(testCtx, link, detour)
-@@ -505,6 +550,39 @@
+@@ -527,6 +571,41 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval
  	}
  }
  
@@ -825,7 +837,7 @@
 +// see common/urltest/confirm.go).
 +func (g *URLTestGroup) SelectedTags() []string {
 +	g.updateAccess.Lock()
-+	tcp, udp := g.selectedOutboundTCP, g.selectedOutboundUDP
++	tcp, udp := g.selectedOutboundTCP.Load(), g.selectedOutboundUDP.Load()
 +	g.updateAccess.Unlock()
 +	var tags []string
 +	if tcp != nil {
@@ -838,7 +850,9 @@
 +}
 +
 +func (g *URLTestGroup) Reselect() {
-+	g.performUpdateCheck()
++	if g.performUpdateCheck() {
++		g.history.NotifyUpdated()
++	}
 +}
 +
 +// confirmFailure replaces upstream's "delete the history of the outbound a dial
@@ -853,6 +867,6 @@
 +	})
 +}
 +
- func (g *URLTestGroup) performUpdateCheck() {
+ func (g *URLTestGroup) performUpdateCheck() bool {
  	g.updateAccess.Lock()
  	defer g.updateAccess.Unlock()

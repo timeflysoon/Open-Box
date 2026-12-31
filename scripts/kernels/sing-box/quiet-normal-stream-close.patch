@@ -1,6 +1,8 @@
+diff --git a/route/conn.go b/route/conn.go
+index 7c67359..d21b769 100644
 --- a/route/conn.go
 +++ b/route/conn.go
-@@ -381,7 +381,7 @@
+@@ -402,7 +402,7 @@ func (m *ConnectionManager) finishConnectionCopy(ctx context.Context, source net
  	if !direction {
  		if err == nil {
  			m.logger.DebugContext(ctx, "connection upload finished")
@@ -9,7 +11,7 @@
  			m.logger.ErrorContext(ctx, "connection upload closed: ", err)
  		} else {
  			m.logger.TraceContext(ctx, "connection upload closed")
-@@ -389,12 +389,42 @@
+@@ -410,7 +410,7 @@ func (m *ConnectionManager) finishConnectionCopy(ctx context.Context, source net
  	} else {
  		if err == nil {
  			m.logger.DebugContext(ctx, "connection download finished")
@@ -18,10 +20,10 @@
  			m.logger.ErrorContext(ctx, "connection download closed: ", err)
  		} else {
  			m.logger.TraceContext(ctx, "connection download closed")
-+		}
-+	}
-+}
-+
+@@ -418,6 +418,36 @@ func (m *ConnectionManager) finishConnectionCopy(ctx context.Context, source net
+ 	}
+ }
+ 
 +// isNormalStreamCloseError treats HTTP/2 and QUIC NO_ERROR (error code 0) stream
 +// cancellations as routine closes instead of logging ERROR rows on router syslog (#904).
 +func isNormalStreamCloseError(err error) bool {
@@ -39,7 +41,7 @@
 +		idx := strings.Index(msg, marker)
 +		if idx < 0 {
 +			continue
- 		}
++		}
 +		end := idx + len(marker)
 +		if end == len(msg) {
 +			return true
@@ -48,8 +50,10 @@
 +		if (next < '0' || next > '9') && next != 'x' && next != 'X' {
 +			return true
 +		}
- 	}
++	}
 +	return false
- }
- 
- func (m *ConnectionManager) kickWriteHandshake(ctx context.Context, source net.Conn, destination net.Conn, serverFirst bool, direction bool, done *atomic.Bool, onClose N.CloseHandlerFunc) bool {
++}
++
+ func (m *ConnectionManager) kickWriteHandshake(ctx context.Context, source net.Conn, destination net.Conn, waitPayload bool, direction bool, done *atomic.Bool, onClose N.CloseHandlerFunc) (bool, bool) {
+ 	if !N.NeedHandshakeForWrite(destination) {
+ 		return false, false

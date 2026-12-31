@@ -1,6 +1,8 @@
+diff --git a/experimental/clashapi/connections.go b/experimental/clashapi/connections.go
+index 0db5102..3b94ab3 100644
 --- a/experimental/clashapi/connections.go
 +++ b/experimental/clashapi/connections.go
-@@ -82,19 +82,24 @@
+@@ -82,19 +82,24 @@ func (c connectionObject) MarshalJSON() ([]byte, error) {
  	} else {
  		rule = "final"
  	}

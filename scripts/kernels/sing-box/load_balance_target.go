@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,18 +14,20 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/urltest"
+	"github.com/sagernet/sing-box/log"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
 
-// Only failures allocate entries. Never evict an unconfirmed fault to admit a
-// new target: a flood of destinations must not silently readmit a known fault.
+// Only failures allocate entries. Under pressure, retain active faults and
+// in-flight confirmations. A new suspicion must not displace a known fault.
 const balanceTargetLimit = 256
 const balanceTargetIdle = 2 * time.Minute
 
 type balanceTargetKey struct {
 	index       int
 	destination M.Socksaddr
+	endpoint    netip.Addr
 	family      uint8
 }
 type balanceTargetHealth struct {
@@ -33,15 +36,22 @@ type balanceTargetHealth struct {
 	failed, checked, used, next time.Time
 	successes                   int
 	downStreak                  int
-	checking                    bool
-	revision                    uint64
+	unverified                  int
+	trialAfter                  time.Time
+	trial                       *balanceTargetTrial
+	checking                    *balanceTargetCheck
+	businessTarget              *businessTarget
+}
+type balanceTargetTrial struct {
+	key balanceTargetKey
 }
 type balanceTargetCheck struct {
-	dial     M.Socksaddr
-	key      balanceTargetKey
-	entry    *balanceTargetHealth
-	revision uint64
-	since    time.Time
+	dial       M.Socksaddr
+	key        balanceTargetKey
+	entry      *balanceTargetHealth
+	started    time.Time
+	repeated   bool
+	superseded bool
 }
 type balanceHealthJob struct {
 	index  int
@@ -54,6 +64,10 @@ func balanceTargetAddress(dst M.Socksaddr) M.Socksaddr {
 }
 
 func (s *LoadBalance) recordTargetFailure(index int, dst M.Socksaddr, now time.Time, confirmed bool, dial ...M.Socksaddr) {
+	s.recordTargetFailureWithBusiness(index, dst, now, confirmed, nil, dial...)
+}
+
+func (s *LoadBalance) recordTargetFailureWithBusiness(index int, dst M.Socksaddr, now time.Time, confirmed bool, business *businessTarget, dial ...M.Socksaddr) {
 	if !dst.IsValid() {
 		return
 	}
@@ -63,17 +77,14 @@ func (s *LoadBalance) recordTargetFailure(index int, dst M.Socksaddr, now time.T
 		return
 	}
 	key := balanceTargetKey{index: index, destination: balanceTargetAddress(dst)}
+	if dst.IsDomain() && len(dial) > 0 && dial[0].IsIP() {
+		key.endpoint = dial[0].Addr.Unmap()
+	} else if business != nil {
+		key.family = business.family
+	}
 	t := s.targets[key]
 	if t == nil {
-		// An idle unconfirmed suspicion may retire; a confirmed fault may not.
-		if len(s.targets) >= balanceTargetLimit {
-			for k, old := range s.targets {
-				if old.state == balanceUnknown && !old.checking && now.Sub(old.used) > balanceTargetIdle {
-					delete(s.targets, k)
-				}
-			}
-		}
-		if len(s.targets) >= balanceTargetLimit {
+		if len(s.targets) >= balanceTargetLimit && !s.evictIdleTargetLocked(now, confirmed) {
 			return
 		}
 		if s.targets == nil {
@@ -82,18 +93,33 @@ func (s *LoadBalance) recordTargetFailure(index int, dst M.Socksaddr, now time.T
 		t = &balanceTargetHealth{state: balanceUnknown}
 		s.targets[key] = t
 	}
+	if business != nil {
+		key := *business
+		t.businessTarget = &key
+	}
 	// A no-first-response watchdog is only a suspicion. It cannot turn a normal
 	// idle/server-first application into a fault without a failed target probe.
 	if confirmed || t.state == balanceRecovering {
 		t.state, t.successes = balanceDown, 0
 	}
 	t.successes = 0
-	t.revision++
+	// Neither a late reply nor an inconclusive check before this fault can
+	// readmit the member. Preserve the rate limit across failed real dials.
+	t.trial, t.unverified = nil, 0
 	t.dial = dst
 	if len(dial) > 0 {
 		t.dial = dial[0]
 	}
-	t.failed, t.used = now, now
+	if check := t.checking; check != nil {
+		// Repeated stream faults can outpace a probe. Keep its negative
+		// evidence only for the same continuously suspected endpoint.
+		if t.state != balanceUnknown || check.dial != t.dial {
+			check.superseded = true
+		} else {
+			check.repeated = true
+		}
+	}
+	t.failed, t.used = maxTime(t.failed, now), now
 	if t.next.IsZero() || t.next.Before(now) {
 		t.next = now
 	}
@@ -103,10 +129,57 @@ func (s *LoadBalance) recordTargetFailure(index int, dst M.Socksaddr, now time.T
 	}
 }
 
+// Once inactive, targets stop receiving probes. At capacity prefer retiring
+// suspicions, then the least recently used dormant fault. No eviction occurs
+// merely due to age or while a check still references an entry.
+func (s *LoadBalance) evictIdleTargetLocked(now time.Time, confirmed bool) bool {
+	var victim balanceTargetKey
+	var oldest *balanceTargetHealth
+	for key, entry := range s.targets {
+		if entry.checking != nil || now.Sub(entry.used) <= balanceTargetIdle {
+			continue
+		}
+		if entry.state == balanceUnknown {
+			delete(s.targets, key)
+			return true
+		}
+		if confirmed && (oldest == nil || entry.used.Before(oldest.used)) {
+			victim, oldest = key, entry
+		}
+	}
+	if oldest == nil {
+		return false
+	}
+	delete(s.targets, victim)
+	return true
+}
+
 // Called with access held, from the same selection/reservation transaction.
 func (s *LoadBalance) targetExcludedLocked(index int, dst M.Socksaddr, now time.Time) bool {
+	return s.targetExcludedBusinessLocked(index, dst, now, nil)
+}
+
+func (s *LoadBalance) targetForSelectionLocked(index int, dst M.Socksaddr, business *balanceBusinessSelection) (balanceTargetKey, *balanceTargetHealth) {
 	key := balanceTargetKey{index: index, destination: balanceTargetAddress(dst)}
+	if business != nil {
+		key.endpoint = business.endpoint
+		if business.observe && !key.endpoint.IsValid() {
+			key.family = business.target.family
+		}
+	}
 	t := s.targets[key]
+	if t == nil && key.family != 0 {
+		key.family = 0
+		t = s.targets[key]
+	}
+	return key, t
+}
+
+func (s *LoadBalance) targetExcludedBusinessLocked(index int, dst M.Socksaddr, now time.Time, business *balanceBusinessSelection) bool {
+	if len(s.targets) == 0 {
+		return false
+	}
+	_, t := s.targetForSelectionLocked(index, dst, business)
 	if t == nil {
 		return false
 	}
@@ -118,7 +191,43 @@ func (s *LoadBalance) targetExcludedLocked(index int, dst M.Socksaddr, now time.
 		}
 	}
 	t.used = now
+	// Only a real first TCP attempt may use this exception. In particular,
+	// a trial is never proof of replacement when retiring live connections.
+	if business != nil && business.choose && t.unverified > 0 && !now.Before(t.trialAfter) {
+		return false
+	}
 	return t.state == balanceDown || t.state == balanceRecovering
+}
+
+// Called under access after the normal or scored picker commits its winner.
+// Candidate scans must not consume trial slots, and parallel reservations
+// must not both claim the same member and endpoint.
+func (s *LoadBalance) claimTargetTrialLocked(index int, business *balanceBusinessSelection, destination []M.Socksaddr) {
+	if business == nil || !business.choose || len(destination) == 0 || len(s.targets) == 0 {
+		return
+	}
+	key, t := s.targetForSelectionLocked(index, destination[0], business)
+	if t == nil || t.unverified == 0 || t.state == balanceUnknown {
+		return
+	}
+	t.trialAfter = time.Now().Add(max(30*time.Second, s.targetCheckInterval(t)))
+	t.trial = &balanceTargetTrial{key: key}
+	business.trial = t.trial
+}
+
+func (s *LoadBalance) targetTrialResponded(trial *balanceTargetTrial) {
+	s.access.Lock()
+	defer s.access.Unlock()
+	t := s.targets[trial.key]
+	if t == nil || t.trial != trial || s.closed {
+		return
+	}
+	// A real reply proves transport reachability only. The client's TLS
+	// stack still performs its own certificate and application checks.
+	if s.business != nil && t.businessTarget != nil {
+		s.business.recovered(*t.businessTarget, s.members[trial.key.index].outbound)
+	}
+	delete(s.targets, trial.key)
 }
 
 func (s *LoadBalance) reserveTargetCheck(now time.Time) (*balanceTargetCheck, time.Duration) {
@@ -131,7 +240,7 @@ func (s *LoadBalance) reserveTargetCheck(now time.Time) (*balanceTargetCheck, ti
 	var key balanceTargetKey
 	var chosen *balanceTargetHealth
 	for k, t := range s.targets {
-		if t.checking || now.Sub(t.used) > balanceTargetIdle {
+		if t.checking != nil || now.Sub(t.used) > balanceTargetIdle {
 			continue
 		}
 		if t.next.After(now) {
@@ -145,8 +254,8 @@ func (s *LoadBalance) reserveTargetCheck(now time.Time) (*balanceTargetCheck, ti
 	if chosen == nil {
 		return nil, wait
 	}
-	chosen.checking = true
-	return &balanceTargetCheck{key: key, dial: chosen.dial, entry: chosen, revision: chosen.revision, since: maxTime(chosen.checked, chosen.failed)}, 0
+	chosen.checking = &balanceTargetCheck{key: key, dial: chosen.dial, entry: chosen, started: now}
+	return chosen.checking, 0
 }
 
 func maxTime(a, b time.Time) time.Time {
@@ -202,11 +311,14 @@ func (s *LoadBalance) checkTarget(ctx context.Context, check *balanceTargetCheck
 			return delay, err
 		})
 	}
+	if ctx.Err() != nil {
+		result = urltest.ProbeResult{Err: context.Canceled}
+	}
 	s.finishTargetCheck(check, result, time.Now())
 }
 
 func balanceApplicationDestination(ctx context.Context, dst M.Socksaddr) M.Socksaddr {
-	if dst.IsFqdn() {
+	if log.IsProxyTransport(ctx) || dst.IsFqdn() {
 		return dst
 	}
 	if m := adapter.ContextFrom(ctx); m != nil {
@@ -244,12 +356,7 @@ func balanceProbeTarget(ctx context.Context, member adapter.Outbound, dst M.Sock
 		// HEAD / without cookies/auth, no redirects or response body. Application
 		// denials like 403/404 still prove reachability, while 502/503/504 gateway
 		// failures from a broken proxy/egress must not clear a fault.
-		delay, err := urltest.URLTestExpected(ctx, scheme+"://"+dst.String()+"/", balanceTargetExpectedStatus, member)
-		var cert *tls.CertificateVerificationError
-		if errors.As(err, &cert) {
-			return 0, context.Canceled
-		} // inconclusive, do not weaken certificate verification
-		return delay, err
+		return urltest.URLTestExpected(ctx, scheme+"://"+dst.String()+"/", balanceTargetExpectedStatus, member)
 	}
 	// For an opaque TCP service only the proxy/transport handshake is knowable.
 	start := time.Now()
@@ -268,14 +375,21 @@ func balanceProbeTarget(ctx context.Context, member adapter.Outbound, dst M.Sock
 
 func (s *LoadBalance) targetCheckInterval(t *balanceTargetHealth) time.Duration {
 	base := s.recoveryInterval()
-	if t == nil || t.state != balanceDown || t.downStreak < 2 {
+	if t == nil {
+		return base
+	}
+	streak := t.unverified
+	if t.state == balanceDown {
+		streak = max(streak, t.downStreak)
+	}
+	if streak < 2 {
 		return base
 	}
 	capInterval := max(s.interval, 60*time.Second)
 	if capInterval < base {
 		capInterval = base
 	}
-	shift := min(t.downStreak-1, 6)
+	shift := min(streak-1, 6)
 	backoff := base * (time.Duration(1) << shift)
 	return min(capInterval, backoff)
 }
@@ -287,17 +401,30 @@ func (s *LoadBalance) finishTargetCheck(check *balanceTargetCheck, result urltes
 	s.access.Lock()
 	defer s.access.Unlock()
 	t := s.targets[check.key]
-	if t != check.entry {
+	if t == nil || t != check.entry || t.checking != check {
 		return
 	}
-	t.checking = false
+	t.checking = nil
 	if s.closed {
 		return
 	}
-	fresh := t.revision == check.revision && result.Time.After(check.since)
-	if fresh && !errors.Is(result.Err, context.Canceled) {
+	// A pass cannot clear a newer fault. A failure must have completed
+	// after the latest fault, even if it waited for the lock afterwards.
+	fresh := !check.superseded && (!check.repeated || result.Err != nil) &&
+		result.Time.After(check.started) && result.Time.After(t.checked) &&
+		result.Time.After(t.failed) && !result.Time.After(now)
+	if fresh && !errors.Is(result.Err, context.Canceled) && !urltest.IsLocalResourceError(result.Err) {
 		t.checked = result.Time
-		if result.Err == nil && result.Delay > 0 {
+		var cert *tls.CertificateVerificationError
+		if errors.As(result.Err, &cert) {
+			// The client may use a private CA or know an SNI unavailable to
+			// the checker. This is neither a successful probe nor a TCP fault.
+			t.unverified++
+			if t.unverified == 1 {
+				t.trialAfter = maxTime(t.trialAfter, now.Add(s.recoveryInterval()))
+			}
+		} else if result.Err == nil && result.Delay > 0 {
+			t.unverified, t.trialAfter, t.trial = 0, time.Time{}, nil
 			t.downStreak = 0
 			t.successes++
 			if t.state == balanceUnknown {
@@ -305,11 +432,15 @@ func (s *LoadBalance) finishTargetCheck(check *balanceTargetCheck, result urltes
 				return
 			}
 			if t.successes >= balanceRise {
+				if s.business != nil && t.businessTarget != nil {
+					s.business.recovered(*t.businessTarget, s.members[check.key.index].outbound)
+				}
 				delete(s.targets, check.key)
 				return
 			}
 			t.state = balanceRecovering
 		} else {
+			t.unverified, t.trial = 0, nil
 			t.state, t.successes = balanceDown, 0
 			t.downStreak++
 		}
@@ -324,8 +455,12 @@ type balanceConn struct {
 	ctx                context.Context
 	group              *LoadBalance
 	member             adapter.Outbound
+	memberIndex        int
 	destination        M.Socksaddr
 	dialDestination    M.Socksaddr
+	businessTarget     *businessTarget
+	trial              *balanceTargetTrial
+	downloadKey        balanceDownloadKey
 	tcp                bool
 	closed             atomic.Bool
 	fault              sync.Once
@@ -350,7 +485,7 @@ func (c *balanceConn) WriterReplaceable() bool { return !c.tcp || c.written.Load
 
 // The copy engine refreshes its unwrapped reader/writer after these initial
 // observations. Bulk data then uses the original syscall/read-waiter path,
-// without an extra callback or atomic operation for each transferred buffer.
+// including any native counters registered for this copy.
 func (c *balanceConn) NeedHandshakeForRead() bool {
 	return c.tcp && !c.responded.Load() || N.NeedHandshakeForRead(c.Conn)
 }
@@ -389,7 +524,70 @@ func (c *balanceConn) countRead(n int64) {
 		c.timer.Stop()
 	}
 	c.watch.Unlock()
+	if c.trial != nil && !c.closed.Load() && c.ctx.Err() == nil {
+		c.group.targetTrialResponded(c.trial)
+	}
 }
+
+// One observer per eligible downstream copy. The copy goroutine owns the
+// counters and reports the result before cleanup. Wrapping the outer source
+// preserves other counters and the initial balanceConn handshake observation.
+func (c *balanceConn) TrackDownload(source net.Conn) net.Conn {
+	if !c.tcp || !c.downloadKey.destination.IsValid() {
+		return source
+	}
+	return &balanceDownloadReader{Conn: source, owner: c}
+}
+
+type balanceDownloadReader struct {
+	net.Conn
+	owner       *balanceConn
+	first, last time.Time
+	bytes       int64
+	ignored     bool
+}
+
+func (r *balanceDownloadReader) Upstream() any { return r.Conn }
+
+// The native counter survives handshake unwraps, read-waiters and splice.
+func (r *balanceDownloadReader) UnwrapReader() (io.Reader, []N.CountFunc) {
+	return r.Conn, []N.CountFunc{r.progress}
+}
+
+func (r *balanceDownloadReader) progress(n int64) {
+	if r.ignored || n <= 0 {
+		return
+	}
+	const step = 64 << 10
+	before := r.bytes
+	r.bytes += n
+	if before > 0 && before/step == r.bytes/step {
+		return
+	}
+	now := time.Now()
+	if before == 0 {
+		r.first = now
+	} else if now.Sub(r.last) > 2*time.Second || now.Sub(r.first) > 30*time.Second {
+		// Separated bursts and long-lived streams have unknown idle time.
+		r.ignored = true
+		return
+	}
+	r.last = now
+}
+
+func (r *balanceDownloadReader) ReportDownload(n int64) {
+	c := r.owner
+	if r.ignored || n < 512<<10 || r.bytes != n || c.closed.Load() || c.ctx.Err() != nil {
+		return
+	}
+	r.ignored = true
+	// The last observed data, not FIN, ends the sample and starts its TTL.
+	// Including any sub-step remainder in n errs toward faster estimates.
+	if elapsed := r.last.Sub(r.first); elapsed > 0 && time.Since(r.last) < balanceDownloadTTL {
+		c.group.recordDownload(c.downloadKey, c.member, n, elapsed, r.last)
+	}
+}
+
 func (c *balanceConn) countWrite(n int64) {
 	if n <= 0 || !c.tcp || c.written.Load() {
 		return
@@ -419,12 +617,19 @@ func (c *balanceConn) recordFault(confirmed bool) {
 	c.fault.Do(func() { c.recordTarget(confirmed) })
 }
 func (c *balanceConn) recordTarget(confirmed bool) {
-	for i, m := range c.group.members {
-		if m.outbound == c.member {
-			c.group.recordTargetFailure(i, c.destination, time.Now(), confirmed, c.dialDestination)
-			return
-		}
+	// Membership is immutable after Start. Do not range by value: that would
+	// copy active counters concurrently with other reservations/releases.
+	i := c.memberIndex
+	if i < 0 || i >= len(c.group.members) || c.group.members[i].outbound != c.member {
+		return
 	}
+	target := c.businessTarget
+	if c.destination.IsDomain() && c.dialDestination.IsIP() {
+		// A pinned endpoint's recovery does not prove that other addresses
+		// of this business destination are reachable.
+		target = nil
+	}
+	c.group.recordTargetFailureWithBusiness(i, c.destination, time.Now(), confirmed, target, c.dialDestination)
 }
 
 // The router calls this before closing either half. Typed net.OpError identifies

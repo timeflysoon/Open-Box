@@ -16,7 +16,7 @@ index fc160ec..92d2804 100644
  }
  
 diff --git a/redirect_nftables.go b/redirect_nftables.go
-index e6af7940269d26deee76231ceb916cab6a0b15d3..f401b07c2e987879977161198a23183bd649fe2f 100644
+index e6af794..f401b07 100644
 --- a/redirect_nftables.go
 +++ b/redirect_nftables.go
 @@ -149,6 +149,7 @@ func (r *autoRedirect) setupNFTables() error {
@@ -28,7 +28,7 @@ index e6af7940269d26deee76231ceb916cab6a0b15d3..f401b07c2e987879977161198a23183b
  			Table:     table,
  			Anonymous: true,
 diff --git a/redirect_nftables_rules.go b/redirect_nftables_rules.go
-index 87327a4d11daac3fda502c371176566441357482..030abae5bd1eea9d957b49990d4cecbaa637b544 100644
+index 87327a4..030abae 100644
 --- a/redirect_nftables_rules.go
 +++ b/redirect_nftables_rules.go
 @@ -132,7 +132,39 @@ func (r *autoRedirect) nftablesCreateLoopbackAddressSets(
@@ -72,7 +72,7 @@ index 87327a4d11daac3fda502c371176566441357482..030abae5bd1eea9d957b49990d4cecba
  		if chain.Type == nftables.ChainTypeRoute {
  			ipProto := &nftables.Set{
 diff --git a/redirect_nftables_rules_openwrt.go b/redirect_nftables_rules_openwrt.go
-index 368cf6aeeea75f046d2d9a7fdd07d86486a060fb..cf8aaa694bb43d904d568fb3580de31b86e91a61 100644
+index 368cf6a..cf8aaa6 100644
 --- a/redirect_nftables_rules_openwrt.go
 +++ b/redirect_nftables_rules_openwrt.go
 @@ -3,50 +3,110 @@
@@ -217,7 +217,7 @@ index 368cf6aeeea75f046d2d9a7fdd07d86486a060fb..cf8aaa694bb43d904d568fb3580de31b
 +	return nft.Flush()
  }
 diff --git a/tun.go b/tun.go
-index cc4fd9ffd0516c9a430331cd8618fcf82852bfc6..a9f3e2e269447083f07e120afe780efcf12eeadd 100644
+index cc4fd9f..a9f3e2e 100644
 --- a/tun.go
 +++ b/tun.go
 @@ -94,6 +94,7 @@ type Options struct {
@@ -229,7 +229,7 @@ index cc4fd9ffd0516c9a430331cd8618fcf82852bfc6..a9f3e2e269447083f07e120afe780efc
  	AutoRedirectOutputMark                uint32
  	ExcludeMPTCP                          bool
 diff --git a/tun_linux.go b/tun_linux.go
-index 3d0dd3f975048518b479c979f3c29b45cfd32b03..1121a149afa979b74ad1baccefe6f1295521ea2d 100644
+index 91d4814..9c37f04 100644
 --- a/tun_linux.go
 +++ b/tun_linux.go
 @@ -273,7 +273,7 @@ func init() {

@@ -13,6 +13,7 @@ import (
 	"github.com/timeflysoon/Open-Box/backend/internal/dnsdecide"
 	"github.com/timeflysoon/Open-Box/backend/internal/geodata"
 	"github.com/timeflysoon/Open-Box/backend/internal/policyentries"
+	"github.com/timeflysoon/Open-Box/backend/internal/profile"
 	"github.com/timeflysoon/Open-Box/backend/internal/routedecide"
 	"github.com/timeflysoon/Open-Box/backend/internal/singbox"
 	"github.com/timeflysoon/Open-Box/backend/internal/subs"
@@ -91,6 +92,7 @@ func (b *Builder) Build(ctx context.Context) (*Built, error) {
 	}
 	patch := Patch(prof)
 	merged := mergeProfile(prof, patch)
+	clientFakeIPRange := profile.EffectiveClientFakeIPRange(prof)
 	// 511 的 source.profile 与 /api/openbox/profile 一样带 routing 的 5 个旧顶层字段
 	// (custom / fallback* / policies);已有顶层值(官方老档案)原样保留,缺了才从 routing 补。
 	if routing, ok := merged["routing"].(map[string]any); ok {
@@ -144,7 +146,8 @@ func (b *Builder) Build(ctx context.Context) (*Built, error) {
 		FlagState:     gb.FlipFlags,
 		FlagSelectors: flagSelectors,
 		// 档案里显式写了 false 才算关(没设过 = 开着),与上游一致
-		KeepDirect: isFalse(prof["clientSystemDns"]),
+		KeepDirect:        isFalse(prof["clientSystemDns"]),
+		ClientFakeIPRange: clientFakeIPRange,
 	})
 	if err != nil {
 		return nil, err
@@ -206,14 +209,16 @@ func (b *Builder) Build(ctx context.Context) (*Built, error) {
 		ruleListShapes[tag] = map[string]any{"domain": s.Domain, "ip": s.IP}
 	}
 	source := map[string]any{
-		"engineVersion":  EngineVersionFor(groups, merged),
-		"profile":        merged,
-		"subscriptions":  srcSubs,
-		"nodes":          srcNodes,
-		"groups":         groups,
-		"ruleLists":      ruleListShapes,
-		"selections":     selections,
-		"upstreamRoutes": upstreamRoutes,
+		"engineVersion":     EngineVersionFor(groups, merged),
+		"clientFakeIpRange": clientFakeIPRange,
+		"routerFakeIpRange": RouterFakeIPV4,
+		"profile":           merged,
+		"subscriptions":     srcSubs,
+		"nodes":             srcNodes,
+		"groups":            groups,
+		"ruleLists":         ruleListShapes,
+		"selections":        selections,
+		"upstreamRoutes":    upstreamRoutes,
 	}
 
 	kernel := ""

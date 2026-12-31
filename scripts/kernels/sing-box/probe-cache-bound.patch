@@ -1,6 +1,8 @@
+diff --git a/common/urltest/probe.go b/common/urltest/probe.go
+index 793d4aa..2a9576e 100644
 --- a/common/urltest/probe.go
 +++ b/common/urltest/probe.go
-@@ -115,6 +115,7 @@
+@@ -115,6 +115,7 @@ func (s *HistoryStorage) Probe(ctx context.Context, tag, link string, interval t
  			}
  		}
  	}

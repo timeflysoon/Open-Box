@@ -4,7 +4,37 @@
 
 ## 当前内核命名与规则热加载
 
-当前构建名称为 `sing-box-1.14.4-openbox-61`，内核上报版本 `1.14.4-openbox-61`。构建和清单统一使用 `sing-box-<上游版本>-openbox-<修订号>`。历史已发布包保持原名称。客户端库、平台后缀与对应源码包都从同一 `versions.sh` 取版本，旧名称仍可识别。
+当前构建名称为 `sing-box-1.14.11-openbox-78`，内核上报版本 `1.14.11-openbox-78`。构建和清单统一使用 `sing-box-<上游版本>-openbox-<修订号>`。历史已发布包保持原名称。客户端库、平台后缀与对应源码包都从同一 `versions.sh` 取版本，旧名称仍可识别。
+
+## 上游稳定版 1.14.11 与 Go 1.26.11（openbox-78）
+
+`1.14.11-openbox-78` 将上游从 `v1.14.4` 升级至 `v1.14.11`，工具链从 Go `1.25.5` 升级至 Go `1.26.11`（源码归档 SHA-256 与构建标签均固定在 `versions.sh`）。路由器和客户端继续共用 `prepare-source.sh` 与纯 Go 静态编译：
+
+- **上游吸收并退役 3 个补丁**（保留回归测试持续验证，不再维护重复补丁）：
+  - `udp-route-reject-leak.patch`：上游已将旧 UDP 入口统一改走 `RoutePacketConnectionEx` + `N.CloseOnHandshakeFailure`，不再在路由失败时挂起协程；保留 `udp_route_reject_test.go`。
+  - `sing-cached-packet-race.patch` 与 `sing-cached-stream-race.patch`：上游 `github.com/sagernet/sing@v0.9.7-0.20261215065025-7151e5119da6` 已在 `common/bufio/cache.go` 通过 `ReadCachedPacket()` CAS 与 `access sync.Mutex` 修复同类竞态；保留 `cached_packet_race_test.go` 与 `cached_stream_race_test.go`。
+- **补丁适配上游 1.14.11 接口变更**：对齐 `URLTestGroup` 并发安全 `atomic.Bool` / `common.TypedValue[adapter.Outbound]`、`adapter.Referrer.References() ([]string, []string)`、`dialer.ParallelNetworkDialer` 精简签名、`common/tls` QUIC ECH `handshakeConfig`、本地规则集 `RuleSetUpdater` / `atomic.Pointer[ruleSetContent]`、FakeIP `addressPool` / `FakeIPReserve` 与 `sing-tun` 新 `setVerdict` / `MarkMask` / OpenWrt `fw4` 规则；同步适配 `integrate-content-filter.py` 及 iOS/Android `PlatformInterface.UnderAppStore()`。
+- **Go 1.26 链接器兼容**：`service/oomkiller` 依赖 `//go:linkname` 访问 `encoding/json.encoderCache`，`prepare-source.sh` 的测试阶段补充 `-ldflags='-checklinkname=0'`。
+
+## 目标复查与真实连接恢复（openbox-77）
+
+负载均衡复查 443 目标时保留证书验证。无法验证证书时单独退避，不计作成功、远端故障或主动取消。首次等待恢复周期后，同一成员对同一目标至多每 30 秒试用一次真实 TCP 连接，退避更长时按退避时间执行。普通选路和带宽择优均在收到真实回复后解除该目标的隔离。客户端仍须自行验证 TLS。
+
+## 定期检查与故障隔离（openbox-76）
+
+- 自动优选按上次定期检查完成时间判断是否需要复测。上轮排队靠后的节点即使本轮提前，也不会因复用上轮结果漏掉整轮检查。保留至少半个周期的复用窗口，避免检查积压时连续重测。手动强制检测保持原行为。
+- 住宅节点单次目标拨号失败只撤销对应绑定。多地址连接失败后尝试其他可用地址。本机文件描述符或缓冲区不足单独报告，避免误判节点不可用。
+- FakeIP 在关闭时串行完成最后一次游标写入。Linux 按 256 条分批恢复直连租约，失败批次保留原到期时间。热加载时保留未变更的 DNS 规则及直连应答。
+- 连接、流量、日志、内存推送设置单帧写入期限。服务取消时主动关闭升级后的 WebSocket 连接，释放阻塞写入和关联快照。
+
+## 故障隔离与长连接（openbox-75）
+
+- 负载均衡按目标、地址和协议隔离失败。同组一次拨号在多个 DNS 应答间共享 15 秒、12 次尝试的上限，每轮最多并行 4 次。调用方的更短期限仍生效。大组可能在遍历完之前用尽预算。
+- 自动优选只复用故障之后启动的成功探测。显式 `tolerance: 0` 关闭延迟容差，省略时保留默认 50 ms。单纯排名变化时，健康的外部 TCP 连接可以继续传输。
+- 直接成员全为带前置的 SOCKS 节点时，普通自动优选对同一来源、入站、用户、分流和目标的外部 TCP 连接优先复用近期成功出口。每组最多 256 项，有效期 5 分钟。此机制不覆盖带宽择优、业务偏好和故障转移组。节点失效、组撤销或成员更换后会重新选择。
+- 备 WAN 测试为普通出站单独创建临时传输。WireGuard 只在面板确认原接口物理离线后尝试临时重绑，避免复制同一对端的会话。
+- 规则更新时发布新快照，旧快照由最后一个读者释放。FakeIP 首次分配将双向映射和游标放在同一事务。连接列表按帧取样，并发推送复用同一次编码。
+- Linux 按原方向五元组批量清理已选 TUN 流。直连应答每批最多清理 256 项，遇到不存在的元素时在 DNS 写锁外核对，保留未确认的记录。
 
 ## ECH DNS 阻塞 / 握手失败自动回退普通 TLS（openbox-61）
 
@@ -162,7 +192,7 @@ go test -race -count=3 -tags with_low_memory github.com/sagernet/sing/common/buf
 
 ## Linux 常驻内存统计（tcp26，2026-10-16）
 
-`memory-rss.patch` 为 Clash API `/memory` 的 HTTP / WebSocket 响应增加可选的 `rss` 字段（字节），读取当前进程 `/proc/self/status` 的 `VmRSS`。面板优先显示 RSS；原有 `inuse` 字段和 Go 内存管理保持不变。非 Linux 平台、不可读的 procfs 及旧内核继续使用原有指标。RSS 不包含已换出的页面，也不包含其他进程；它与 Go 的堆/栈保留量属于不同统计口径。
+`memory-rss.patch` 为 Clash API `/memory` 的 HTTP / WebSocket 响应增加可选的 `rss` 字段（字节），优先读取当前进程 `/proc/self/status` 的 `RssAnon + RssShmem`（排除静态二进制只读代码文件页 `RssFile`，与系统 `MemTotal - MemAvailable` 口径对齐），缺失 `RssAnon` 的旧内核回退读取 `VmRSS`。面板优先显示该常驻内存值；原有 `inuse` 字段和 Go 内存管理保持不变。非 Linux 平台及不可读的 procfs 继续使用原有指标。该指标不包含已换出的页面，也不包含其他进程；它与 Go 的堆/栈保留量属于不同统计口径。
 
 验证包括：固定样本与异常输入解析、Linux 真进程读取、真实 `/memory` 响应与 `/proc/<pid>/status` 对照、x64 / arm64 静态构建。此改动没有设置内存上限、强制 GC 或更改系统 THP / swap 参数。
 
@@ -180,7 +210,7 @@ go test -race -count=3 -tags with_low_memory github.com/sagernet/sing/common/buf
 
 ## 构建与回归
 
-Go 版本钉在 `versions.sh` 的 `SINGBOX_GO_VERSION`(现为 1.25.5,`prepare-source.sh` 用 `GOTOOLCHAIN` 强制;装的 go 比它旧也行,会自动拉这个版本的工具链)。源码固定为 `versions.sh` 里写的上游版本(现为 v1.14.1)，并核对下载归档 SHA-256；依赖沿用其 go.mod / go.sum。构建标签也固定在 `versions.sh`(`SINGBOX_BUILD_TAGS`)，`CGO_ENABLED=0`，不需要 C 编译器和 sysroot。下载、核对、打补丁、放回新增文件和测试这些步骤在 `prepare-source.sh`,路由器(`build.sh`)和客户端(`build-libbox.sh`)共用;sing 依赖补丁放在源码树的 `./third_party/sing-patched`,同样的输入编两次逐字节相同:
+Go 版本钉在 `versions.sh` 的 `SINGBOX_GO_VERSION`（现为 1.26.11，`prepare-source.sh` 用 `GOTOOLCHAIN` 强制；装的 go 比它旧也行，会自动拉这个版本的工具链）。源码固定为 `versions.sh` 里写的上游版本（现为 v1.14.11），并核对下载归档 SHA-256；依赖沿用其 go.mod / go.sum。构建标签也固定在 `versions.sh`(`SINGBOX_BUILD_TAGS`)，`CGO_ENABLED=0`，不需要 C 编译器和 sysroot。下载、核对、打补丁、放回新增文件和测试这些步骤在 `prepare-source.sh`,路由器(`build.sh`)和客户端(`build-libbox.sh`)共用;sing 依赖补丁放在源码树的 `./third_party/sing-patched`,同样的输入编两次逐字节相同:
 
 ```sh
 OPENBOX_GO_BINARY=/path/to/go \
@@ -276,7 +306,6 @@ TCP DNS 补丁最初版本为 `1.14.0-openbox-tcp1`。回归覆盖空闲连接�
 - **直连应答同步放行**：DNS 直连侧解析器（tag `dns-direct` / `dns-direct__altN`）的应答，在交回客户端之前（挂在 `recordReverseMapping`，`Exchange` / `ExchangeAsync` 两个出口成功时都经过它，内核自用的 `Lookup` 不经过），把其中「入口本来会送进内核」的地址——tun 的 `route_address_set` 里有、`route_exclude_address_set` 里没有——同步写进 `inet openbox` 表的 `direct_answered4 / 6`，超时按 TTL 夹在 15 分钟到 2 小时。其余地址入口本来就放行，不打标记（打了会让多 WAN 的 mwan3 选不了线）。开关是环境变量 `OPENBOX_DIRECT_ANSWER_FLAG` 指向的文件：面板在入口白名单模式时建、别的模式删；没有这个环境变量时功能不启用，行为和上游一样。以前是面板盯内核日志事后写，客户端拿到地址立刻就连，第一条连接总抢在写入之前被入口按 IP 名单（geoip-cloudflare 之类）拉进内核——正式路由器实测：翻译插件关连接后重连，DNS 查询和新连接在同一秒。
 - **连接跟踪清理**：tun 在装 auto_redirect 规则之前，删掉连接跟踪表里带 tun 输入标记（0x2023）的记录；Clash API 关一条 tun 连接时先按原方向五元组（原始目标取 FakeIP 找回前的占位地址 / 路由改写前的地址）删它的记录再关，关全部连接时删掉所有带 tun 标记的记录。原因：一条连接第一个包进了 tun，连接跟踪就记下标记，之后每个包都按标记进 tun、不看当前名单；UDP 保活流量永远不过期，内核重启、名单换了、在面板里关掉也照样回来（正式路由器上两台设备发往 8053 的 UDP 挂了几天）。
 - 验证：`common/openbox` 的纯逻辑单测（地址过滤、超时区间、名单判断）两个架构构建时都跑；Linux 那半（nftables / netlink）按目标平台 vet。开发路由器：模拟 LAN 终端的两条固定端口 UDP 保活在「默认进内核」下进了内核，切到白名单模式后仍带 0x2023 卡在内核里（还走切换前的代理节点）；Clash API 关掉其中一条后下一个包即改走入口放行，另一条在重启内核后同样放出。白名单模式下三个没解析过、托管在 Cloudflare / 谷歌云上的兜底直连域名，第一条连接就在入口放行，集合里的元素由内核在应答发出前写入。Ubuntu（systemd）：服务单元带上环境变量，名单为空时一个地址都不写；临时把「国外」切成拒绝后，解析兜底直连域名，两个地址在应答返回时已在集合里（剩余 14 分 59.996 秒）。
-- **522 表满与失效记录修复**：直连应答租约按 TTL 计算写超时/最小剩余有效期（短 TTL 15m/7.5m，长 TTL 加 1m–15m slack、上限 24h，24h 时不再跳过续期），同批重复地址取最大 TTL；`added` 用惰性过期最小堆维护并在堆长 >100000 时原地紧缩；表满 50000 时从堆顶挑最早到期且不在本批写入的地址，与新增/续期放在同一个 nftables 事务里先删后加，失败恢复堆，旧状态无堆时最多扫 16 步，无槽报 `no available direct answer slot`。删除失败仅在错误全为缺失类（递归识别 `errors.Join`/`Unwrap` 到 `ENOENT`）且删除数 ≤256 时，用 nftables 新增的 `OpenBoxLookupSetElement`（单 key `NFT_MSG_GETSETELEM`、无额外 ACK、250ms 总 deadline）逐个确认缺失，保留仍存在的删除/续期与新增同事务重试；writer 连接设置 2s socket deadline 防止丢 ACK 永久锁死 DNS writer。测试见 `openbox_direct_answer_test.go` 的 TTL/堆容量/事务化驱逐/失效原子重试/删除重试边界用例与 `openbox_direct_answer_lookup_linux_test.go`。
 
 ## 放行地址跨重启保留、按 DNS 缓存时间保留（tcp11）
 

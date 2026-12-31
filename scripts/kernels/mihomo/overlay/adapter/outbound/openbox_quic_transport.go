@@ -68,6 +68,16 @@ func (t *openBoxQUICTransport) dial(ctx context.Context) (net.Conn, error) {
 	return &openBoxQUICStream{Stream: stream, conn: t.conn}, nil
 }
 
+func (t *openBoxQUICTransport) reset() {
+	t.mu.Lock()
+	conn := t.conn
+	t.conn = nil
+	t.mu.Unlock()
+	if conn != nil {
+		_ = conn.CloseWithError(0, "")
+	}
+}
+
 func (t *openBoxQUICTransport) close() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()

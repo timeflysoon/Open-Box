@@ -29,6 +29,20 @@ openbox_kernel_ready() {
 	[ -s "$CONF" ] || { echo "openbox: config not found at $CONF" >&2; return 1; }
 }
 
+# Both service managers call these hooks during a panel-driven kernel switch.
+# Keep a live owner's DNS guard in place, including while restoring a failed switch.
+openbox_clear_stale_dns_transition() {
+	_ob_guard="$OPENBOX_ROOT/etc/dns-transition.nft"
+	if [ -r "$_ob_guard" ] && read -r _ob_hash _ob_owner _ob_pid 2>/dev/null < "$_ob_guard" &&
+		[ "$_ob_hash $_ob_owner" = "# openbox-owner" ]; then
+		case "$_ob_pid" in
+			''|0|*[!0-9]*) ;;
+			*) kill -0 "$_ob_pid" 2>/dev/null && return 0 ;;
+		esac
+	fi
+	nft delete table inet openbox_dns_transition 2>/dev/null || true
+}
+
 openbox_kernel_mem_env() {
 	OPENBOX_KERNEL_GOMEMLIMIT="${GOMEMLIMIT:-}"
 	OPENBOX_KERNEL_GOGC="${GOGC:-}"

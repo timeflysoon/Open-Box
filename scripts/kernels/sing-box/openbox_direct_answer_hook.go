@@ -14,20 +14,34 @@ import (
 
 var openboxDirectAnswerWarnAt atomic.Int64
 
+// A policy flip may change a watched rule-set without replacing the DNS
+// rules object. Capture both generations before network I/O. The nft writer
+// checks this same epoch under its lock before installing any lease.
+type openboxAnswerGeneration struct {
+	rules *openboxDNSRules
+	epoch uint64
+}
+
+func openboxCaptureAnswerGeneration(rules *openboxDNSRules) openboxAnswerGeneration {
+	return openboxAnswerGeneration{rules: rules, epoch: openbox.DirectAnswerEpoch()}
+}
+
+func (r *Router) openboxCurrentAnswerGeneration(g openboxAnswerGeneration) bool {
+	r.rulesAccess.RLock()
+	defer r.rulesAccess.RUnlock()
+	return !r.closing && g.rules == r.openboxRules && g.epoch == openbox.DirectAnswerEpoch()
+}
+
 // Open-Box(tcp10):直连侧的应答回给客户端之前,把入口本来会送进内核的地址同步写进放行集合(见 common/openbox)。
 // 挂在 recordReverseMapping 上:Exchange 和 ExchangeAsync 两个出口成功时都会调它,内核自用的 Lookup 不经过这里
-func (r *Router) openboxRecordDirectAnswer(response *mDNS.Msg, transport adapter.DNSTransport, generation *openboxDNSRules) {
+func (r *Router) openboxRecordDirectAnswer(response *mDNS.Msg, transport adapter.DNSTransport, generation openboxAnswerGeneration) {
 	if response == nil || transport == nil || len(response.Answer) == 0 || !openbox.DirectAnswersEnabled() {
 		return
 	}
 	if transport.Type() == C.DNSTypeFakeIP || !openbox.IsDirectTransport(transport.Tag()) {
 		return
 	}
-	r.rulesAccess.RLock()
-	active := !r.closing && generation == r.openboxRules
-	epoch := openbox.DirectAnswerEpoch()
-	r.rulesAccess.RUnlock()
-	if !active {
+	if !r.openboxCurrentAnswerGeneration(generation) {
 		return
 	}
 	answers := make([]openbox.DirectAnswer, 0, len(response.Answer))
@@ -46,7 +60,7 @@ func (r *Router) openboxRecordDirectAnswer(response *mDNS.Msg, transport adapter
 	if len(answers) == 0 {
 		return
 	}
-	written, err := openbox.RecordDirectAnswersAtEpoch(answers, epoch)
+	written, err := openbox.RecordDirectAnswersAtEpoch(answers, generation.epoch)
 	if err != nil {
 		// 表 / 集合不在(内核刚起、服务脚本还没装)时每条应答都会失败:一分钟只记一次
 		now := time.Now().Unix()

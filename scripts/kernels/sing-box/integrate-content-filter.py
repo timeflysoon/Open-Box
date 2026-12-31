@@ -17,6 +17,7 @@ binding.mkdir(parents=True, exist_ok=True)
 (binding / 'filter.go').write_text('''package obfilter
 import filter "github.com/sagernet/sing-box/common/openboxfilter"
 func Install(cert, key, document string) error { return filter.Install(cert,key,document) }
+func InstallSelected(cert, key, document, selection string) error { return filter.InstallSelected(cert, key, document, selection) }
 func Validate(document string) error { return filter.Validate(document) }
 func SetHeadroom(bytes int64) { filter.SetHeadroom(bytes) }
 func SetBlockQuic(on bool) { filter.SetBlockQuic(on) }
@@ -54,9 +55,14 @@ s = s.replace(tcp_anchor,
 # wrapped it left every refused flow in the connection tracker with its
 # buffers (11.6 MiB after 1,674 refusals in four hours on an iPhone, until the
 # filter ran out of memory and Zhihu lists failed to load; 2026-10-22).
-quic_anchor = '''	for _, buffer := range packetBuffers {
-		conn = bufio.NewCachedPacketConn(conn, buffer.Buffer, buffer.Destination)'''
-assert s.count(quic_anchor) == 1, 'routePacketConnection changed; revisit the QUIC refusal'
+quic_anchors = (
+'''	for _, buffer := range slices.Backward(packetBuffers) {
+		conn = bufio.NewCachedPacketConn(conn, buffer.Buffer, buffer.Destination)''',
+'''	for _, buffer := range packetBuffers {
+		conn = bufio.NewCachedPacketConn(conn, buffer.Buffer, buffer.Destination)''',
+)
+quic_anchor = next((anchor for anchor in quic_anchors if s.count(anchor) == 1), '')
+assert quic_anchor, 'routePacketConnection changed; revisit the QUIC refusal'
 s = s.replace(quic_anchor, '''	if metadata.Destination.Port == 443 && metadata.Inbound != "app-in" {
 		host := metadata.Domain
 		if host == "" { host = metadata.Destination.Fqdn }
@@ -96,8 +102,10 @@ func (u *openboxFilterUpstream) DialContext(ctx context.Context,m *filter.Metada
  if fallback,ok := upstream.(*fallbackDialer);ok {ctx=fallback.fallbackContext(ctx)}
  var conn net.Conn
  var err error
- if len(metadata.DestinationAddresses) > 0 {
-  conn,err = dialer.DialSerialNetwork(ctx,upstream,N.NetworkTCP,metadata.Destination,metadata.DestinationAddresses,metadata.NetworkStrategy,metadata.NetworkType,metadata.FallbackNetworkType,metadata.FallbackDelay)
+ if parallelDialer,isParallel := upstream.(dialer.ParallelNetworkDialer);isParallel {
+  conn,err = parallelDialer.DialParallelNetwork(ctx,N.NetworkTCP,metadata.Destination,metadata.DestinationAddresses,metadata.NetworkStrategy,metadata.FallbackDelay)
+ } else if len(metadata.DestinationAddresses) > 0 {
+  conn,err = N.DialSerial(ctx,upstream,N.NetworkTCP,metadata.Destination,metadata.DestinationAddresses)
  } else { conn,err = upstream.DialContext(ctx,N.NetworkTCP,metadata.Destination) }
  if err == nil && u.conn != nil {
   if tracker,ok := common.Cast[interface{SetOutboundChain([]adapter.Outbound)}](u.conn);ok {tracker.SetOutboundChain(metadata.OutboundChain)}

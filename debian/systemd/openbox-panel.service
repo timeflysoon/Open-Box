@@ -12,6 +12,17 @@ ExecStart=/opt/open-box/debian/bin/openbox-panel-run
 WorkingDirectory=/opt/open-box
 Restart=always
 RestartSec=3
+LimitCORE=0
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=full
+# 升级需要写入服务单元和命令行软链接，/opt 下配置与程序保持可写。
+ReadWritePaths=/etc/systemd/system -/usr/local/bin
+# 让后台升级进程、SSH 命令行与重启后的面板共享状态和锁。
+RuntimeDirectory=openbox-update
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Environment=OPENBOX_PANEL_SANDBOXED=1
 Environment=PATH=/opt/open-box/debian/shim:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 [Install]

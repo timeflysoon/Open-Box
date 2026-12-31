@@ -54,11 +54,29 @@ func TestOpenBoxRuleSetWatch(t *testing.T) {
 		return set
 	}
 	binary := load("geosite-test", binaryPath, C.RuleSetFormatBinary)
-	if (binary.watcher == nil) != common.LowMemory {
-		t.Fatalf("binary rule set watched=%v with LowMemory=%v", binary.watcher != nil, common.LowMemory)
+	sourceSet := load("obflip-test", sourcePath, C.RuleSetFormatSource)
+	binary.IncRef()
+	sourceSet.IncRef()
+	updater := NewRuleSetUpdater(context.Background(), logger, []adapter.RuleSet{binary, sourceSet})
+	if updater == nil {
+		t.Fatal("expected rule-set updater for local rule sets")
 	}
-	if load("obflip-test", sourcePath, C.RuleSetFormatSource).watcher == nil {
+	updater.Start()
+	t.Cleanup(func() { _ = updater.Close() })
+	if updater.watcher == nil {
 		t.Fatal("source rule sets must stay watched")
+	}
+	// LowMemory builds skip binary .srs in RuleSetUpdater, leaving only the source rule set watched.
+	binaryOnly := load("geosite-only", binaryPath, C.RuleSetFormatBinary)
+	binaryOnly.IncRef()
+	binUpdater := NewRuleSetUpdater(context.Background(), logger, []adapter.RuleSet{binaryOnly})
+	if binUpdater == nil {
+		t.Fatal("expected rule-set updater for binary rule set")
+	}
+	binUpdater.Start()
+	t.Cleanup(func() { _ = binUpdater.Close() })
+	if (binUpdater.watcher == nil) != common.LowMemory {
+		t.Fatalf("binary rule set watched=%v with LowMemory=%v", binUpdater.watcher != nil, common.LowMemory)
 	}
 }
 
@@ -129,7 +147,7 @@ func TestOpenBoxRuleSetWatchSharedSources(t *testing.T) {
 
 	a := loadSource(useDir, "flag-a")
 	b := loadSource(realDir, "node-direct")
-	if a.watcher != nil || b.watcher != nil || a.sharedWatcher == nil || a.sharedWatcher != b.sharedWatcher {
+	if a.sharedWatcher == nil || a.sharedWatcher != b.sharedWatcher {
 		t.Fatal("source files did not share a watcher")
 	}
 
@@ -147,11 +165,11 @@ func TestOpenBoxRuleSetWatchSharedSources(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = binSet.Close() })
 	if common.LowMemory {
-		if binSet.watcher != nil || binSet.sharedWatcher != nil {
+		if binSet.sharedWatcher != nil {
 			t.Fatal("low-memory binary rule-set must remain unwatched")
 		}
 	} else {
-		if binSet.watcher != nil || binSet.sharedWatcher != a.sharedWatcher {
+		if binSet.sharedWatcher != a.sharedWatcher {
 			t.Fatal("router/desktop binary .srs rule-set did not share the same parent-dir watcher")
 		}
 	}

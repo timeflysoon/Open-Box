@@ -1,3 +1,6 @@
+diff --git a/common/urltest/probe.go b/common/urltest/probe.go
+new file mode 100644
+index 0000000..b5a2462
 --- /dev/null
 +++ b/common/urltest/probe.go
 @@ -0,0 +1,76 @@
@@ -77,9 +80,11 @@
 +	s.probeAccess.Unlock()
 +	return result
 +}
+diff --git a/common/urltest/urltest.go b/common/urltest/urltest.go
+index 73cf13c..a31433e 100644
 --- a/common/urltest/urltest.go
 +++ b/common/urltest/urltest.go
-@@ -21,6 +21,8 @@
+@@ -22,6 +22,8 @@ import (
  )
  
  type HistoryStorage struct {
@@ -88,7 +93,7 @@
  	access       sync.RWMutex
  	delayHistory map[string]*adapter.URLTestHistory
  	updateHooks  []*observable.Subscriber[struct{}]
-@@ -97,7 +99,7 @@
+@@ -107,7 +109,7 @@ func URLTest(ctx context.Context, link string, detour N.Dialer) (uint16, error)
  
  func urlTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err error) {
  	if link == "" {
@@ -97,7 +102,7 @@
  	}
  	linkURL, err := url.Parse(link)
  	if err != nil {
-@@ -148,6 +150,8 @@
+@@ -158,6 +160,8 @@ func urlTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err e
  		return
  	}
  	resp.Body.Close()
@@ -107,9 +112,11 @@
 +	t = uint16(max(1, time.Since(start)/time.Millisecond))
  	return
  }
+diff --git a/daemon/started_service.go b/daemon/started_service.go
+index ca091ff..030a10e 100644
 --- a/daemon/started_service.go
 +++ b/daemon/started_service.go
-@@ -737,7 +737,7 @@
+@@ -738,7 +738,7 @@ func (s *StartedService) URLTest(ctx context.Context, request *URLTestRequest) (
  			itOutbound, _ := boxService.outboundManager.Outbound(it)
  			return itOutbound
  		}))
@@ -118,9 +125,11 @@
  	} else {
  		go func() {
  			t, err := urltest.URLTest(boxService.ctx, "", outbound)
+diff --git a/experimental/clashapi/api_meta_group.go b/experimental/clashapi/api_meta_group.go
+index 725f372..8c2fd30 100644
 --- a/experimental/clashapi/api_meta_group.go
 +++ b/experimental/clashapi/api_meta_group.go
-@@ -4,7 +4,6 @@
+@@ -4,7 +4,6 @@ import (
  	"context"
  	"net/http"
  	"strconv"
@@ -128,7 +137,7 @@
  	"time"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -65,28 +64,59 @@
+@@ -65,28 +64,59 @@ func getGroupDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
  
  		query := r.URL.Query()
  		url := query.Get("url")
@@ -150,8 +159,7 @@
 +				return
 +			}
 +		}
- 
--		ctx, cancel := context.WithTimeout(r.Context(), time.Millisecond*time.Duration(timeout))
++
 +		if query.Get("reselect_only") == "true" {
 +			// A failover lane only needs to consume the shared history and update
 +			// its selected member, never to start another round of network probes.
@@ -164,7 +172,8 @@
 +			render.JSON(w, r, ErrBadRequest)
 +			return
 +		}
-+
+ 
+-		ctx, cancel := context.WithTimeout(r.Context(), time.Millisecond*time.Duration(timeout))
 +		// `timeout` is each member's own probe timeout (the panel's latency test setting),
 +		// as in the Clash API where every proxy in a group is tested with that bound. The
 +		// request itself gets enough room for all members: the batch probes ten at a time,
@@ -195,9 +204,11 @@
  		}
  
  		if err != nil {
+diff --git a/experimental/clashapi/proxies.go b/experimental/clashapi/proxies.go
+index fd8a6e2..97c7b8e 100644
 --- a/experimental/clashapi/proxies.go
 +++ b/experimental/clashapi/proxies.go
-@@ -2,10 +2,10 @@
+@@ -2,10 +2,10 @@ package clashapi
  
  import (
  	"context"
@@ -209,7 +220,7 @@
  	"time"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -216,9 +216,6 @@
+@@ -216,9 +216,6 @@ func getProxyDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
  	return func(w http.ResponseWriter, r *http.Request) {
  		query := r.URL.Query()
  		url := query.Get("url")
@@ -219,7 +230,7 @@
  		timeout, err := strconv.ParseInt(query.Get("timeout"), 10, 16)
  		if err != nil {
  			render.Status(r, http.StatusBadRequest)
-@@ -226,21 +223,37 @@
+@@ -226,21 +223,37 @@ func getProxyDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
  			return
  		}
  
@@ -268,7 +279,7 @@
  			for _, detour := range server.outbound.Outbounds() {
  				urlTestGroup, isURLTestGroup := detour.(adapter.URLTestGroup)
  				if !isURLTestGroup {
-@@ -253,20 +266,22 @@
+@@ -253,20 +266,22 @@ func getProxyDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
  			}
  		}()
  
@@ -289,23 +300,20 @@
  
  		render.JSON(w, r, render.M{
 -			"delay": delay,
--		})
--	}
--}
 +			"delay":  delay,
 +			"time":   result.Time,
 +			"reused": result.Reused,
-+		})
-+	}
-+}
+ 		})
+ 	}
+ }
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+index f4063a0..4845946 100644
 --- a/protocol/group/urltest.go
 +++ b/protocol/group/urltest.go
-@@ -138,6 +138,15 @@
- 
- func (s *URLTest) URLTest(ctx context.Context) (map[string]uint16, error) {
+@@ -144,6 +144,15 @@ func (s *URLTest) URLTest(ctx context.Context) (map[string]uint16, error) {
  	return s.group.URLTest(ctx)
-+}
-+
+ }
+ 
 +// URLTestWithForce lets the panel scheduler request a group check while still
 +// honoring sing-box's per-node interval cache. The regular URLTest API remains
 +// a forced check for interactive/manual requests. memberTimeout bounds each
@@ -313,10 +321,12 @@
 +// timeout, so a dead member costs what the user configured, not 15 seconds.
 +func (s *URLTest) URLTestWithForce(ctx context.Context, force bool, memberTimeout time.Duration) (map[string]uint16, error) {
 +	return s.group.urlTest(ctx, force, memberTimeout)
- }
- 
++}
++
  func (s *URLTest) CheckOutbounds() {
-@@ -378,19 +387,19 @@
+ 	s.group.CheckOutbounds(s.ctx, true)
+ }
+@@ -393,19 +402,19 @@ func (g *URLTestGroup) loopCheck(ticker *time.Ticker, closeChan <-chan struct{})
  }
  
  func (g *URLTestGroup) CheckOutbounds(ctx context.Context, force bool) {
@@ -326,23 +336,21 @@
  
  func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
 -	return g.urlTest(ctx, true)
--}
--
--func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
 +	return g.urlTest(ctx, true, 0)
-+}
-+
+ }
+ 
+-func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
 +func (g *URLTestGroup) urlTest(ctx context.Context, force bool, memberTimeout time.Duration) (map[string]uint16, error) {
  	if g.checking.Swap(true) {
  		return make(map[string]uint16), nil
  	}
  	defer g.checking.Store(false)
--	result := URLTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force)
-+	result := URLTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force, memberTimeout)
+-	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force)
++	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force, memberTimeout)
  	g.performUpdateCheck()
+ 	g.history.NotifyUpdated()
  	return result, nil
- }
-@@ -401,27 +410,34 @@
+@@ -417,40 +426,43 @@ type urlTestResult struct {
  }
  
  type urlTestBatch struct {
@@ -355,9 +363,8 @@
 -	groups   []adapter.OutboundGroup
 -	access   sync.Mutex
 -	result   map[string]uint16
--}
--
--func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, force bool) map[string]uint16 {
+-	stored   map[string]*adapter.URLTestHistory
+-	deleted  []string
 +	ctx           context.Context
 +	outbound      adapter.OutboundManager
 +	history       *urltest.HistoryStorage
@@ -368,11 +375,20 @@
 +	access        sync.Mutex
 +	result        map[string]uint16
 +	memberTimeout time.Duration
-+}
-+
+ }
+ 
+-func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, force bool) map[string]uint16 {
+-	result := urlTestOutbounds(ctx, outboundManager, history, logger, outbounds, link, interval, force)
 +// memberTimeout bounds each member's own probe; 0 means C.TCPTimeout (the kernel's
 +// own background checks). The Clash API passes the panel's latency test timeout.
 +func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, force bool, memberTimeout time.Duration) map[string]uint16 {
++	result := urlTestOutbounds(ctx, outboundManager, history, logger, outbounds, link, interval, force, memberTimeout)
+ 	history.NotifyUpdated()
+ 	return result
+ }
+ 
+-func urlTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, force bool) map[string]uint16 {
++func urlTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, force bool, memberTimeout time.Duration) map[string]uint16 {
 +	if memberTimeout <= 0 {
 +		memberTimeout = C.TCPTimeout
 +	}
@@ -385,6 +401,7 @@
 -		batch:    b,
 -		checked:  make(map[string]bool),
 -		result:   make(map[string]uint16),
+-		stored:   make(map[string]*adapter.URLTestHistory),
 +		ctx:           ctx,
 +		outbound:      outboundManager,
 +		history:       history,
@@ -396,7 +413,11 @@
  	}
  	testBatch.test(outbounds, link, interval, force)
  	b.Wait()
-@@ -445,7 +461,7 @@
+-	history.UpdateURLTestHistory(testBatch.stored, testBatch.deleted)
+ 	for _, outboundGroup := range testBatch.groups {
+ 		groupHistory := history.LoadURLTestHistory(RealTag(outboundGroup, N.NetworkTCP))
+ 		if groupHistory != nil {
+@@ -471,7 +483,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval
  			b.checked[tag] = true
  			b.groups = append(b.groups, nested)
  			b.batch.Go(tag, func() (any, error) {
@@ -405,7 +426,7 @@
  				b.access.Lock()
  				maps.Copy(b.result, nestedResult)
  				b.access.Unlock()
-@@ -459,39 +475,28 @@
+@@ -485,41 +497,28 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval
  				return member
  			})), link, interval, force)
  		default:
@@ -431,6 +452,11 @@
 -				if testResult.err != nil {
 -					if b.ctx.Err() != nil {
 -						return nil, nil
+-					}
+-					b.logger.Debug("outbound ", tag, " unavailable: ", testResult.err)
+-					b.access.Lock()
+-					b.deleted = append(b.deleted, tag)
+-					b.access.Unlock()
 +				result := b.history.Probe(b.ctx, tag, link, interval, force, func(ctx context.Context) (uint16, error) {
 +					// Each member gets its own timeout, detached from the request's deadline:
 +					// with ten members probed at a time a group with many dead members outlives
@@ -445,20 +471,17 @@
 +				})
 +				if result.Err != nil {
 +					b.logger.Debug("outbound ", tag, " unavailable: ", result.Err)
-+				} else {
+ 				} else {
+-					b.logger.Debug("outbound ", tag, " available: ", testResult.delay, "ms")
+-					b.access.Lock()
+-					b.stored[tag] = &adapter.URLTestHistory{
+-						Time:  time.Now(),
+-						Delay: testResult.delay,
 +					if !result.Reused {
 +						b.logger.Debug("outbound ", tag, " available: ", result.Delay, "ms")
  					}
--					b.logger.Debug("outbound ", tag, " unavailable: ", testResult.err)
--					b.history.DeleteURLTestHistory(tag)
--				} else {
--					b.logger.Debug("outbound ", tag, " available: ", testResult.delay, "ms")
--					b.history.StoreURLTestHistory(tag, &adapter.URLTestHistory{
--						Time:  time.Now(),
--						Delay: testResult.delay,
--					})
- 					b.access.Lock()
 -					b.result[tag] = testResult.delay
++					b.access.Lock()
 +					b.result[tag] = result.Delay
  					b.access.Unlock()
  				}

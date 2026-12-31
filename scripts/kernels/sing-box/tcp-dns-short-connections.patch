@@ -1,6 +1,8 @@
+diff --git a/dns/transport/tcp.go b/dns/transport/tcp.go
+index c7aafe9..d602ed4 100644
 --- a/dns/transport/tcp.go
 +++ b/dns/transport/tcp.go
-@@ -100,11 +100,22 @@
+@@ -95,11 +95,22 @@ func (t *TCPTransport) CloseIdleConnections() {
  }
  
  func (t *TCPTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {

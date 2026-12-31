@@ -303,7 +303,7 @@ func TestFingerprint(t *testing.T) {
 	same("无关键", p, nodes, groups, subs)
 	p = prof()
 	p["businessPreference"] = map[string]any{"x": 2}
-	diff("511 指纹含 businessPreference 键(例外 C 下 main 档案服务会丢弃它)", p, nodes, groups, subs)
+	same("例外 C 业务优选字段不影响指纹", p, nodes, groups, subs)
 	p = prof()
 	p["mihomoTlsSniffPorts"] = "8443, 443, 8443" // 规整后一样
 	same("嗅探端口写法不同、规整后一样", p, nodes, groups, subs)
@@ -393,8 +393,8 @@ func TestFingerprint511Vector(t *testing.T) {
 	if err := json.Unmarshal([]byte(subsJSON), &subs); err != nil {
 		t.Fatal(err)
 	}
-	const want = "b5cc07d77315e568ce4d0ead93ba8ed90737a91c661d6680585e912605ec9a02"
+	const want = "718fc93764ce17962d2bb4bf568babc4cca843c7eb2ba24430381d0c08f9140e"
 	if got := Fingerprint(profile, nodes, groups, subs, nil); got != want {
-		t.Fatalf("511 向量 = %s, want %s", got, want)
+		t.Fatalf("main 指纹向量（例外 C 去掉业务优选字段后）= %s, want %s", got, want)
 	}
 }

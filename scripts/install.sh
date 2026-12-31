@@ -44,6 +44,7 @@ CHANNEL="auto"
 CHANNEL_SET=0
 MIRROR_PREFIX=""
 LOCAL_PACKAGE=""
+EXPECTED_SHA256=""
 ADOPTED_SOURCE=""
 BUILTIN_MIRRORS="
 https://ghfast.top
@@ -202,13 +203,14 @@ die() {
 
 usage() {
   cat <<'EOF'
-用法: sh install.sh [--direct | --mirror [前缀] | --file <本地包.tar.gz>] [--port 端口]
+用法: sh install.sh [--direct | --mirror [前缀] | --file <本地包.tar.gz>] [--port 端口] [--expected-sha256 <摘要>]
 
   (默认)            全自动模式:优先 GitHub 直连,不通或过慢自动轮询内置镜像
   --direct          强制仅直连 GitHub 下载,不回退镜像
   --mirror          内置镜像优先(依次尝试 ghfast.top / gh-proxy.com / gh.llkk.cc),失败回退直连
   --mirror <前缀>   严格仅使用指定镜像前缀,例如:
                      --mirror ghproxy.example.com
+  --expected-sha256 <摘要>  指定从独立可信来源取得的完整包 SHA256（64 位十六进制）
   --file <路径>     使用本地完整安装包(.tar.gz)离线安装(跳过联网下载;若存在同名 .sha256 自动校验)
   --port <端口>     指定面板端口(默认 3036)
   -h, --help        显示本帮助
@@ -263,6 +265,8 @@ openbox_port_problem() {
   _p="$1"
   case "$_p" in
     ''|*[!0-9]*) echo "端口要填 1024-65535 的数字"; return 0 ;;
+    0*) echo "端口不能以 0 开头"; return 0 ;;
+    ??????*) echo "端口要在 1024-65535 之间"; return 0 ;;
   esac
   if [ "$_p" -lt 1024 ] || [ "$_p" -gt 65535 ]; then
     echo "端口要在 1024-65535 之间(1024 以下是系统保留端口)"
@@ -329,6 +333,12 @@ while [ $# -gt 0 ]; do
             ;;
         esac
       fi
+      ;;
+    --expected-sha256)
+      [ $# -ge 2 ] && [ "${#2}" = 64 ] || die "--expected-sha256 需要 64 位十六进制摘要"
+      case "$2" in *[!0-9A-Fa-f]*) die "--expected-sha256 格式错误" ;; esac
+      EXPECTED_SHA256=$(printf '%s' "$2" | tr 'A-F' 'a-f')
+      shift 2
       ;;
     --file)
       [ "$CHANNEL_SET" = "0" ] || die "--file 不能与 --direct 或 --mirror 同时使用"
@@ -471,9 +481,9 @@ check_existing_install() {
     fi
     # 光说"请使用 update.sh"没用:用户照着敲 update.sh 只会得到 not found(真机反馈)。给完整命令。
     die "$INSTALL_ROOT 已存在且包含完整安装。如需升级,请复制下面这条命令运行:
-  curl -fsSL https://raw.githubusercontent.com/timeflysoon/Open-Box/main/scripts/update.sh | sh
-如 GitHub 无法直连,可走镜像:
-  curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/timeflysoon/Open-Box/main/scripts/update.sh | sh
+  sh /opt/open-box/update.sh
+使用已安装的升级脚本并优先通过内置镜像下载:
+  sh /opt/open-box/update.sh --mirror
 (也可以在面板或 LuCI → 服务 → Open-Box 页面里点升级。)"
   fi
   info "检测到保留的 $INSTALL_ROOT/data(此前卸载时选择了保留数据),安装将复用它。"
@@ -628,6 +638,18 @@ dep_feeds() {
     *) echo "软件源配置" ;;
   esac
 }
+# 面板的后台升级进程继承 ProtectSystem=full。仅把补齐依赖的 apt 操作交给
+# 系统管理器，保持原有超时和同步等待，失败后仍走下方的逐项诊断。
+dep_run_manager() {
+  if [ "${PLATFORM:-}" = systemd ] && [ "${OPENBOX_PANEL_SANDBOXED:-}" = 1 ]; then
+    [ "$1" = apt-get ] || return 1
+    shift
+    systemd-run --quiet --wait --pipe --collect --property=RuntimeMaxSec=180s \
+      --setenv=DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get "$@"
+  else
+    $_dep_to "$@"
+  fi
+}
 ensure_dependencies() {
   if [ "${OPENBOX_SKIP_DEPS:-}" = "1" ]; then
     info "按 OPENBOX_SKIP_DEPS=1 跳过系统依赖检查。"
@@ -669,13 +691,13 @@ ensure_dependencies() {
     _dep_to=""
     command -v timeout >/dev/null 2>&1 && _dep_to="timeout 180"
     _dep_updated=1
-    $_dep_to $_dep_pm update >/dev/null 2>&1 || { _dep_updated=0; warn "$_dep_pm update 失败(软件源不通?),仍尝试安装。"; }
+    dep_run_manager "$_dep_pm" update >/dev/null 2>&1 || { _dep_updated=0; warn "$_dep_pm update 失败(软件源不通?),仍尝试安装。"; }
     # 逐个装:一个装不上不连累其它(内核模块包要和当前内核版本一致,厂商固件常对不上)。记下装不上的原因,
     # 最后按原因提示——以前一律提示「opkg install 包名」,软件源不通 / 源里没有这个包时照着敲也只会得到 Unknown package
     for _d in $_dep_missing; do
       _dep_pkg=$(dep_pkg "$_d")
       [ -n "$_dep_pkg" ] || continue
-      _dep_out=$($_dep_to $_dep_verb "$_dep_pkg" 2>&1) || true
+      _dep_out=$(dep_run_manager $_dep_verb "$_dep_pkg" 2>&1) || true
       # 内核对不上时 opkg 也先打一行 Unknown package(真机输出),所以先认内核
       case "$_dep_out" in
         *"kernel (="*|*"kernel="*) _dep_kernel="$_dep_kernel $_d" ;;
@@ -996,6 +1018,30 @@ openbox_short_source_label() {
   esac
 }
 # ---- openbox-download-sources:end ----
+
+openbox_confirm_digest() {
+  if [ -n "${EXPECTED_SHA256:-}" ]; then
+    [ "$2" = "$EXPECTED_SHA256" ]
+    return $?
+  fi
+  [ "$CHANNEL" = direct ] && return 0
+  [ "${TRUSTED_FROM_DIRECT:-0}" = 1 ] && return 0
+  [ "$CHANNEL" = auto ] && [ "$TRUSTED_DIRECT_BROKEN" = 0 ] && return 0
+  _ocd_first=""
+  for _ocd_url in $(openbox_download_sources "$1" | awk '{print $2}'); do
+    [ "$_ocd_url" != "$1" ] || continue
+    _ocd_host=${_ocd_url#*://}
+    _ocd_host=${_ocd_host%%/*}
+    [ "$_ocd_host" != "$_ocd_first" ] || continue
+    fetch_to_file_probe "$_ocd_url" "$TMP_DL/.digest" || { [ "$?" != 60 ] || return 1; continue; }
+    valid_sha_file "$TMP_DL/.digest" || continue
+    [ "$(awk 'NR==1 { print tolower($1) }' "$TMP_DL/.digest")" = "$2" ] || return 1
+    [ -z "$_ocd_first" ] || return 0
+    _ocd_first="$_ocd_host"
+  done
+  return 1
+}
+
 
 openbox_init_adopted_source
 if [ -z "$LOCAL_PACKAGE" ]; then
@@ -1320,6 +1366,7 @@ fetch_to_file_probe() {
 # 校验文件(.sha256 / components.json):auto 模式下优先直连取作信任锚,不通或返回 HTML 时置
 # TRUSTED_DIRECT_BROKEN=1 后轮询内置镜像并严格校验格式;curl 60(缺 CA 证书)立即报错
 fetch_to_file_trusted() {
+  TRUSTED_FROM_DIRECT=0
   _ftt_url="$1"
   _ftt_out="$2"
   _ftt_kind="${3:-}"
@@ -1381,6 +1428,7 @@ fetch_to_file_trusted() {
       die "HTTPS 证书校验失败(curl 退出码 60，缺少 CA 证书或系统时间异常)。请先安装 ca-bundle / ca-certificates 或校准系统时间后重试。"
     fi
     if [ "$_ftt_rc" = "0" ] && valid_trusted_file "$_ftt_out" "$_ftt_kind"; then
+      [ "$_ftt_src" != direct ] || TRUSTED_FROM_DIRECT=1
       return 0
     fi
     [ "$_ftt_src" = "direct" ] && TRUSTED_DIRECT_BROKEN=1
@@ -1592,6 +1640,9 @@ trap 'exit 143' TERM
 
 PACKAGE_PATH=""
 if [ -n "$LOCAL_PACKAGE" ]; then
+  if [ -n "$EXPECTED_SHA256" ]; then
+    [ "$EXPECTED_SHA256" = "$(openbox_sha256 "$LOCAL_PACKAGE")" ] || die "本地安装包与 --expected-sha256 不一致。"
+  fi
   info "使用本地安装包:${LOCAL_PACKAGE}"
   if [ -f "${LOCAL_PACKAGE}.sha256" ]; then
     info "校验本地 SHA256..."
@@ -1639,6 +1690,7 @@ else
     _dl_round=$((_dl_round + 1))
     fetch_to_file_trusted "$SHA_URL" "$TMP_DL/$ASSET.sha256.pre" sha || die "下载校验文件失败:$SHA_URL"
     _expected_sha=$(awk 'NR==1{print $1}' "$TMP_DL/$ASSET.sha256.pre" 2>/dev/null | tr 'A-F' 'a-f')
+    openbox_confirm_digest "$SHA_URL" "$_expected_sha" || die "安装包摘要与指定值不符或没有两个独立镜像确认。请使用 --direct 或 --expected-sha256 指定独立核实的摘要。"
     info "下载发布包:$ASSET"
     download_asset "$ASSET_URL" "$TMP_DL/$ASSET" "$_expected_sha" || die "下载安装包失败(已尝试所有可用来源):$ASSET_URL"
     fetch_to_file_trusted "$SHA_URL" "$TMP_DL/$ASSET.sha256" sha || die "下载校验文件失败:$SHA_URL"

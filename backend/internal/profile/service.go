@@ -117,7 +117,7 @@ func normalizePolicyDefaults(eff map[string]any) {
 	}
 }
 
-// removedProfileKeys 是已经整体下线的档案字段。业务优选(businessPreference)整块功能拿掉了,
+// removedProfileKeys 是已经整体下线的档案字段。业务优选整块功能拿掉了,
 // 老库里还留着那个对象:留着会让人以为功能还在,将来也可能被某个解析逻辑误用,所以读到就丢掉。
 var removedProfileKeys = []string{"businessPreference", "region", "rulesetDir", "restartOnClassFlip", "restartOnFlip", "blockQuic"}
 
@@ -474,6 +474,7 @@ func (s *Service) Patch(ctx context.Context, patch map[string]any) (map[string]a
 			return &ValidationError{Msg: err.Error()}
 		}
 		next := Merge(cur, clean)
+		StripExcludedFields(next)
 		// 上游不接受 null：Merge 会把 null 删键，这里补回让 Check 与显式字段校验一致。
 		if v, ok := patch["clientRoutes"]; ok && v == nil {
 			next["clientRoutes"] = nil
@@ -516,7 +517,7 @@ func (s *Service) Patch(ctx context.Context, patch map[string]any) (map[string]a
 				}
 			}
 		}
-		dropRemovedKeys(next) // 老面板/旧备份里可能还带着 businessPreference,别让它回到库里
+		dropRemovedKeys(next) // 老面板/旧备份里可能还带着业务优选字段,别让它回到库里
 		if _, patched := patch["routing"]; patched {
 			s.migrate(ctx, next) // 新写入的 routing 同样可能带旧字段(例如从旧备份导入)
 		}

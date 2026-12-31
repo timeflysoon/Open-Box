@@ -190,12 +190,11 @@ func HostsOf(nodes, subs []map[string]any) Hosts {
 }
 
 // 参与输入指纹的档案键:改了其中任何一个,Mihomo 的配置就得重新生成。
-// 与上游 v0.1.511 的 kernel.MihomoInputsFingerprint 同一组 18 个键(含 businessPreference)。
-// 例外 C 下 main 的档案服务会丢弃 businessPreference;这里仍按 511 原样取值,缺键就是 null。
+// 按例外 C 去掉业务优选字段。
 var fingerprintKeys = []string{
 	"ipv6", "ipv6Proxy", "directBypass", "directForNodes", "bypassPorts", "bypassPortsMode", "bypassPortsWhitelist",
 	"tun", "dns", "routing", "rejectQuic", "clientRoutes", "servers", "testUrl", "testExpectedStatus",
-	"chainProxies", "nodeScoreWeights", "businessPreference",
+	"chainProxies", "nodeScoreWeights",
 }
 
 // Fingerprint 是 Mihomo 一侧的「输入指纹」:档案里影响配置的那些键、节点、用户分组、直连主机、各订阅的节点 DNS 的摘要。

@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -315,6 +316,128 @@ func retryDirectAnswerDeletes[T any](cause error, del4, del6 []T, lookup func(bo
 	return retry(keys[0], keys[1])
 }
 
+type directAnswerLookup func(netip.Addr, time.Time) error
+type directAnswerPrune func([]netip.Addr) (directAnswerLookup, error)
+
+// Delete bounded transactions. Release the DNS writer between batches and for
+// ENOENT lookups. A reset, flag rotation or new route snapshot retires the plan.
+func (c *directAnswerCore) pruneWith(readFlag func(string) ([]byte, error), remove directAnswerPrune) (int, error) {
+	if c.flagPath == "" {
+		return 0, nil
+	}
+	c.access.Lock()
+	now := time.Now()
+	routes := currentRouteSets.Load()
+	if c.stopped || routes == nil || len(c.added) == 0 {
+		c.access.Unlock()
+		return 0, nil
+	}
+	if ok, err := c.syncFlagLocked(now, true, readFlag); !ok {
+		c.access.Unlock()
+		return 0, err
+	}
+	key, generation := c.flagKey, c.epoch()
+	prune := directAnswersToPrune(c.added, now, WouldEnterKernel)
+	c.access.Unlock()
+
+	current := func(force bool) (bool, error) {
+		if c.epoch() != generation || routes != currentRouteSets.Load() {
+			return false, nil
+		}
+		enabled, err := c.syncFlagLocked(time.Now(), force, readFlag)
+		return enabled && key == c.flagKey, err
+	}
+	removed := 0
+	for len(prune) > 0 {
+		n := min(len(prune), directAnswerMaxDeleteLookups)
+		batch := prune[:n]
+		prune = prune[n:]
+		c.access.Lock()
+		if ok, err := current(false); !ok {
+			c.access.Unlock()
+			return removed, err
+		}
+		count, err := c.pruneBatchLocked(batch, current, remove)
+		c.access.Unlock()
+		if err != nil {
+			return removed, err
+		}
+		removed += count
+	}
+	return removed, nil
+}
+
+func (c *directAnswerCore) pruneBatchLocked(batch []netip.Addr, current func(bool) (bool, error), remove directAnswerPrune) (int, error) {
+	// An intervening DNS write may have evicted one of our candidates.
+	live := batch[:0]
+	for _, addr := range batch {
+		if _, ok := c.added[addr]; ok {
+			live = append(live, addr)
+		}
+	}
+	if len(live) == 0 {
+		return 0, nil
+	}
+	lookup, err := remove(live)
+	if err != nil {
+		if lookup == nil || !directAnswerMissingOnly(err) {
+			return 0, err
+		}
+		expiries := make([]time.Time, len(live))
+		for i, addr := range live {
+			expiries[i] = c.added[addr]
+		}
+		c.access.Unlock()
+		var missing [directAnswerMaxDeleteLookups]bool
+		deadline := time.Now().Add(250 * time.Millisecond)
+		for i, addr := range live {
+			if time.Now().After(deadline) {
+				err = os.ErrDeadlineExceeded
+				break
+			}
+			err = lookup(addr, deadline)
+			if err != nil {
+				if !directAnswerMissingOnly(err) {
+					break
+				}
+				missing[i] = true
+				err = nil
+			}
+		}
+		c.access.Lock()
+		if err != nil {
+			return 0, err
+		}
+		if ok, err := current(true); !ok {
+			return 0, err
+		}
+		// A fresh lease may reuse a missing address. Never retire that lease
+		// using a lookup made before the new write.
+		kept := make([]netip.Addr, 0, len(live))
+		valid := live[:0]
+		for i, addr := range live {
+			if c.added[addr] != expiries[i] {
+				continue
+			}
+			valid = append(valid, addr)
+			if !missing[i] {
+				kept = append(kept, addr)
+			}
+		}
+		live = valid
+		if len(live) == 0 {
+			return 0, nil
+		}
+		if _, err = remove(kept); err != nil {
+			return 0, err
+		}
+	}
+	for _, addr := range live {
+		delete(c.added, addr)
+	}
+	return len(live), nil
+}
+
 type directAnswerHeapItem struct {
 	addr        netip.Addr
 	expiresNano int64
@@ -397,6 +520,8 @@ type directAnswerCore struct {
 	nftBackoffUntil time.Time
 	lastNFTErr      error
 	resetEpoch      atomic.Uint64
+	restore         *directAnswerRestore
+	stopped         bool
 	// 写过的地址 → 集合里那个元素的到期时间。同一地址在剩余有效期足以覆盖新应答 TTL 时不重写;不够时删了重加
 	// (nft 对已存在的元素再加一次不会刷新超时)
 	added    map[netip.Addr]time.Time
@@ -422,20 +547,25 @@ func (c *directAnswerCore) epoch() uint64 {
 
 // syncFlagLocked 读开关文件:不在 → 关着(记录作废);内容变了 → 面板换过钥匙(期间清空过集合),记录作废。
 // 热路径(force=false)带 1s TTL 缓存,避免每条 DNS 应答都同步读盘;控制面(force=true)强制读最新状态。
-func (c *directAnswerCore) syncFlagLocked(now time.Time, force bool, readFile func(string) ([]byte, error)) bool {
+func (c *directAnswerCore) syncFlagLocked(now time.Time, force bool, readFile func(string) ([]byte, error)) (bool, error) {
 	if !force && !c.flagCheckedAt.IsZero() && !now.Before(c.flagCheckedAt) && now.Sub(c.flagCheckedAt) < directAnswerFlagCacheTTL {
-		return c.flagEnabled
+		return c.flagEnabled, nil
 	}
 	data, err := readFile(c.flagPath)
 	c.flagCheckedAt = now
 	if err != nil {
 		c.flagEnabled = false
+		// Only removal disables the feature and retires existing leases.
+		// A temporary read failure must not lose the record of installed keys.
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
 		c.added = nil
 		c.expiries = nil
 		c.flagKey = ""
 		c.nftBackoffUntil = time.Time{}
 		c.lastNFTErr = nil
-		return false
+		return false, nil
 	}
 	key := string(data)
 	if c.added == nil || key != c.flagKey {
@@ -446,7 +576,7 @@ func (c *directAnswerCore) syncFlagLocked(now time.Time, force bool, readFile fu
 		c.lastNFTErr = nil
 	}
 	c.flagEnabled = true
-	return true
+	return true, nil
 }
 
 func (c *directAnswerCore) pendingItemsLocked(items []directAnswerItem, candidates []DirectAnswer, now time.Time) []directAnswerItem {
@@ -509,6 +639,224 @@ func itemsContainAddr(items []directAnswerItem, addr netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// The nested nftables element list has a 16-bit length. 256 IPv6 keys with
+// timeouts use about 10 KiB and fit the bounded ENOENT recovery path as well.
+const directAnswerWriteChunk = 256
+
+type directAnswerRestore struct {
+	retry *time.Timer
+}
+
+func (c *directAnswerCore) stopRestoreLocked() {
+	if c.restore != nil && c.restore.retry != nil {
+		c.restore.retry.Stop()
+	}
+	c.restore = nil
+}
+
+// Missing means already clear. Other failures must reach the publisher:
+// when the panel preserves the flag key, an old archive would otherwise
+// repopulate revoked leases the next time the TUN is started.
+func (c *directAnswerCore) removeArchiveLocked() error {
+	err := os.Remove(c.statePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// Called only after nft acknowledged the complete flush. Even if removing
+// the archive fails, the writer must forget the leases no longer in nft.
+func (c *directAnswerCore) finishResetLocked() error {
+	c.resetEpoch.Add(1)
+	c.nftBackoffUntil = time.Time{}
+	c.lastNFTErr = nil
+	c.added = make(map[netip.Addr]time.Time)
+	c.expiries = c.expiries[:0]
+	return c.removeArchiveLocked()
+}
+
+// The archive is the retry journal. Keep it intact until the last ACK.
+// A new startup, shutdown or DNS reset invalidates any callback already in flight.
+func (c *directAnswerCore) restoreWith(clock func() time.Time, flush func([]directAnswerItem, time.Time) error) (int, error) {
+	if c.flagPath == "" {
+		return 0, nil
+	}
+	r := new(directAnswerRestore)
+	c.access.Lock()
+	c.stopRestoreLocked()
+	if c.stopped {
+		// A TUN recreated in this process also gets empty nft sets. Its
+		// previous generation's ACKs must not suppress the initial restore.
+		c.added, c.expiries = nil, nil
+		c.flagCheckedAt = time.Time{}
+		c.stopped = false
+	}
+	c.restore = r
+	c.access.Unlock()
+	return c.restoreAttempt(r, 0, clock, flush)
+}
+
+func (c *directAnswerCore) restoreAttempt(r *directAnswerRestore, attempt int, clock func() time.Time, flush func([]directAnswerItem, time.Time) error) (int, error) {
+	n, err := c.restoreArchive(r, clock, flush)
+	c.access.Lock()
+	defer c.access.Unlock()
+	if c.restore != r {
+		return n, err
+	}
+	if err == nil {
+		c.restore = nil
+		err = c.removeArchiveLocked()
+	} else if attempt < 3 {
+		// One timer, no retained snapshot. Refresh from the absolute expiry
+		// in the archive on each attempt. Shutdown merges any unfinished work.
+		r.retry = time.AfterFunc(directAnswerNFTBackoff<<attempt, func() {
+			_, _ = c.restoreAttempt(r, attempt+1, clock, flush)
+		})
+	}
+	return n, err
+}
+
+func (c *directAnswerCore) restoreArchive(r *directAnswerRestore, clock func() time.Time, flush func([]directAnswerItem, time.Time) error) (int, error) {
+	data, err := os.ReadFile(c.statePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	c.access.Lock()
+	if c.restore != r {
+		c.access.Unlock()
+		return 0, nil
+	}
+	enabled, err := c.syncFlagLocked(clock(), true, os.ReadFile)
+	key := c.flagKey
+	c.access.Unlock()
+	if !enabled {
+		return 0, err
+	}
+
+	// Decode outside the DNS writer lock. Revalidate the flag and membership
+	// for each chunk, allowing live answers and policy changes between ACKs.
+	entries := restorableEntries(data, key, clock())
+	batch := make([]directAnswerItem, 0, min(directAnswerWriteChunk, len(entries)))
+	count := 0
+	for len(entries) > 0 {
+		c.access.Lock()
+		if c.restore != r {
+			c.access.Unlock()
+			return count, nil
+		}
+		now := clock()
+		if enabled, err = c.syncFlagLocked(now, true, os.ReadFile); !enabled || key != c.flagKey {
+			c.access.Unlock()
+			return count, err
+		}
+		c.expireLocked(now)
+		batch = batch[:0]
+		for addr, expiry := range entries {
+			delete(entries, addr)
+			// Never evict a live lease to install an older snapshot. This
+			// also skips chunks already acknowledged on a previous attempt.
+			if len(c.added)+len(batch) >= directAnswerMaxEntries {
+				clear(entries)
+				break
+			}
+			if _, live := c.added[addr]; live || !WouldEnterKernel(addr) {
+				continue
+			}
+			if remaining := expiry.Sub(now); remaining >= time.Minute {
+				batch = append(batch, directAnswerItem{addr: addr, timeout: remaining})
+			}
+			if len(batch) == directAnswerWriteChunk {
+				break
+			}
+		}
+		if len(batch) > 0 {
+			var n int
+			n, err = c.writeBatchLocked(batch, now, flush)
+			count += n
+		}
+		c.access.Unlock()
+		if err != nil {
+			return count, err
+		}
+	}
+	return count, nil
+}
+
+func (c *directAnswerCore) saveWith(clock func() time.Time) error {
+	if c.flagPath == "" {
+		return nil
+	}
+	c.access.Lock()
+	defer c.access.Unlock()
+	if c.stopped {
+		return nil
+	}
+	pending := c.restore != nil
+	c.stopRestoreLocked()
+	if err := c.saveArchiveLocked(clock(), pending); err != nil {
+		if pending {
+			// Preserve merge semantics if shutdown is retried. Retire any
+			// previous timer and its in-flight callback unconditionally.
+			c.restore = new(directAnswerRestore)
+		}
+		return err
+	}
+	c.stopped = true
+	c.resetEpoch.Add(1)
+	return nil
+}
+
+func (c *directAnswerCore) saveArchiveLocked(now time.Time, pending bool) error {
+	enabled, err := c.syncFlagLocked(now, true, os.ReadFile)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return c.removeArchiveLocked()
+	}
+	added := c.added
+	if pending {
+		data, err := os.ReadFile(c.statePath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if old := restorableEntries(data, c.flagKey, now); len(old) > 0 {
+			// Fresh DNS answers take precedence over uncommitted leases.
+			merged := make(map[netip.Addr]time.Time, min(directAnswerMaxEntries, len(added)+len(old)))
+			for addr, expiry := range added {
+				if expiry.Sub(now) >= time.Minute {
+					merged[addr] = expiry
+				}
+			}
+			for addr, expiry := range old {
+				if len(merged) >= directAnswerMaxEntries {
+					break
+				}
+				if _, live := added[addr]; !live && WouldEnterKernel(addr) {
+					merged[addr] = expiry
+				}
+			}
+			added = merged
+		}
+	}
+	if len(added) == 0 {
+		return c.removeArchiveLocked()
+	}
+	data, err := encodeDirectAnswerState(c.flagKey, now, added)
+	if err != nil {
+		return err
+	}
+	tmp := c.statePath + ".tmp"
+	if err = os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, c.statePath)
 }
 
 // Plan capacity evictions before touching nftables. Popping an active heap
@@ -654,6 +1002,7 @@ func (c *directAnswerCore) recordWith(
 		return 0, nil
 	}
 	// 先挑出入口会送进内核的地址:大多数应答一个都没有,不用去抢锁或读开关文件
+	routes := currentRouteSets.Load()
 	var candBuf [8]DirectAnswer
 	candidates := candBuf[:0]
 	for _, answer := range answers {
@@ -667,12 +1016,23 @@ func (c *directAnswerCore) recordWith(
 	}
 	c.access.Lock()
 	defer c.access.Unlock()
-	if checkEpoch && c.resetEpoch.Load() != epoch {
+	if c.stopped || (checkEpoch && c.resetEpoch.Load() != epoch) {
 		return 0, nil
 	}
 	// 1s TTL 缓存保护下绝不每包读盘；超过 1s 最多重读一次以感知面板换钥匙/清空集合
-	if !c.syncFlagLocked(now, false, readFile) {
-		return 0, nil
+	if ok, err := c.syncFlagLocked(now, false, readFile); !ok {
+		return 0, err
+	}
+	// A rule-set reload may have removed an address while this DNS reply
+	// waited for a prune batch. Do not put the retired key straight back.
+	if routes != currentRouteSets.Load() {
+		valid := candidates[:0]
+		for _, candidate := range candidates {
+			if WouldEnterKernel(candidate.Addr) {
+				valid = append(valid, candidate)
+			}
+		}
+		candidates = valid
 	}
 	// 优先过滤已在 added 中且剩余有效期足以覆盖新应答 TTL 的地址，全命中时直接返回不做 netlink
 	var itemBuf [8]directAnswerItem
@@ -684,4 +1044,70 @@ func (c *directAnswerCore) recordWith(
 		return 0, c.lastNFTErr
 	}
 	return c.writeBatchLocked(items, now, flush)
+}
+
+// TunFlowBatch groups exactly the original tuples of the selected TUN trackers.
+// A WAN change can retire many trackers at once. ConntrackDeleteFilter dumps
+// the entire family on every call, so pass it just one filter per family.
+type TunFlowBatch struct {
+	v4, v6 tunFlowSet
+}
+
+type tunFlowSet map[tunFlowKey]struct{}
+
+type tunFlowKey struct {
+	source, destination netip.AddrPort
+	udp                 bool
+}
+
+func (b *TunFlowBatch) Add(network string, source, destination netip.AddrPort) {
+	if (network != "tcp" && network != "udp") || !source.IsValid() || !destination.IsValid() {
+		return
+	}
+	src := source.Addr().Unmap().WithZone("")
+	dst := destination.Addr().Unmap().WithZone("")
+	if src.Is4() != dst.Is4() {
+		return
+	}
+	set := &b.v4
+	if src.Is6() {
+		set = &b.v6
+	}
+	if *set == nil {
+		*set = make(tunFlowSet)
+	}
+	(*set)[tunFlowKey{netip.AddrPortFrom(src, source.Port()), netip.AddrPortFrom(dst, destination.Port()), network == "udp"}] = struct{}{}
+}
+
+func (s tunFlowSet) matches(srcIP, dstIP []byte, srcPort, dstPort uint16, udp bool) bool {
+	src, ok := netip.AddrFromSlice(srcIP)
+	if !ok {
+		return false
+	}
+	dst, ok := netip.AddrFromSlice(dstIP)
+	if !ok {
+		return false
+	}
+	_, ok = s[tunFlowKey{netip.AddrPortFrom(src.Unmap(), srcPort), netip.AddrPortFrom(dst.Unmap(), dstPort), udp}]
+	return ok
+}
+
+func (b *TunFlowBatch) forgetWith(remove func(ipv6 bool, filter tunFlowSet) (uint, error)) (uint, error) {
+	var total uint
+	var errs error
+	for family, set := range [2]tunFlowSet{b.v4, b.v6} {
+		if len(set) != 0 {
+			n, err := remove(family == 1, set)
+			total += n
+			errs = errors.Join(errs, err)
+		}
+	}
+	return total, errs
+}
+
+// ForgetFlow 删掉一条连接在连接跟踪表里的记录(按原方向的五元组)。network 是 tcp / udp
+func ForgetFlow(network string, source, destination netip.AddrPort) (uint, error) {
+	var batch TunFlowBatch
+	batch.Add(network, source, destination)
+	return batch.Forget()
 }
