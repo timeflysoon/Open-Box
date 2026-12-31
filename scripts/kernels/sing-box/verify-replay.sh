@@ -36,6 +36,7 @@ sb = (doc.get("kernels") or {}).get("sing-box") or {}
 up = sb.get("upstream") or {}
 fields = {
     "SB_UPSTREAM_URL": up.get("url", ""),
+    "SB_UPSTREAM_UPSTREAM_URL": up.get("upstream_url", ""),
     "SB_UPSTREAM_ASSET": up.get("asset", ""),
     "SB_UPSTREAM_SHA256": up.get("sha256", ""),
     "SB_UPSTREAM_TOP": up.get("top_dir", ""),
@@ -96,7 +97,14 @@ OFFICIAL="$WORK/source.tar.gz"
 if [ -n "${OPENBOX_SINGBOX_SOURCE_ARCHIVE:-}" ]; then
   cp "$OPENBOX_SINGBOX_SOURCE_ARCHIVE" "$OFFICIAL"
 else
-  fetch "$SB_UPSTREAM_URL" "$OFFICIAL" 4 5
+  if ! curl -fsSL --retry 2 --connect-timeout 20 --max-time 300 -o "$OFFICIAL.part" "$SB_UPSTREAM_URL"; then
+    rm -f "$OFFICIAL.part"
+    [ -n "${SB_UPSTREAM_UPSTREAM_URL:-}" ] || die "下载失败:$SB_UPSTREAM_URL"
+    info "固定 Release 暂无官方源码包，改从官方源下载"
+    fetch "$SB_UPSTREAM_UPSTREAM_URL" "$OFFICIAL" 4 5
+  else
+    mv "$OFFICIAL.part" "$OFFICIAL"
+  fi
 fi
 verify_sha "$OFFICIAL" "$SB_UPSTREAM_SHA256" "$SB_UPSTREAM_ASSET"
 

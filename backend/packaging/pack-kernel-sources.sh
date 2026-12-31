@@ -43,13 +43,24 @@ sha256_of() {
   else openssl dgst -sha256 "$1" | sed 's/.*= *//'; fi
 }
 
-fetch_verify() { # fetch_verify <url> <dest> <sha> <label>
-  _url=$1; _dest=$2; _want=$3; _label=$4
+fetch_verify() { # fetch_verify <url> <dest> <sha> <label> [fallback-url]
+  _url=$1; _dest=$2; _want=$3; _label=$4; _fallback=${5:-}
   info "下载 $_label"
-  curl -fsSL --retry 3 --connect-timeout 20 --max-time 300 -o "$_dest.part" "$_url" || die "下载失败:$_url"
+  if ! curl -fsSL --retry 3 --connect-timeout 20 --max-time 300 -o "$_dest.part" "$_url"; then
+    [ -n "$_fallback" ] || die "下载失败:$_url"
+    info "固定 Release 暂无 $_label，改从官方源下载"
+    rm -f "$_dest.part"
+    curl -fsSL --retry 3 --connect-timeout 20 --max-time 300 -o "$_dest.part" "$_fallback" || die "下载失败:$_url / $_fallback"
+  fi
   mv "$_dest.part" "$_dest"
   _got=$(sha256_of "$_dest")
   [ "$_got" = "$_want" ] || die "$_label SHA256 不匹配: got $_got want $_want"
+}
+
+publish_official() { # publish_official <archive> <asset>
+  # 固定 Release 首次发布新版本时，官方源码包也随本次构建补传，后续重放只认这份自有资产。
+  cp "$1" "$OUT/$2"
+  printf '%s  %s\n' "$3" "$2" > "$OUT/$2.sha256"
 }
 
 pack_one() { # pack_one <asset> <top_dir> <tree> <sha_out_dir>
@@ -77,7 +88,8 @@ eval "$LOCK_TOP"
 
 if [ "$WHICH" = sing-box ] || [ "$WHICH" = all ]; then
   _archive="$WORK/$SINGBOX_UPSTREAM_ASSET"
-  fetch_verify "$SINGBOX_UPSTREAM_URL" "$_archive" "$SINGBOX_UPSTREAM_SHA256" "$SINGBOX_UPSTREAM_ASSET"
+  fetch_verify "$SINGBOX_UPSTREAM_URL" "$_archive" "$SINGBOX_UPSTREAM_SHA256" "$SINGBOX_UPSTREAM_ASSET" "${SINGBOX_UPSTREAM_UPSTREAM_URL:-}"
+  publish_official "$_archive" "$SINGBOX_UPSTREAM_ASSET" "$SINGBOX_UPSTREAM_SHA256"
   _marker="$WORK/singbox.path"; _wmarker="$WORK/singbox.work"
   (
     set -eu
@@ -104,7 +116,8 @@ fi
 
 if [ "$WHICH" = mihomo ] || [ "$WHICH" = all ]; then
   _archive="$WORK/$MIHOMO_UPSTREAM_ASSET"
-  fetch_verify "$MIHOMO_UPSTREAM_URL" "$_archive" "$MIHOMO_UPSTREAM_SHA256" "$MIHOMO_UPSTREAM_ASSET"
+  fetch_verify "$MIHOMO_UPSTREAM_URL" "$_archive" "$MIHOMO_UPSTREAM_SHA256" "$MIHOMO_UPSTREAM_ASSET" "${MIHOMO_UPSTREAM_UPSTREAM_URL:-}"
+  publish_official "$_archive" "$MIHOMO_UPSTREAM_ASSET" "$MIHOMO_UPSTREAM_SHA256"
   _tree="$WORK/mihomo-tree"
   PYTHON="$PYTHON_BIN" sh "$REPO/scripts/kernels/mihomo/prepare-source.sh" "$_archive" "$_tree" "$GO_BIN" >&2 \
     || die "mihomo 补丁重放失败"
