@@ -15,15 +15,15 @@
 
 ## 2. 对齐口径
 
-- 除 A~E、G~J 外,其余部分均须与上游对齐;main 没有其他自有键,也没有其他有意缺失的键。
+- 除 A~I 外,其余部分均须与上游对齐;main 没有其他自有键,也没有其他有意缺失的键。
 - 涉及前后端依赖的,前、后端分别对齐上游,确保依赖完整、兼容、协同运行正常。
-- A~E、G~J 优先于对齐规则:同步上游时不改回、不补回;核对键集和引用时不当作缺失、多余或错误。
+- A~I 优先于对齐规则:同步上游时不改回、不补回;核对键集和引用时不当作缺失、多余或错误。
 - 拿不准的地方不要停:按「对齐最新上游」定结论;反推不出就换方法继续反推(看 dist 的键与结构、跑上游基准面板观察实际行为、真机核对)。只有触碰红线才停。
 - 对账方法:`panel/scripts/cmp-upstream-i18n.py`(键集)、`panel/scripts/cmp-upstream-refs.py`(引用)。注意「main 引用、上游未引用」这个方向**不可采信**:dist 压缩后键名走短名映射,字面量 grep 不到。
 
 ### 2.1 逐项对齐的三条规则（硬规则）
 
-1. 除 A~E、G~J 外，所有项都先对齐 462 明文。
+1. 除 A~I 外，所有项都先对齐 462 明文。
 2. 462 与 511 不一致的，按 511 行为做增量调整，验收只认 511。
 3. 462 没有、511 才有的功能，直接看 511 行为，做等效自构。
 
@@ -42,83 +42,66 @@
 - 真机测试每个场景都要附包装脚本的命中记录（调用次数和入参）；零命中的场景无效，需重做。
 - 改动先出 `.patch` 放 `E:\Projects`，维护者验证后才推送；不自行 commit / push。
 
-## 3. 有意例外 A~E、G~J
+## 3. 有意例外 A~I
 
-A~E、G~J 均为「与上游对齐」的例外,**优先于对齐规则**:同步上游时不要改回,也不要补回;核对键集时不得当作缺失、多余或错误。
+> 原例外 F（cleanup / vterm 记账）已取消：uninstall.sh 的 cleanup 块、cleanup 子命令、internal/cleanup 包、vterm 落盘记账（terminal-net）及其 Recover/Guard 一并撤掉，虚拟终端按 526 真机行为实现，脚本对齐 526。原 G、H 已依次改为 F、G。
 
-### A. 键保留,main 有意不引用
+**有意例外（A~I 均为「与上游对齐」的例外，优先于对齐规则；同步上游时不要改回，也不要补回；核对键集时不得当作缺失、多余或错误）**
+
+### A. 键保留，main 有意不引用
 - 激活码类、comingSoon 的键。
-- 教程类键(tutorialButton / tutorialHint / tutorialChecking / tutorialCheckFailed):后端设置页顶部不放「使用教程」按钮(YouTube 图标),也不做教程视频列表相关的面板与后端。
-- marketPromo、aiRelayLabel、aiRelaySubscription、aiRelayOnDemand(上游已不引用,main 也不引用)。
+- 教程类的键（tutorialButton / tutorialHint / tutorialChecking / tutorialCheckFailed）：后端设置页顶部不放「使用教程」按钮（YouTube 图标），也不做教程视频列表相关的面板与后端。
+- marketPromo、aiRelayLabel、aiRelaySubscription、aiRelayOnDemand（上游已不引用，main 也不引用）。
 
-### B. 键保留,但 main 的显示或代码有意不同
-- 链式代理空状态:不显示「安格超市」链接。上游的「没有住宅 IP？去 安格超市 买一个」在 main 是「还没有链式代理。」(键 `chainProxyEmptyHint`);`ChainProxyManager.vue` 若出现 `chainProxyEmptyHintSuffix` 或该链接,删掉这处引用,**键保留**。
-  现状:`chainProxyEmptyHintSuffix` 三语都在、取值照上游(`en` 是空串、`zh` 买一个、`zh-tw` 買一個),但没有任何组件引用它。它的 `en` 就是空串,所以 `verify-i18n.py` 用 `EMPTY_OK` 只对它放行空值检查,别的键仍不许空。
-- 订阅空状态:与上一条同源,也是「不显示安格超市」。订阅管理页与代理页「订阅」标签的空状态统一为「还没有订阅。」/「還沒有訂閱。」/「No subscriptions yet.」(键 `subscriptionEmptyHint`);`subscriptionEmptyHintSuffix` 保留但不再引用。`MarketLink.vue` 与 `constant/market.ts` 已删除,`marketName` 键保留但不引用;同步上游时这几个文件或引用若又回来,删掉。
-  核对口径:上游引用而 main 不引用 `marketName` / `subscriptionEmptyHintSuffix` 属 B 类预期,`cmp-upstream-refs.py` 会打 `[例外B]`;`subscriptionEmptyHint` 的取值差异也已登记在 `verify-i18n.py` 的 `VALUE_DIFF_OK`。
-- 概览页顶部文案:「机场、VPS 安格超市 | 原生住宅 IP TOPIP」不显示,改为「Open-Box <本机安装版本>」,与后端设置内核卡片标题的版本号一致(不查线上发布,不带 Latest 字样);「AI 中转站 · 订阅服务 SUPERDOOR | 按需付费 OPENDOOR」不显示,改为当前运行内核的版本号,与内核卡片完全一致(`sing-box-<版本>` / `mihomo-<版本>`,两处共用 `panel/src/helper/kernelVersionText.ts`),切换内核后跟着变。
-  后端侧:`overview-links` 有意不做;`internal/api/activation` 的 `defaults.left` / `defaults.right` 给这两个值。
+### B. 键保留，但 main 的显示或代码有意不同
+- 链式代理空状态：不显示「安格超市」链接。文案「没有住宅 IP？去 安格超市 买一个」改成「还没有链式代理。」（键 `chainProxyEmptyHint`）；`ChainProxyManager.vue` 若出现 `chainProxyEmptyHintSuffix` 或该链接，删除这处引用，键保留。
+- 概览页顶部文案：
+  - 「机场、VPS 安格超市 | 原生住宅 IP TOPIP」改为「Open-Box <本机安装版本>」，与后端设置内核卡片标题的版本号一致。
+  - 「AI 中转站 · 订阅服务 SUPERDOOR | 按需付费 OPENDOOR」改为当前运行内核的版本号，与后端设置内核卡片完全一致。
+- 现状补充：订阅空状态同样不显示安格超市（`subscriptionEmptyHint`）；`subscriptionEmptyHintSuffix`、`marketName` 保留但不引用；`MarketLink.vue` 与 `constant/market.ts` 已删除。`verify-i18n.py` 的 `EMPTY_OK` 对 `chainProxyEmptyHintSuffix` 放行空值检查，`VALUE_DIFF_OK` 登记了 `subscriptionEmptyHint`。
 
-### C. 整体不做:键、面板、后端、core 全部没有
-- 「业务优选」一切都不要:设置页「业务优选」卡、概览页「业务优选」统计卡、内核按连接证据选路,以及对应的接口、档案字段和三语键。
-- 按前缀识别,上游以后新增同类的键也不补:businessOverview*、businessPreference*、businessSettingsHelp*、businessReliabilityHalfLife、businessPerformanceTtl、bandwidthHelpCurrentBusiness。
-- `ipTypeBusiness`(商业宽带)与业务优选无关,照常按上游保留。
-- 核对键集和引用时,把以上键从「缺失」中剔除。
+### C. 整体不做：键、面板、后端、core 全部没有
+- 「业务优选」一切都不要：设置页「业务优选」卡、概览页「业务优选」统计卡、内核按连接证据选路，以及对应的接口、档案字段和三语键。
+- 按前缀识别，上游以后新增同类的键也不补：businessOverview*、businessPreference*、businessSettingsHelp*、businessReliabilityHalfLife、businessPerformanceTtl、bandwidthHelpCurrentBusiness。
+- ipTypeBusiness（商业宽带）与业务优选无关，照常按上游保留。
+- 核对键集和引用时，把以上键从「缺失」中剔除。
 
 ### D. 整体移除「客户端下载卡」
-- 范围:卡片本体、组件(`ClientDownloadsCard.vue` 一类)、接口、i18n 键(`clientDownload*` 全部,含 `clientDownloadFastWith`)、后端与 core 实现,不得有任何相关残留。
-- 上游 dist 里仍有这块,同步时不要补回,也不要只删 DownMan 那一行而留下整张卡。
-- 核对:`grep -rn "clientDownload\|DOWNMAN" panel/src backend core` 必须为空;这些键同样从「缺失」中剔除。
+- 范围：组件（`ClientDownloadsCard.vue` 一类）、接口、i18n 键（`clientDownload*` 全部，含 `clientDownloadFastWith`）、后端与 core 实现，不得有任何相关残留。
+- 核对：`grep -rn "clientDownload\|DOWNMAN" panel/src backend core` 必须为空；核对键集和引用时，这些键同样从「缺失」中剔除。
 
-### E. main 独有的后增功能,完整保留
-上游没有;同步上游时不要当成「多出来的偏差」删掉、覆盖或破坏。
-- **「不进 FakeIP 的域名」(档案 `dns.fakeIpFilter`)**:DNS 页第 2 张卡,条目原样写进 mihomo 的 `fake-ip-filter`(rule 模式写法),不做自动转换。仅适用于 mihomo;切到 sing-box 时整卡置灰(`panel/src/components/dns/DnsFakeIpFilterCard.vue` 的 `notMihomo`)。**sing-box 配置里没有对应规则是预期设计,不是功能缺失,严禁补充。** 校验在 `backend/internal/fakeipfilter`,渲染在 `backend/internal/mihomo/dnsconfig.go`;引用未注册的规则集时渲染跳过并进 `Warnings`,不让内核起不来。
-- **节点端口(档案 `nodePorts`)**:一个节点一个本地监听端口,流量直连该节点、绕过所有分流;与「共享网络」(`profile.servers`)不是一回事。**mihomo 与 sing-box 两种内核下均须正常工作**:mihomo 侧并入现有 `listeners`,sing-box 侧渲染成「入站 + inbound 路由规则」且必须排在全局 `action:sniff` 之后。校验在 `backend/internal/nodeport`;监听非本机时认证必填。
-- 六条与上游不一致的语义(维护者已确认,不要「修正」):左右栏一一对应、左栏随订阅实时同步、右栏保存后固定不变、失效节点只是不通、端口持久不按序号重算、监听 0.0.0.0 必须设认证。
-- 回归测试落点:节点端口 sing-box = `core/internal/config/nodeport_e2e_test.go`,mihomo = `backend/internal/mihomo/buildconfig_test.go`;fakeIpFilter = `core/internal/config/fakeipfilter_singbox_test.go`(sing-box 产物里一条都不出现)与 `fakeipfilter_test.go`(mihomo)。
-- 三语里另有一批自研键(`dnsFakeIpFilter*`、节点端口相关等),上游没有,保留。
+### E. main 独有的后增功能，完整保留
+- 「节点端口」与「不进 FakeIP 的域名 fake-ip-filter」，功能、i18n 键及全部关联实现不得因对齐上游而被删除、覆盖或破坏。
+- 「节点端口」同时适用于 mihomo 与 sing-box 内核，两种内核下均须正常工作。
+- 「不进 FakeIP 的域名 fake-ip-filter」仅适用于 mihomo 内核，切到 sing-box 时卡片置灰。sing-box 配置中不存在对应规则属于预期设计，不是功能缺失，严禁补充。
+- 六条与上游不一致的语义（维护者已确认，不要「修正」）：左右栏一一对应、左栏随订阅实时同步、右栏保存后固定不变、失效节点只是不通、端口持久不按序号重算、监听 0.0.0.0 必须设认证。
 
-### G. 整体不做:添加自定义 DNS(备用 DNS)
-- `customDnsAdd` 键及三语文案 main 不补;面板不做「添加 DNS」按钮,不支持给同一处再加备用 DNS(上游存为 `fallbacks`,上限 4 条),也不改 DNS 相关后端;节点自定义 DNS 维持现有单条行为。
-- 核对键集和引用时,`customDnsAdd` 从「缺失」中剔除(`verify-i18n.py` 的 `MISSING_PREFIXES` 已含);上游以后新增同类的备用 DNS 键也不补,发现新的就加进那份前缀表。
-- `dnsUpstreamAdd`(上游 DNS / 地区组那套「添加 DNS 上游」,见 `DnsUpstreamCard.vue`、`ShareRegionDnsList.vue`)是**另一个键**,与本节无关,照常按上游保留、引用。
-- 原因:涉及 DNS 底层,mihomo 与 sing-box 都要实测;sing-box 的 `domain_resolver` 只能挂一台,**备用没有对应写法**;收益只是备用容灾,不值得。
-- 若以后要做,单独立项:先查清两种内核对备用 DNS 的支持,再在 mihomo 与 sing-box 下分别实测。
+### F. 整体不做：「添加 DNS」按钮（customDnsAdd）
+- 订阅、终端分流、链式代理三处自定义 DNS 保持单条，不加「添加 DNS」按钮、不支持备用 DNS。
+- customDnsAdd 键在简体、繁体、English 三语里都不要。对账时它不算缺失，再出现就删。
+- dnsUpstreamAdd（地区组、「DNS 设置」页）是另一个键，照常保留。
 
-### H. 整体不做:多 WAN 出口管理
-- 范围:上游 v0.1.512 起新增的多 WAN 出口管理整体不做。后端不实现候选 WAN 探测、mwan3/ubus/uci 读取、策略路由表/nftables 标记/Netlink 监听、WAN 出口绑定与自动故障切换、WAN 出口状态/摘要/事件、内核出口映射、备份导入后下发 WAN 出口映射;不新增 `/api/openbox/wan-exits*` 等接口或响应字段。
-- 前端与三语:不做多 WAN 管理页面、卡片、候选 WAN 选择、WAN 状态/摘要、WAN 专属提示与三语键 (`multiWan*` / `wanExit*` / `wanExits*` / `preferredWan*` 等);上游以后新增同类键也不补,按缺失项剔除(已加入 `panel/scripts/verify-i18n.py` 的 `MISSING_PREFIXES`)。API Key 权限模块说明 `apiKeysModules.subscriptions.desc` 去掉「多 WAN 出口配置」(三语同步,已列入 `VALUE_DIFF_OK` 例外 H)。
-- 档案/备份兼容:上游 profile 或备份带 `wanExits`、`wanExitsConfig`、`preferredWan` 等多 WAN 字段时忽略并剥离,不校验报错、不落库、不导出;现有备份导入不因它们失败。
-- 脚本里的无状态多 WAN 清理(`openbox_clear_wan_rules`):照抄上游 526。它只删 Open-Box 受管的策略路由、nft 表并还原 sysctl,没有多 WAN 时什么也不做,不算实现多 WAN 管理。`openwrt/initd/openbox`、`debian/bin/openbox-ctl`、`scripts/uninstall.sh`、`scripts/update.sh` 四处必须逐字一致,并保留等价的一致性校验(自研后端是 `backend/internal/system/scriptparity_test.go`)。H 的 grep 核对范围(`panel/src backend core`)不包含脚本,不受影响。
-- 不算多 WAN、仍照做:v0.1.512 订阅代理出口与「无出口」提示胶囊;v0.1.513 通用并发手动测速排队与状态反馈(多 WAN 定时计划/切网除外);v0.1.516 通用连接采集边界修复(多 WAN 出口摘要除外);v0.1.521 其余性能项(多 WAN Netlink/Reconcile 除外);现有 i18n 里关于 mwan3 的兼容说明(bypass 端口/终端分流)保留,不代表实现多 WAN 管理。
-- 核对:`grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 应无多 WAN 管理实现;已有 `mwan3` 兼容帮助文案除外。
-- 原因:没有多 WAN / mwan3 真机可验证;WAN 切换与策略路由由 OpenWrt mwan3 / 系统网络层负责,不属于代理面板核心能力。
+### G. 整体不做：多 WAN 出口管理
+- 范围：上游 v0.1.512 起新增的多 WAN 出口管理整体不做。不实现候选 WAN/接口探测、mwan3/ubus/uci 读取、策略路由表/nftables 标记/Netlink 监听、WAN 出口绑定与自动切换、WAN 出口状态/摘要/事件、内核出口映射及备份导入后的 WAN 出口下发；不新增相关接口、面板、档案/备份字段和三语键。
+- 兼容：上游 profile / 备份带 wanExits、wanExitsConfig、preferredWan 等多 WAN 字段时忽略并剥离，不校验报错、不落库、不导出；现有备份导入不因它们失败。
+- 不属于 G、照常做：订阅代理出口与「无出口」提示胶囊；通用手动测速排队与状态反馈（多 WAN 定时计划/切网除外）；通用连接采集边界修复（多 WAN 出口摘要除外）；v0.1.521 其余性能项（多 WAN Netlink/Reconcile 除外）；现有 mwan3 兼容帮助文案保留，不代表实现多 WAN 管理。
+- 脚本里的无状态多 WAN 清理（openbox_clear_wan_rules）：照抄上游 526。它只删 Open-Box 受管的策略路由、nft 表并还原 sysctl，没有多 WAN 时什么也不做，不算实现多 WAN 管理。openwrt/initd/openbox、debian/bin/openbox-ctl、scripts/uninstall.sh、scripts/update.sh 四处必须逐字一致，并保留等价的一致性校验。G 的 grep 核对范围（panel/src backend core）不包含脚本，不受影响。
+- 核对：grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core 应无多 WAN 管理实现；上游以后出现多 WAN 三语键时加入 verify-i18n.py 的 MISSING_PREFIXES，不补三语。
+- 原因：没有多 WAN / mwan3 真机可验证，WAN 切换与策略路由由 OpenWrt mwan3 / 系统网络层负责，不属于代理面板核心能力。
 
-### I. LICENSE、授权/激活码、签名与验签:一律不作为前置条件
+### H. 不设 LICENSE / 签名类强制限制
+- LICENSE 文件、授权/激活码校验、签名与验签，在 main 上一律不作为发布、安装、升级、启动或使用功能的前置条件。缺失或校验不通过时，不得报错退出、拒绝安装、禁用或降级功能。
+- sha256 等完整性校验照常保留，不属于本条限制。
+- 同步上游时这几处不要改回：`.github/workflows/release-backend.yml` 的必备文件清单（不含 LICENSE）、`scripts/bundle-geodata.py` 的断言（不要求 LICENSE）、`backend/packaging/build-geodata.sh` 的 `ensure_license`（只提示不挡）、`backend/internal/api/activation`（无需激活）。
 
-> LICENSE 文件、授权/激活码校验、签名与验签,在 main 上一律不作为发布、安装、升级、启动或使用功能的前置条件。缺失或校验不通过时,不得报错退出、拒绝安装、禁用或降级功能。
+### I. 内核与 geodata 的实现差异
+- mihomo：上游直接改源码；main 为「官方源码 + 补丁集」（`scripts/kernels/mihomo/`）。
+- 业务优选：两个内核均已删除（例外 C）。
+- geodata：main 自行从 MetaCubeX 源码编译，version/date 与上游不同。
+- 其余（含版本、发布/安装/缓存格式）按对齐上游 v0.1.526 处理，另有例外的除外。
+- 多 WAN 出口管理（例外 G）上游 v0.1.512 起才有，main 两个内核的补丁集里从来没有，无需删。
 
-- 适用环节:发布(CI/打包校验)、安装(install.sh)、升级(update.sh、面板更新)、启动(面板/内核)、使用功能(面板/后端/核心),全部适用。
-- **发布**:只强制 `manifest.json`、`geodata.tar.gz`、`SOURCE.txt` 三个;`LICENSE` 有就带、没有不挡发布(`build-geodata.sh` 的 `ensure_license` 只是顺手取一份,取不到只提示)。不要求签名、验签、签名文件。
-- **安装/升级**:`install.sh` / `update.sh`(526 原文,不改)不因缺 LICENSE、缺签名文件、验签失败而拒绝安装或升级;包里没有 LICENSE 不是错误。
-- **授权/激活码**:main 不做授权/激活码校验(激活接口固定返回「无需激活」),以后也不加;上游若新增相关门禁不跟。
-- **使用**:面板/后端/核心运行时不得因缺 LICENSE、未签名/验签失败、无授权码而限制功能、拒绝启动或降级。
-- 例外:`geodata.Store` 按 manifest 逐成员核 sha256、发布资产 sha256 校验属数据完整性校验,不是签名/验签,保留。
-- 以后同步上游时,上游新加的 LICENSE、授权/激活、签名、验签类门禁(任一环节)都不跟,发现就从校验里去掉。
-- 同步上游时这几处不要改回:`.github/workflows/release-backend.yml` 的必备文件清单(不含 LICENSE)、`scripts/bundle-geodata.py` 的断言(不要求 LICENSE)、`backend/packaging/build-geodata.sh` 的 `ensure_license`(只提示不挡)、`backend/internal/api/activation`(无需激活)。
-
-### J. 内核与 geodata 的实现差异
-
-以下是 main 与上游 v0.1.526 的有意差异（优先于对齐规则，同步上游时不要改回）：
-1. **mihomo 内核**：上游直接改源文件；main 拆成「官方源码 + 补丁集」（`scripts/kernels/mihomo/`：官方源码 + overlay + 8 个主题补丁 + deps 分叉补丁重放）。
-2. **业务优选**：mihomo 和 sing-box 两个内核都已删除（对应例外 C，批次 5）。
-3. **geodata**：main 从 MetaCubeX 源码自行编译，所以 version/date 与 526 不同属正常现象。
-
-仍与上游对齐：
-- sing-box 同为「官方源码 + 补丁集」，版本一致（现 `1.14.4-openbox-72`）。
-- geodata 的发布、安装、缓存格式一致（geodata.tar.gz + manifest.json、data/geo-cache、geoDate RFC3339）。
-- 其余功能和改动，除例外清单另有规定外，按对齐上游处理。
-- 多 WAN 出口管理（例外 H）上游 v0.1.512 起才有，main 两个内核的补丁集里从来没有，无需删。
+除 A~I 外，main 没有其他自有键，也没有其他有意缺失的键；其余内容全部与上游对齐。
 
 ### 非例外但属 main 独有的项（汇总，免得以后搞错）
 
@@ -132,9 +115,9 @@ A~E、G~J 均为「与上游对齐」的例外,**优先于对齐规则**:同步�
 ## 4. 跟进上游的流程
 
 1. 在 `catch-up-upstream` 拉取上游最新 release;从 `panel/dist` 提取键集与引用。
-2. 与 main 对比,先按 A~E、G~J 剔除例外,再处理差异。
+2. 与 main 对比,先按 A~I 剔除例外,再处理差异。
 3. 前、后端分别对齐;改动以 patch 交付,基于最新 `origin/main`。
-4. 合并后复核:A~E、G~J 没被改回(D 的 grep 为空;E 两项功能在,fake-ip-filter 在 sing-box 下仍置灰且没生成规则;G 的 `customDnsAdd` 三语里没有、`grep -rn "customDnsAdd" panel/src backend core` 为空,别拿 `customDns`(单条 DNS 的 helper,`helper/customDns.ts`)或 `fallbacks`(评分长文案里就有这个词)当关键字;H 的 `grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 为空)。
+4. 合并后复核:A~I 没被改回(D 的 grep 为空;E 两项功能在,fake-ip-filter 在 sing-box 下仍置灰且没生成规则;F 的 `customDnsAdd` 三语里没有、`grep -rn "customDnsAdd" panel/src backend core` 为空,别拿 `customDns`(单条 DNS 的 helper,`helper/customDns.ts`)或 `fallbacks`(评分长文案里就有这个词)当关键字;G 的 `grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 为空)。
 5. **三语取值**:简体、繁中、English 都取同一最新版本 `panel/dist` 里的对应语言包,三者互不相同(v0.1.511:`zh` md5 `1253d4ea`(简体)、`zh-tw` `b0c4e520`(繁体)、`en` `ca559c6c`)。解压时按 `zh-tw-` 优先匹配;用 `${f%%-*}` 这类截断会把 `zh-tw-*.js` 写成 `zh.js` 并覆盖简中,曾因此误判「511 的简中被繁体覆盖」,不要再用那种写法。
 6. **改完 i18n 必须跑闸门**:`python panel/scripts/verify-i18n.py --upstream <解压后的目录>`,退出码 0 才算对齐。它查三语键集一致、占位符逐语言对照上游、空值/重复键、繁简特征反串,并把「已知缺键」放在 `panel/scripts/i18n-pending.txt`——补完一个删一行,清空即完全对齐。
    比对上游之前它先验上游那三份本身:zh 若命中繁体特征字、或 zh 与 zh-tw 解析结果完全相同,直接报错——喂错包会把两千多条文案误判成「不一致」,先挡住比事后排查省事。
