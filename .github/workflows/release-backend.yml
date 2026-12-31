@@ -493,6 +493,8 @@ jobs:
           set -eu
           # 每个架构各有一份 SHA256SUMS(只有一行,指自己的包);合并成一份,按文件名排序
           cat dist/*/SHA256SUMS | sort -k2 > SHA256SUMS
+          # 各架构目录下的 SHA256SUMS 已合并完,先删掉,否则下面整目录 mv 时会撞上刚建的 ./SHA256SUMS
+          rm -f dist/*/SHA256SUMS
           # 包挪到当前目录,合并后的 SHA256SUMS 才对得上(里面写的是不带目录的文件名)
           # artifact 里有什么就搬什么:整包、ipk/apk、组件资产与清单、各自的 .sha256、SHA256SUMS
           mv dist/*/* .
