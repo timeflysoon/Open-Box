@@ -111,8 +111,8 @@ A~E、G~I 均为「与上游对齐」的例外,**优先于对齐规则**:同步�
 
 以下不属于例外字母，但确实是 main 与 526 不同的地方，统一记在这里，改代码/同步上游时对照：
 
-1. **mihomo 内核拆分**：main 自己拆的 mihomo 内核（把例外不需要的从内核里去掉），不照搬 526 的二进制。sing-box 内核是 main 自己从源头编译，行为对齐 526，不算偏离。
-2. **geodata 内容来源**：main 自己从 MetaCubeX 源码编译（version/date 与 526 不同）；发布/安装/缓存格式已对齐 526（geodata.tar.gz + manifest.json、data/geo-cache 按需解包 + .version、geoDate 为 RFC3339）。`geodata.Store` 按需解包是 526 自己的行为，不算独有。
+1. **内核（mihomo / sing-box）**：main 的 mihomo 内核由官方源码加补丁集编译，只保留需要的功能，整体不做的功能可以从内核中删除（业务优选已按例外 C 在批次 5 从 mihomo、sing-box 两个内核中删除）。这是有意偏离，不照搬上游 526 的二进制。sing-box 内核同样是官方源码 + 补丁集自行编译，补丁集版本跟 526 对齐（现 `1.14.4-openbox-72`），不算偏离。多 WAN 出口管理（例外 H）上游 512 才有、main 内核里从来没有，无需删。
+2. **geodata 数据内容**：geodata 的数据内容由 main 从 MetaCubeX 源码编译，不直接使用上游 526 的产物，因此 version/date 与 526 不同属正常现象。发布/安装/缓存格式已对齐 526（geodata.tar.gz + manifest.json、data/geo-cache 按需解包 + .version、geoDate 为 RFC3339）。`geodata.Store` 按需解包是 526 自己的行为，不算独有。
 3. **旧布局启动自愈（一次性迁移兼容）**：`backend/cmd/openbox-backend/georepair.go`、`geomigrate.go`，526 没有。只为 main 自己的历史（v1.1.501–581 根 `geodata/` 布局）在旧版面板自更新后把 Geo 迁到 `panel/server/resources/geodata`：只在新布局缺失且旧根存在时触发；暂存与旧根按 date 取新（相同取暂存）；逐成员核 sha256 后原子改名；校验通过且 journal healthy 才删旧根；两源皆无时照常启动并报错。等旧版本升级窗口过去后可删。
 4. **尚未补齐的差距（不是例外，要补）**：
    - components.json 发布：526 有、main 还没发（发版冻结中）。方案 A（不改 update.sh）真机证明旧版静默回退整包并升级成功后解冻，在发布流水线补上 components.json 与组件资产。
