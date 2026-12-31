@@ -15,15 +15,15 @@
 
 ## 2. 对齐口径
 
-- 除 A~E、G~I 外,其余部分均须与上游对齐;main 没有其他自有键,也没有其他有意缺失的键。
+- 除 A~E、G~J 外,其余部分均须与上游对齐;main 没有其他自有键,也没有其他有意缺失的键。
 - 涉及前后端依赖的,前、后端分别对齐上游,确保依赖完整、兼容、协同运行正常。
-- A~E、G~I 优先于对齐规则:同步上游时不改回、不补回;核对键集和引用时不当作缺失、多余或错误。
+- A~E、G~J 优先于对齐规则:同步上游时不改回、不补回;核对键集和引用时不当作缺失、多余或错误。
 - 拿不准的地方不要停:按「对齐最新上游」定结论;反推不出就换方法继续反推(看 dist 的键与结构、跑上游基准面板观察实际行为、真机核对)。只有触碰红线才停。
 - 对账方法:`panel/scripts/cmp-upstream-i18n.py`(键集)、`panel/scripts/cmp-upstream-refs.py`(引用)。注意「main 引用、上游未引用」这个方向**不可采信**:dist 压缩后键名走短名映射,字面量 grep 不到。
 
 ### 2.1 逐项对齐的三条规则（硬规则）
 
-1. 除 A~E、G~I 外，所有项都先对齐 462 明文。
+1. 除 A~E、G~J 外，所有项都先对齐 462 明文。
 2. 462 与 511 不一致的，按 511 行为做增量调整，验收只认 511。
 3. 462 没有、511 才有的功能，直接看 511 行为，做等效自构。
 
@@ -42,9 +42,9 @@
 - 真机测试每个场景都要附包装脚本的命中记录（调用次数和入参）；零命中的场景无效，需重做。
 - 改动先出 `.patch` 放 `E:\Projects`，维护者验证后才推送；不自行 commit / push。
 
-## 3. 有意例外 A~E、G~I
+## 3. 有意例外 A~E、G~J
 
-A~E、G~I 均为「与上游对齐」的例外,**优先于对齐规则**:同步上游时不要改回,也不要补回;核对键集时不得当作缺失、多余或错误。
+A~E、G~J 均为「与上游对齐」的例外,**优先于对齐规则**:同步上游时不要改回,也不要补回;核对键集时不得当作缺失、多余或错误。
 
 ### A. 键保留,main 有意不引用
 - 激活码类、comingSoon 的键。
@@ -107,23 +107,34 @@ A~E、G~I 均为「与上游对齐」的例外,**优先于对齐规则**:同步�
 - 以后同步上游时,上游新加的 LICENSE、授权/激活、签名、验签类门禁(任一环节)都不跟,发现就从校验里去掉。
 - 同步上游时这几处不要改回:`.github/workflows/release-backend.yml` 的必备文件清单(不含 LICENSE)、`scripts/bundle-geodata.py` 的断言(不要求 LICENSE)、`backend/packaging/build-geodata.sh` 的 `ensure_license`(只提示不挡)、`backend/internal/api/activation`(无需激活)。
 
+### J. 内核与 geodata 的实现差异
+
+以下是 main 与上游 v0.1.526 的有意差异（优先于对齐规则，同步上游时不要改回）：
+1. **mihomo 内核**：上游直接改源文件；main 拆成「官方源码 + 补丁集」（`scripts/kernels/mihomo/`：官方源码 + overlay + 8 个主题补丁 + deps 分叉补丁重放）。
+2. **业务优选**：mihomo 和 sing-box 两个内核都已删除（对应例外 C，批次 5）。
+3. **geodata**：main 从 MetaCubeX 源码自行编译，所以 version/date 与 526 不同属正常现象。
+
+仍与上游对齐：
+- sing-box 同为「官方源码 + 补丁集」，版本一致（现 `1.14.4-openbox-72`）。
+- geodata 的发布、安装、缓存格式一致（geodata.tar.gz + manifest.json、data/geo-cache、geoDate RFC3339）。
+- 其余功能和改动，除例外清单另有规定外，按对齐上游处理。
+- 多 WAN 出口管理（例外 H）上游 v0.1.512 起才有，main 两个内核的补丁集里从来没有，无需删。
+
 ### 非例外但属 main 独有的项（汇总，免得以后搞错）
 
 以下不属于例外字母，但确实是 main 与 526 不同的地方，统一记在这里，改代码/同步上游时对照：
 
-1. **内核（mihomo / sing-box）**：main 的 mihomo 内核由官方源码加补丁集编译，只保留需要的功能，整体不做的功能可以从内核中删除（业务优选已按例外 C 在批次 5 从 mihomo、sing-box 两个内核中删除）。这是有意偏离，不照搬上游 526 的二进制。sing-box 内核同样是官方源码 + 补丁集自行编译，补丁集版本跟 526 对齐（现 `1.14.4-openbox-72`），不算偏离。多 WAN 出口管理（例外 H）上游 512 才有、main 内核里从来没有，无需删。
-2. **geodata 数据内容**：geodata 的数据内容由 main 从 MetaCubeX 源码编译，不直接使用上游 526 的产物，因此 version/date 与 526 不同属正常现象。发布/安装/缓存格式已对齐 526（geodata.tar.gz + manifest.json、data/geo-cache 按需解包 + .version、geoDate 为 RFC3339）。`geodata.Store` 按需解包是 526 自己的行为，不算独有。
-3. **旧布局启动自愈（一次性迁移兼容）**：`backend/cmd/openbox-backend/georepair.go`、`geomigrate.go`，526 没有。只为 main 自己的历史（v1.1.501–581 根 `geodata/` 布局）在旧版面板自更新后把 Geo 迁到 `panel/server/resources/geodata`：只在新布局缺失且旧根存在时触发；暂存与旧根按 date 取新（相同取暂存）；逐成员核 sha256 后原子改名；校验通过且 journal healthy 才删旧根；两源皆无时照常启动并报错。等旧版本升级窗口过去后可删。
-4. **尚未补齐的差距（不是例外，要补）**：
+1. **旧布局启动自愈（一次性迁移兼容）**：`backend/cmd/openbox-backend/georepair.go`、`geomigrate.go`，526 没有。只为 main 自己的历史（v1.1.501–581 根 `geodata/` 布局）在旧版面板自更新后把 Geo 迁到 `panel/server/resources/geodata`：只在新布局缺失且旧根存在时触发；暂存与旧根按 date 取新（相同取暂存）；逐成员核 sha256 后原子改名；校验通过且 journal healthy 才删旧根；两源皆无时照常启动并报错。等旧版本升级窗口过去后可删。
+2. **尚未补齐的差距（不是例外，要补）**：
    - components.json 发布：526 有、main 还没发（发版冻结中）。方案 A（不改 update.sh）真机证明旧版静默回退整包并升级成功后解冻，在发布流水线补上 components.json 与组件资产。
    - status.stage：526 空闲是 `"idle"`，main 是 `""`；待预检后改齐。
 
 ## 4. 跟进上游的流程
 
 1. 在 `catch-up-upstream` 拉取上游最新 release;从 `panel/dist` 提取键集与引用。
-2. 与 main 对比,先按 A~E、G~I 剔除例外,再处理差异。
+2. 与 main 对比,先按 A~E、G~J 剔除例外,再处理差异。
 3. 前、后端分别对齐;改动以 patch 交付,基于最新 `origin/main`。
-4. 合并后复核:A~E、G~I 没被改回(D 的 grep 为空;E 两项功能在,fake-ip-filter 在 sing-box 下仍置灰且没生成规则;G 的 `customDnsAdd` 三语里没有、`grep -rn "customDnsAdd" panel/src backend core` 为空,别拿 `customDns`(单条 DNS 的 helper,`helper/customDns.ts`)或 `fallbacks`(评分长文案里就有这个词)当关键字;H 的 `grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 为空)。
+4. 合并后复核:A~E、G~J 没被改回(D 的 grep 为空;E 两项功能在,fake-ip-filter 在 sing-box 下仍置灰且没生成规则;G 的 `customDnsAdd` 三语里没有、`grep -rn "customDnsAdd" panel/src backend core` 为空,别拿 `customDns`(单条 DNS 的 helper,`helper/customDns.ts`)或 `fallbacks`(评分长文案里就有这个词)当关键字;H 的 `grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 为空)。
 5. **三语取值**:简体、繁中、English 都取同一最新版本 `panel/dist` 里的对应语言包,三者互不相同(v0.1.511:`zh` md5 `1253d4ea`(简体)、`zh-tw` `b0c4e520`(繁体)、`en` `ca559c6c`)。解压时按 `zh-tw-` 优先匹配;用 `${f%%-*}` 这类截断会把 `zh-tw-*.js` 写成 `zh.js` 并覆盖简中,曾因此误判「511 的简中被繁体覆盖」,不要再用那种写法。
 6. **改完 i18n 必须跑闸门**:`python panel/scripts/verify-i18n.py --upstream <解压后的目录>`,退出码 0 才算对齐。它查三语键集一致、占位符逐语言对照上游、空值/重复键、繁简特征反串,并把「已知缺键」放在 `panel/scripts/i18n-pending.txt`——补完一个删一行,清空即完全对齐。
    比对上游之前它先验上游那三份本身:zh 若命中繁体特征字、或 zh 与 zh-tw 解析结果完全相同,直接报错——喂错包会把两千多条文案误判成「不一致」,先挡住比事后排查省事。
