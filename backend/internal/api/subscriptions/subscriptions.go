@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/timeflysoon/Open-Box/backend/internal/apikeys"
 	"github.com/timeflysoon/Open-Box/backend/internal/httpx"
 	"github.com/timeflysoon/Open-Box/backend/internal/subs"
 )
@@ -56,6 +58,9 @@ type Deps struct {
 	DeployedNodes DeployedNodesFunc
 	// UpdatesWait 是 updates 长轮询最长挂多久,0 = 20 秒(面板那边 25 秒没回就掐掉重来)。
 	UpdatesWait time.Duration
+	// Audit / SecretsEnabled 和共享服务器 reveal 同一套:查看订阅登录密码记审计、要求开着访问密码。
+	Audit          func(apikeys.AuditEntry)
+	SecretsEnabled func() bool
 }
 
 type handlers struct {
@@ -66,6 +71,8 @@ type handlers struct {
 	apply          ApplyFunc
 	deployed       DeployedNodesFunc
 	wait           time.Duration
+	audit          func(apikeys.AuditEntry)
+	secretsEnabled func() bool
 }
 
 // applied 是保存 / 刷新之后「内核用上没有」:订阅的动作从不自动重启内核(重启会断开连接,什么时候重启由
@@ -162,7 +169,8 @@ func (h *handlers) withApplied(ctx context.Context, res *subs.SaveResult) any {
 
 // Register 把本分组的接口挂到 mux 上。字面路径(preview / login / node-share / order)比 {id} 优先。
 func Register(mux *http.ServeMux, d Deps) {
-	h := &handlers{s: d.Subs, pending: d.Pending, pendingDetails: d.PendingDetails, runtime: d.Runtime, apply: d.Apply, deployed: d.DeployedNodes, wait: d.UpdatesWait}
+	h := &handlers{s: d.Subs, pending: d.Pending, pendingDetails: d.PendingDetails, runtime: d.Runtime, apply: d.Apply, deployed: d.DeployedNodes, wait: d.UpdatesWait,
+		audit: d.Audit, secretsEnabled: d.SecretsEnabled}
 	if h.wait <= 0 {
 		h.wait = 20 * time.Second
 	}
@@ -178,6 +186,7 @@ func Register(mux *http.ServeMux, d Deps) {
 		http.MethodPatch: h.patch, http.MethodDelete: h.delete,
 	}))
 	mux.HandleFunc("/api/openbox/subscriptions/{id}/refresh", httpx.Methods(map[string]http.HandlerFunc{http.MethodPost: h.refresh}))
+	mux.HandleFunc("/api/openbox/subscriptions/{id}/reveal", httpx.Methods(map[string]http.HandlerFunc{http.MethodPost: h.revealPassword}))
 }
 
 // decode 读请求体为 JSON 对象。字段逐个检查(parse),这样能区分「没传」和「传了 null」。
@@ -817,6 +826,65 @@ func (h *handlers) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSONSorted(w, http.StatusOK, h.withApplied(r.Context(), res))
+}
+
+// revealPassword 是 530 的「查看已保存登录密码」:POST /api/openbox/subscriptions/{id}/reveal,body 可带 {loginId}。
+func (h *handlers) revealPassword(w http.ResponseWriter, r *http.Request) {
+	httpx.NoStore(w)
+	if h.secretsEnabled != nil && !h.secretsEnabled() {
+		httpx.JSON(w, http.StatusForbidden, map[string]string{"code": "ACCESS_PASSWORD_DISABLED", "message": "面板未开启访问密码保护，请先开启访问密码后再查看或导出明文凭据"})
+		return
+	}
+	if !httpx.RequireSameOrigin(w, r) {
+		return
+	}
+	raw, ok := decode(w, r)
+	if !ok {
+		return
+	}
+	loginID := ""
+	if v, has := raw["loginId"]; has && v != nil {
+		s, isStr := v.(string)
+		if !isStr {
+			httpx.Error(w, http.StatusBadRequest, "loginId must be a string")
+			return
+		}
+		loginID = s
+	}
+	id := r.PathValue("id")
+	pw, err := h.s.RevealLoginPassword(r.Context(), id, loginID)
+	if err != nil {
+		switch {
+		case errors.Is(err, subs.ErrNotFound):
+			httpx.JSON(w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "message": "订阅不存在"})
+		case errors.Is(err, subs.ErrLoginPasswordMissing):
+			httpx.JSON(w, http.StatusConflict, map[string]string{"code": "NO_SAVED_PASSWORD", "message": "该订阅没有已保存的登录密码"})
+		case errors.Is(err, subs.ErrLoginSealKeyMissing):
+			httpx.JSON(w, http.StatusConflict, map[string]string{"code": "SEAL_KEY_MISSING", "message": "本机凭据封存密钥缺失，无法解密原密码，请重新填写密码并登录保存"})
+		case errors.Is(err, subs.ErrLoginSealKeyMismatch):
+			httpx.JSON(w, http.StatusConflict, map[string]string{"code": "SEAL_KEY_MISMATCH", "message": "本机凭据封存密钥已变更，无法解密原密码，请重新填写密码并登录保存"})
+		default:
+			httpx.JSON(w, http.StatusBadRequest, map[string]string{"code": "REVEAL_FAILED", "message": err.Error()})
+		}
+		return
+	}
+	if h.audit != nil {
+		name := ""
+		if recs, lerr := h.s.List(r.Context()); lerr == nil {
+			for i := range recs {
+				if recs[i].ID == id {
+					name = recs[i].Name
+				}
+			}
+		}
+		host, _, serr := net.SplitHostPort(r.RemoteAddr)
+		if serr != nil {
+			host = r.RemoteAddr
+		}
+		h.audit(apikeys.AuditEntry{Event: "subscription_secret_revealed", KeyID: id, KeyName: name,
+			Method: r.Method, Path: r.URL.Path, Status: http.StatusOK, ClientIP: host})
+	}
+	httpx.JSONSorted(w, http.StatusOK, map[string]any{"password": pw})
 }
 
 // updates 是订阅页的长轮询:?since=<上次拿到的 revision>。版本和 since 不同(或 since 为空)就立刻返回

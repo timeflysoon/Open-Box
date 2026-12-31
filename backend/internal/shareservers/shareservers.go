@@ -60,6 +60,11 @@ func Normalize(v any) ([]any, error) {
 				return nil, fmt.Errorf("servers[].enabled must be a boolean")
 			}
 		}
+		if v, has := s["shareToClient"]; has {
+			if _, ok := v.(bool); !ok {
+				return nil, fmt.Errorf("servers[].shareToClient must be a boolean")
+			}
+		}
 		name, isStr := s["name"].(string)
 		if !isStr || strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > 40 {
 			return nil, fmt.Errorf("servers[].name must be a non-empty string (<= 40 chars)")

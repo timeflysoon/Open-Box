@@ -19,6 +19,17 @@
           :disabled="saving || pending.length > 0"
           @input="detectType(($event.target as HTMLInputElement).value)"
         />
+        <button
+          v-if="!isIPType(type)"
+          type="button"
+          data-extract-suffix
+          class="btn btn-ghost btn-xs text-base-content/70 hover:text-base-content shrink-0 px-2 font-normal"
+          :disabled="!canExtractSuffix"
+          @mousedown.prevent
+          @click="extractSuffix"
+        >
+          {{ $t('connectionTargetRoutingExtractSuffix') }}
+        </button>
         <select
           class="select select-sm w-auto shrink-0"
           :aria-label="$t('connectionTarget')"
@@ -263,6 +274,7 @@ import ConnectionRoutingTestButton from '@/components/connections/ConnectionRout
 import { useAnchoredDropdown } from '@/composables/anchoredDropdown'
 import { useTargetRoutingProbe } from '@/composables/useTargetRoutingProbe'
 import { dismissNotification, showNotification } from '@/helper/notification'
+import { formatRuleTag } from '@/helper/ruleFormat'
 import { outboundDisplayName } from '@/store/proxies'
 import { CheckIcon, ChevronDownIcon, PlusIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import ipaddr from 'ipaddr.js'
@@ -455,6 +467,24 @@ const addPending = (id: string) => {
 const validIPv4 = (value: string) => ipaddr.IPv4.isValidFourPartDecimal(value)
 const validIPv6 = (value: string) => !value.includes('%') && ipaddr.IPv6.isValid(value)
 const stripBrackets = (value: string) => value.trim().replace(/^\[(.*)\]$/, '$1')
+const extractSuffixValue = computed(() => {
+  const text = input.value.trim()
+  if (!text || isIPType(type.value)) return ''
+  const candidate = formatRuleTag('domainSuffix', text)
+  return !candidate || validIPv4(candidate) || validIPv6(candidate) ? '' : candidate
+})
+const canExtractSuffix = computed(() => {
+  if (saving.value || pending.value.length > 0) return false
+  const text = input.value.trim()
+  const candidate = extractSuffixValue.value
+  return !!text && !!candidate && (candidate !== text || type.value !== 'domain_suffix')
+})
+const extractSuffix = () => {
+  if (!canExtractSuffix.value) return
+  input.value = extractSuffixValue.value
+  type.value = 'domain_suffix'
+  nextTick(() => document.getElementById('connection-routing-target')?.focus())
+}
 
 const detectType = (value: string) => {
   const text = value.trim()

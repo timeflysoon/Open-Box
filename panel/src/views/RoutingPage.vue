@@ -103,11 +103,13 @@ import { usePaddingForViews } from '@/composables/paddingViews'
 import { showNotification } from '@/helper/notification'
 import { ArrowUturnLeftIcon, PlusIcon } from '@heroicons/vue/24/outline'
 import { onMounted, ref, useTemplateRef } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 const { padding } = usePaddingForViews({
   offsetTop: 0,
   offsetBottom: 0,
 })
+const { t } = useI18n()
 
 const profile = ref<OpenboxProfile | null>(null)
 const loading = ref(true)
@@ -133,9 +135,21 @@ onMounted(load)
 // 站点集卡片的所有改动都经这里写档案:成功后用服务端返回的新档案刷新,失败原样抛给卡片提示。
 // 保存到这里就结束了——要生效去内核页重启内核,那里会用当前档案重新生成并应用配置。
 const patchProfile = async (patch: Record<string, unknown>): Promise<OpenboxProfile> => {
-  const updated = await saveProfile(patch)
-  profile.value = updated
-  return updated
+  const routing = patch.routing as Record<string, unknown> | undefined
+  const revision = profile.value?.routingRevision
+  if (routing?.policyOrder && !revision) throw new Error(t('routingEditConflict'))
+  const body =
+    routing && revision && !routing.policyOrder
+      ? { ...patch, routing: { ...routing, expectedRevision: revision } }
+      : patch
+  try {
+    const updated = await saveProfile(body)
+    profile.value = updated
+    return updated
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === 'ROUTING_CONFLICT') throw new Error(t('routingEditConflict'))
+    throw error
+  }
 }
 
 // 恢复默认目标分流:取随包默认的分流,经同一条保存路径写回(校验、落库不另开一条路);已设定的规则会被覆盖,先确认。

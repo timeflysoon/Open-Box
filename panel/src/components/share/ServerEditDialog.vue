@@ -210,6 +210,15 @@
         <p class="text-base-content/60 text-xs">{{ $t('serverOutboundHint') }}</p>
       </div>
 
+      <div class="flex flex-col gap-1">
+        <label class="text-xs font-medium">{{ $t('serverShareToClientLabel') }}</label>
+        <div class="flex items-center gap-2">
+          <input id="server-share-to-client" v-model="form.shareToClient" type="checkbox" class="toggle toggle-primary toggle-sm" />
+          <span class="text-sm">{{ $t(form.shareToClient !== false ? 'serverShareToClientOn' : 'serverShareToClientOff') }}</span>
+        </div>
+        <p class="text-base-content/60 text-xs">{{ $t('serverShareToClientHint') }}</p>
+      </div>
+
       <!-- 分享链接(节点 URI)+ 二维码,填了域名/IP 才有 -->
       <div class="flex flex-col gap-1">
         <label class="text-xs font-medium">{{ $t('serverShareLinkLabel') }}</label>
@@ -352,6 +361,7 @@ const isOpen = computed({
 const blank = (): OpenboxServer => ({
   id: randomServerId(),
   enabled: true,
+  shareToClient: true,
   name: '',
   protocol: 'shadowsocks',
   port: DEFAULT_PORT.shadowsocks,
@@ -600,6 +610,7 @@ const shareLink = computed(() => {
   return hasPlainShareSecret(form) ? buildShareLink(form) : ''
 })
 const shareLinkPlaceholder = computed(() => {
+  if (revealLoading.value) return t('serverShareLinkLoading')
   if (!hasAddress.value) return t('serverShareLinkNeedAddress')
   if (shareLinkMasked.value) return t('serverShareLinkMasked')
   return shareLink.value || t('serverShareLinkNeedAddress')
@@ -658,6 +669,7 @@ const submit = async () => {
   const out: OpenboxServer = {
     id: form.id,
     enabled: form.enabled !== false,
+    shareToClient: form.shareToClient !== false,
     name,
     protocol: form.protocol,
     port: form.port,

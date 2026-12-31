@@ -63,6 +63,10 @@ func (s *Service) SharePairGet(ctx context.Context, routerID, serverID string) (
 
 // SharePairPost:POST pair {nonce,proof} → {sealed}(封着 {"gen":..,"link":..})。
 func (s *Service) SharePairPost(ctx context.Context, routerID, serverID, nonce, proof string) (sealed string, err error) {
+	return s.SharePairPostWithMeta(ctx, routerID, serverID, nonce, proof, DeviceMeta{})
+}
+
+func (s *Service) SharePairPostWithMeta(ctx context.Context, routerID, serverID, nonce, proof string, meta DeviceMeta) (sealed string, err error) {
 	// 511 先认服务器(含路由器 ID),再看限速。
 	srv, err := s.sharePairingServer(ctx, routerID, serverID)
 	if err != nil {
@@ -98,7 +102,7 @@ func (s *Service) SharePairPost(ctx context.Context, routerID, serverID, nonce, 
 		return "", ErrPairUnpaired
 	}
 	if name, _ := srv["name"].(string); true {
-		_ = s.recordShareDevice(context.Background(), serverID, name)
+		_ = s.recordShareDevice(context.Background(), serverID, name, meta)
 	}
 	// v0.1.523: 配对明文里带路由器当前全局圆角;客户端配对成功后立刻按它显示。
 	plain, err := json.Marshal(map[string]any{"gen": gen, "link": link, "globalRadius": s.GlobalRadius()})

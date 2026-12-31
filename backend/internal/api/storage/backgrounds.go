@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +24,7 @@ const (
 	backgroundLocalPrefix = "local-image-"
 	backgroundGalleryKey  = "background-gallery"
 	backgroundDataPrefix  = "background-data-"
+	backgroundHiddenSeeds = "background-hidden-seeds"
 	maxBackgroundImages   = 20
 	seedCreatedAtBase     = int64(1798436000000)
 )
@@ -31,8 +34,10 @@ var (
 	backgroundMimes = map[string]string{
 		"image/png":  "png",
 		"image/jpeg": "jpg",
+		"image/jpg":  "jpg",
 		"image/webp": "webp",
 		"image/gif":  "gif",
+		"image/avif": "avif",
 	}
 	errInvalidBackgroundMime = errors.New("invalid background image mime")
 	errBackgroundGalleryFull = errors.New("background gallery full")
@@ -46,12 +51,18 @@ type backgroundCustomMeta struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Mime      string `json:"mime"`
+	Ext       string `json:"ext,omitempty"`
 	Size      int    `json:"size"`
+	Hash      string `json:"hash,omitempty"`
 	CreatedAt int64  `json:"createdAt"`
 }
 
 type backgroundGalleryFile struct {
 	Items []backgroundCustomMeta `json:"items"`
+}
+
+type backgroundHiddenSeedsFile struct {
+	IDs []string `json:"ids"`
 }
 
 type backgroundItemView struct {
@@ -75,6 +86,7 @@ type backgroundMutationView struct {
 	Item                *backgroundItemView  `json:"item,omitempty"`
 	Items               []backgroundItemView `json:"items"`
 	MaxCount            int                  `json:"maxCount"`
+	Deduplicated        bool                 `json:"deduplicated,omitempty"`
 	OK                  bool                 `json:"ok"`
 }
 
@@ -116,6 +128,50 @@ func saveGalleryCustom(st *store.Store, items []backgroundCustomMeta) error {
 	return st.Save(backgroundGalleryKey, backgroundGalleryFile{Items: items})
 }
 
+func loadHiddenSeeds(st *store.Store) (map[string]bool, error) {
+	var f backgroundHiddenSeedsFile
+	if _, err := st.Load(backgroundHiddenSeeds, &f); err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(f.IDs))
+	for _, id := range f.IDs {
+		out[id] = true
+	}
+	return out, nil
+}
+
+func saveHiddenSeeds(st *store.Store, hidden map[string]bool) error {
+	ids := make([]string, 0, len(hidden))
+	for id := range hidden {
+		ids = append(ids, id)
+	}
+	return st.Save(backgroundHiddenSeeds, backgroundHiddenSeedsFile{IDs: ids})
+}
+
+func (h *handlers) visibleSeedItems() (string, []backgroundItemView, error) {
+	defaultID, seeds, err := seedBackgroundItems()
+	if err != nil {
+		return "", nil, err
+	}
+	hidden, err := loadHiddenSeeds(h.st)
+	if err != nil {
+		return "", nil, err
+	}
+	out := make([]backgroundItemView, 0, len(seeds))
+	for _, item := range seeds {
+		if !hidden[item.ID] {
+			out = append(out, item)
+		}
+	}
+	if len(out) > 0 && hidden[defaultID] {
+		defaultID = out[0].ID
+	}
+	if len(out) == 0 {
+		defaultID = ""
+	}
+	return defaultID, out, nil
+}
+
 func customView(m backgroundCustomMeta) backgroundItemView {
 	return backgroundItemView{
 		ID: m.ID, Name: m.Name, Mime: m.Mime, Size: m.Size, CreatedAt: m.CreatedAt,
@@ -152,7 +208,7 @@ func (h *handlers) resolveActiveBackgroundID() (string, bool, error) {
 }
 
 func (h *handlers) existingBackgroundItem(id string) (backgroundItemView, bool, error) {
-	if _, seeds, err := seedBackgroundItems(); err != nil {
+	if _, seeds, err := h.visibleSeedItems(); err != nil {
 		return backgroundItemView{}, false, err
 	} else {
 		for _, item := range seeds {
@@ -179,7 +235,7 @@ func (h *handlers) currentBackgroundID() (string, error) {
 		return "", err
 	}
 	if !present {
-		defaultID, _, err := panelseed.Backgrounds()
+		defaultID, _, err := h.visibleSeedItems()
 		if err != nil {
 			return "", err
 		}
@@ -219,77 +275,135 @@ func (h *handlers) backgroundDataURL(id string) (string, string, bool, error) {
 	return "", "", false, nil
 }
 
-func decodeBackgroundImageDataURL(s string) (mime, ext string, size int, ok bool) {
+var errBackgroundContentMismatch = errors.New("background content mismatch")
+
+func detectImageMime(raw []byte) string {
+	switch {
+	case len(raw) >= 8 && bytes.Equal(raw[:8], []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}):
+		return "image/png"
+	case len(raw) >= 3 && raw[0] == 0xff && raw[1] == 0xd8 && raw[2] == 0xff:
+		return "image/jpeg"
+	case len(raw) >= 6 && (string(raw[:6]) == "GIF87a" || string(raw[:6]) == "GIF89a"):
+		return "image/gif"
+	case len(raw) >= 12 && string(raw[:4]) == "RIFF" && string(raw[8:12]) == "WEBP":
+		return "image/webp"
+	case len(raw) >= 12 && string(raw[4:8]) == "ftyp":
+		end := len(raw)
+		if end > 40 {
+			end = 40
+		}
+		brands := raw[8:end]
+		if bytes.Contains(brands, []byte("avif")) || bytes.Contains(brands, []byte("avis")) {
+			return "image/avif"
+		}
+	}
+	return ""
+}
+
+func decodeBackgroundImageDataURL(s string) (mime, ext string, size int, raw []byte, err error) {
 	if !strings.HasPrefix(s, "data:image/") {
-		return "", "", 0, false
+		return "", "", 0, nil, errInvalidBackgroundMime
 	}
 	comma := strings.IndexByte(s, ',')
 	if comma < 0 {
-		return "", "", 0, false
+		return "", "", 0, nil, errInvalidBackgroundMime
 	}
 	header := s[len("data:"):comma]
 	semi := strings.LastIndexByte(header, ';')
 	if semi < 0 || !strings.EqualFold(header[semi+1:], "base64") {
-		return "", "", 0, false
+		return "", "", 0, nil, errInvalidBackgroundMime
 	}
-	mime = strings.ToLower(header[:semi])
-	ext, ok = backgroundMimes[mime]
+	declared := strings.ToLower(header[:semi])
+	ext, ok := backgroundMimes[declared]
 	if !ok {
-		return "", "", 0, false
+		return "", "", 0, nil, errInvalidBackgroundMime
 	}
-	raw, err := base64.StdEncoding.DecodeString(s[comma+1:])
+	raw, err = base64.StdEncoding.DecodeString(s[comma+1:])
 	if err != nil || len(raw) == 0 {
-		return "", "", 0, false
+		return "", "", 0, nil, errBackgroundContentMismatch
 	}
-	return mime, ext, len(raw), true
+	if declared == "image/jpg" {
+		declared = "image/jpeg"
+	}
+	detected := detectImageMime(raw)
+	if detected == "" || detected != declared {
+		return "", "", 0, nil, errBackgroundContentMismatch
+	}
+	return declared, ext, len(raw), raw, nil
 }
 
-func (h *handlers) createBackgroundItem(img string) (backgroundCustomMeta, error) {
-	mime, ext, size, ok := decodeBackgroundImageDataURL(img)
-	if !ok {
-		return backgroundCustomMeta{}, errInvalidBackgroundMime
+func (h *handlers) createBackgroundItem(img, name string) (backgroundItemView, bool, error) {
+	mime, ext, size, raw, err := decodeBackgroundImageDataURL(img)
+	if err != nil {
+		return backgroundItemView{}, false, err
 	}
+	sum := sha256.Sum256(raw)
+	hash := hex.EncodeToString(sum[:])
+
+	// 相同图片(含默认图库)不重复占位置:返回已有那张,只切换为当前背景。
+	if _, seeds, err := h.visibleSeedItems(); err != nil {
+		return backgroundItemView{}, false, err
+	} else {
+		for _, item := range seeds {
+			if data, _, ok := panelseed.BackgroundData(item.ID); ok {
+				seedSum := sha256.Sum256(data)
+				if hex.EncodeToString(seedSum[:]) == hash {
+					return item, true, nil
+				}
+			}
+		}
+	}
+
 	custom, err := loadGalleryCustom(h.st)
 	if err != nil {
-		return backgroundCustomMeta{}, err
+		return backgroundItemView{}, false, err
 	}
-	_, seeds, err := seedBackgroundItems()
+	for _, item := range custom {
+		if item.Hash == hash {
+			return customView(item), true, nil
+		}
+	}
+	_, seeds, err := h.visibleSeedItems()
 	if err != nil {
-		return backgroundCustomMeta{}, err
+		return backgroundItemView{}, false, err
 	}
 	if len(custom)+len(seeds) >= maxBackgroundImages {
-		return backgroundCustomMeta{}, errBackgroundGalleryFull
+		return backgroundItemView{}, false, errBackgroundGalleryFull
 	}
 	now := time.Now().UnixMilli()
 	var id string
 	for attempt := 0; attempt < 8; attempt++ {
 		var b [4]byte
 		if _, err := rand.Read(b[:]); err != nil {
-			return backgroundCustomMeta{}, err
+			return backgroundItemView{}, false, err
 		}
 		id = "bg-" + strconv.FormatInt(now, 10) + "-" + hex.EncodeToString(b[:])
 		if !backgroundIDRe.MatchString(id) {
 			continue
 		}
 		if _, exists, err := h.existingBackgroundItem(id); err != nil {
-			return backgroundCustomMeta{}, err
+			return backgroundItemView{}, false, err
 		} else if !exists {
 			break
 		}
 	}
 	if !backgroundIDRe.MatchString(id) {
-		return backgroundCustomMeta{}, errors.New("failed to allocate background image id")
+		return backgroundItemView{}, false, errors.New("failed to allocate background image id")
 	}
-	meta := backgroundCustomMeta{ID: id, Name: "background." + ext, Mime: mime, Size: size, CreatedAt: now}
+	displayName := strings.TrimSpace(name)
+	if displayName == "" {
+		displayName = "background." + ext
+	}
+	meta := backgroundCustomMeta{ID: id, Name: displayName, Mime: mime, Ext: ext, Size: size, Hash: hash, CreatedAt: now}
 	if err := h.st.Save(backgroundDataPrefix+id, imageFile{Image: img}); err != nil {
-		return backgroundCustomMeta{}, err
+		return backgroundItemView{}, false, err
 	}
 	custom = append([]backgroundCustomMeta{meta}, custom...)
 	if err := saveGalleryCustom(h.st, custom); err != nil {
 		_ = h.st.Delete(backgroundDataPrefix + id)
-		return backgroundCustomMeta{}, err
+		return backgroundItemView{}, false, err
 	}
-	return meta, nil
+	return customView(meta), false, nil
 }
 
 func (h *handlers) setActiveBackground(id string) error {
@@ -318,7 +432,7 @@ func (h *handlers) backgroundState() (backgroundListView, string, error) {
 	if err != nil {
 		return backgroundListView{}, "", err
 	}
-	_, seeds, err := seedBackgroundItems()
+	_, seeds, err := h.visibleSeedItems()
 	if err != nil {
 		return backgroundListView{}, "", err
 	}
@@ -334,7 +448,7 @@ func (h *handlers) backgroundState() (backgroundListView, string, error) {
 	return view, customURL, nil
 }
 
-func writeBackgroundState(w http.ResponseWriter, h *handlers, item *backgroundItemView) {
+func writeBackgroundState(w http.ResponseWriter, h *handlers, item *backgroundItemView, deduplicated bool) {
 	view, customURL, err := h.backgroundState()
 	if err != nil {
 		httpx.Error(w, http.StatusInternalServerError, "读取背景图失败: "+err.Error())
@@ -342,7 +456,7 @@ func writeBackgroundState(w http.ResponseWriter, h *handlers, item *backgroundIt
 	}
 	out := backgroundMutationView{
 		ActiveID: view.ActiveID, CustomBackgroundURL: customURL, Item: item,
-		Items: view.Items, MaxCount: view.MaxCount, OK: true,
+		Items: view.Items, MaxCount: view.MaxCount, Deduplicated: deduplicated, OK: true,
 	}
 	httpx.JSON(w, http.StatusOK, out)
 }
@@ -376,18 +490,18 @@ func (h *handlers) getBackground(w http.ResponseWriter, r *http.Request) {
 		httpx.Message(w, http.StatusBadRequest, "无效的背景图 ID")
 		return
 	}
-	if data, mime, found := panelseed.BackgroundData(id); found {
-		w.Header().Set("Content-Type", mime)
-		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = w.Write(data)
-		return
-	}
 	if _, found, err := h.existingBackgroundItem(id); err != nil {
 		httpx.Error(w, http.StatusInternalServerError, "读取背景图失败: "+err.Error())
 		return
 	} else if !found {
 		httpx.Message(w, http.StatusNotFound, "背景图不存在")
+		return
+	}
+	if data, mime, found := panelseed.BackgroundData(id); found {
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(data)
 		return
 	}
 	dataURL, mime, ok, err := h.backgroundDataURL(id)
@@ -410,9 +524,23 @@ func (h *handlers) getBackground(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+func writeBackgroundCreateError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errInvalidBackgroundMime):
+		httpx.Message(w, http.StatusBadRequest, "不支持的图片格式，请上传 JPG、PNG、WebP、GIF 或 AVIF 图片")
+	case errors.Is(err, errBackgroundContentMismatch):
+		httpx.Message(w, http.StatusBadRequest, "图片内容与格式不匹配")
+	case errors.Is(err, errBackgroundGalleryFull):
+		httpx.Message(w, http.StatusBadRequest, "背景图数量已达上限（最多 20 张），请先删除不需要的图片")
+	default:
+		httpx.Error(w, http.StatusInternalServerError, "保存背景图失败: "+err.Error())
+	}
+}
+
 func (h *handlers) createBackgroundHandler(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Image json.RawMessage `json:"image"`
+		Name  string          `json:"name"`
 	}
 	if !httpx.DecodeJSON(w, r, &body, maxImageBody) {
 		return
@@ -422,23 +550,16 @@ func (h *handlers) createBackgroundHandler(w http.ResponseWriter, r *http.Reques
 		httpx.Message(w, http.StatusBadRequest, "image must be a non-empty string")
 		return
 	}
-	meta, err := h.createBackgroundItem(img)
+	item, deduplicated, err := h.createBackgroundItem(img, body.Name)
 	if err != nil {
-		if errors.Is(err, errInvalidBackgroundMime) {
-			httpx.Message(w, http.StatusBadRequest, "invalid background image mime")
-		} else if errors.Is(err, errBackgroundGalleryFull) {
-			httpx.Message(w, http.StatusBadRequest, "背景图数量已达上限")
-		} else {
-			httpx.Error(w, http.StatusInternalServerError, "保存背景图失败: "+err.Error())
-		}
+		writeBackgroundCreateError(w, err)
 		return
 	}
-	if err := h.setActiveBackground(meta.ID); err != nil {
+	if err := h.setActiveBackground(item.ID); err != nil {
 		httpx.Error(w, http.StatusInternalServerError, "保存背景图失败: "+err.Error())
 		return
 	}
-	item := customView(meta)
-	writeBackgroundState(w, h, &item)
+	writeBackgroundState(w, h, &item, deduplicated)
 }
 
 func (h *handlers) activateBackground(w http.ResponseWriter, r *http.Request) {
@@ -458,7 +579,7 @@ func (h *handlers) activateBackground(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusInternalServerError, "保存背景图失败: "+err.Error())
 		return
 	}
-	writeBackgroundState(w, h, nil)
+	writeBackgroundState(w, h, nil, false)
 }
 
 func (h *handlers) deleteBackground(w http.ResponseWriter, r *http.Request) {
@@ -467,8 +588,21 @@ func (h *handlers) deleteBackground(w http.ResponseWriter, r *http.Request) {
 		httpx.Message(w, http.StatusBadRequest, "无效的背景图 ID")
 		return
 	}
-	if strings.HasPrefix(id, "bg-seed-") {
-		httpx.Message(w, http.StatusBadRequest, "内置背景图不能删除")
+	_, allSeeds, err := seedBackgroundItems()
+	if err != nil {
+		httpx.Error(w, http.StatusInternalServerError, "读取背景图失败: "+err.Error())
+		return
+	}
+	isSeed := false
+	for _, item := range allSeeds {
+		if item.ID == id {
+			isSeed = true
+			break
+		}
+	}
+	active, err := h.currentBackgroundID()
+	if err != nil {
+		httpx.Error(w, http.StatusInternalServerError, "读取背景图失败: "+err.Error())
 		return
 	}
 	custom, err := loadGalleryCustom(h.st)
@@ -476,33 +610,45 @@ func (h *handlers) deleteBackground(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusInternalServerError, "读取背景图失败: "+err.Error())
 		return
 	}
-	idx := -1
-	for i := range custom {
-		if custom[i].ID == id {
-			idx = i
-			break
+	if isSeed {
+		hidden, err := loadHiddenSeeds(h.st)
+		if err != nil {
+			httpx.Error(w, http.StatusInternalServerError, "读取背景图失败: "+err.Error())
+			return
 		}
+		if hidden[id] {
+			httpx.Message(w, http.StatusNotFound, "背景图不存在")
+			return
+		}
+		hidden[id] = true
+		if err := saveHiddenSeeds(h.st, hidden); err != nil {
+			httpx.Error(w, http.StatusInternalServerError, "删除背景图失败: "+err.Error())
+			return
+		}
+	} else {
+		idx := -1
+		for i := range custom {
+			if custom[i].ID == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			httpx.Message(w, http.StatusNotFound, "背景图不存在")
+			return
+		}
+		custom = append(custom[:idx], custom[idx+1:]...)
+		if err := saveGalleryCustom(h.st, custom); err != nil {
+			httpx.Error(w, http.StatusInternalServerError, "删除背景图失败: "+err.Error())
+			return
+		}
+		_ = h.st.Delete(backgroundDataPrefix + id)
 	}
-	if idx < 0 {
-		httpx.Message(w, http.StatusNotFound, "背景图不存在")
-		return
-	}
-	active, err := h.currentBackgroundID()
-	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "读取背景图失败: "+err.Error())
-		return
-	}
-	custom = append(custom[:idx], custom[idx+1:]...)
-	if err := saveGalleryCustom(h.st, custom); err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "删除背景图失败: "+err.Error())
-		return
-	}
-	_ = h.st.Delete(backgroundDataPrefix + id)
 	if active == id {
 		next := ""
 		if len(custom) > 0 {
 			next = custom[0].ID
-		} else if _, seeds, err := seedBackgroundItems(); err == nil && len(seeds) > 0 {
+		} else if _, seeds, err := h.visibleSeedItems(); err == nil && len(seeds) > 0 {
 			next = seeds[0].ID
 		}
 		if next == "" {
@@ -515,7 +661,7 @@ func (h *handlers) deleteBackground(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeBackgroundState(w, h, nil)
+	writeBackgroundState(w, h, nil, false)
 }
 
 func (h *handlers) getImage(w http.ResponseWriter, _ *http.Request) {
@@ -548,19 +694,13 @@ func (h *handlers) putImage(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]any{"ok": true, "size": 0})
 		return
 	}
-	if _, _, _, isImage := decodeBackgroundImageDataURL(img); isImage {
-		meta, err := h.createBackgroundItem(img)
+	if _, _, _, _, decodeErr := decodeBackgroundImageDataURL(img); decodeErr == nil {
+		item, _, err := h.createBackgroundItem(img, "")
 		if err != nil {
-			if errors.Is(err, errInvalidBackgroundMime) {
-				httpx.Message(w, http.StatusBadRequest, "invalid background image mime")
-			} else if errors.Is(err, errBackgroundGalleryFull) {
-				httpx.Message(w, http.StatusBadRequest, "背景图数量已达上限")
-			} else {
-				httpx.Error(w, http.StatusInternalServerError, "保存背景图失败: "+err.Error())
-			}
+			writeBackgroundCreateError(w, err)
 			return
 		}
-		if err := h.setActiveBackground(meta.ID); err != nil {
+		if err := h.setActiveBackground(item.ID); err != nil {
 			httpx.Error(w, http.StatusInternalServerError, "保存背景图失败: "+err.Error())
 			return
 		}

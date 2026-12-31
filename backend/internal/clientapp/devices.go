@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 )
@@ -38,12 +39,51 @@ type device struct {
 	CustomName   bool   `json:"customName,omitempty"`
 	Origin       string `json:"origin,omitempty"`
 	Via          string `json:"via,omitempty"`
+	ClientID     string `json:"clientId,omitempty"`
+	ReportedName string `json:"reportedName,omitempty"`
+	DeviceModel  string `json:"deviceModel,omitempty"`
+	Platform     string `json:"platform,omitempty"`
+	AppVersion   string `json:"appVersion,omitempty"`
 	Token        string `json:"token,omitempty"`
 	TokenHash    string `json:"tokenHash"`
 	Key          string `json:"key"` // base64url,32 字节
 	CreatedAt    int64  `json:"createdAt"`
 	LastSyncAt   int64  `json:"lastSyncAt,omitempty"`
 	LastSyncFrom string `json:"lastSyncFrom,omitempty"`
+}
+
+// DeviceMeta 是 App 配对时上报的设备信息（530 面板用来显示设备名称和平台）。
+// 老版本 App 不带这些字段，全部为零值。
+type DeviceMeta struct {
+	ClientID     string
+	ReportedName string
+	DeviceModel  string
+	Platform     string
+	AppVersion   string
+}
+
+func trimMeta(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if rs := []rune(s); len(rs) > max {
+		s = string(rs[:max])
+	}
+	return s
+}
+
+func (m DeviceMeta) normalized() DeviceMeta {
+	return DeviceMeta{
+		ClientID:     trimMeta(m.ClientID, 128),
+		ReportedName: trimMeta(m.ReportedName, 64),
+		DeviceModel:  trimMeta(m.DeviceModel, 80),
+		Platform:     trimMeta(m.Platform, 32),
+		AppVersion:   trimMeta(m.AppVersion, 32),
+	}
 }
 
 // TokenBundle 是上游 Pp 的外形:AES-256-GCM,iv/data 为标准 base64。
@@ -136,6 +176,12 @@ func (s *Service) PairGet(ctx context.Context, routerID string) (nonce string, e
 
 // PairPost:POST pair {nonce,proof} → {sealed}(内含 token+key)。
 func (s *Service) PairPost(ctx context.Context, routerID string, nonce, proof string) (sealed string, err error) {
+	return s.PairPostWithMeta(ctx, routerID, nonce, proof, DeviceMeta{})
+}
+
+// PairPostWithMeta 是 530 的配对：除 nonce/proof 外还收 App 上报的设备信息。
+func (s *Service) PairPostWithMeta(ctx context.Context, routerID string, nonce, proof string, meta DeviceMeta) (sealed string, err error) {
+	meta = meta.normalized()
 	now := s.now()
 	if s.pairLimit == nil {
 		s.pairLimit = &pairLimiter{}
@@ -182,6 +228,8 @@ func (s *Service) PairPost(ctx context.Context, routerID string, nonce, proof st
 	}
 	dev := device{
 		ID: id, Name: "", Origin: "new", Via: "pair",
+		ClientID: meta.ClientID, ReportedName: meta.ReportedName, DeviceModel: meta.DeviceModel,
+		Platform: meta.Platform, AppVersion: meta.AppVersion,
 		Token: tok, TokenHash: sha256Hex(tok), Key: devKey,
 		CreatedAt: now.UnixMilli(),
 	}
@@ -456,6 +504,8 @@ func toLocalDeviceView(d *device) DeviceView {
 		origin = "legacy"
 	}
 	return DeviceView{ID: d.ID, Name: name, CustomName: d.CustomName, Origin: origin, Via: d.Via,
+		ClientID: d.ClientID, ReportedName: d.ReportedName, DeviceModel: d.DeviceModel,
+		Platform: d.Platform, AppVersion: d.AppVersion,
 		CreatedAt: d.CreatedAt, LastSyncAt: d.LastSyncAt, LastSyncFrom: d.LastSyncFrom}
 }
 

@@ -14,6 +14,11 @@ type ShareDeviceView struct {
 	CustomName   bool   `json:"customName"`
 	Origin       string `json:"origin"`
 	Via          string `json:"via"`
+	ClientID     string `json:"clientId,omitempty"`
+	ReportedName string `json:"reportedName,omitempty"`
+	DeviceModel  string `json:"deviceModel,omitempty"`
+	Platform     string `json:"platform,omitempty"`
+	AppVersion   string `json:"appVersion,omitempty"`
 	ServerID     string `json:"serverId,omitempty"`
 	ServerName   string `json:"serverName,omitempty"`
 	CreatedAt    int64  `json:"createdAt"`
@@ -27,6 +32,11 @@ type shareDevice struct {
 	CustomName   bool   `json:"customName,omitempty"`
 	Origin       string `json:"origin,omitempty"`
 	Via          string `json:"via,omitempty"`
+	ClientID     string `json:"clientId,omitempty"`
+	ReportedName string `json:"reportedName,omitempty"`
+	DeviceModel  string `json:"deviceModel,omitempty"`
+	Platform     string `json:"platform,omitempty"`
+	AppVersion   string `json:"appVersion,omitempty"`
 	ServerID     string `json:"serverId,omitempty"`
 	ServerName   string `json:"serverName,omitempty"`
 	CreatedAt    int64  `json:"createdAt"`
@@ -53,6 +63,8 @@ func toShareDeviceView(d *shareDevice) ShareDeviceView {
 		origin = "share"
 	}
 	return ShareDeviceView{ID: d.ID, Name: d.Name, CustomName: d.CustomName, Origin: origin, Via: d.Via,
+		ClientID: d.ClientID, ReportedName: d.ReportedName, DeviceModel: d.DeviceModel,
+		Platform: d.Platform, AppVersion: d.AppVersion,
 		ServerID: d.ServerID, ServerName: d.ServerName, CreatedAt: d.CreatedAt,
 		LastSyncAt: d.LastSyncAt, LastSyncFrom: d.LastSyncFrom}
 }
@@ -121,12 +133,16 @@ func (s *Service) DeleteShareDevice(ctx context.Context, id string) error {
 }
 
 // recordShareDevice 在共享网络配对成功后登记客户端设备。
-func (s *Service) recordShareDevice(ctx context.Context, serverID, serverName string) error {
+func (s *Service) recordShareDevice(ctx context.Context, serverID, serverName string, meta DeviceMeta) error {
+	meta = meta.normalized()
 	id, err := randomDeviceID(s.Rand)
 	if err != nil {
 		return err
 	}
-	dev := &shareDevice{ID: id, Origin: "share", Via: "share", ServerID: serverID, ServerName: serverName, CreatedAt: s.now().UnixMilli()}
+	dev := &shareDevice{ID: id, Origin: "share", Via: "share",
+		ClientID: meta.ClientID, ReportedName: meta.ReportedName, DeviceModel: meta.DeviceModel,
+		Platform: meta.Platform, AppVersion: meta.AppVersion,
+		ServerID: serverID, ServerName: serverName, CreatedAt: s.now().UnixMilli()}
 	return s.updateState(func(st *state) error {
 		list := append([]*shareDevice{}, st.ShareDevices...)
 		list = append(list, dev)

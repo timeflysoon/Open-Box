@@ -11,26 +11,56 @@
       ref="content"
       class="relative flex min-w-0 flex-1 flex-wrap items-center gap-1"
     >
-      <button
+      <div
         v-for="(tag, index) in tags"
         :key="`${index}:${tag}`"
-        type="button"
+        data-tag-chip
         :class="[
-          'badge hover:bg-base-200 relative h-auto max-w-full shrink-0 cursor-pointer gap-1 p-1 ps-[7px] text-sm leading-4',
+          'badge hover:bg-base-200 relative h-auto max-w-full shrink-0 gap-1 p-1 ps-[7px] text-sm leading-4',
           collapsed && index >= visibleCount && 'invisible',
+          caret === index && 'ring-primary/40 ring-2',
         ]"
-        :disabled="disabled"
-        :aria-label="$t('tagRemove', { item: tag })"
         :data-caret="caret === index ? '' : undefined"
-        @mousedown.prevent
-        @click="removeAndFocus(index)"
       >
-        <span :class="['min-w-0', expanded ? 'break-all' : 'truncate']">{{ tag }}</span>
-        <XMarkIcon
-          class="size-4 shrink-0"
-          aria-hidden="true"
+        <input
+          v-if="editingIndex === index"
+          data-tag-edit-input
+          type="text"
+          class="min-w-16 bg-transparent outline-none"
+          :value="editDraft"
+          :aria-label="$t('tagEdit', { item: tag })"
+          :disabled="disabled"
+          autocomplete="off"
+          @input="editDraft = ($event.target as HTMLInputElement).value"
+          @keydown.enter.prevent="commitEdit"
+          @keydown.esc.prevent="cancelEdit"
+          @blur="commitEdit"
         />
-      </button>
+        <template v-else>
+          <button
+            type="button"
+            data-tag-edit
+            class="min-w-0 cursor-pointer truncate text-start disabled:cursor-default"
+            :disabled="disabled"
+            :aria-label="$t('tagEdit', { item: tag })"
+            @mousedown.prevent
+            @click.stop="startEdit(index)"
+          >
+            <span :class="['block min-w-0', expanded ? 'break-all' : 'truncate']">{{ tag }}</span>
+          </button>
+          <button
+            type="button"
+            data-tag-remove
+            class="hover:bg-base-content/15 hover:text-error grid size-5 shrink-0 cursor-pointer place-items-center rounded-full transition-colors disabled:cursor-default disabled:opacity-40"
+            :disabled="disabled"
+            :aria-label="$t('tagRemove', { item: tag })"
+            @mousedown.prevent
+            @click.stop="removeAndFocus(index)"
+          >
+            <XMarkIcon class="size-3.5" aria-hidden="true" />
+          </button>
+        </template>
+      </div>
       <input
         :id="inputId"
         ref="textInput"
@@ -132,7 +162,45 @@ const overflowing = ref(false)
 const visibleCount = ref(0)
 // 选中的标签下标(方向键移动后退格删除);null = 光标在输入框里
 const caret = ref<number | null>(null)
+const editingIndex = ref<number | null>(null)
+const editDraft = ref('')
 const collapsed = computed(() => overflowing.value && !expanded.value)
+
+const startEdit = (index: number) => {
+  if (props.disabled) return
+  caret.value = null
+  editingIndex.value = index
+  editDraft.value = tags.value[index] ?? ''
+  nextTick(() => {
+    const el = content.value?.querySelector<HTMLInputElement>('[data-tag-edit-input]')
+    el?.focus()
+    el?.select()
+  })
+}
+const cancelEdit = () => {
+  editingIndex.value = null
+  editDraft.value = ''
+}
+const commitEdit = () => {
+  const index = editingIndex.value
+  if (index === null) return
+  const value = editDraft.value.trim()
+  editingIndex.value = null
+  editDraft.value = ''
+  const next = [...tags.value]
+  if (!value) next.splice(index, 1)
+  else {
+    next[index] = value
+    if (props.unique) {
+      const seen = new Set<string>()
+      tags.value = next.filter((tag) => (seen.has(tag) ? false : (seen.add(tag), true)))
+      emit('commit', tags.value)
+      return
+    }
+  }
+  tags.value = next
+  emit('commit', next)
+}
 
 const measure = () => {
   const box = field.value
@@ -142,7 +210,7 @@ const measure = () => {
   const style = getComputedStyle(box)
   const inner = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
   const gap = parseFloat(getComputedStyle(row).columnGap) || 0
-  const badges = Array.from(row.children).filter((el): el is HTMLButtonElement => el instanceof HTMLButtonElement)
+  const badges = Array.from(row.children).filter((el): el is HTMLElement => el instanceof HTMLElement && el.hasAttribute('data-tag-chip'))
   const minInput = Math.min(inner, 6 * parseFloat(getComputedStyle(document.documentElement).fontSize))
   const over = badges.reduce((sum, el) => sum + parseFloat(getComputedStyle(el).width) + gap, minInput) > inner + 0.5
   // 输入框正在输入时不要把它收起来
@@ -154,7 +222,14 @@ const measure = () => {
   if (!over) expanded.value = false
 }
 useResizeObserver(content, measure)
-watch(tags, () => nextTick(() => (tags.value.length ? measure() : ((overflowing.value = false), (expanded.value = false)))), { deep: true })
+watch(
+  tags,
+  () => {
+    if (editingIndex.value !== null && editingIndex.value >= tags.value.length) editingIndex.value = null
+    nextTick(() => (tags.value.length ? measure() : ((overflowing.value = false), (expanded.value = false))))
+  },
+  { deep: true },
+)
 onMounted(measure)
 
 const append = (items: string[]) => {

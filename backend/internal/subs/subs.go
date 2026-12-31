@@ -793,10 +793,16 @@ func (s *Service) List(ctx context.Context) ([]Record, error) {
 		for k, v := range recs[i].Account {
 			cp[k] = v
 		}
-		if s.hasSavedLoginPassword(id) {
+		if saved, n := s.savedLoginPasswordInfo(id); saved {
 			cp["hasSavedPassword"] = true
+			if n > 0 {
+				cp["savedPasswordLength"] = n
+			} else {
+				delete(cp, "savedPasswordLength")
+			}
 		} else {
 			delete(cp, "hasSavedPassword")
+			delete(cp, "savedPasswordLength")
 		}
 		recs[i].Account = cp
 	}

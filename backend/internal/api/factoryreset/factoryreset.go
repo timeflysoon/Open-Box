@@ -43,6 +43,11 @@ func (h *handlers) run(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusConflict, err.Error())
 			return
 		}
+		var pe *factoryreset.PartialError
+		if errors.As(err, &pe) {
+			httpx.JSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error(), "code": "factory_reset_partial"})
+			return
+		}
 		httpx.Error(w, http.StatusInternalServerError, err.Error())
 		return
 	}

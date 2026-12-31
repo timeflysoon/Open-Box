@@ -175,6 +175,24 @@ export const saveServerInfo = (serverInfo: OpenboxServerInfo) => saveProfile({ s
 // ---- 本地分流(客户端配置,server/api/client-config.mjs)----
 
 // 出「码」要的材料(v0.1.351 起不再带 token / 密钥:码里只有 nonce,配置要用「配对码」解开)
+export interface OpenboxPairedClient {
+  id: string
+  name: string
+  customName?: boolean
+  origin?: string
+  via?: string
+  clientId?: string
+  reportedName?: string
+  deviceModel?: string
+  platform?: string
+  appVersion?: string
+  serverId?: string
+  serverName?: string
+  createdAt?: number
+  lastSyncAt?: number
+  lastSyncFrom?: string
+}
+
 export interface OpenboxClientConfigIssue {
   // 同步开关(电源图标)。关着时 App 用的公开接口一律回 403 { error: 'disabled' }
   enabled: boolean
@@ -187,6 +205,8 @@ export interface OpenboxClientConfigIssue {
   routerName: string
   lanAddresses: string[]
   panelPort: number
+  // 530:已配对客户端(改名 / 移除用)
+  devices?: OpenboxPairedClient[]
 }
 
 // 注意:这条接口只有上面 8 个键(对齐上游 v0.1.509 的 handleClientConfigGet)。
@@ -199,6 +219,33 @@ export const fetchClientConfig = () =>
 // 更换配对码:之前导入的设备和导出的文件都会失效。返回换完的整份
 export const rotateClientConfig = () =>
   requestJson<OpenboxClientConfigIssue>('/api/openbox/client-config/rotate', { method: 'POST' })
+
+export const renameLocalDevice = (id: string, name: string) =>
+  requestJson<{ device: OpenboxPairedClient }>(`/api/openbox/client-config/devices/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ name }),
+  })
+
+export const deleteLocalDevice = (id: string) =>
+  requestJson<{ id: string; ok: boolean }>(`/api/openbox/client-config/devices/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+
+export const fetchShareDevices = async (): Promise<OpenboxPairedClient[]> => {
+  const r = await requestJson<{ devices?: OpenboxPairedClient[] }>('/api/openbox/client-app/share-devices')
+  return Array.isArray(r?.devices) ? r.devices : []
+}
+
+export const renameShareDevice = (id: string, name: string) =>
+  requestJson<{ device: OpenboxPairedClient }>(`/api/openbox/client-app/share-devices/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ name }),
+  })
+
+export const deleteShareDevice = (id: string) =>
+  requestJson<{ id: string; ok: boolean }>(`/api/openbox/client-app/share-devices/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
 
 export const setClientConfigEnabled = (enabled: boolean) =>
   requestJson<{ enabled: boolean }>('/api/openbox/client-config/enabled', {

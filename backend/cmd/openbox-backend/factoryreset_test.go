@@ -113,8 +113,11 @@ func TestAppFactoryReset(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &res); err != nil {
 		t.Fatal(err)
 	}
-	if res["ok"] != true || res["profileSeeded"] != true || res["seeded"] != float64(2) {
+	if res["ok"] != true || res["dataCleared"] != true {
 		t.Errorf("响应不对: %s", body)
+	}
+	if _, ok := res["autostartDisabled"].(bool); !ok {
+		t.Errorf("autostartDisabled 应是布尔值: %s", body)
 	}
 	if _, ok := res["kernelStopped"].(bool); !ok {
 		t.Errorf("kernelStopped 应是布尔值: %s", body)

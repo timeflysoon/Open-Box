@@ -95,10 +95,10 @@ func TestRunHappyPathOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Result{OK: true, Seeded: 2, ProfileSeeded: true, KernelStopped: true}); res != want {
+	if want := (Result{OK: true, DataCleared: true, KernelStopped: true, AutostartDisabled: true}); res != want {
 		t.Errorf("结果 = %+v,想要 %+v", res, want)
 	}
-	want := []string{"status", "dns-revert", "stop:sing-box", "status", "wipe:a", "wipe:b", "wipe:c", "wipe:password"}
+	want := []string{"status", "dns-revert", "stop:sing-box", "status", "disable:sing-box", "status", "wipe:a", "wipe:b", "wipe:c", "wipe:password"}
 	if got := ev.get(); !reflect.DeepEqual(got, want) {
 		t.Errorf("顺序不对:\n got  %v\n want %v", got, want)
 	}
@@ -215,7 +215,13 @@ func TestRunWipeFailureKeepsPassword(t *testing.T) {
 	if got[len(got)-1] == "wipe:password" {
 		t.Errorf("有失败就不能清密码: %v", got)
 	}
-	if !reflect.DeepEqual(got[4:], []string{"wipe:a", "wipe:b", "wipe:c"}) {
+	var wipes []string
+	for _, e := range got {
+		if strings.HasPrefix(e, "wipe:") {
+			wipes = append(wipes, e)
+		}
+	}
+	if !reflect.DeepEqual(wipes, []string{"wipe:a", "wipe:b", "wipe:c"}) {
 		t.Errorf("后面的项仍要继续清: %v", got)
 	}
 }

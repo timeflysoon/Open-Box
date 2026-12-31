@@ -4,6 +4,7 @@
     <input
       v-bind="inputAttrs"
       v-model="value"
+      :placeholder="inputPlaceholder"
       :type="revealed ? 'text' : 'password'"
       :disabled="disabled"
       class="min-w-0 grow"
@@ -69,15 +70,28 @@ const props = defineProps<{
   disabled?: boolean
   // 档案接口脱敏后的凭据占位:点眼睛时通过 onReveal 取回明文
   masked?: boolean
+  // 已保存密码的真实位数:未查看时用同样多个圆点当占位
+  maskedLength?: number
+  noPasswordManager?: boolean
   onReveal?: () => Promise<string | null | undefined | false | void> | string | null | false | void
 }>()
 
 const value = defineModel<string>({ default: '' })
 const attrs = useAttrs()
 // class 给外层 span,其余属性给 input
-const inputAttrs = computed(() =>
-  Object.fromEntries(Object.entries(attrs).filter(([key]) => key !== 'class')),
-)
+const inputAttrs = computed(() => {
+  const out = Object.fromEntries(Object.entries(attrs).filter(([key]) => key !== 'class' && key !== 'placeholder'))
+  if (props.noPasswordManager) {
+    Object.assign(out, { autocomplete: 'off', 'data-1p-ignore': 'true', 'data-lpignore': 'true', 'data-bwignore': 'true', 'data-form-type': 'other' })
+  }
+  return out
+})
+const inputPlaceholder = computed(() => {
+  if (props.masked && !value.value && props.maskedLength && props.maskedLength > 0) {
+    return '•'.repeat(Math.min(props.maskedLength, 128))
+  }
+  return (attrs.placeholder as string | undefined) ?? ''
+})
 
 const revealed = ref(false)
 const loading = ref(false)

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 	"github.com/timeflysoon/Open-Box/backend/internal/sub"
@@ -91,6 +92,8 @@ type Account struct {
 	// HasSavedPassword 只在订阅列表响应里按当前会话是否存有密码密文现算;
 	// 登录/预览响应与存储的记录里不带这个字段。
 	HasSavedPassword bool `json:"hasSavedPassword,omitempty"`
+	// SavedPasswordLength 是 530 列表响应的已保存密码真实位数(按字符数),只在有密文时出现。
+	SavedPasswordLength int `json:"savedPasswordLength,omitempty"`
 }
 
 // LoginInput 是登录表单(上游 CS 的 t)。
@@ -170,6 +173,8 @@ type loginSession struct {
 	Password string `json:"-"`
 	// SealedPassword 是加密后的登录密码;定期更新用它自动重新登录。
 	SealedPassword string `json:"sealedPassword,omitempty"`
+	// PasswordLength 是封存时密码的字符数,530 用来显示真实位数的密文占位。
+	PasswordLength int `json:"passwordLength,omitempty"`
 	// ProxyOutbound 是保存订阅时写入的代理出口,账号元数据缓存指纹与刷新路径按它区分。
 	ProxyOutbound string `json:"proxyOutbound,omitempty"`
 }
@@ -964,27 +969,44 @@ func cloneUsage(u *sub.Usage) *sub.Usage {
 
 // hasSavedLoginPassword 给订阅列表的 account.hasSavedPassword 用:只有会话里已经有
 // 加密保存的密码时为 true;pending 明文密码不算(尚未随保存事务封存)。
-func (s *Service) hasSavedLoginPassword(loginID string) bool {
+func (s *Service) savedLoginPasswordInfo(loginID string) (bool, int) {
 	if !validLoginID(loginID) {
-		return false
+		return false, 0
 	}
+	var sess *loginSession
 	s.ensureLoginState()
 	s.login.mu.Lock()
 	if e, ok := s.login.sessions[loginID]; ok && e != nil && e.sess != nil {
-		saved := e.sess.SealedPassword != ""
-		s.login.mu.Unlock()
-		return saved
+		cp := *e.sess
+		sess = &cp
 	}
 	s.login.mu.Unlock()
-	raw, ok, err := s.st.SettingRaw(loginKeyPrefix + loginID)
-	if err != nil || !ok || raw == "" {
-		return false
+	if sess == nil {
+		raw, ok, err := s.st.SettingRaw(loginKeyPrefix + loginID)
+		if err != nil || !ok || raw == "" {
+			return false, 0
+		}
+		var disk loginSession
+		if err := json.Unmarshal([]byte(raw), &disk); err != nil {
+			return false, 0
+		}
+		sess = &disk
 	}
-	var sess loginSession
-	if err := json.Unmarshal([]byte(raw), &sess); err != nil {
-		return false
+	if sess.SealedPassword == "" {
+		return false, 0
 	}
-	return sess.SealedPassword != ""
+	n := sess.PasswordLength
+	if n <= 0 {
+		if pw, err := s.openPassword(sess.SealedPassword); err == nil {
+			n = utf8.RuneCountInString(pw)
+		}
+	}
+	return true, n
+}
+
+func (s *Service) hasSavedLoginPassword(loginID string) bool {
+	ok, _ := s.savedLoginPasswordInfo(loginID)
+	return ok
 }
 
 // relogin 用加密保存的密码重新登录,换一份新凭据(上游 v0.1.500 的定期更新行为)。

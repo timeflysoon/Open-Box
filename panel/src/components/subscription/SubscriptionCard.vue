@@ -270,6 +270,7 @@ const noProxyOutbound = computed(() => {
 
 // 空了的原因:没有节点 / 没测速或都测不通被「隐藏不可用节点」藏光了(没写过滤词时只可能是这个) / 过滤词没匹配上
 const emptyHintKey = computed(() => {
+  if (props.subscription.enabled === false) return 'proxiesSubscriptionDisabledHint'
   if (!allProxies.value.length) return 'proxiesSubscriptionNoNodes'
   if (hideUnavailableProxies.value && !proxiesFilter.value) return 'proxiesSubscriptionAllHidden'
   return 'proxiesSubscriptionNoMatch'

@@ -76,9 +76,11 @@ import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import { showNotification } from '@/helper/notification'
 import { ExclamationTriangleIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 // 危险操作:每次打开都先倒数 7 秒,倒数完才能点「确定」
 const COUNTDOWN_SECONDS = 7
+const { t } = useI18n()
 
 const open = ref(false)
 const busy = ref(false)
@@ -106,14 +108,20 @@ const run = async () => {
   if (busy.value || countdown.value > 0) return
   busy.value = true
   try {
-    await factoryReset()
+    const res = await factoryReset()
+    if (!res.ok || res.dataCleared === false) throw new Error(t('factoryResetUnconfirmed'))
+    if (!res.kernelStopped || res.autostartDisabled === false) {
+      throw Object.assign(new Error(t('factoryResetKernelUnconfirmed')), { code: 'factory_reset_partial' })
+    }
+    busy.value = false
     showNotification({ content: 'factoryResetDone', type: 'alert-success' })
     // 登录会话和面板密码都被清了:重新载入后面板会像第一次那样让人设密码
     setTimeout(() => window.location.reload(), 1200)
   } catch (error) {
     busy.value = false
+    const partial = (error as { code?: string } | null)?.code === 'factory_reset_partial'
     showNotification({
-      content: 'factoryResetFailed',
+      content: partial ? 'factoryResetPartial' : 'factoryResetFailed',
       params: { message: error instanceof Error ? error.message : String(error) },
       type: 'alert-error',
     })

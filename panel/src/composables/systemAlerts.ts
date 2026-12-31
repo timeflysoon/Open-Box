@@ -267,6 +267,15 @@ export const buildSystemAlerts = (
       if (entries.length > PROBE_ITEM_LIMIT) {
         items.push(t('systemAlertMoreGroups', { count: entries.length - PROBE_ITEM_LIMIT }))
       }
+      const parseSec = (name: string) => {
+        const info = input.groupInfo?.[name]
+        const raw = (info?.interval || '').trim().toLowerCase()
+        const m = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h)?$/.exec(raw)
+        if (!m) return 0
+        const n = Number(m[1])
+        return m[2] === 'ms' ? n / 1000 : m[2] === 'm' ? n * 60 : m[2] === 'h' ? n * 3600 : n
+      }
+      const allLarge = entries.length > 0 && entries.every(([name]) => parseSec(name) >= 300)
       warnings.push({
         id: 'probe-overload',
         severity: 'warning',
@@ -276,7 +285,7 @@ export const buildSystemAlerts = (
           done: over.done.toFixed(1),
         }),
         ...(items.length > 0 ? { items } : {}),
-        suggestion: t('systemAlertProbeOverloadSuggestion'),
+        suggestion: t(allLarge ? 'systemAlertProbeOverloadSuggestionLarge' : 'systemAlertProbeOverloadSuggestion'),
       })
     }
   }

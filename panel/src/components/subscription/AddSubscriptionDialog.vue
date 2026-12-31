@@ -177,13 +177,11 @@
                   <PasswordInput
                     v-model="loginForm.password"
                     class="w-full"
-                    :placeholder="
-                      loginId
-                        ? account?.hasSavedPassword || loginPasswordFresh
-                          ? $t('subscriptionLoginPasswordStored')
-                          : $t('subscriptionLoginPasswordSaved')
-                        : ''
-                    "
+                    no-password-manager
+                    :masked="loginPasswordMasked"
+                    :masked-length="loginPasswordMaskedLength"
+                    :on-reveal="revealLoginPassword"
+                    :placeholder="loginId ? $t('subscriptionLoginPasswordSaved') : ''"
                     :disabled="loggingIn"
                     autocomplete="current-password"
                   />
@@ -506,7 +504,7 @@ import type {
   OpenboxSubscriptionUsage,
   SubscriptionProgress,
 } from '@/api/openbox'
-import { createSubscription, fetchProfile, loginSubscription, previewSubscription, updateSubscription } from '@/api/openbox'
+import { createSubscription, fetchProfile, loginSubscription, previewSubscription, revealSubscriptionPassword, updateSubscription } from '@/api/openbox'
 import CustomDnsFields from '@/components/common/CustomDnsFields.vue'
 import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import OutboundPicker, { type OutboundPickerOptions } from '@/components/common/OutboundPicker.vue'
@@ -608,6 +606,45 @@ const loginId = ref(props.subscription?.account?.id || '')
 // 只是编辑一条老的登录订阅、又没有 hasSavedPassword 时,说「重新登录时填写」
 const loginPasswordFresh = ref(false)
 const account = ref<OpenboxSubscriptionAccount | null>(props.subscription?.account || null)
+const savedPasswordLength = ref(Number(props.subscription?.account?.savedPasswordLength || 0))
+const revealedPasswordLength = ref(0)
+const loginPasswordHasSaved = computed(
+  () =>
+    loginPasswordFresh.value ||
+    !!(loginId.value && loginId.value === props.subscription?.account?.id && account.value?.hasSavedPassword),
+)
+const loginPasswordMasked = computed(
+  () => !loginForm.password && !!loginId.value && loginPasswordHasSaved.value,
+)
+const loginPasswordMaskedLength = computed(
+  () =>
+    revealedPasswordLength.value ||
+    account.value?.savedPasswordLength ||
+    savedPasswordLength.value ||
+    0,
+)
+const revealLoginPassword = async (): Promise<string | null> => {
+  if (!props.subscription?.id) return null
+  try {
+    const r = await revealSubscriptionPassword(props.subscription.id, loginId.value || undefined)
+    if (!r.password) return null
+    revealedPasswordLength.value = Array.from(r.password).length
+    return r.password
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code
+    if (code === 'SEAL_KEY_MISSING' || code === 'SEAL_KEY_MISMATCH') {
+      showNotification({ content: 'subscriptionSecretSealUnavailable', type: 'alert-warning', key: 'subscription-secret-reveal' })
+      return null
+    }
+    showNotification({
+      content: error instanceof Error ? error.message : String(error),
+      raw: true,
+      type: 'alert-error',
+      key: 'subscription-secret-reveal',
+    })
+    return null
+  }
+}
 const usage = ref<OpenboxSubscriptionUsage | null>(props.subscription?.usage || null)
 const loggingIn = ref(false)
 let loginSeq = 0
@@ -654,6 +691,7 @@ watch(
     account.value = null
     usage.value = null
     loginPasswordFresh.value = false
+    revealedPasswordLength.value = 0
   },
   { flush: 'sync' },
 )
@@ -1028,6 +1066,7 @@ const runLogin = async () => {
     account.value = result.account
     usage.value = result.usage || null
     loginPasswordFresh.value = true
+    revealedPasswordLength.value = result.account?.savedPasswordLength || Array.from(loginForm.password).length
     loginForm.password = ''
     preview.value = result
     rememberPreviewToken(result, previewSourceKey())
@@ -1088,6 +1127,8 @@ const resetForm = () => {
   bandwidthCheck.value = props.subscription?.bandwidthCheck === true
   bandwidthHelpOpen.value = false
   loginPasswordFresh.value = false
+  savedPasswordLength.value = Number(props.subscription?.account?.savedPasswordLength || 0)
+  revealedPasswordLength.value = 0
   Object.assign(nodeDnsDraft, createDnsDraft(props.subscription?.nodeDns))
   // 表单重置后,「上次自动填的值」也跟着归零,否则第一次预览会误判成用户改过
   autoDnsSnapshot.value = ''

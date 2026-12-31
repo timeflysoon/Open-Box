@@ -2,7 +2,99 @@ import { fetchServerApi } from '@/store/auth'
 import { customBackgroundEnabled, customBackgroundURL } from '@/store/settings'
 import dayjs from 'dayjs'
 import { computed, ref, watch } from 'vue'
-const BACKGROUND_IMAGE_API_URL = '/api/background-image'
+
+const LEGACY_BACKGROUND_IMAGE_API_URL = '/api/background-image'
+const BACKGROUND_GALLERY_API_URL = '/api/background-images'
+const BACKGROUND_ID_PATTERN = /^bg-[a-z0-9][a-z0-9_-]{3,55}$/
+
+export interface BackgroundGalleryItem {
+  id: string
+  name: string
+  mime: string
+  size: number
+  createdAt: number
+  url?: string
+}
+
+export interface BackgroundGalleryState {
+  ok?: boolean
+  activeId: string
+  maxCount: number
+  items: BackgroundGalleryItem[]
+  customBackgroundURL?: string
+  deduplicated?: boolean
+  item?: BackgroundGalleryItem
+}
+
+const parseGalleryResponse = async (response: Response): Promise<BackgroundGalleryState> => {
+  const data = (await response.json().catch(() => null)) as {
+    ok?: boolean
+    activeId?: unknown
+    maxCount?: unknown
+    items?: unknown
+    customBackgroundURL?: unknown
+    deduplicated?: unknown
+    item?: BackgroundGalleryItem
+    message?: string
+  } | null
+  if (!response.ok) {
+    throw new Error(data?.message || `HTTP ${response.status}`)
+  }
+  return {
+    ok: data?.ok,
+    activeId: typeof data?.activeId === 'string' ? data.activeId : '',
+    maxCount: Number(data?.maxCount) || 20,
+    items: Array.isArray(data?.items) ? (data.items as BackgroundGalleryItem[]) : [],
+    customBackgroundURL:
+      typeof data?.customBackgroundURL === 'string' ? data.customBackgroundURL : undefined,
+    deduplicated: !!data?.deduplicated,
+    item: data?.item,
+  }
+}
+
+const listBackgroundGallery = async (signal?: AbortSignal): Promise<BackgroundGalleryState> => {
+  const response = await fetchServerApi(BACKGROUND_GALLERY_API_URL, {
+    signal,
+    cache: 'no-store',
+    headers: { Accept: 'application/json' },
+  })
+  return parseGalleryResponse(response)
+}
+
+const createBackgroundImage = async (
+  image: string,
+  name?: string,
+  signal?: AbortSignal,
+): Promise<BackgroundGalleryState> => {
+  const response = await fetchServerApi(BACKGROUND_GALLERY_API_URL, {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image, name: name || '' }),
+  })
+  return parseGalleryResponse(response)
+}
+
+const activateBackgroundImage = async (id: string): Promise<BackgroundGalleryState> => {
+  const response = await fetchServerApi(`${BACKGROUND_GALLERY_API_URL}/${encodeURIComponent(id)}/active`, {
+    method: 'PUT',
+  })
+  return parseGalleryResponse(response)
+}
+
+const deleteBackgroundImage = async (id: string): Promise<BackgroundGalleryState> => {
+  const response = await fetchServerApi(`${BACKGROUND_GALLERY_API_URL}/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+  return parseGalleryResponse(response)
+}
+
+export const extractBackgroundImageId = (value: string) => {
+  const prefix = `${LOCAL_IMAGE}-`
+  if (!value.startsWith(prefix)) return ''
+  const id = value.slice(prefix.length)
+  return BACKGROUND_ID_PATTERN.test(id) ? id : ''
+}
 
 const useIndexedDB = (dbKey: string) => {
   let dbPromise: Promise<IDBDatabase> | undefined
@@ -55,28 +147,14 @@ const backgroundImageKey = 'background-image'
 
 export const LOCAL_IMAGE = 'local-image'
 
-const saveBase64ToServer = async (image: string) => {
-  const response = await fetchServerApi(BACKGROUND_IMAGE_API_URL, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ image }),
-  })
-
-  if (!response.ok) {
-    const data = (await response.json().catch(() => null)) as { message?: string } | null
-    throw new Error(data?.message || `HTTP ${response.status}`)
-  }
-}
+// ---- 旧版单图接口(/api/background-image + IndexedDB)----
+// 530 起图库走 /api/background-images；只有旧版本存下来的 local-image-<时间戳> 还回退到这里读取。
 
 const getBase64FromServer = async (signal?: AbortSignal) => {
-  const response = await fetchServerApi(BACKGROUND_IMAGE_API_URL, {
+  const response = await fetchServerApi(LEGACY_BACKGROUND_IMAGE_API_URL, {
     signal,
     cache: 'no-store',
-    headers: {
-      Accept: 'application/json',
-    },
+    headers: { Accept: 'application/json' },
   })
 
   if (!response.ok) {
@@ -87,27 +165,7 @@ const getBase64FromServer = async (signal?: AbortSignal) => {
   return data.image || ''
 }
 
-const deleteBase64FromServer = async () => {
-  const response = await fetchServerApi(BACKGROUND_IMAGE_API_URL, {
-    method: 'DELETE',
-  })
-
-  if (!response.ok) {
-    throw new Error(`Failed to delete background image: ${response.status}`)
-  }
-}
-
-export const saveBase64ToIndexedDB = async (val: string) => {
-  await saveBase64ToServer(val)
-
-  try {
-    await backgroundDB.put(backgroundImageKey, val)
-  } catch (error) {
-    console.warn('Failed to cache background image in IndexedDB', error)
-  }
-}
-
-export const getBase64FromIndexedDB = async (signal?: AbortSignal) => {
+const getBase64FromIndexedDB = async (signal?: AbortSignal) => {
   try {
     const remoteImage = await getBase64FromServer(signal)
 
@@ -137,16 +195,6 @@ export const getBase64FromIndexedDB = async (signal?: AbortSignal) => {
   }
 }
 
-export const deleteBase64FromIndexedDB = async () => {
-  await backgroundDB.clear()
-
-  try {
-    await deleteBase64FromServer()
-  } catch (error) {
-    console.warn('Failed to delete background image from server storage', error)
-  }
-}
-
 const date = dayjs().format('YYYY-MM-DD')
 const backgroundInDB = ref('')
 const backgroundURL = computed(() => (customBackgroundEnabled.value ? customBackgroundURL.value : ''))
@@ -154,7 +202,8 @@ const backgroundURL = computed(() => (customBackgroundEnabled.value ? customBack
 watch(
   backgroundURL,
   async (value, _old, onCleanup) => {
-    if (!value.includes(LOCAL_IMAGE)) {
+    // 新图库 ID 直接走 /api/background-images/<id>;只有旧版时间戳值才需要取回 base64
+    if (!value.includes(LOCAL_IMAGE) || extractBackgroundImageId(value)) {
       backgroundInDB.value = ''
       return
     }
@@ -168,24 +217,58 @@ watch(
       backgroundInDB.value = image
     }
   },
-  {
-    immediate: true,
-  },
+  { immediate: true },
 )
 
-export const backgroundImage = computed(() => {
-  const value = backgroundURL.value
+const escapeCSSURL = (value: string) => value.replace(/['\\\r\n)]/g, (char) => `\\${char}`)
+const isHTTPURL = (value: string) => {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+const withDateVersion = (url: string) => {
+  try {
+    const parsed = new URL(url)
+    parsed.searchParams.set('v', date)
+    return parsed.toString()
+  } catch {
+    return `${url}${url.includes('?') ? '&' : '?'}v=${date}`
+  }
+}
 
-  if (!value) {
-    return ''
+// 返回 CSS url(...) 字符串；App.vue 把它写进 --app-bg-image,由 #app-content.custom-background::before 显示。
+// 无背景或远程地址不合法时返回空串。
+export const backgroundImage = computed(() => {
+  const value = backgroundURL.value.trim()
+  if (!value) return ''
+
+  const galleryId = extractBackgroundImageId(value)
+  if (galleryId) {
+    return `url('${BACKGROUND_GALLERY_API_URL}/${encodeURIComponent(galleryId)}')`
   }
 
   if (value.includes(LOCAL_IMAGE)) {
-    return backgroundInDB.value ? `background-image: url('${backgroundInDB.value}');` : ''
+    return backgroundInDB.value ? `url('${escapeCSSURL(backgroundInDB.value)}')` : ''
   }
 
-  return `background-image: url('${value}?v=${date}');`
+  if (isHTTPURL(value)) {
+    return `url('${escapeCSSURL(withDateVersion(value))}')`
+  }
+
+  return ''
 })
+
+export const backgroundImageStyle = computed(() =>
+  backgroundImage.value ? `background-image: ${backgroundImage.value};` : '',
+)
+
+export const fetchBackgroundGallery = listBackgroundGallery
+export const uploadBackgroundImage = createBackgroundImage
+export const activateBackground = activateBackgroundImage
+export const deleteBackground = deleteBackgroundImage
 
 export interface ConnectionHistoryData {
   key: string

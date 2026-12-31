@@ -2,6 +2,7 @@
 // 与上游 v0.1.509 的 /api/openbox/icons/* 一一对应,响应形状见 backend/internal/api/icons。
 //
 // 只有「下载」会落到本地(后端存成 dataUrl);搜索结果随时会变,不该被缓存。
+import { i18n } from '@/i18n'
 import { fetchServerApi } from '@/store/auth'
 
 // 本地图标的值前缀。和国旗(HK)、地球(globe:asia)、公司(brand:google)同一层
@@ -128,7 +129,7 @@ const download = async (url: string, payload: Record<string, unknown>): Promise<
   })
   if (!response.ok) throw new Error(await errorMessage(response, `HTTP ${response.status}`))
   const body = (await response.json()) as { icon?: CustomIcon; icons?: CustomIcon[] }
-  if (!body?.icon) throw new Error('下载图标响应无效')
+  if (!body?.icon) throw new Error(i18n.global.t('iconDownloadInvalidResponse'))
   return { icon: body.icon, icons: Array.isArray(body.icons) ? body.icons : [] }
 }
 

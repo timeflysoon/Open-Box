@@ -1634,3 +1634,10 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 
 - 预检与结果：新增 `backend/docs/RECONCILE-526-OVERVIEW-STATIC.md`。硬件负载与网络状态静态/真机（三语、双内核）一致；流量洞察对齐 526：三页签前 10 条＋其它折叠、行 key 前缀、月容器内容轻推、钻取按维度缓存/过期响应丢弃；节点评分共享强刷改为并发且只采纳最后响应（`loadNodeScores(true)`）。月视图后端对齐 526：整月每个自然日（无数据/未来补零），`avgDays` 截至今天当月天数（过去整月/未来 0），日均两位小数浮点。
 - 验证：`.6` 部署新 dist+backend，`.5/.6` × sing-box/mihomo × 三语 12 组、真实/模拟流量明细、月视图边界、评分展开与强刷均通过；两机恢复 sing-box、zh-CN、存储基线。本地 type-check/build/verify-i18n、Go 定向测试/vet 通过。
+
+## 2026-12-31～2027-01-01 v0.1.530 增量实测结论（追加）
+
+- `/api/openbox/profile`：`routingRevision` 在 GET/PUT 响应**顶层**（不在 `profile` 内），是对 `routing` JSON 做完整 64 位 SHA-256 hex；`routing.expectedRevision` 过期回 409 `{"code":"ROUTING_CONFLICT","error":"分流规则已在其他窗口更改，请刷新后重试"}`，且 `expectedRevision` 不落盘。前端把顶层 `routingRevision` 抄进 `profile.routingRevision` 再回传。
+- `profile.clientFakeIpRange`：`.6` 实测允许 `10.1.0.0/16`、`100.64.0.0/16`、`172.16.0.0/16`、`192.168.0.0/16`、`192.0.2.0/24`；仅 `0.0.0.0/8`、`127.0.0.0/8`、`169.254.0.0/16`、`198.19.0.0/16`、`224.0.0.0/4`、`240.0.0.0/4` 被报「保留或内部网段」，与路由器 FakeIP 网段重叠单独报冲突，掩码仅 `/15`～`/24`。保存时 trim 并归一化为网络地址，空白清空回退默认 `198.19.0.0/16`。
+- `servers[].shareToClient`：只有明确 `false` 不出客户端码/配对；非布尔回 `servers[].shareToClient must be a boolean`（`.5`/`.6` 一致）。
+- 已配对设备：`PATCH /api/openbox/client-config/devices/{id}` 与 `client-app/share-devices/{id}` 的 404 均为 `{"error":"device not found"}`；PATCH 成功回 `{"device":{...}}`；设备字段 `clientId/reportedName/deviceModel/platform/appVersion` 只在 App 上报/落库后出现（omitempty），老设备字段集与 `.6` 相同。

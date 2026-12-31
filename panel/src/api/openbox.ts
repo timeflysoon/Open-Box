@@ -263,6 +263,8 @@ export interface OpenboxServer {
   clearObfs?: boolean
   // 仅 mixed:可选的认证用户名(和 password 成对)
   username?: string
+  // 530:是否出现在「客户端 · 节点分流」的 App 码列表里;缺省(老档案)= 共享
+  shareToClient?: boolean
 }
 
 // 「终端分流」里的一条规则:这些来源 IP / 网段的全部流量走 outbound(server/engine/client-routes.mjs)
@@ -363,6 +365,10 @@ export interface OpenboxProfile {
   unlockSchedule?: { intervalDays: number; startHour: number }
   // 客户端直连 DNS 使用当前网络(默认开):关掉后导给 App 的分组 DNS 换成这里配置的直连上游
   clientSystemDns?: boolean
+  // 530:导给 App 的客户端 FakeIP 网段;空 = 根据内核选 198.18.0.0/16 或 198.19.0.0/16
+  clientFakeIpRange?: string
+  // 仅 GET/保存响应带的 routing 并发版本(不落盘):保存 routing 时回传 expectedRevision
+  routingRevision?: string
   rulesetDir?: string
 }
 
@@ -443,8 +449,9 @@ export interface OpenboxSubscriptionAccount {
   resetKnown?: boolean
   expiryKnown?: boolean
   // 登录密码已经在服务端加密存下来了(定期更新要用它自动登录),只有登录来源才可能为 true。
-  // 后端还没做登录来源(DESIGN 里按 501 处理),现在恒为 undefined,面板按「没存」显示。
   hasSavedPassword?: boolean
+  // 530:已保存密码真实位数(列表响应带),用来显示同长度的密文占位
+  savedPasswordLength?: number
 }
 
 export interface OpenboxSubscriptionUrlEntry {
@@ -762,8 +769,10 @@ const requestNdjson = async <T>(input: string, init: RequestInit, opts?: StreamO
 let profileInflight: Promise<OpenboxProfile> | null = null
 export const fetchProfile = (): Promise<OpenboxProfile> => {
   if (profileInflight) return profileInflight
-  const pending: Promise<OpenboxProfile> = requestJson<{ profile: OpenboxProfile }>('/api/openbox/profile')
+  const pending: Promise<OpenboxProfile> = requestJson<{ profile: OpenboxProfile; routingRevision?: string }>('/api/openbox/profile')
     .then((data) => {
+      // 530:routingRevision 在响应顶层，前端复制进 profile 供保存时回传 expectedRevision。
+      if (data.routingRevision) data.profile.routingRevision = data.routingRevision
       setDnsRewriteRules(data.profile.dns?.rewrite)
       return data.profile
     })
@@ -797,6 +806,7 @@ export interface OpenboxProfileApplied {
 }
 export interface OpenboxProfileSaveResult {
   profile: OpenboxProfile
+  routingRevision?: string
   applied?: OpenboxProfileApplied
 }
 // 保存档案并带回 applied(511 的指定域名 DNS 等卡片按 applied.pendingRestart 决定提示)
@@ -805,6 +815,7 @@ export const saveProfileWithResult = async (patch: Record<string, unknown>): Pro
     method: 'PUT',
     body: JSON.stringify(patch),
   })
+  if (result.routingRevision) result.profile.routingRevision = result.routingRevision
   setDnsRewriteRules(result.profile?.dns?.rewrite)
   return result
 }
@@ -909,6 +920,13 @@ export const loginSubscription = async (payload: {
     opts,
   )
 }
+
+// 530:查看订阅已保存登录密码。编辑弹窗带了 loginId 时用它对应的会话。
+export const revealSubscriptionPassword = (id: string, loginId?: string) =>
+  requestJson<{ password: string }>(`/api/openbox/subscriptions/${encodeURIComponent(id)}/reveal`, {
+    method: 'POST',
+    body: JSON.stringify(loginId ? { loginId } : {}),
+  })
 
 export const createSubscription = async (payload: {
   url?: string
@@ -2278,9 +2296,9 @@ export const fetchDefaultRouting = async (): Promise<OpenboxProfileRouting> => {
 // 按随包默认重新播种,内核停掉;做完面板会像第一次那样让人设密码。不可恢复,调用前必须让用户二次确认
 export interface OpenboxFactoryResetResult {
   ok: boolean
-  seeded: number
-  profileSeeded: boolean
+  dataCleared: boolean
   kernelStopped: boolean
+  autostartDisabled: boolean
 }
 export const factoryReset = () => requestJson<OpenboxFactoryResetResult>('/api/openbox/factory-reset', { method: 'POST' })
 

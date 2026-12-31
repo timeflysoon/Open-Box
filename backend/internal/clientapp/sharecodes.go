@@ -125,6 +125,14 @@ func (s *Service) profileServerIDs(ctx context.Context) (map[string]bool, error)
 	return ids, nil
 }
 
+// serverSharesToClient 530: servers[].shareToClient 只有明确为 false 才不共享给客户端(老档案默认共享)。
+func serverSharesToClient(m map[string]any) bool {
+	if v, ok := m["shareToClient"].(bool); ok && !v {
+		return false
+	}
+	return true
+}
+
 // profileServerForPairing 511 shareServerForPairing:只认 enabled 为真且拼得出节点链接的服务器。
 func profileServerForPairing(servers map[string]map[string]any, id string) map[string]any {
 	m := servers[id]
@@ -132,7 +140,7 @@ func profileServerForPairing(servers map[string]map[string]any, id string) map[s
 		return nil
 	}
 	enabled, _ := m["enabled"].(bool)
-	if !enabled {
+	if !enabled || !serverSharesToClient(m) {
 		return nil
 	}
 	if shareservers.BuildShareLink(m) == "" {
@@ -159,7 +167,7 @@ func (s *Service) ShareCodesByServerIDs(ctx context.Context, ids []string) (map[
 	links := make(map[string]string, len(ids))
 	for _, id := range ids {
 		m := servers[id]
-		if m == nil {
+		if m == nil || !serverSharesToClient(m) {
 			continue
 		}
 		if link := shareservers.BuildShareLink(m); link != "" {
@@ -183,7 +191,7 @@ func (s *Service) ShareCodes(ctx context.Context, links map[string]string) (map[
 	}
 	ids := make([]string, 0, len(links))
 	for id, link := range links {
-		if validShareID(id) && servers[id] != nil && link != "" && utf8.ValidString(link) && utf8.RuneCountInString(link) <= MaxShareLinkLen {
+		if validShareID(id) && servers[id] != nil && serverSharesToClient(servers[id]) && link != "" && utf8.ValidString(link) && utf8.RuneCountInString(link) <= MaxShareLinkLen {
 			ids = append(ids, id)
 		}
 	}

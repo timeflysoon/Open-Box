@@ -38,6 +38,7 @@
             />
             <button
               v-if="manageHiddenGroup"
+              :aria-label="$t(hiddenGroup ? 'showProxyGroup' : 'hideProxyGroup', { name })"
               class="btn btn-ghost btn-circle btn-xs z-10"
               @click.stop="handlerGroupToggle"
             >
@@ -99,6 +100,7 @@
           >
           <button
             v-if="manageHiddenGroup"
+            :aria-label="$t(hiddenGroup ? 'showProxyGroup' : 'hideProxyGroup', { name })"
             class="btn btn-ghost btn-circle btn-xs z-10 ml-1"
             @click.stop="handlerGroupToggle"
           >

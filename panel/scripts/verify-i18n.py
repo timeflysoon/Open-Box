@@ -41,6 +41,8 @@ MISSING_PREFIXES = (
     "businessPerformanceTtl",
     "bandwidthHelpCurrentBusiness",
     "clientDownload",
+    # 例外 A:教程视频整体不做;上游 530 新增的 tutorial* 文案同样不补。
+    "tutorial",
     # 例外 F:添加自定义 DNS(备用 DNS)整体不做;上游以后新增同类的备用 DNS 键也不补。
     "customDnsAdd",
     # 例外 G:多 WAN 出口管理整体不做;上游同类三语键也不补。

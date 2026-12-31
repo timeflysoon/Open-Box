@@ -40,7 +40,7 @@ export const parseTraceIP = (text: string) => {
       }),
   )
 
-  if (trace.h !== 'ip.net.coffee' || !isIPLike(trace.ip)) throw new Error('Net.Coffee 出口查询失败')
+  if (trace.h !== 'ip.net.coffee' || !isIPLike(trace.ip)) throw new Error(i18n.global.t('netCoffeeTraceFailed'))
 
   return trace.ip as string
 }
@@ -75,7 +75,7 @@ export type NetCoffeeLookup = {
 // 把 Net.Coffee 的 ipv2/lookup 答话解析成 IPInfo;链式测速拿到 trace 后也用它,与全局 IP 信息同一套规则。
 export const parseLookup = (data: NetCoffeeLookup): IPInfo => {
   if (!data || typeof data !== 'object' || !isIPLike(data.ip) || data.error || data.is_bogon) {
-    throw new Error('Net.Coffee 返回的不是有效 IP 信息')
+    throw new Error(i18n.global.t('netCoffeeInvalidIpInfo'))
   }
 
   return {
@@ -94,18 +94,18 @@ export const getIPInfo = async (ip = ''): Promise<IPInfo> => {
   if (!target) {
     const response = await fetch(NET_COFFEE_TRACE_URL, { signal: AbortSignal.timeout(10000), cache: 'no-store' })
 
-    if (!response.ok) throw new Error('Net.Coffee 出口查询失败')
+    if (!response.ok) throw new Error(i18n.global.t('netCoffeeTraceFailed'))
     target = parseTraceIP(await response.text())
   }
 
   const response = await fetch(netCoffeeLookupUrl(target), { signal: AbortSignal.timeout(15000) })
 
-  if (!response.ok) throw new Error('Net.Coffee IP 查询失败')
+  if (!response.ok) throw new Error(i18n.global.t('netCoffeeLookupFailed'))
 
   const data = (await response.json()) as NetCoffeeLookup
   const info = parseLookup(data)
 
-  if (info.ip !== target) throw new Error('Net.Coffee 返回的 IP 不匹配')
+  if (info.ip !== target) throw new Error(i18n.global.t('netCoffeeIpMismatch'))
 
   return info
 }

@@ -554,13 +554,29 @@ func (d Deps) pairPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Nonce string `json:"nonce"`
-		Proof string `json:"proof"`
+		Nonce       string `json:"nonce"`
+		Proof       string `json:"proof"`
+		ClientID    string `json:"clientId"`
+		DeviceName  string `json:"deviceName"`
+		DeviceModel string `json:"deviceModel"`
+		Platform    string `json:"platform"`
+		AppVersion  string `json:"appVersion"`
 	}
 	// 上游 v0.1.509 先认路由器、再看请求体:空请求体是 404 {"error":"unpaired"},不是 400。
-	// 解析不出来就按空 nonce/proof 走,由服务层判「没配对」。
+	// 解析不出来就按空 nonce/proof 走,由服务层判「没配对」。530 起同一请求还可带设备信息。
 	_ = httpx.DecodeJSONTolerant(w, r, &body, 2<<10)
-	sealed, err := d.Pair.PairPost(r.Context(), r.PathValue("routerId"), body.Nonce, body.Proof)
+	var sealed string
+	var err error
+	if pm, ok := d.Pair.(interface {
+		PairPostWithMeta(context.Context, string, string, string, clientapp.DeviceMeta) (string, error)
+	}); ok {
+		sealed, err = pm.PairPostWithMeta(r.Context(), r.PathValue("routerId"), body.Nonce, body.Proof, clientapp.DeviceMeta{
+			ClientID: body.ClientID, ReportedName: body.DeviceName, DeviceModel: body.DeviceModel,
+			Platform: body.Platform, AppVersion: body.AppVersion,
+		})
+	} else {
+		sealed, err = d.Pair.PairPost(r.Context(), r.PathValue("routerId"), body.Nonce, body.Proof)
+	}
 	if err != nil {
 		writePairErr(w, err)
 		return
@@ -702,12 +718,28 @@ func (d Deps) sharePairPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Nonce string `json:"nonce"`
-		Proof string `json:"proof"`
+		Nonce       string `json:"nonce"`
+		Proof       string `json:"proof"`
+		ClientID    string `json:"clientId"`
+		DeviceName  string `json:"deviceName"`
+		DeviceModel string `json:"deviceModel"`
+		Platform    string `json:"platform"`
+		AppVersion  string `json:"appVersion"`
 	}
 	// 同上:共享服务器的 pair 也是先认路由器/服务器,空请求体走 404,不报 400。
 	_ = httpx.DecodeJSONTolerant(w, r, &body, 2<<10)
-	sealed, err := d.Share.SharePairPost(r.Context(), r.PathValue("routerId"), r.PathValue("serverId"), body.Nonce, body.Proof)
+	var sealed string
+	var err error
+	if sm, ok := d.Share.(interface {
+		SharePairPostWithMeta(context.Context, string, string, string, string, clientapp.DeviceMeta) (string, error)
+	}); ok {
+		sealed, err = sm.SharePairPostWithMeta(r.Context(), r.PathValue("routerId"), r.PathValue("serverId"), body.Nonce, body.Proof, clientapp.DeviceMeta{
+			ClientID: body.ClientID, ReportedName: body.DeviceName, DeviceModel: body.DeviceModel,
+			Platform: body.Platform, AppVersion: body.AppVersion,
+		})
+	} else {
+		sealed, err = d.Share.SharePairPost(r.Context(), r.PathValue("routerId"), r.PathValue("serverId"), body.Nonce, body.Proof)
+	}
 	if err != nil {
 		writePairErr(w, err)
 		return

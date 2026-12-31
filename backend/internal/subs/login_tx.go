@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
@@ -68,6 +69,7 @@ func (s *Service) saveLoginSessionInTx(ctx context.Context, tx *store.Tx, sess *
 		}
 		if out.SealedPassword == "" {
 			out.SealedPassword = old.SealedPassword
+			out.PasswordLength = old.PasswordLength
 		}
 	}
 	if out.Password != "" {
@@ -81,6 +83,7 @@ func (s *Service) saveLoginSessionInTx(ctx context.Context, tx *store.Tx, sess *
 				return nil, fmt.Errorf("保存登录密码失败:%w", serr)
 			}
 			out.SealedPassword = sealed
+			out.PasswordLength = utf8.RuneCountInString(out.Password)
 		}
 		out.Password = ""
 	}

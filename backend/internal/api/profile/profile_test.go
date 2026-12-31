@@ -82,6 +82,52 @@ func TestPutMergesAndReturnsProfile(t *testing.T) {
 	}
 }
 
+// 530:routingRevision 在 GET/PUT 响应顶层，profile 内不重复；保存 routing 时回传 expectedRevision，
+// 过期版本回 409 ROUTING_CONFLICT 且不落盘。
+func TestRoutingRevisionEnvelopeAndConflict(t *testing.T) {
+	h := newHandler(t, nil)
+	code, body := call(h, "GET", "/api/openbox/profile", "")
+	if code != http.StatusOK {
+		t.Fatal(code, body)
+	}
+	rev, ok := body["routingRevision"].(string)
+	if !ok || len(rev) != 64 {
+		t.Fatalf("缺少 64 位顶层 routingRevision: %v", body)
+	}
+	p := body["profile"].(map[string]any)
+	if _, nested := p["routingRevision"]; nested {
+		t.Fatalf("routingRevision 不应放在 profile 内: %v", p["routingRevision"])
+	}
+
+	// 正确版本可保存，响应带回新的顶层版本且 expectedRevision 不进入档案。
+	putBody := `{"routing":{"fallbackName":"ok","expectedRevision":"` + rev + `"}}`
+	code, saved := call(h, "PUT", "/api/openbox/profile", putBody)
+	if code != http.StatusOK {
+		t.Fatal(code, saved)
+	}
+	newRev, _ := saved["routingRevision"].(string)
+	if newRev == "" {
+		t.Fatalf("PUT 响应缺少顶层 routingRevision: %v", saved)
+	}
+	routing := saved["profile"].(map[string]any)["routing"].(map[string]any)
+	if _, leaked := routing["expectedRevision"]; leaked {
+		t.Fatal("expectedRevision 不应写入档案")
+	}
+	if routing["fallbackName"] != "ok" {
+		t.Fatalf("routing 保存未生效: %v", routing)
+	}
+
+	// 旧版本被拒绝并返回 530 的错误码，档案保持上一次保存结果。
+	code, conflict := call(h, "PUT", "/api/openbox/profile", `{"routing":{"fallbackName":"stale","expectedRevision":"`+rev+`"}}`)
+	if code != http.StatusConflict || conflict["code"] != "ROUTING_CONFLICT" || conflict["error"] != "分流规则已在其他窗口更改，请刷新后重试" {
+		t.Fatalf("应回 409 ROUTING_CONFLICT，实际 %d %v", code, conflict)
+	}
+	_, again := call(h, "GET", "/api/openbox/profile", "")
+	if got := again["profile"].(map[string]any)["routing"].(map[string]any)["fallbackName"]; got != "ok" {
+		t.Fatalf("冲突后档案被改写: %v", got)
+	}
+}
+
 func TestPutErrors(t *testing.T) {
 	h := newHandler(t, nil)
 	cases := []struct {

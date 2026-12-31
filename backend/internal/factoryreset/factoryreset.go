@@ -68,15 +68,12 @@ type Step struct {
 // Result 对应前端的 OpenboxFactoryResetResult。
 type Result struct {
 	OK bool `json:"ok"`
-	// Seeded 是回到随包默认的数据集个数(档案、节点组;它们本来就是没存过就按默认算,所以固定是 2)。前端不读这个字段。
-	Seeded        int  `json:"seeded"`
-	ProfileSeeded bool `json:"profileSeeded"`
-	// KernelStopped:清完时内核服务确认不在运行。管不了内核(没有服务管理器)时是 false。
-	KernelStopped bool `json:"kernelStopped"`
+	// DataCleared:用户数据已经清空并回到随包默认。530 前端没看到这个字段为 true 会报「未确认数据已清空」。
+	DataCleared bool `json:"dataCleared"`
+	// KernelStopped / AutostartDisabled:清完后内核服务确认已停、开机自启已关。管不了内核时都是 false。
+	KernelStopped     bool `json:"kernelStopped"`
+	AutostartDisabled bool `json:"autostartDisabled"`
 }
-
-// seededSets 是 Result.Seeded 的值:档案和节点组。
-const seededSets = 2
 
 // Service 执行恢复出厂设置。
 type Service struct {
@@ -125,6 +122,10 @@ func (s *Service) run(ctx context.Context) (Result, error) {
 		s.log().Warn("恢复出厂设置:内核没能停下来,没有清除任何数据", "error", err)
 		return Result{}, &StopError{Msg: err.Error()}
 	}
+	autostartDisabled := false
+	if stopped {
+		autostartDisabled = s.disableAutostart(ctx)
+	}
 
 	var done, failed []string
 	for _, st := range s.Wipes {
@@ -144,8 +145,26 @@ func (s *Service) run(ctx context.Context) (Result, error) {
 			return Result{}, &PartialError{Done: done, Failed: []string{s.Final.Name + ":" + err.Error()}}
 		}
 	}
-	s.log().Info("已恢复出厂设置", "kernelStopped", stopped)
-	return Result{OK: true, Seeded: seededSets, ProfileSeeded: true, KernelStopped: stopped}, nil
+	s.log().Info("已恢复出厂设置", "kernelStopped", stopped, "autostartDisabled", autostartDisabled)
+	return Result{OK: true, DataCleared: true, KernelStopped: stopped, AutostartDisabled: autostartDisabled}, nil
+}
+
+// disableAutostart 停用内核开机自启(530:恢复出厂后不该再被拉起来)。失败只记日志,由结果里的
+// autostartDisabled=false 让面板提示「请检查内核运行状态和开机自启设置」,不回滚已经清掉的数据。
+func (s *Service) disableAutostart(ctx context.Context) bool {
+	res, err := s.Services.Do(ctx, s.CoreService, "disable")
+	if err != nil || !res.OK {
+		s.log().Warn("恢复出厂设置:关闭内核开机自启失败", "error", err)
+		return false
+	}
+	after, err := s.Services.Status(ctx, s.CoreService)
+	if err != nil {
+		return true
+	}
+	if after.Autostart == nil {
+		return true
+	}
+	return !*after.Autostart
 }
 
 // stopKernel 撤销 DNS 接管并停掉内核服务,确认停了才返回 true。管不了内核返回 (false, nil);任何一处不确定都返回 error。

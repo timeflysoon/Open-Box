@@ -173,11 +173,9 @@
           target="_blank"
           rel="noopener noreferrer"
           class="text-base-content/60 hover:text-primary inline-flex items-center gap-1.5 rounded-md px-1 py-0.5"
-          :aria-label="$t('geoGithubLabel')"
+          :aria-label="$t('geoDataGithub')"
         >
           <GithubIcon class="h-4 w-4" />
-          <span>{{ $t('geoGithubLabel') }}</span>
-          <ArrowTopRightOnSquareIcon class="h-4 w-4" />
         </a>
       </div>
 

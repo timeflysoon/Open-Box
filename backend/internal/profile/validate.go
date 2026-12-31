@@ -891,6 +891,23 @@ func EffectiveClientFakeIPRange(p map[string]any) string {
 	return DefaultClientFakeIPv4
 }
 
+// normalizeClientFakeIPRangeValue 对齐 530:字符串去空白，空串保持空(回退缺省段)，
+// 合法 IPv4 CIDR 归一化为网络地址形式；非法值原样交给 Check 报错。
+func normalizeClientFakeIPRangeValue(v any) any {
+	s, ok := v.(string)
+	if !ok {
+		return v
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if pref, err := netip.ParsePrefix(s); err == nil && pref.Addr().Is4() && pref.Bits() >= 15 && pref.Bits() <= 24 {
+		return pref.Masked().String()
+	}
+	return s
+}
+
 // checkClientFakeIPRange 校验客户端 FakeIP 网段（#1145）：必须是与路由器网段
 // 及保留/内部网段不重叠的 IPv4 CIDR，掩码 /15~/24。
 func checkClientFakeIPRange(p map[string]any) error {
@@ -918,7 +935,7 @@ func checkClientFakeIPRange(p map[string]any) error {
 	if rp, err := netip.ParsePrefix(router); err == nil && rp.Overlaps(pref) {
 		return fmt.Errorf("客户端 FakeIP 网段与路由器网段 %s 重叠，请在路由器的「设置 → 客户端」指定不重叠的客户端 FakeIP 网段", router)
 	}
-	reserved := []string{"198.19.0.0/16", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4"}
+	reserved := []string{"198.19.0.0/16", "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4"}
 	for _, r := range reserved {
 		rp := netip.MustParsePrefix(r)
 		if rp.Overlaps(pref) {

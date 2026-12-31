@@ -1289,7 +1289,9 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			r := hotSvc.RunNow(ctx)
 			return subsapi.ApplyResult{OK: r.OK, Changed: r.Changed, Skipped: r.Skipped, Message: r.Message, Reason: r.Reason}
 		},
-		DeployedNodes: deployedNodes,
+		DeployedNodes:  deployedNodes,
+		Audit:          func(e apikeys.AuditEntry) { apiKeySvc.RecordAudit(e) },
+		SecretsEnabled: authMgr.AccessPasswordEnabled,
 	})
 
 	groupsapi.Register(srv.Mux(), groupsapi.Deps{

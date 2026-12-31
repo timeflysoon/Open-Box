@@ -106,13 +106,26 @@ func withLegacyTopLevel(p map[string]any) map[string]any {
 	return p
 }
 
+func profileResponse(p map[string]any) map[string]any {
+	return withLegacyTopLevel(profile.MaskedProfile(p))
+}
+
+// profileEnvelope 对齐 530:routingRevision 是响应顶层字段(不是 profile 内字段),
+// 前端取到后自行挂到 profile 上供 RoutingPage 回传 expectedRevision。
+func profileEnvelope(p map[string]any) map[string]any {
+	return map[string]any{
+		"profile":         profileResponse(p),
+		"routingRevision": profile.RoutingRevision(p["routing"]),
+	}
+}
+
 func (h *handlers) get(w http.ResponseWriter, r *http.Request) {
 	p, err := h.p.Get(r.Context())
 	if err != nil {
 		httpx.Error(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"profile": withLegacyTopLevel(profile.MaskedProfile(p))})
+	httpx.JSON(w, http.StatusOK, profileEnvelope(p))
 }
 
 // patchTouchesConfig:patch 里有没有会影响配置的顶层键。511 对只改 updates 之类被忽略键的 PUT 不回 applied。
@@ -214,6 +227,12 @@ func (h *handlers) put(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := h.p.Patch(r.Context(), patch)
 	if err != nil {
+		if errors.Is(err, profile.ErrRoutingConflict) {
+			httpx.JSON(w, http.StatusConflict, map[string]string{
+				"code": "ROUTING_CONFLICT", "error": "分流规则已在其他窗口更改，请刷新后重试",
+			})
+			return
+		}
 		var ve *profile.ValidationError
 		if errors.As(err, &ve) {
 			httpx.Error(w, http.StatusBadRequest, ve.Msg)
@@ -225,7 +244,7 @@ func (h *handlers) put(w http.ResponseWriter, r *http.Request) {
 	if touchesAutoRestart && h.onAutoRestartChanged != nil && oldPlan.Changed(autorestart.ParsePlan(p)) {
 		h.onAutoRestartChanged(r.Context())
 	}
-	resp := map[string]any{"profile": withLegacyTopLevel(profile.MaskedProfile(p))}
+	resp := profileEnvelope(p)
 	// 511:patch 非空且触及会影响配置的档案键时,保存后统一算一份 applied 带回。
 	// 基础设施类改动(DNS 接管方式 / DNS 基础设置 / TUN、监听或系统入口)不做在线热更新,
 	// 回 ok:false + reason + message;其余键同步跑一轮在线热更新(见 appliedAfterPatch)。

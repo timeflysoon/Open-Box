@@ -115,8 +115,9 @@ func TestBackgroundGalleryValidation(t *testing.T) {
 	}{
 		{`{}`, 400, "image must be a non-empty string"},
 		{`{"image":123}`, 400, "image must be a non-empty string"},
-		{`{"image":"hello"}`, 400, "invalid background image mime"},
-		{`{"image":"data:text/plain;base64,aGVsbG8="}`, 400, "invalid background image mime"},
+		{`{"image":"hello"}`, 400, "不支持的图片格式，请上传 JPG、PNG、WebP、GIF 或 AVIF 图片"},
+		{`{"image":"data:text/plain;base64,aGVsbG8="}`, 400, "不支持的图片格式，请上传 JPG、PNG、WebP、GIF 或 AVIF 图片"},
+		{`{"image":"data:image/png;base64,QUJD"}`, 400, "图片内容与格式不匹配"},
 	} {
 		code, got := call(h, "POST", "/api/background-images", tc.body)
 		if code != tc.code || got["message"] != tc.msg {

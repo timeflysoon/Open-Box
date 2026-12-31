@@ -77,6 +77,11 @@ type DeviceView struct {
 	CustomName   bool   `json:"customName"`
 	Origin       string `json:"origin"`
 	Via          string `json:"via"`
+	ClientID     string `json:"clientId,omitempty"`
+	ReportedName string `json:"reportedName,omitempty"`
+	DeviceModel  string `json:"deviceModel,omitempty"`
+	Platform     string `json:"platform,omitempty"`
+	AppVersion   string `json:"appVersion,omitempty"`
 	CreatedAt    int64  `json:"createdAt"`
 	LastSyncAt   int64  `json:"lastSyncAt"`
 	LastSyncFrom string `json:"lastSyncFrom"`

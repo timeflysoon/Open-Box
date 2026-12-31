@@ -339,9 +339,11 @@ export const useKernelActions = () => {
     if (pendingAction.value) return
     pendingAction.value = action
     const actionLabel = t(ACTION_LABEL_KEYS[action])
+    let actionOk = false
     try {
       const result = await runServiceAction(action)
       if (result.ok) {
+        actionOk = true
         // 启动 / 重启带着耗时:重启慢不慢,一眼就看到,不用去翻 logread
         if (typeof result.durationMs === 'number') {
           showNotification({
@@ -384,8 +386,16 @@ export const useKernelActions = () => {
     } finally {
       // 动作返回后状态可能还在切换(stop 由 procd 异步收尾、start 后 status 需要片刻),
       // 轮询到目标状态为止(最多 6 秒)再放开按钮,否则用户看到「运行中」会再点一遍。
-      await waitForState(action)
+      const confirmed = await waitForState(action)
       pendingAction.value = null
+      if (actionOk && EXPECTED[action] && !confirmed) {
+        showNotification({
+          content: 'kernelActionUnconfirmed',
+          params: { action: actionLabel },
+          type: 'alert-error',
+          key: 'kernel-action-unconfirmed',
+        })
+      }
     }
   }
 
@@ -396,13 +406,14 @@ export const useKernelActions = () => {
     enable: (s) => s.core.autostart === true,
     disable: (s) => s.core.autostart === false,
   }
-  const waitForState = async (action: OpenboxServiceAction) => {
+  const waitForState = async (action: OpenboxServiceAction): Promise<boolean> => {
     const expect = EXPECTED[action]
+    if (!expect) return true
     const deadline = Date.now() + 6000
     for (;;) {
       await refreshServiceStatus()
-      if (!expect || (serviceStatus.value && expect(serviceStatus.value)) || Date.now() >= deadline)
-        return
+      if (serviceStatus.value && expect(serviceStatus.value)) return true
+      if (Date.now() >= deadline) return false
       await new Promise((resolve) => window.setTimeout(resolve, 400))
     }
   }

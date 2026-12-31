@@ -192,8 +192,10 @@ import { usePaddingForViews } from '@/composables/paddingViews'
 import { showNotification } from '@/helper/notification'
 import { ExclamationTriangleIcon } from '@heroicons/vue/24/outline'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 const { padding } = usePaddingForViews({ offsetTop: 0, offsetBottom: 0 })
+const { t } = useI18n()
 const status = ref<OpenboxServiceStatus | null>(null)
 const kernelVersion = ref<OpenboxKernelVersion | null>(null)
 const profile = ref<OpenboxProfile | null>(null)
@@ -282,12 +284,17 @@ const runFactoryReset = async () => {
   if (resetBusy.value || resetCountdown.value > 0) return
   resetBusy.value = true
   try {
-    await factoryReset()
+    const res = await factoryReset()
+    if (!res.ok || res.dataCleared === false) throw new Error(t('factoryResetUnconfirmed'))
+    if (!res.kernelStopped || res.autostartDisabled === false) {
+      throw Object.assign(new Error(t('factoryResetKernelUnconfirmed')), { code: 'factory_reset_partial' })
+    }
     showNotification({ content: 'factoryResetDone', type: 'alert-success' })
     window.setTimeout(() => window.location.reload(), 1200)
   } catch (error) {
+    const partial = (error as { code?: string } | null)?.code === 'factory_reset_partial'
     showNotification({
-      content: 'factoryResetFailed',
+      content: partial ? 'factoryResetPartial' : 'factoryResetFailed',
       params: { message: error instanceof Error ? error.message : String(error) },
       type: 'alert-error',
     })

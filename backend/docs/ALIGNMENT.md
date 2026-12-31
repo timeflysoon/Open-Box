@@ -132,10 +132,11 @@
 - 不 force push;不删分支或 tag;不改动 `catch-up-upstream` 上的上游备份 release。
 - 详见 `core/HANDOFF.md` 第五、六节。
 
-## 6. main 当前状态（截至 2026-12-31）
+## 6. main 当前状态（截至 2027-01-01）
 
 - 基准：上游 v0.1.530；main 已完成 v0.1.526 → v0.1.530 增量对齐，验收只认 v0.1.530。
-- 真机三台：`.5` main 自研、`.6` 上游 v0.1.530、`.7` 已从干净 v0.1.526 基线实测升级到本轮 v0.1.530 构建，面板端口均为 3036。
+- 真机三台：`.5` main 自研（当前部署 v1.1.583 + 本轮 530 增量后端/面板，经现场 API 并排复核）、`.6` 上游 v0.1.530、`.7` 已从干净 v0.1.526 基线实测升级到本轮 v0.1.530 构建，面板端口均为 3036。
+- 本轮口径修正（按 `.6` 实测）：`/api/openbox/profile` 的 `routingRevision` 在响应顶层且为完整 64 位 SHA-256；`clientFakeIpRange` 仅拒绝 `0/8`、`127/8`、`169.254/16`、`198.19/16`、`224/4`、`240/4` 及路由器 FakeIP 重叠段，合法 CIDR 保存为网络地址；具体证据见 `backend/STATUS.md` 与 `E:\Projects\openbox-530\reports\DELIVERY-530-FINAL.md`。
 - 历史 511 对齐结论保留在 `git log`、`backend/STATUS.md` 与 `backend/docs/RECONCILE-*`；不再作为本轮验收依据。
 - 本轮进度、差异清单、测试证据与未验证项按任务书交付，详见 `E:\Projects\openbox-530\reports\DELIVERY-530-FINAL.md`。
 

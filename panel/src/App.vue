@@ -13,6 +13,9 @@ import { initNotification } from './helper/notification'
 import { isMiddleScreen, isPreferredDark } from './helper/utils'
 import { initializeWindowResizeState, isWindowResizing } from './helper/windowResizeState'
 import {
+  backgroundMaskDark,
+  backgroundMaskLight,
+  backgroundOpacity,
   blurIntensity,
   dashboardTransparent,
   disablePullToRefresh,
@@ -164,7 +167,14 @@ const appStyles = computed(() => {
   const panelRadius = `${r + 3}px`
 
   return [
-    backgroundImage.value,
+    backgroundImage.value
+      ? {
+          '--app-bg-image': backgroundImage.value,
+          '--app-bg-opacity': `${backgroundOpacity.value}%`,
+          '--app-bg-light-mask': `${backgroundMaskLight.value}%`,
+          '--app-bg-dark-mask': `${backgroundMaskDark.value}%`,
+        }
+      : {},
     {
       // 全局间距 = 8px,和代理页写死的 p-2 / gap-2 一致(工具栏、日志行、连接表、虚拟列表都用它)
       '--app-space': '0.5rem',
@@ -193,11 +203,10 @@ useKeyboard()
     ref="app"
     id="app-content"
     :class="[
-      'bg-base-100 flex h-dvh w-screen overflow-hidden',
+      'bg-base-100 relative isolate flex h-dvh w-screen overflow-hidden',
       isWindowResizing && 'is-window-resizing',
       fontClassName,
-      backgroundImage &&
-        `custom-background-${dashboardTransparent} custom-background bg-cover bg-center`,
+      backgroundImage && `custom-background-${dashboardTransparent} custom-background`,
       blurClass,
     ]"
     :style="appStyles"

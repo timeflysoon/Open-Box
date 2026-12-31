@@ -12,6 +12,7 @@
       <button
         type="button"
         class="btn btn-sm"
+        :disabled="confirmState.busy"
         @click="resolveConfirm(false)"
       >
         {{ $t('cancel') }}
@@ -20,8 +21,10 @@
         type="button"
         class="btn btn-sm"
         :class="confirmState.confirmClass || (confirmState.danger ? 'btn-error' : 'btn-primary')"
-        @click="resolveConfirm(true)"
+        :disabled="confirmState.busy"
+        @click="onConfirm"
       >
+        <span v-if="confirmState.busy" class="loading loading-spinner loading-xs" />
         {{ confirmState.confirmText || $t('confirm') }}
       </button>
     </template>
@@ -31,7 +34,31 @@
 <script setup lang="ts">
 import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import { confirmState, resolveConfirm } from '@/composables/confirm'
+import { showNotification } from '@/helper/notification'
 import { watch } from 'vue'
+
+const onConfirm = () => {
+  const action = confirmState.action
+  if (!action) {
+    resolveConfirm(true)
+    return
+  }
+  confirmState.busy = true
+  Promise.resolve()
+    .then(() => action())
+    .catch((error) => {
+      showNotification({
+        content: 'confirmActionFailed',
+        params: { message: error instanceof Error ? error.message : String(error) },
+        key: 'confirmation-action',
+        type: 'alert-error',
+      })
+    })
+    .finally(() => {
+      confirmState.busy = false
+      resolveConfirm(true)
+    })
+}
 
 // 弹窗被关掉(遮罩、Esc、右上角 ×)时 open 变 false:同样按「取消」收口
 watch(

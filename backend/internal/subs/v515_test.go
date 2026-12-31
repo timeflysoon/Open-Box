@@ -715,3 +715,47 @@ func TestRefreshMigratesDisplacedNodeReferencesAtomically(t *testing.T) {
 	}
 	dropTrigger(t, st, "fail_profile_upd")
 }
+
+// 530:开启定期更新后密码加密保存；列表给真实位数，reveal 用当前封存密钥解出原文。
+func TestRevealLoginPasswordAndLength(t *testing.T) {
+	site := newFakeSite(t)
+	s, _, _ := newLoginSvc(t, site)
+	ctx := context.Background()
+	res, err := s.Login(ctx, loginInput(site), "可查看密码", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "可查看密码"
+	saved, err := s.Create(ctx, Input{Name: &name, Source: &Source{LoginID: res.LoginID},
+		AutoUpdate: map[string]any{"enabled": true, "days": float64(1), "hour": float64(4)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, err := s.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range recs {
+		if r.ID == saved.ID {
+			found = true
+			if r.Account["savedPasswordLength"] != 5 {
+				t.Fatalf("列表 savedPasswordLength 应为 5: %#v", r.Account["savedPasswordLength"])
+			}
+		}
+	}
+	if !found {
+		t.Fatal("找不到已保存订阅")
+	}
+	pw, err := s.RevealLoginPassword(ctx, saved.ID, "")
+	if err != nil || pw != "pw123" {
+		t.Fatalf("默认账号 reveal: %q %v", pw, err)
+	}
+	pw, err = s.RevealLoginPassword(ctx, saved.ID, res.LoginID)
+	if err != nil || pw != "pw123" {
+		t.Fatalf("显式 loginId reveal: %q %v", pw, err)
+	}
+	if _, err := s.RevealLoginPassword(ctx, "missing", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("不存在的订阅应 ErrNotFound: %v", err)
+	}
+}

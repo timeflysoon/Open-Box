@@ -11,6 +11,8 @@ export const confirmState = reactive({
   confirmText: '',
   confirmClass: '',
   boxClass: '',
+  busy: false,
+  action: null as null | (() => unknown),
 })
 
 let resolver: ((ok: boolean) => void) | undefined
@@ -23,6 +25,7 @@ export const confirm = (opts: {
   confirmText?: string
   confirmClass?: string
   boxClass?: string
+  action?: () => unknown
 }) => {
   // required: false 表示「不需要确认」,直接放行(上游同款:卸载/输入框场景可以传)
   if (opts.required === false) return Promise.resolve(true)
@@ -34,6 +37,8 @@ export const confirm = (opts: {
   confirmState.confirmText = opts.confirmText || ''
   confirmState.confirmClass = opts.confirmClass || ''
   confirmState.boxClass = opts.boxClass || ''
+  confirmState.action = opts.action || null
+  confirmState.busy = false
   confirmState.open = true
   return new Promise<boolean>((resolve) => {
     resolver = resolve

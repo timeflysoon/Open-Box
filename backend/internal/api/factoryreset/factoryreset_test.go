@@ -35,7 +35,7 @@ func do(t *testing.T, s Service, method string) *httptest.ResponseRecorder {
 }
 
 func TestSuccessShape(t *testing.T) {
-	f := &fakeService{res: factoryreset.Result{OK: true, Seeded: 2, ProfileSeeded: true, KernelStopped: true}}
+	f := &fakeService{res: factoryreset.Result{OK: true, DataCleared: true, KernelStopped: true, AutostartDisabled: true}}
 	rec := do(t, f, http.MethodPost)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("状态码 %d: %s", rec.Code, rec.Body)
@@ -48,7 +48,7 @@ func TestSuccessShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 前端 OpenboxFactoryResetResult 的四个字段,类型要对
-	if got["ok"] != true || got["seeded"] != float64(2) || got["profileSeeded"] != true || got["kernelStopped"] != true || len(got) != 4 {
+	if got["ok"] != true || got["dataCleared"] != true || got["kernelStopped"] != true || got["autostartDisabled"] != true || len(got) != 4 {
 		t.Errorf("响应形状不对: %v", got)
 	}
 }

@@ -15,7 +15,7 @@
         v-if="!rows.length"
         class="text-base-content/50 text-xs"
       >
-        {{ $t('shareAppCodesEmpty') }}
+        {{ $t(servers.length ? 'shareAppCodesNoneShared' : 'shareAppCodesEmpty') }}
       </p>
       <div
         v-else
@@ -83,18 +83,24 @@
         :info="info"
         @rotate="current && rotate(current.server)"
       />
+      <PairedClientsSection mode="share" :devices="devices" :loading="devicesLoading" :busy-id="deviceBusyId" :delete-confirm-key="'pairedClientRemoveShareConfirm'" @rename="renameDevice" @delete="removeDevice" />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import {
+  deleteShareDevice,
   fetchShareCodeSealsByServerIds,
+  fetchShareDevices,
+  renameShareDevice,
   rotateShareCode,
   type OpenboxClientAppInfo,
+  type OpenboxPairedClient,
   type OpenboxShareCodeSeal,
 } from '@/api/clientApp'
 import { type OpenboxServer } from '@/api/openbox'
+import PairedClientsSection from '@/components/clientapp/PairedClientsSection.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import ShareCodeDialog from '@/components/share/ShareCodeDialog.vue'
 import { buildShareAppCode, panelPublicBase, pickLanAddress } from '@/helper/clientAppCode'
@@ -126,8 +132,9 @@ const router = computed(() => ({
   publicBase: publicBase.value,
 }))
 
+const sharedServers = computed(() => props.servers.filter((s) => s.shareToClient !== false))
 const rows = computed<Row[]>(() =>
-  props.servers.map((server) => {
+  sharedServers.value.map((server) => {
     const seal = seals.value[server.id]
     return {
       server,
@@ -144,7 +151,7 @@ const currentSeal = computed(() =>
 let sealSeq = 0
 const loadSeals = async () => {
   const mine = ++sealSeq
-  const ids = props.servers.filter((s) => canShareLink(s)).map((s) => s.id)
+  const ids = sharedServers.value.filter((s) => canShareLink(s)).map((s) => s.id)
   if (!ids.length) {
     seals.value = {}
     return
@@ -209,4 +216,45 @@ const openQr = (row: Row) => {
   currentId.value = row.server.id
   showQr.value = true
 }
+
+const devices = ref<OpenboxPairedClient[]>([])
+const devicesLoading = ref(true)
+const deviceBusyId = ref('')
+const loadDevices = async () => {
+  devicesLoading.value = true
+  try {
+    devices.value = await fetchShareDevices()
+  } catch (error) {
+    showNotification({ content: 'pairedClientsLoadFailed', params: { message: errorMessage(error) }, type: 'alert-error' })
+  } finally {
+    devicesLoading.value = false
+  }
+}
+const renameDevice = async (device: OpenboxPairedClient, name: string) => {
+  if (deviceBusyId.value) return
+  deviceBusyId.value = device.id
+  try {
+    const r = await renameShareDevice(device.id, name)
+    devices.value = devices.value.map((d) => (d.id === device.id ? r.device : d))
+    showNotification({ content: 'pairedClientRenamed', type: 'alert-success' })
+  } catch (error) {
+    showNotification({ content: 'pairedClientRenameFailed', params: { message: errorMessage(error) }, type: 'alert-error' })
+  } finally {
+    deviceBusyId.value = ''
+  }
+}
+const removeDevice = async (device: OpenboxPairedClient) => {
+  if (deviceBusyId.value) return
+  deviceBusyId.value = device.id
+  try {
+    await deleteShareDevice(device.id)
+    devices.value = devices.value.filter((d) => d.id !== device.id)
+    showNotification({ content: 'pairedClientRemoved', type: 'alert-success' })
+  } catch (error) {
+    showNotification({ content: 'pairedClientRemoveFailed', params: { message: errorMessage(error) }, type: 'alert-error' })
+  } finally {
+    deviceBusyId.value = ''
+  }
+}
+loadDevices()
 </script>

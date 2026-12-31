@@ -251,11 +251,11 @@ const sections = computed(() => {
   const rpkiValue = a?.rpki || a?.rpkiReported
   const rpki: Cell =
     rpkiValue === 'valid'
-      ? { value: 'Valid', color: 'text-success' }
+      ? { value: t('nodeRiskRpkiValid'), color: 'text-success' }
       : rpkiValue === 'invalid'
-        ? { value: 'Invalid', color: 'text-red-500' }
+        ? { value: t('nodeRiskRpkiInvalid'), color: 'text-red-500' }
         : rpkiValue === 'notfound'
-          ? { value: 'NotFound', color: 'opacity-60' }
+          ? { value: t('nodeRiskRpkiNotFound'), color: 'opacity-60' }
           : unknown()
   return [
     {
