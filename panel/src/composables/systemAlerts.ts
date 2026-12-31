@@ -82,12 +82,14 @@ export const probeOverload = (
   if (!probes) return null
   const demand = probes.demandPerSec
   const done = probes.throughputPerSec
-  // 没测过吞吐(样本不足)就不判——否则冷启动会被当成「压力过高」
-  if (demand === null || done === null || done <= 0) return null
+  // 没测过吞吐(样本不足)就不判——否则冷启动会被当成「压力过高」。
+  // 530 口径:还必须三档名额已占满(interactive+background>=limit);
+  // backlogMs 只有是数字时才要求积压满 2 分钟,缺字段(旧后端)不抑制告警。
+  if (demand === null || done === null) return null
   if (!(demand > done * PROBE_DEMAND_RATIO)) return null
-  // 队列没真正积压(或积压不满 2 分钟)时不算:上游只在持续积压满 2 分钟后才告警
+  if (probes.interactive + probes.background < probes.limit) return null
   const backlog = probes.backlogMs
-  if (typeof backlog !== 'number' || backlog < PROBE_BACKLOG_ALERT_MS) return null
+  if (typeof backlog === 'number' && backlog < PROBE_BACKLOG_ALERT_MS) return null
   return { demand, done }
 }
 
@@ -138,12 +140,19 @@ export const buildSystemAlerts = (
   // 1. 端口 / 进程冲突(其它代理插件占着 DNS 或防火墙)
   if (conflicts.length > 0) {
     const names = conflicts.map((c) => c.label).join(t('listSeparator'))
+    const wasRunning = svc ? !!svc.core?.running : null
+    const detailKey =
+      wasRunning === true
+        ? 'kernelConflictToastRunning'
+        : svc?.conflictAutoStopped
+          ? 'kernelConflictToastAutoStopped'
+          : 'kernelConflictToast'
     errors.push({
       id: 'proxy-conflict',
       severity: 'error',
       title: t('systemAlertConflictTitle'),
       target: names,
-      detail: t('systemAlertConflictSuggestion'),
+      detail: t(detailKey, { names }),
       suggestion: t('systemAlertConflictSuggestion'),
     })
   }
@@ -190,31 +199,19 @@ export const buildSystemAlerts = (
   }
   if (fo) {
     for (const g of fo.groups ?? []) {
-      const pausedByKernel = g.paused === 'kernel' && coreRunning === false
-      if (g.status === 'reject') {
-        errors.push({
-          id: `failover-rejected:${g.tag || g.id}`,
-          severity: 'error',
-          title: t('systemAlertFailoverRejectedTitle'),
-          target: g.tag,
-          detail: rejectedDetail(g.tag),
-          suggestion: t('systemAlertFailoverRejectedSuggestion'),
-        })
-      }
-      const err = g.lastError?.trim() ?? ''
-      if (err && !pausedByKernel) {
-        errors.push({
-          id: `failover-group-error:${g.tag || g.id}`,
-          severity: 'error',
-          title: t('systemAlertFailoverErrorTitle'),
-          target: g.tag,
-          detail: err,
-          suggestion: t('systemAlertFailoverErrorSuggestion'),
-        })
-      }
+      if (g.status !== 'reject') continue
+      errors.push({
+        id: `failover-rejected:${g.tag}`,
+        severity: 'error',
+        title: t('systemAlertFailoverRejectedTitle'),
+        target: g.tag,
+        detail: rejectedDetail(g.tag),
+        suggestion: t('systemAlertFailoverRejectedSuggestion'),
+      })
     }
     const topErr = fo.lastError?.trim() ?? ''
-    if (topErr) {
+    const topPausedByKernel = fo.paused === 'kernel' && coreRunning === false
+    if (topErr && !topPausedByKernel) {
       errors.push({
         id: 'failover-error',
         severity: 'error',
@@ -222,6 +219,20 @@ export const buildSystemAlerts = (
         detail: topErr,
         suggestion: t('systemAlertFailoverErrorSuggestion'),
       })
+    }
+    for (const g of fo.groups ?? []) {
+      const err = g.lastError?.trim() ?? ''
+      const pausedByKernel = g.paused === 'kernel' && coreRunning === false
+      if (err && !pausedByKernel && err !== topErr) {
+        errors.push({
+          id: `failover-group-error:${g.tag}`,
+          severity: 'error',
+          title: t('systemAlertFailoverErrorTitle'),
+          target: g.tag,
+          detail: err,
+          suggestion: t('systemAlertFailoverErrorSuggestion'),
+        })
+      }
     }
   }
 
