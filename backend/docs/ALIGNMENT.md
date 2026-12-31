@@ -94,13 +94,18 @@ A~E、G~I 均为「与上游对齐」的例外,**优先于对齐规则**:同步�
 - 核对:`grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 应无多 WAN 管理实现;已有 `mwan3` 兼容帮助文案除外。
 - 原因:没有多 WAN / mwan3 真机可验证;WAN 切换与策略路由由 OpenWrt mwan3 / 系统网络层负责,不属于代理面板核心能力。
 
-### I. LICENSE、签名/验签类限制:发布、安装、使用都不设
-- 上游 526 的 `panel/server/resources/geodata/` 带 `LICENSE`,发布校验按四文件要求,安装/使用时也有围绕它的约定;main 一概不跟。
-- **发布**:只强制 `manifest.json`、`geodata.tar.gz`、`SOURCE.txt` 三个;`LICENSE` 有就带、没有不挡发布(`build-geodata.sh` 会顺手从上游取一份,取不到只提示)。不要求签名、验签、签名文件。
-- **安装**:`install.sh` / `update.sh`(526 原文,不改)不因缺 LICENSE、缺签名文件、验签失败而拒绝安装或升级;包里没有 LICENSE 不是错误。
-- **使用**:面板/后端/核心运行时不得因缺 LICENSE 或未签名/验签失败而限制功能、拒绝启动或降级;`geodata.Store` 按 manifest 逐成员核 sha256 属完整性校验,不是签名/验签,保留。
-- 以后同步上游时,上游新加的 LICENSE、签名、验签类门禁(发布、安装、使用任一环节)都不跟,发现就从校验里去掉。
-- 同步上游时这几处不要改回:`.github/workflows/release-backend.yml` 的必备文件清单(不含 LICENSE)、`scripts/bundle-geodata.py` 的断言(不要求 LICENSE)、`backend/packaging/build-geodata.sh` 的 `ensure_license`(只提示不挡)。
+### I. LICENSE、授权/激活码、签名与验签:一律不作为前置条件
+
+> LICENSE 文件、授权/激活码校验、签名与验签,在 main 上一律不作为发布、安装、升级、启动或使用功能的前置条件。缺失或校验不通过时,不得报错退出、拒绝安装、禁用或降级功能。
+
+- 适用环节:发布(CI/打包校验)、安装(install.sh)、升级(update.sh、面板更新)、启动(面板/内核)、使用功能(面板/后端/核心),全部适用。
+- **发布**:只强制 `manifest.json`、`geodata.tar.gz`、`SOURCE.txt` 三个;`LICENSE` 有就带、没有不挡发布(`build-geodata.sh` 的 `ensure_license` 只是顺手取一份,取不到只提示)。不要求签名、验签、签名文件。
+- **安装/升级**:`install.sh` / `update.sh`(526 原文,不改)不因缺 LICENSE、缺签名文件、验签失败而拒绝安装或升级;包里没有 LICENSE 不是错误。
+- **授权/激活码**:main 不做授权/激活码校验(激活接口固定返回「无需激活」),以后也不加;上游若新增相关门禁不跟。
+- **使用**:面板/后端/核心运行时不得因缺 LICENSE、未签名/验签失败、无授权码而限制功能、拒绝启动或降级。
+- 例外:`geodata.Store` 按 manifest 逐成员核 sha256、发布资产 sha256 校验属数据完整性校验,不是签名/验签,保留。
+- 以后同步上游时,上游新加的 LICENSE、授权/激活、签名、验签类门禁(任一环节)都不跟,发现就从校验里去掉。
+- 同步上游时这几处不要改回:`.github/workflows/release-backend.yml` 的必备文件清单(不含 LICENSE)、`scripts/bundle-geodata.py` 的断言(不要求 LICENSE)、`backend/packaging/build-geodata.sh` 的 `ensure_license`(只提示不挡)、`backend/internal/api/activation`(无需激活)。
 
 ### 非例外但属 main 独有的项（汇总，免得以后搞错）
 
