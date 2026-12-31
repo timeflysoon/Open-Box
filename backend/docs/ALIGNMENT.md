@@ -42,7 +42,7 @@
 - 真机测试每个场景都要附包装脚本的命中记录（调用次数和入参）；零命中的场景无效，需重做。
 - 改动先出 `.patch` 放 `E:\Projects`，维护者验证后才推送；不自行 commit / push。
 
-## 3. 有意例外 A~E、G、H
+## 3. 有意例外 A~E、G~I
 
 A~E、G、H 均为「与上游对齐」的例外,**优先于对齐规则**:同步上游时不要改回,也不要补回;核对键集时不得当作缺失、多余或错误。
 
@@ -93,6 +93,12 @@ A~E、G、H 均为「与上游对齐」的例外,**优先于对齐规则**:同�
 - 不算多 WAN、仍照做:v0.1.512 订阅代理出口与「无出口」提示胶囊;v0.1.513 通用并发手动测速排队与状态反馈(多 WAN 定时计划/切网除外);v0.1.516 通用连接采集边界修复(多 WAN 出口摘要除外);v0.1.521 其余性能项(多 WAN Netlink/Reconcile 除外);现有 i18n 里关于 mwan3 的兼容说明(bypass 端口/终端分流)保留,不代表实现多 WAN 管理。
 - 核对:`grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 应无多 WAN 管理实现;已有 `mwan3` 兼容帮助文案除外。
 - 原因:没有多 WAN / mwan3 真机可验证;WAN 切换与策略路由由 OpenWrt mwan3 / 系统网络层负责,不属于代理面板核心能力。
+
+### I. 发布物不设 LICENSE / 签名类强制限制
+- 上游 526 的 `panel/server/resources/geodata/` 带 `LICENSE`，发布校验按四文件要求；main 不把 LICENSE、签名/验签之类当发布必备项。
+- 发布只强制 `manifest.json`、`geodata.tar.gz`、`SOURCE.txt` 三个；`LICENSE` 有就带、没有不挡发布。`build-geodata.sh` 会顺手从上游取一份，取不到只提示。
+- 以后同步上游时，上游新加的 LICENSE、签名、验签类发布门禁不跟，发现就从校验里去掉。
+- 同步上游时这几处不要改回：`.github/workflows/release-backend.yml` 的必备文件清单（不含 LICENSE）、`scripts/bundle-geodata.py` 的断言（不要求 LICENSE）。
 
 ### 非例外但属 main 独有的项（汇总，免得以后搞错）
 
