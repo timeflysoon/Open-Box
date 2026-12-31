@@ -1182,3 +1182,12 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 
 - 删除 `cmd/openbox-backend/georepair.go`、`geomigrate.go` 及测试，`main.go` 去掉启动时的 `repairGeoLayout` 与后台 `waitJournalThenRetireLegacyGeo`（v1.1.582 已发布，仓库只留最新一个 release，旧版 v1.1.581 不再可升，临时兼容到期）。ALIGNMENT 的「临时兼容」段删除。
 - `internal/update/service.go`：空闲时 `status.stage` 由 `"idle"` 改为空串 `""`，与 526 真机 `update/status` 一致（对照 .6：`"stage":""`；main v1.1.582 是 `"idle"`）。测试同步。
+
+## 2026-12-31 components.json 方案 A 真机证明（不改 update.sh）
+
+- `componentupdate.go`：`size` 改用 flexSize，数字/字符串都收。发布时把 `size` 写成字符串——旧版(v1.1.501–581，只有 plan 没有 verify)的 `component-update plan` 按 int64 解析失败 rc=1 → update.sh `|| return 1` → `_COMPONENT_PREPARED=0` → 静默回退整包；新版两种都收，走组件升级。
+- 真机 .5（假 API `--mirror http://192.168.2.247:18081`，release v1.1.583 + schema2 components.json + 4 个组件资产）：
+  - 旧版 v1.1.581 + 字符串 size 清单 → plan 解析失败 → 回退整包 → 成功升到 v1.1.583；
+  - 新版（含 flexSize 的二进制，版本号 v1.1.582 meta）→ plan 成功：下载 app、kernel/kernel-mihomo/geo 复用 → verify 通过 → 升到 v1.1.583。
+  - 对照：未改前 v1.1.581 + 数字 size 清单 → plan 成功、下载组件后 verify 缺 → die「组合后的安装包校验失败」。
+- 另：update.sh 升级实测（整包）通过：v1.1.582 → v1.1.583（--mirror 假 API）。

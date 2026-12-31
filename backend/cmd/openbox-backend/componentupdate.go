@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/release"
@@ -44,10 +45,30 @@ type componentRef struct {
 	Version        string            `json:"version"`
 	Asset          string            `json:"asset"`
 	SHA256         string            `json:"sha256"`
-	Size           int64             `json:"size"`
+	Size           flexSize          `json:"size"`
 	Files          map[string]string `json:"files"`
 	ManifestSHA256 string            `json:"manifestSha256"`
 	ArchiveSHA256  string            `json:"archiveSha256"`
+}
+
+// flexSize 是组件的 size 字段。526 的清单里它写数字;我们的发布把 size 写成字符串——
+// 旧版(只有 plan、没有 verify 的 v1.1.501–581)把 size 当 int64 解析,遇到字符串会
+// json.Unmarshal 失败 rc=1,update.sh 的 `component-update plan ... || return 1` 静默退回
+// 整包升级(方案 A:不改 update.sh)。新版这里两种都收。
+type flexSize int64
+
+func (s *flexSize) UnmarshalJSON(b []byte) error {
+	t := strings.Trim(strings.TrimSpace(string(b)), "\"")
+	if t == "" || t == "null" {
+		*s = 0
+		return nil
+	}
+	n, err := strconv.ParseInt(t, 10, 64)
+	if err != nil {
+		return err
+	}
+	*s = flexSize(n)
+	return nil
 }
 
 // geoRelDir 是随包规则库在安装根 / 暂存目录里的相对位置。
