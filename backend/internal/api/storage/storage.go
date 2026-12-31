@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/httpx"
-	"github.com/timeflysoon/Open-Box/backend/internal/panelseed"
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 )
 
@@ -45,11 +44,14 @@ func Register(mux *http.ServeMux, d Deps) {
 		http.MethodPut:    h.putImage,
 		http.MethodDelete: h.deleteImage,
 	}))
-	mux.HandleFunc("/api/backgrounds", httpx.Methods(map[string]http.HandlerFunc{
-		http.MethodGet: h.listBackgrounds,
+	mux.HandleFunc("/api/background-images", httpx.Methods(map[string]http.HandlerFunc{
+		http.MethodGet:  h.listBackgrounds,
+		http.MethodPost: h.createBackgroundHandler,
 	}))
-	mux.HandleFunc("/api/backgrounds/", httpx.Methods(map[string]http.HandlerFunc{
-		http.MethodGet: h.getBackground,
+	mux.HandleFunc("/api/background-images/", httpx.Methods(map[string]http.HandlerFunc{
+		http.MethodGet:    h.getBackground,
+		http.MethodPut:    h.activateBackground,
+		http.MethodDelete: h.deleteBackground,
 	}))
 }
 
@@ -166,79 +168,4 @@ func cleanEntry(k string, v any) (string, bool) {
 		return "", false
 	}
 	return s, true
-}
-
-type imageFile struct {
-	Image string `json:"image"`
-}
-
-func (h *handlers) getImage(w http.ResponseWriter, _ *http.Request) {
-	f := imageFile{}
-	if _, err := h.st.Load(imageName, &f); err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "读取背景图失败: "+err.Error())
-		return
-	}
-	httpx.JSON(w, http.StatusOK, f)
-}
-
-func (h *handlers) putImage(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Image json.RawMessage `json:"image"`
-	}
-	if !httpx.DecodeJSON(w, r, &body, maxImageBody) {
-		return
-	}
-	var img string
-	if len(body.Image) == 0 || strings.TrimSpace(string(body.Image)) == "null" || json.Unmarshal(body.Image, &img) != nil {
-		httpx.Message(w, http.StatusBadRequest, "image must be a string")
-		return
-	}
-	if err := h.st.Save(imageName, imageFile{Image: img}); err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "保存背景图失败: "+err.Error())
-		return
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"ok": true, "size": len(img)})
-}
-
-func (h *handlers) deleteImage(w http.ResponseWriter, _ *http.Request) {
-	if err := h.st.Delete(imageName); err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "删除背景图失败: "+err.Error())
-		return
-	}
-	httpx.JSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
-func (h *handlers) listBackgrounds(w http.ResponseWriter, _ *http.Request) {
-	defaultID, items, err := panelseed.Backgrounds()
-	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, "读取默认背景图失败: "+err.Error())
-		return
-	}
-	type itemView struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-		Mime string `json:"mime"`
-		URL  string `json:"url"`
-	}
-	out := make([]itemView, 0, len(items))
-	for _, item := range items {
-		out = append(out, itemView{ID: item.ID, Name: item.Name, Mime: item.Mime, URL: "/api/backgrounds/" + item.ID})
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"defaultId": defaultID, "items": out})
-}
-
-func (h *handlers) getBackground(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/api/backgrounds/")
-	if id == "" || strings.Contains(id, "/") {
-		httpx.NotFound(w, r)
-		return
-	}
-	data, mime, ok := panelseed.BackgroundData(id)
-	if !ok {
-		httpx.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Cache-Control", "private, max-age=86400")
-	_, _ = w.Write(data)
 }
