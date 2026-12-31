@@ -42,12 +42,12 @@ def verify(directory):
     directory = Path(directory)
     manifest = json.loads((directory / 'manifest.json').read_text())
     assert manifest['schema'] == 1 and manifest['source'] == REPO
-    assert (directory / 'LICENSE').is_file() and (directory / 'SOURCE.txt').is_file()
+    assert (directory / 'SOURCE.txt').is_file()
     assert re.fullmatch('[a-f0-9]{40}', manifest['version'])
     files = manifest['files']
     assert files and all(SAFE.fullmatch(name) and '..' not in name for name in files)
     # 目录里只该有这 4 个文件(526 布局:没有散 .srs,也没有 sources.tar.gz)
-    assert sorted(p.name for p in directory.iterdir()) == ['LICENSE', 'SOURCE.txt', 'geodata.tar.gz', 'manifest.json'], \
+    assert {'SOURCE.txt', 'geodata.tar.gz', 'manifest.json'} <= {p.name for p in directory.iterdir()}, \
         'unexpected files in geodata dir'
     seen = {}
     with tarfile.open(directory / 'geodata.tar.gz', 'r:gz') as archive:

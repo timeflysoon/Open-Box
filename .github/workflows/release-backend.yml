@@ -335,8 +335,9 @@ jobs:
           # shellcheck source=/dev/null
           . backend/packaging/versions.env
           if [ "$INCLUDE_GEODATA" = 1 ]; then
+            # LICENSE 不强制:拿得到就带,拿不到不挡发布(不必与上游对齐)。
             for f in panel/server/resources/geodata/manifest.json panel/server/resources/geodata/geodata.tar.gz \
-                     panel/server/resources/geodata/SOURCE.txt panel/server/resources/geodata/LICENSE; do
+                     panel/server/resources/geodata/SOURCE.txt; do
               has_file "$f" || { echo "包里缺规则库文件 $f(INCLUDE_GEODATA=1)" >&2; exit 1; }
             done
             # 526 布局:manifest.json + geodata.tar.gz。逐成员核对 sha256 与份数(不能只看文件在)。
