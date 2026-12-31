@@ -32,7 +32,7 @@
       "patchset_sha256": "64d2d25e3d3c2bb9fd4f328796ec5908c67ff8242e7748830c94d380d9d986ca",
       "asset": "mihomo-v1.19.36-openbox.37-source.tar.gz",
       "url": "https://github.com/timeflysoon/Open-Box/releases/download/mihomo_sing-box/mihomo-v1.19.36-openbox.37-source.tar.gz",
-      "sha256": "68ee28e4cc599dc2405b0c72d33bbc1606585e6c690ac0a79770462df1478525",
+      "sha256": "b2388e03d3470e10df20c0aa3770ead3329ac639f84d33eb19b81a3f059e56cd",
       "top_dir": "mihomo-v1.19.36-openbox.37",
       "upstream": {
         "version": "v1.19.36",
