@@ -1,0 +1,184 @@
+/* v0.1.530 移动端底部 sheet(弹窗与锚定下拉共用)。从上游 dist CSS 对齐:
+   窄屏弹窗/下拉变成左右 12px、底部留 safe-area/IME 间距的圆角底部面板,
+   带抓杆与遮罩,支持下拉关闭;桌面端不受影响。 */
+@keyframes ob-sheet-in {
+  0% {
+    transform: translateY(calc(100% + 28px));
+  }
+  to {
+    transform: translate3d(0, var(--sheet-drag-y, 0px), 0);
+  }
+}
+@keyframes ob-scrim-in {
+  0% {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes ob-scrim-out {
+  0% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.mobile-sheet-scrim {
+  touch-action: none;
+  animation: ob-scrim-in 0.3s var(--ease-out) both;
+  background-color: #00000052;
+  position: fixed;
+  inset: 0;
+}
+.mobile-sheet-scrim.mobile-sheet-scrim-leaving {
+  pointer-events: none;
+  animation: ob-scrim-out 0.2s var(--ease-out) both;
+}
+@media screen and (max-width: 768px) {
+  #app-content .modal.mobile-sheet-modal {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background-color: #00000052 !important;
+    place-items: end center !important;
+    padding: 0 !important;
+  }
+  #app-content .modal.mobile-sheet-modal.modal-enter-active {
+    transition: background-color 0.3s var(--ease-out) !important;
+  }
+  #app-content .modal.mobile-sheet-modal.modal-leave-active {
+    transition: background-color 0.2s var(--ease-out) !important;
+  }
+  #app-content .modal.mobile-sheet-modal.modal-enter-from,
+  #app-content .modal.mobile-sheet-modal.modal-leave-to {
+    opacity: 1 !important;
+    background-color: #0000 !important;
+  }
+  #app-content .modal.mobile-sheet-modal > .modal-backdrop {
+    touch-action: none;
+    z-index: 0 !important;
+    background-color: #0000 !important;
+    width: 100% !important;
+    height: 100% !important;
+    position: fixed !important;
+    inset: 0 !important;
+  }
+  #app-content .modal.mobile-sheet-modal > .modal-box {
+    z-index: 1;
+    max-height: calc(
+      var(--mobile-sheet-vh, 100dvh) * 0.92 - 12px -
+        max(env(safe-area-inset-bottom, 0px), var(--mobile-sheet-ime, 0px))
+    );
+    grid-row-start: 1;
+    grid-column-start: 1;
+    position: relative;
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+    margin: 0 12px
+      calc(12px + max(env(safe-area-inset-bottom, 0px), var(--mobile-sheet-ime, 0px))) 12px !important;
+    border-radius: var(--app-radius-panel, 19px) !important;
+    background-color: var(--color-base-100) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    border: 1px solid var(--color-base-content) !important;
+    background-image: none !important;
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    #app-content .modal.mobile-sheet-modal > .modal-box {
+      border: 1px solid
+        color-mix(in srgb, var(--color-base-content) 10%, transparent) !important;
+    }
+  }
+  #app-content .modal.mobile-sheet-modal > .modal-box {
+    transform: translate3d(0, var(--sheet-drag-y, 0px), 0);
+    will-change: transform;
+    box-shadow: 0 12px 36px #00000038 !important;
+  }
+  #app-content .modal.mobile-sheet-modal.modal-enter-active > .modal-box {
+    transition: transform 0.3s var(--ease-drawer) !important;
+  }
+  #app-content .modal.mobile-sheet-modal.modal-leave-active > .modal-box {
+    transition: transform 0.2s var(--ease-drawer) !important;
+  }
+  #app-content .modal.mobile-sheet-modal.modal-enter-from > .modal-box,
+  #app-content .modal.mobile-sheet-modal.modal-leave-to > .modal-box {
+    transform: translateY(calc(100% + 28px)) !important;
+  }
+  #app-content .modal.mobile-sheet-modal > .modal-box.mobile-sheet-tall {
+    height: calc(
+      var(--mobile-sheet-vh, 100dvh) * 0.92 - 12px -
+        max(env(safe-area-inset-bottom, 0px), var(--mobile-sheet-ime, 0px))
+    ) !important;
+  }
+  #app-content .mobile-sheet-grabber {
+    cursor: grab;
+    touch-action: none;
+    flex-shrink: 0;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    padding: 8px 0 4px;
+    display: flex;
+  }
+  #app-content .mobile-sheet-popover-grabber {
+    padding: 0 0 6px;
+  }
+  #app-content .mobile-sheet-grabber-bar {
+    background-color: var(--color-base-content);
+    border-radius: 9999px;
+    width: 36px;
+    height: 4px;
+    display: block;
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    #app-content .mobile-sheet-grabber-bar {
+      background-color: color-mix(in srgb, var(--color-base-content) 22%, transparent);
+    }
+  }
+  #app-content .modal.mobile-sheet-modal > .modal-box > .mobile-sheet-header {
+    padding-top: 4px !important;
+  }
+  #app-content .app-popover.mobile-sheet-popover {
+    border-radius: var(--app-radius-panel, 19px) !important;
+    border: 1px solid var(--color-base-content) !important;
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    #app-content .app-popover.mobile-sheet-popover {
+      border: 1px solid
+        color-mix(in srgb, var(--color-base-content) 10%, transparent) !important;
+    }
+  }
+  #app-content .app-popover.mobile-sheet-popover {
+    transform: translate3d(0, var(--sheet-drag-y, 0px), 0);
+    will-change: transform;
+    padding: 8px var(--app-card-space, 12px) var(--app-card-space, 12px) !important;
+    box-shadow: 0 12px 36px #00000038 !important;
+  }
+  #app-content .modal.mobile-sheet-modal > .modal-box.is-sheet-dragging,
+  #app-content .app-popover.mobile-sheet-popover.is-sheet-dragging {
+    transition: none !important;
+    animation: none !important;
+  }
+  #app-content .modal.mobile-sheet-modal > .modal-box.is-sheet-snapping,
+  #app-content .app-popover.mobile-sheet-popover.is-sheet-snapping {
+    transition: transform 0.26s var(--ease-drawer) !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mobile-sheet-scrim,
+  .mobile-sheet-scrim.mobile-sheet-scrim-leaving {
+    animation: none !important;
+  }
+  #app-content .modal.mobile-sheet-modal.modal-enter-from,
+  #app-content .modal.mobile-sheet-modal.modal-leave-to {
+    opacity: 0 !important;
+  }
+  #app-content .modal.mobile-sheet-modal.modal-enter-from > .modal-box,
+  #app-content .modal.mobile-sheet-modal.modal-leave-to > .modal-box {
+    transform: none !important;
+  }
+  #app-content .app-popover.mobile-sheet-popover {
+    animation: none !important;
+  }
+}

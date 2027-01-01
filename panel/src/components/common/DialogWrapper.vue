@@ -7,9 +7,8 @@
       <div
         v-show="isOpen"
         ref="backdropRef"
-        class="modal modal-open"
+        class="modal modal-open mobile-sheet-modal"
         :class="modalClass"
-        :style="keyboardOffset ? { paddingBottom: keyboardOffset + 'px' } : undefined"
         role="dialog"
         aria-modal="true"
         :aria-labelledby="title ? titleId : undefined"
@@ -24,32 +23,27 @@
         <!-- 弹层内容，阻止点击穿透 -->
         <div
           ref="modalBoxRef"
-          class="modal-box bg-base-100 relative flex max-h-[90dvh] flex-col overflow-hidden p-0 max-md:max-h-[88dvh]"
+          class="modal-box bg-base-100 relative flex max-h-[90dvh] flex-col overflow-hidden p-0 max-md:max-h-[calc(92dvh-12px)]"
           :class="[
             blurIntensity < 5 && 'backdrop-blur-sm!',
-            mobileFullscreen &&
-              'h-[90dvh] max-md:h-dvh max-md:max-h-dvh max-md:min-h-dvh max-md:w-screen max-md:max-w-none max-md:rounded-none max-md:m-0',
-            drawerDragging && 'drawer-dragging',
+            mobileFullscreen && 'h-[90dvh] mobile-sheet-tall',
             boxClass,
           ]"
-          :style="drawerDragOffset ? { transform: `translateY(${drawerDragOffset}px)` } : undefined"
           @click.stop
         >
           <div
-            class="drawer-handle flex shrink-0 cursor-grab touch-none items-center justify-center py-2 select-none md:hidden"
+            class="mobile-sheet-grabber hidden shrink-0 items-center justify-center max-md:flex"
+            data-sheet-drag-handle
             aria-hidden="true"
-            @touchstart.passive="onDrawerTouchStart"
-            @touchmove="onDrawerTouchMove"
-            @touchend="onDrawerTouchEnd"
-            @touchcancel="onDrawerTouchEnd"
           >
-            <span class="bg-base-content/30 h-1.5 w-10 rounded-full" />
+            <span class="mobile-sheet-grabber-bar" />
           </div>
           <div
             v-if="(title || slots['title-left']) && rendered"
             :id="titleId"
-            class="after:border-base-content/10 relative flex shrink-0 items-center gap-2 app-card-inset text-base font-semibold after:pointer-events-none after:absolute after:inset-x-[var(--app-card-space)] after:bottom-0 after:border-b"
+            class="mobile-sheet-header after:border-base-content/10 relative flex shrink-0 items-center gap-2 app-card-inset text-base font-semibold after:pointer-events-none after:absolute after:inset-x-[var(--app-card-space)] after:bottom-0 after:border-b"
             :class="headerClass"
+            data-sheet-drag-handle
           >
             <FrozenSlot :frozen="!isOpen">
               <slot name="title-left" />
@@ -113,6 +107,7 @@ const dialogStack: Array<() => void> = []
 
 <script setup lang="ts">
 import { blurIntensity } from '@/store/settings'
+import { acquireSheetViewport, attachSheetDrag } from '@/composables/anchoredDropdown'
 import { XMarkIcon } from '@heroicons/vue/24/outline'
 import { defineComponent, nextTick, onBeforeUnmount, ref, useId, useSlots, watch } from 'vue'
 
@@ -136,60 +131,20 @@ const rendered = ref(!!isOpen.value)
 const modalBoxRef = ref<HTMLElement | null>(null)
 let previouslyFocused: HTMLElement | null = null
 
-// 移动端底部抽屉：只从拖拽把手开始纵向拖动，横向手势不拦截内容滚动，超过阈值下滑关闭。
-const drawerDragOffset = ref(0)
-const drawerDragging = ref(false)
-let drawerStartY = 0
-let drawerStartX = 0
-let drawerAxis = ''
-const onDrawerTouchStart = (e: TouchEvent) => {
-  if (window.innerWidth >= 768 || e.touches.length !== 1) return
-  const touch = e.touches[0]
-  drawerStartY = touch.clientY
-  drawerStartX = touch.clientX
-  drawerAxis = ''
-  drawerDragging.value = true
-  drawerDragOffset.value = 0
+// 移动端底部 sheet：把 visualViewport 高度/软键盘偏移写到 --mobile-sheet-*，
+// 由 mobile-sheet.css 统一控制底部 12px 圆角面板；抓杆和标题栏都能下拉关闭。
+let releaseViewport: (() => void) | null = null
+let sheetDrag: { detach: () => void } | null = null
+const bindSheet = () => {
+  releaseViewport?.()
+  releaseViewport = acquireSheetViewport()
+  if (!sheetDrag && modalBoxRef.value) sheetDrag = attachSheetDrag(modalBoxRef.value, close)
 }
-const onDrawerTouchMove = (e: TouchEvent) => {
-  if (!drawerDragging.value || e.touches.length !== 1) return
-  const touch = e.touches[0]
-  const dy = touch.clientY - drawerStartY
-  const dx = touch.clientX - drawerStartX
-  if (!drawerAxis && (Math.abs(dy) > 4 || Math.abs(dx) > 4)) {
-    drawerAxis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
-  }
-  if (drawerAxis !== 'y') return
-  drawerDragOffset.value = Math.max(0, dy)
-}
-const onDrawerTouchEnd = () => {
-  if (!drawerDragging.value) return
-  const shouldClose = drawerAxis === 'y' && drawerDragOffset.value > 96
-  drawerDragging.value = false
-  drawerDragOffset.value = 0
-  drawerAxis = ''
-  if (shouldClose) close()
-}
-
-// 软键盘弹出时 visualViewport 变矮；把底部抽屉抬到视口上方并保留原有滚动区。
-const keyboardOffset = ref(0)
-const updateViewport = () => {
-  const viewport = window.visualViewport
-  const height = viewport?.height ?? window.innerHeight
-  const offsetTop = viewport?.offsetTop ?? 0
-  keyboardOffset.value = Math.max(0, window.innerHeight - height - offsetTop)
-}
-const bindViewport = () => {
-  window.addEventListener('resize', updateViewport)
-  window.visualViewport?.addEventListener('resize', updateViewport)
-  window.visualViewport?.addEventListener('scroll', updateViewport)
-  updateViewport()
-}
-const unbindViewport = () => {
-  window.removeEventListener('resize', updateViewport)
-  window.visualViewport?.removeEventListener('resize', updateViewport)
-  window.visualViewport?.removeEventListener('scroll', updateViewport)
-  keyboardOffset.value = 0
+const unbindSheet = () => {
+  sheetDrag?.detach()
+  sheetDrag = null
+  releaseViewport?.()
+  releaseViewport = null
 }
 
 const focusFirst = () => {
@@ -237,16 +192,14 @@ watch(isOpen, async (value) => {
     previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
     if (!dialogStack.includes(close)) dialogStack.push(close)
     window.addEventListener('keydown', onKeydown, true)
-    bindViewport()
     await nextTick()
+    bindSheet()
     focusFirst()
   } else {
     const i = dialogStack.indexOf(close)
     if (i >= 0) dialogStack.splice(i, 1)
     window.removeEventListener('keydown', onKeydown, true)
-    unbindViewport()
-    drawerDragging.value = false
-    drawerDragOffset.value = 0
+    unbindSheet()
     if (previouslyFocused?.isConnected) previouslyFocused.focus?.()
     previouslyFocused = null
   }
@@ -255,7 +208,7 @@ onBeforeUnmount(() => {
   const i = dialogStack.indexOf(close)
   if (i >= 0) dialogStack.splice(i, 1)
   window.removeEventListener('keydown', onKeydown, true)
-  unbindViewport()
+  unbindSheet()
 })
 
 const FrozenSlot = defineComponent({
@@ -299,35 +252,5 @@ function close() {
 .modal-enter-from .modal-box,
 .modal-leave-to .modal-box {
   transform: scale(0.95);
-}
-.drawer-dragging {
-  transition: none !important;
-}
-@media (max-width: 767px) {
-  .modal {
-    align-items: flex-end;
-    touch-action: pan-y;
-  }
-  .modal-box {
-    width: 100%;
-    max-width: 100%;
-    margin-top: 0;
-    margin-right: 0;
-    margin-left: 0;
-    max-height: 88dvh;
-    border-bottom-right-radius: 0;
-    border-bottom-left-radius: 0;
-    touch-action: pan-y;
-    overscroll-behavior: contain;
-    transition: transform 0.18s ease;
-  }
-  .modal-enter-active .modal-box,
-  .modal-leave-active .modal-box {
-    transition: transform 0.22s ease;
-  }
-  .modal-enter-from .modal-box,
-  .modal-leave-to .modal-box {
-    transform: translateY(100%) !important;
-  }
 }
 </style>

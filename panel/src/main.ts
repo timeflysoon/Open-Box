@@ -1,6 +1,7 @@
 import 'tippy.js/animations/scale.css'
 import 'tippy.js/dist/tippy.css'
 import './assets/main.css'
+import './assets/mobile-sheet.css'
 import './assets/theme.css'
 import {
   initializePersistentStorage,

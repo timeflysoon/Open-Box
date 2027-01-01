@@ -74,7 +74,10 @@ const KERNELS: OpenboxRouterKernel[] = ['sing-box', 'mihomo']
 // 显示名与上游一致:Sing-Box / Mihomo
 const KERNEL_NAMES: Record<OpenboxRouterKernel, string> = { 'sing-box': 'Sing-Box', mihomo: 'Mihomo' }
 
-const { open, triggerRef, panelRef, style, toggle, close } = useAnchoredDropdown({ minWidth: 160 })
+const { open, triggerRef, panelRef, style, toggle, close } = useAnchoredDropdown({
+  minWidth: 160,
+  mobileSheet: false,
+})
 
 // 打开后把焦点放到当前项(没有就放到第一项),方向键才能接着走
 const focusCurrent = async () => {
