@@ -89,6 +89,12 @@ type Service struct {
 	GroupTest func(name string) (url, expected string)
 	// NodeTest 返回节点的测速地址与期望状态,用于给内核同步来的节点样本补 url/expected(511 形状)。
 	NodeTest func(name string) (url, expected string)
+	// NodeTestDefaults 可选:设置后一次 Sync 最多调用一次,返回值供本次所有节点样本共用。
+	// 生产用它避免每个节点都重复读档案;需要按节点变化时留空并设置 NodeTest。
+	NodeTestDefaults func() (url, expected string)
+	// GroupTestDefaults 可选:设置后一次 Sync 最多调用一次,返回组名到测速设置的映射。
+	// 生产用它避免每个自动组都重复读内核配置;需要按组查询时留空并设置 GroupTest。
+	GroupTestDefaults func() map[string][2]string
 	// FlushDelay / FlushMaxWait 是异步落盘的尾部防抖与自首次变脏的最长等待;<=0 用 526 默认 12s / 30s。
 	// 只给测试缩短窗口用,生产留空即对齐上游。
 	FlushDelay   time.Duration
@@ -301,6 +307,62 @@ func (s *Service) Sync(ctx context.Context) (History, error) {
 		}
 	}
 	var out History
+	type testInfo struct{ url, expected string }
+	trimTest := func(u, exp string) testInfo {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			return testInfo{}
+		}
+		return testInfo{url: u, expected: strings.TrimSpace(exp)}
+	}
+	var nodeDefault testInfo
+	nodeDefaultsReady := false
+	nodeDefaults := func() testInfo {
+		if nodeDefaultsReady {
+			return nodeDefault
+		}
+		nodeDefaultsReady = true
+		if s.NodeTestDefaults != nil {
+			u, exp := s.NodeTestDefaults()
+			nodeDefault = trimTest(u, exp)
+		}
+		return nodeDefault
+	}
+	var groupDefaults map[string]testInfo
+	groupDefaultsReady := false
+	groupDefaultsOf := func() map[string]testInfo {
+		if groupDefaultsReady {
+			return groupDefaults
+		}
+		groupDefaultsReady = true
+		groupDefaults = map[string]testInfo{}
+		if s.GroupTestDefaults != nil {
+			for name, setting := range s.GroupTestDefaults() {
+				groupDefaults[name] = trimTest(setting[0], setting[1])
+			}
+		}
+		return groupDefaults
+	}
+	testCache := map[string]testInfo{}
+	testOf := func(p singbox.KernelProxy) (string, string) {
+		if ti, ok := testCache[p.Name]; ok {
+			return ti.url, ti.expected
+		}
+		var ti testInfo
+		if isGroup(p.Type) && s.GroupTestDefaults != nil {
+			ti = groupDefaultsOf()[p.Name]
+		} else if !isGroup(p.Type) && s.NodeTestDefaults != nil {
+			ti = nodeDefaults()
+		} else {
+			u, exp := s.sampleTest(p)
+			u = strings.TrimSpace(u)
+			if u != "" {
+				ti = testInfo{url: u, expected: strings.TrimSpace(exp)}
+			}
+		}
+		testCache[p.Name] = ti
+		return ti.url, ti.expected
+	}
 	err := s.mutate(func(f *file) bool {
 		changed := false
 		active := map[string]bool{}
@@ -379,16 +441,25 @@ func (s *Service) Sync(ctx context.Context) (History, error) {
 						continue
 					}
 				}
-				if u, exp := s.sampleTest(p); u != "" {
-					for i := range list {
-						if list[i].URL == "" {
-							list[i].URL = u
-							changed = true
-						}
-						if list[i].Expected == nil {
-							e := exp
-							list[i].Expected = &e
-							changed = true
+				needTest := false
+				for i := range list {
+					if list[i].URL == "" || list[i].Expected == nil {
+						needTest = true
+						break
+					}
+				}
+				if needTest {
+					if u, exp := testOf(p); u != "" {
+						for i := range list {
+							if list[i].URL == "" {
+								list[i].URL = u
+								changed = true
+							}
+							if list[i].Expected == nil {
+								e := exp
+								list[i].Expected = &e
+								changed = true
+							}
 						}
 					}
 				}
@@ -407,6 +478,7 @@ func (s *Service) Sync(ctx context.Context) (History, error) {
 					continue
 				}
 			}
+			u, exp := testOf(p)
 			for _, pt := range p.History {
 				t, err := parseTime(pt.Time)
 				if err != nil || pt.Delay <= 0 || pt.Delay > maxDelayMs {
@@ -416,9 +488,10 @@ func (s *Service) Sync(ctx context.Context) (History, error) {
 				if isGroup(p.Type) {
 					smp.Node = p.Now
 				}
-				if u, exp := s.sampleTest(p); u != "" {
+				if u != "" {
+					e := exp
 					smp.URL = u
-					smp.Expected = &exp
+					smp.Expected = &e
 				}
 				changed = s.merge(f, p.Name, smp) || changed
 			}

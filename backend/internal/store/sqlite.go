@@ -26,8 +26,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -150,8 +152,60 @@ func sqliteDSN(path, journal string) string {
 		"&_pragma=temp_store(MEMORY)"
 }
 
-// withDB 开一个连接执行 fn,返回前一定关掉。
+// 生产常驻进程复用一条已打开好的连接:openDB 每次都会重新打开 SQLite、应用全部 PRAGMA,
+// 每次 Load 约 5ms CPU(节点解锁调度每秒读档案时尤其明显)。默认仍用短连接,
+// 测试里创建/删除临时目录不受常驻句柄影响;main 启动时显式打开常驻模式。
+var (
+	persistentOn  atomic.Bool
+	persistentMu  sync.Mutex
+	persistentDBs = map[string]*sql.DB{}
+)
+
+// EnablePersistentDB 让进程内的 withDB 按目录复用同一条 SQLite 连接,直到 Store.Close。
+// 必须在第一次访问存储前调用。Windows 上仍保持短连接:测试会直接删临时目录,
+// 常驻句柄会让清理失败;生产目标 OpenWrt 是 Linux。
+func EnablePersistentDB() {
+	if runtime.GOOS != "windows" {
+		persistentOn.Store(true)
+	}
+}
+
+func persistentDB(dir string) (*sql.DB, error) {
+	key := filepath.Clean(dir)
+	persistentMu.Lock()
+	defer persistentMu.Unlock()
+	if db, ok := persistentDBs[key]; ok {
+		return db, nil
+	}
+	db, err := openDB(dir)
+	if err != nil {
+		return nil, err
+	}
+	persistentDBs[key] = db
+	return db, nil
+}
+
+func closePersistentDB(dir string) error {
+	key := filepath.Clean(dir)
+	persistentMu.Lock()
+	db := persistentDBs[key]
+	delete(persistentDBs, key)
+	persistentMu.Unlock()
+	if db == nil {
+		return nil
+	}
+	return db.Close()
+}
+
+// withDB 在短连接模式下每次打开并在返回前关闭;常驻模式复用已打开的连接。
 func withDB(dir string, fn func(*sql.DB) error) error {
+	if persistentOn.Load() {
+		db, err := persistentDB(dir)
+		if err != nil {
+			return err
+		}
+		return fn(db)
+	}
 	db, err := openDB(dir)
 	if err != nil {
 		return err

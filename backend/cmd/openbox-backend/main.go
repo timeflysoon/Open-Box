@@ -736,10 +736,12 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	kctl := kernelctl.Ctl{ConfigDir: cfg.ConfigDir, Kernel: kernelOf}
 	// 库放在 data/(openbox.sqlite),与上游同一位置:官方面板把这台机器的订阅、
 	// 节点、档案都存在这里,main 从 data/state/*.json 读不到它们(真机:面板一片空白)。
+	store.EnablePersistentDB()
 	st, err := store.Open(cfg.DataDir)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer st.Close()
 	// 老版本把业务数据放在 data/state/*.json。现在全走这个库,启动时把还能读的
 	// 老文件搬进去并删掉,免得「改了没生效」或备份时出现两份真相。
 	// 库里已有对应的 key(官方版写过的)一律不覆盖。
@@ -1589,22 +1591,21 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			return kctl.Proxies(ctx)
 		},
 	}
-	// 511 的组样本带该自动组的测速 url / 期望状态;从当前内核配置读组定义补上。
-	nodeHistory.GroupTest = func(name string) (string, string) {
+	// 511 的组样本带该自动组的测速 url / 期望状态;从当前内核配置读一次组定义,本次 Sync 内复用。
+	nodeHistory.GroupTestDefaults = func() map[string][2]string {
 		kernel, _ := kernelOf()
 		groups, err := latencyprobe.ReadGroups(cfg.KernelConfigFile(), kernel)
 		if err != nil {
-			return "", ""
+			return nil
 		}
+		out := make(map[string][2]string, len(groups))
 		for _, g := range groups {
-			if g.Tag == name {
-				return g.URL, g.Expected
-			}
+			out[g.Tag] = [2]string{g.URL, g.Expected}
 		}
-		return "", ""
+		return out
 	}
-	// 511 的节点样本带当前全局测速地址 / 期望状态(自动组在 GroupTest 里按组覆盖)。
-	nodeHistory.NodeTest = func(string) (string, string) {
+	// 511 的节点样本带当前全局测速地址 / 期望状态(自动组在组回调里按组覆盖);一次 Sync 只读一次档案。
+	nodeHistory.NodeTestDefaults = func() (string, string) {
 		p, err := profileSvc.Get(context.Background())
 		if err != nil {
 			return profile.DefaultTestURL, ""

@@ -608,6 +608,16 @@ func strListAny(v any) []string {
 	return nil
 }
 
+// hasActiveUnlockPolicy 报告档案里是否至少有一条启用的解锁筛选策略。
+func hasActiveUnlockPolicy(profile map[string]any) bool {
+	for _, p := range ParseUnlockPolicies(profile) {
+		if p.Active() {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Scheduler) resolvePolicies(ctx context.Context, profile map[string]any, catalog []CatalogEntry) []resolvedPolicy {
 	policies := ParseUnlockPolicies(profile)
 	metas := s.groupsNow(ctx)
@@ -751,7 +761,10 @@ func nodeMatchesCapabilities(items map[string]Item, required []string, mode stri
 func (s *Scheduler) Status(ctx context.Context) ScheduleStatus {
 	profile := s.profileNow(ctx)
 	cfg := ParseScheduleConfig(profile)
-	catalog := s.catalogNow(ctx)
+	var catalog []CatalogEntry
+	if hasActiveUnlockPolicy(profile) {
+		catalog = s.catalogNow(ctx)
+	}
 	resolved := s.resolvePolicies(ctx, profile, catalog)
 	now := s.now()
 
@@ -1220,8 +1233,13 @@ func (s *Scheduler) tick() {
 
 	profile := s.profileNow(ctx)
 	cfg := ParseScheduleConfig(profile)
-	catalog := s.catalogNow(ctx)
-	s.pruneRemovedNodes(catalog)
+	// 没有任何启用的筛选策略时不用每秒读全量订阅/节点目录:这台机器平时只有调度状态展示,
+	// 目录读取会反复反序列化订阅与节点(实测约 8ms/s CPU)。等策略启用后再读目录并顺带清理旧节点。
+	var catalog []CatalogEntry
+	if hasActiveUnlockPolicy(profile) {
+		catalog = s.catalogNow(ctx)
+		s.pruneRemovedNodes(catalog)
+	}
 	resolved := s.resolvePolicies(ctx, profile, catalog)
 	active := len(resolved) > 0
 	work := false

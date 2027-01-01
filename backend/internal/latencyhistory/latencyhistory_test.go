@@ -128,6 +128,99 @@ func TestSyncFromKernel(t *testing.T) {
 	}
 }
 
+func TestSyncCachesSampleTestLookupsPerProxy(t *testing.T) {
+	s, _ := newSvc(t)
+	ctx := context.Background()
+	var pts []singbox.KernelPoint
+	for i := 0; i < MaxSamples; i++ {
+		pts = append(pts, singbox.KernelPoint{Time: ts(i + 1), Delay: 100 + i})
+	}
+	s.Kernel = func(context.Context) ([]singbox.KernelProxy, error) {
+		return []singbox.KernelProxy{
+			{Name: "HK", Type: "Trojan", History: pts},
+			{Name: "自动选择", Type: "URLTest", Now: "HK", History: pts},
+			{Name: "手动选择", Type: "Selector", Now: "HK", History: pts},
+		}, nil
+	}
+	nodeCalls, groupCalls := 0, 0
+	s.NodeTest = func(name string) (string, string) {
+		nodeCalls++
+		if name != "HK" {
+			t.Errorf("NodeTest name=%q", name)
+		}
+		return "http://test/204", "204"
+	}
+	s.GroupTest = func(name string) (string, string) {
+		groupCalls++
+		return "http://test/204", "204"
+	}
+	h, err := s.Sync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h["HK"]) != MaxSamples || len(h["自动选择"]) != MaxSamples || len(h["手动选择"]) != MaxSamples {
+		t.Fatalf("同步条数不对: %d %d %d", len(h["HK"]), len(h["自动选择"]), len(h["手动选择"]))
+	}
+	if h["HK"][0].URL != "http://test/204" || h["HK"][0].Expected == nil || *h["HK"][0].Expected != "204" {
+		t.Fatalf("节点样本元信息不对: %+v", h["HK"][0])
+	}
+	if nodeCalls != 1 {
+		t.Errorf("同一次 Sync 每个节点只应查一次 NodeTest, got %d", nodeCalls)
+	}
+	if groupCalls != 2 {
+		t.Errorf("同一次 Sync 每个组只应查一次 GroupTest, got %d", groupCalls)
+	}
+}
+
+func TestSyncUsesTestDefaultsOncePerSync(t *testing.T) {
+	s, _ := newSvc(t)
+	ctx := context.Background()
+	s.Kernel = func(context.Context) ([]singbox.KernelProxy, error) {
+		return []singbox.KernelProxy{
+			{Name: "HK", Type: "Trojan", History: []singbox.KernelPoint{{Time: ts(1), Delay: 70}}},
+			{Name: "JP", Type: "Trojan", History: []singbox.KernelPoint{{Time: ts(1), Delay: 80}}},
+			{Name: "自动选择", Type: "URLTest", Now: "HK", History: []singbox.KernelPoint{{Time: ts(1), Delay: 71}}},
+			{Name: "手动选择", Type: "Selector", Now: "HK", History: []singbox.KernelPoint{{Time: ts(1), Delay: 72}}},
+		}, nil
+	}
+	nodeCalls, groupCalls := 0, 0
+	s.NodeTest = func(string) (string, string) {
+		t.Error("设置了 NodeTestDefaults 时不该逐节点调用 NodeTest")
+		return "", ""
+	}
+	s.GroupTest = func(string) (string, string) {
+		t.Error("设置了 GroupTestDefaults 时不该逐组调用 GroupTest")
+		return "", ""
+	}
+	s.NodeTestDefaults = func() (string, string) {
+		nodeCalls++
+		return " http://test/204 ", " 204 "
+	}
+	s.GroupTestDefaults = func() map[string][2]string {
+		groupCalls++
+		return map[string][2]string{"自动选择": {"http://group/302", "200"}}
+	}
+	h, err := s.Sync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nodeCalls != 1 || groupCalls != 1 {
+		t.Fatalf("默认测速设置一次 Sync 只应读取一次, got node=%d group=%d", nodeCalls, groupCalls)
+	}
+	if got := h["HK"]; len(got) != 1 || got[0].URL != "http://test/204" || got[0].Expected == nil || *got[0].Expected != "204" {
+		t.Fatalf("HK 样本元信息不对: %+v", got)
+	}
+	if got := h["JP"]; len(got) != 1 || got[0].URL != "http://test/204" || got[0].Expected == nil || *got[0].Expected != "204" {
+		t.Fatalf("JP 样本元信息不对: %+v", got)
+	}
+	if got := h["自动选择"]; len(got) != 1 || got[0].URL != "http://group/302" || got[0].Expected == nil || *got[0].Expected != "200" {
+		t.Fatalf("组样本元信息不对: %+v", got)
+	}
+	if got := h["手动选择"]; len(got) != 1 || got[0].URL != "" || got[0].Expected != nil {
+		t.Fatalf("普通 selector 不该带测速元信息: %+v", got)
+	}
+}
+
 func TestSync511SampleMetaArchiveAndStaleCleanup(t *testing.T) {
 	s, _ := newSvc(t)
 	ctx := context.Background()

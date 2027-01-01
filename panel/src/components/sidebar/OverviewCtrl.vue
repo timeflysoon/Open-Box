@@ -33,10 +33,13 @@ const load = async () => {
   // 两个请求各自成败:取不到(没连后端 / 未登录)的那一边保持现状,不影响页面其余部分
   const [activation, kernel] = await Promise.allSettled([fetchActivation(), fetchKernelVersion()])
   if (mine !== loadSeq) return
-  const defaults = activation.status === 'fulfilled' ? activation.value.defaults : null
+  // 快速刷新时响应体可能被浏览器中断:requestJson 对读不出的 JSON 返回 null,这里必须容忍。
+  const defaults = activation.status === 'fulfilled' ? (activation.value?.defaults ?? null) : null
   if (defaults) left.value = defaults.left
   const current =
-    kernel.status === 'fulfilled' ? kernelVersionText(kernel.value) || kernel.value.kernel : ''
+    kernel.status === 'fulfilled'
+      ? kernelVersionText(kernel.value) || kernel.value?.kernel || ''
+      : ''
   right.value = current || defaults?.right || right.value
 }
 

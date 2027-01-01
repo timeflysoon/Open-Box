@@ -160,3 +160,62 @@ func TestSaveManyAtomicAndOnChange(t *testing.T) {
 		t.Fatalf("subscriptions 应保持 n=2: ok=%v err=%v subs=%v", ok, err, subs)
 	}
 }
+
+func TestPersistentDBReusesConnectionUntilStoreClose(t *testing.T) {
+	persistentOn.Store(true)
+	t.Cleanup(func() { persistentOn.Store(false) })
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = s.Close()
+		}
+	})
+	if err := s.Save("profile", map[string]any{"mode": "rule"}); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Clean(dir)
+	persistentMu.Lock()
+	db1 := persistentDBs[key]
+	persistentMu.Unlock()
+	if db1 == nil {
+		t.Fatal("常驻模式应缓存 SQLite 连接")
+	}
+	for i := 0; i < 3; i++ {
+		var got map[string]any
+		ok, err := s.Load("profile", &got)
+		if err != nil || !ok || got["mode"] != "rule" {
+			t.Fatalf("第 %d 次读失败: ok=%v err=%v got=%v", i, ok, err, got)
+		}
+	}
+	persistentMu.Lock()
+	db2 := persistentDBs[key]
+	persistentMu.Unlock()
+	if db2 != db1 {
+		t.Fatal("Store.Close 之前应复用同一条连接")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closed = true
+	persistentMu.Lock()
+	_, stillThere := persistentDBs[key]
+	persistentMu.Unlock()
+	if stillThere {
+		t.Fatal("Store.Close 应移除缓存的连接")
+	}
+	// 关闭后还能重新打开继续用
+	s2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	var got map[string]any
+	if ok, err := s2.Load("profile", &got); err != nil || !ok || got["mode"] != "rule" {
+		t.Fatalf("重开读取失败: ok=%v err=%v got=%v", ok, err, got)
+	}
+}

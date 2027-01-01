@@ -136,9 +136,14 @@ func ValidName(name string) error {
 // Dir 返回数据目录(迁移、诊断用)。
 func (s *Store) Dir() string { return s.dir }
 
-// Close 是兼容用的空操作:存储用短连接,任何时刻都不持有文件句柄,
-// 所以没有需要释放的东西。保留它让调用点和测试的 t.Cleanup 不必改。
-func (s *Store) Close() error { return nil }
+// Close 释放常驻模式下的 SQLite 连接;短连接模式没有需要释放的东西。
+// 保留它是为了让进程退出和测试的 t.Cleanup 都能安全调用。
+func (s *Store) Close() error {
+	if !persistentOn.Load() {
+		return nil
+	}
+	return closePersistentDB(s.dir)
+}
 
 func (s *Store) lockFor(name string) *sync.Mutex {
 	s.mu.Lock()
