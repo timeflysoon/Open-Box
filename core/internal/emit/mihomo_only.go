@@ -7,16 +7,21 @@ import (
 )
 
 // IsMihomoOnlyNode 报告节点是否只能由 Mihomo 内核承载（上游 engine.isMihomoOnlyNode）：
-// snell / mieru / masque、带 encryption 的 vless、带 shadow-tls/restls/jls 选项的 anytls。
+// snell / mieru / masque / naive / sudoku、带 encryption 或 xhttp 传输的 vless、带 shadow-tls/restls/jls 选项的 anytls。
 func IsMihomoOnlyNode(node any) bool {
 	typ := strings.ToLower(strings.TrimSpace(jsx.ToString(jsx.Get(node, "type"))))
 	switch typ {
-	case "snell", "mieru", "masque":
+	case "snell", "mieru", "masque", "naive", "sudoku":
 		return true
 	case "vless":
 		fields, _ := jsx.Get(node, "fields").(map[string]any)
 		if fields == nil {
 			return false
+		}
+		if tr, ok := fields["transport"].(map[string]any); ok {
+			if tt, _ := tr["type"].(string); strings.EqualFold(strings.TrimSpace(tt), "xhttp") || strings.EqualFold(strings.TrimSpace(tt), "splithttp") {
+				return true
+			}
 		}
 		enc, _ := fields["encryption"].(string)
 		enc = strings.TrimSpace(enc)

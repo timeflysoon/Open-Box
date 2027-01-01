@@ -105,13 +105,13 @@ func TestVLESS(t *testing.T) {
 	if sub(n.Fields, "transport")["service_name"] != "svc" || sub(n.Fields, "tls")["enabled"] != true {
 		t.Fatalf("%+v", n.Fields)
 	}
-	// 511:xhttp/splithttp 归一为 xhttp;quic 保留 transport
+	// 530:xhttp/splithttp 归一为 xhttp,选项放进 transport.options;quic 保留 transport
 	n = mustOne(t, "vless://u@h.com:443?type=xhttp&host=h.com&path=%2Fx#X")
-	if sub(n.Fields, "transport")["type"] != "xhttp" || sub(n.Fields, "transport")["path"] != "/x" {
+	if sub(n.Fields, "transport")["type"] != "xhttp" || sub(sub(n.Fields, "transport"), "options")["path"] != "/x" {
 		t.Fatalf("%+v", n.Fields)
 	}
 	n = mustOne(t, "vless://u@h.com:443?type=splithttp#X")
-	if sub(n.Fields, "transport")["type"] != "xhttp" {
+	if sub(n.Fields, "transport")["type"] != "xhttp" || sub(sub(n.Fields, "transport"), "options") == nil {
 		t.Fatalf("%+v", n.Fields)
 	}
 	n = mustOne(t, "vless://u@h.com:443?type=quic#X")

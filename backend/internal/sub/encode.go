@@ -56,6 +56,12 @@ func EncodeLink(n Node) (string, error) {
 		return "", noLink("Snell 协议暂无通用分享链接格式，请通过订阅分享以 Clash 配置导出")
 	case "masque":
 		return "", noLink("MASQUE 协议暂无通用分享链接格式，请通过订阅分享以 Clash 配置导出")
+	case "naive":
+		return encodeNaive(n, f)
+	case "mieru":
+		return encodeMieru(n, f)
+	case "sudoku":
+		return "", noLink("Sudoku 协议暂无通用分享链接格式，请通过订阅分享以 Clash 配置导出")
 	}
 	return "", noLink("暂不支持为 %s 类型的节点生成分享链接", n.Type)
 }
@@ -211,17 +217,22 @@ func transportParts(tr map[string]any) (typ, host, path, service string, err err
 		return "http", host, fstr(tr, "path"), "", nil
 	case "httpupgrade":
 		return "httpupgrade", fstr(tr, "host"), fstr(tr, "path"), "", nil
-	case "xhttp":
-		host := fstr(tr, "host")
+	case "xhttp", "splithttp":
+		opts := xhttpTransportOptions(tr)
+		host := fstr(opts, "host")
+		path := fstr(opts, "path")
 		if host == "" {
-			if h := fmap(tr, "headers"); h != nil {
+			if h := fmap(opts, "headers"); h != nil {
 				host = fstr(h, "Host")
 				if host == "" {
 					host = fstr(h, "host")
 				}
 			}
 		}
-		return "xhttp", host, fstr(tr, "path"), "", nil
+		if path == "" {
+			path = fstr(tr, "path")
+		}
+		return "xhttp", host, path, "", nil
 	case "quic":
 		return "quic", fstr(tr, "host"), fstr(tr, "path"), "", nil
 	default:
@@ -257,6 +268,17 @@ func encodeVLESS(n Node, f map[string]any) (string, error) {
 	q.add("host", host)
 	q.add("path", path)
 	q.add("serviceName", service)
+	if typ == "xhttp" {
+		opts := xhttpTransportOptions(fmap(f, "transport"))
+		q.add("mode", fstr(opts, "mode"))
+		if extra := xhttpOptionsToExtra(opts); len(extra) > 0 {
+			b, err := json.Marshal(extra)
+			if err != nil {
+				return "", err
+			}
+			q.add("extra", string(b))
+		}
+	}
 	return "vless://" + pathEsc(uuid) + "@" + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
 }
 
@@ -460,4 +482,85 @@ func encodeWireguard(n Node, f map[string]any) (string, error) {
 	q.add("presharedkey", fstr(f, "pre_shared_key"))
 	q.add("publickey", fstr(f, "peer_public_key"))
 	return "wireguard://" + url.PathEscape(priv) + "@" + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
+}
+
+func hostOnly(server string) string {
+	if strings.HasPrefix(server, "[") {
+		return server
+	}
+	if strings.Contains(server, ":") {
+		return "[" + server + "]"
+	}
+	return server
+}
+
+func userinfoPair(u, p string) string {
+	if u == "" && p == "" {
+		return ""
+	}
+	if p == "" {
+		return url.User(u).String() + "@"
+	}
+	return url.UserPassword(u, p).String() + "@"
+}
+
+func xhttpTransportOptions(tr map[string]any) map[string]any {
+	if tr == nil {
+		return map[string]any{}
+	}
+	if opts := fmap(tr, "options"); opts != nil {
+		return opts
+	}
+	out := map[string]any{}
+	for k, v := range tr {
+		if k == "type" {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func encodeNaive(n Node, f map[string]any) (string, error) {
+	proto := strings.ToLower(strings.TrimSpace(fstr(f, "protocol")))
+	if proto == "" {
+		proto = "https"
+	}
+	q := &query{}
+	q.add("sni", fstr(f, "sni"))
+	q.add("insecure-concurrency", fstr(f, "insecure_concurrency"))
+	q.add("idle-timeout", fstr(f, "idle_timeout"))
+	q.add("tunnel-timeout", fstr(f, "tunnel_timeout"))
+	q.add("extra-headers", fstr(f, "extra_headers"))
+	if fbool(f, "udp") {
+		q.add("udp", "true")
+	}
+	if fbool(f, "udp_over_tcp") {
+		q.add("udp-over-tcp", "true")
+	}
+	if v := fstr(f, "udp_over_tcp_version"); v != "" && v != "0" {
+		q.add("udp-over-tcp-version", v)
+	}
+	ui := userinfoPair(fstr(f, "username"), fstr(f, "password"))
+	return "naive+" + proto + "://" + ui + hostPort(n.Server, n.ServerPort) + q.String() + fragment(n.Tag), nil
+}
+
+func encodeMieru(n Node, f map[string]any) (string, error) {
+	transport := fstr(f, "transport")
+	if transport == "" {
+		return "", noLink("节点缺少传输协议")
+	}
+	q := &query{}
+	q.add("handshake-mode", fstr(f, "handshake_mode"))
+	q.add("multiplexing", fstr(f, "multiplexing"))
+	port := fstr(f, "port_range")
+	if port == "" {
+		port = strconv.Itoa(n.ServerPort)
+	}
+	q.add("port", port)
+	q.add("profile", n.Tag)
+	q.add("protocol", transport)
+	q.add("traffic-pattern", fstr(f, "traffic_pattern"))
+	ui := userinfoPair(fstr(f, "username"), fstr(f, "password"))
+	return "mierus://" + ui + hostOnly(n.Server) + q.String() + fragment(n.Tag), nil
 }

@@ -35,15 +35,17 @@ func Proxies(nodes any) ([]any, error) {
 }
 
 func proxyOf(node any) (map[string]any, error) {
-	if jsx.Get(node, "type") == "masque" {
+	switch jsx.ToString(jsx.Get(node, "type")) {
+	case "masque":
 		return masqueProxy(node)
-	}
-	if jsx.Get(node, "type") == "wireguard" {
+	case "wireguard":
 		ep, err := emit.EmitEndpoint(node)
 		if err != nil {
 			return nil, err
 		}
 		return wireguard(ep, node), nil
+	case "naive", "sudoku", "mieru":
+		return rawProtoProxy(node, jsx.ToString(jsx.Get(node, "type"))), nil
 	}
 	o, err := emit.EmitOutbound(node)
 	if err != nil {
@@ -80,6 +82,10 @@ func proxyOf(node any) (map[string]any, error) {
 		p["udp"] = true
 		if err := streamOpts(p, o); err != nil {
 			return nil, err
+		}
+		if opts, ok := xhttpOptsFromNode(node); ok {
+			p["network"] = "xhttp"
+			p["xhttp-opts"] = opts
 		}
 	case "trojan":
 		p["type"] = "trojan"
@@ -119,6 +125,100 @@ func proxyOf(node any) (map[string]any, error) {
 		return nil, fmt.Errorf("no Mihomo mapping for type: %s", jsx.ToString(o["type"]))
 	}
 	return p, nil
+}
+
+func snakeToKebab(s string) string { return strings.ReplaceAll(s, "_", "-") }
+
+// rawProtoProxy 把无 sing-box 出站的新协议(naive/sudoku/mieru)字段按上游 530 的写法
+// 转成 Mihomo 代理项:节点字段是 snake_case,Mihomo option 是 kebab-case。
+func rawProtoProxy(node any, typ string) map[string]any {
+	p := map[string]any{
+		"name":   jsx.Get(node, "tag"),
+		"type":   typ,
+		"server": jsx.Get(node, "server"),
+		"port":   jsx.Get(node, "server_port"),
+	}
+	if d, ok := jsx.Get(node, "detour").(string); ok && d != "" {
+		p["dialer-proxy"] = d
+	}
+	fields, _ := jsx.Get(node, "fields").(map[string]any)
+	for k, v := range fields {
+		switch k {
+		case "ech_opts":
+			p["ech-opts"] = echOptsProxy(v)
+		case "skip_cert_verify":
+			// 上游解析端不保留 naive 的 skip-cert-verify;这里也不输出。
+		default:
+			p[snakeToKebab(k)] = v
+		}
+	}
+	if typ == "mieru" {
+		if pr, _ := fields["port_range"].(string); strings.TrimSpace(pr) != "" {
+			// Mihomo 的 mieru 选项不允许 port 与 port-range 同时出现。
+			delete(p, "port")
+		}
+	}
+	return p
+}
+
+// echOptsProxy 把节点里的 ech_opts 规整为 Mihomo 的 ech-opts(enable / config / query-server-name)。
+func echOptsProxy(v any) any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	out := map[string]any{}
+	for k, val := range m {
+		switch k {
+		case "enabled", "enable":
+			if b, ok := val.(bool); ok && b {
+				out["enable"] = true
+			}
+		case "query_server_name", "query-server-name":
+			out["query-server-name"] = val
+		case "config":
+			if list, ok := val.([]any); ok && len(list) == 1 {
+				out["config"] = list[0]
+			} else {
+				out["config"] = val
+			}
+		default:
+			out[snakeToKebab(k)] = val
+		}
+	}
+	return out
+}
+
+// xhttpOptsFromNode 取 VLESS XHTTP 的选项:上游 530 解析结果放在 transport.options;
+// 兼容 526 时代平铺的 transport.path / host 等写法。
+func xhttpOptsFromNode(node any) (map[string]any, bool) {
+	fields, _ := jsx.Get(node, "fields").(map[string]any)
+	if fields == nil {
+		return nil, false
+	}
+	tr, _ := fields["transport"].(map[string]any)
+	if tr == nil {
+		return nil, false
+	}
+	tt, _ := tr["type"].(string)
+	tt = strings.ToLower(strings.TrimSpace(tt))
+	if tt != "xhttp" && tt != "splithttp" {
+		return nil, false
+	}
+	out := map[string]any{}
+	if opts, ok := tr["options"].(map[string]any); ok {
+		for k, v := range opts {
+			out[k] = v
+		}
+		return out, true
+	}
+	for k, v := range tr {
+		if k == "type" {
+			continue
+		}
+		out[k] = v
+	}
+	return out, true
 }
 
 func creds(p, o map[string]any) {

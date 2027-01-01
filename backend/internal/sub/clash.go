@@ -473,7 +473,7 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 		return nil, skip(ReasonUnsupportedTransport, "unsupported transport: "+netw)
 	}
 	switch typ {
-	case "ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls", "wireguard", "socks5", "http", "snell", "masque":
+	case "ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls", "wireguard", "socks5", "http", "snell", "masque", "naive", "sudoku", "mieru":
 	default:
 		return nil, skip(ReasonUnsupportedType, "")
 	}
@@ -492,11 +492,21 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 		first := strings.SplitN(strings.SplitN(cstr(m, "ports"), ",", 2)[0], "-", 2)[0]
 		portText = strings.TrimSpace(first)
 	}
-	port, portOK := clashPortValue(m["port"])
+	port, portOK := 0, false
+	if typ == "naive" || typ == "sudoku" || typ == "mieru" {
+		p, ok, msg := newProtoPort(typ, m)
+		if msg != "" {
+			return nil, skip(ReasonInvalid, msg)
+		}
+		port, portOK = p, ok
+	}
 	if !portOK {
-		if _, has := m["port"]; !has || m["port"] == nil {
-			if p, e := parsePort(portText); e == nil {
-				port, portOK = p, true
+		port, portOK = clashPortValue(m["port"])
+		if !portOK {
+			if _, has := m["port"]; !has || m["port"] == nil {
+				if p, e := parsePort(portText); e == nil {
+					port, portOK = p, true
+				}
 			}
 		}
 	}
@@ -568,6 +578,12 @@ func clashNode(m map[string]any) (*Node, *Skipped) {
 		fields = rawClashFields(m)
 	case "masque":
 		fields, err = clashMasque(m)
+	case "naive":
+		fields, err = clashNaive(m)
+	case "sudoku":
+		fields, err = clashSudoku(m)
+	case "mieru":
+		fields, err = clashMieru(m)
 	default:
 		// 511:未知协议跳过为 unsupported-type(只保留 snell)。
 		return nil, skip(ReasonUnsupportedType, "")
@@ -618,7 +634,12 @@ func clashTLS(m map[string]any, on, fixed, quic bool) map[string]any {
 	sni := cstr(m, "servername", "sni")
 	if sni == "" {
 		if tr, err := clashTransport(m); err == nil {
-			if h := cmap(tr, "headers"); h != nil {
+			if tt, _ := tr["type"].(string); tt == "xhttp" {
+				// 530:xhttp 只认 xhttp-opts.host 作为缺省 SNI,headers.Host 不参与。
+				if opts := cmap(tr, "options"); opts != nil {
+					sni = cstr(opts, "host")
+				}
+			} else if h := cmap(tr, "headers"); h != nil {
 				sni = cstr(h, "Host", "host")
 			}
 		}
@@ -791,20 +812,12 @@ func clashTransport(m map[string]any) (map[string]any, error) {
 	case "httpupgrade", "quic":
 		return map[string]any{"type": network}, nil
 	case "xhttp", "splithttp":
-		o := cmap(m, "xhttp-opts")
-		if o == nil {
-			o = cmap(m, "splithttp-opts")
+		opts, err := clashXHTTPOptions(m)
+		if err != nil {
+			return nil, err
 		}
-		t := map[string]any{"type": "xhttp"}
-		if p := cstr(o, "path"); p != "" {
-			t["path"] = p
-		}
-		if h := cstr(o, "host"); h != "" {
-			t["host"] = h
-		} else if h := headerFold(clashHeaders(cmap(o, "headers")), "Host"); h != "" {
-			t["host"] = h
-		}
-		return t, nil
+		// 530:选项整体放进 transport.options(Mihomo 的 xhttp-opts 形状,键名保持 kebab-case)。
+		return map[string]any{"type": "xhttp", "options": opts}, nil
 	}
 	return nil, &unsupportedError{reason: ReasonUnsupportedTransport, detail: "unsupported transport: " + network}
 }

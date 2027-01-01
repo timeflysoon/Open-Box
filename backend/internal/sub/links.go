@@ -55,6 +55,10 @@ func parseLink(line string) (*Node, *Skipped) {
 		n, err = parseSocks(line, "5")
 	case "socks4", "socks4a":
 		n, err = parseSocks(line, scheme[len("socks"):])
+	case "naive", "naive+https", "naive+quic", "naive+http":
+		n, err = parseNaiveLink(line, scheme)
+	case "mierus":
+		n, err = parseMieruLink(line)
 	default:
 		return nil, &Skipped{Name: nameOf(line), Type: scheme, Reason: ReasonUnsupportedType}
 	}
@@ -66,6 +70,10 @@ func parseLink(line string) (*Node, *Skipped) {
 		skipType = "wireguard"
 	case "socks", "socks5", "socks5h", "socks4", "socks4a":
 		skipType = "socks"
+	case "naive", "naive+https", "naive+quic", "naive+http":
+		skipType = "naive"
+	case "mierus":
+		skipType = "mieru"
 	}
 	if err != nil {
 		var ue *unsupportedError
@@ -465,9 +473,34 @@ func parseVLESS(raw string) (*Node, error) {
 	if flow := normalizeVlessFlow(p.q("flow")); flow != "" {
 		f["flow"] = flow
 	}
-	tr, err := transportFrom(p.q("type"), p.q("host"), p.q("path"), p.q("serviceName", "service_name"))
-	if err != nil {
-		return nil, err
+	nt := strings.ToLower(p.q("type"))
+	var tr map[string]any
+	if nt == "xhttp" || nt == "splithttp" {
+		opts := map[string]any{}
+		if host := p.q("host"); host != "" {
+			opts["host"] = host
+		}
+		if path := p.q("path"); path != "" {
+			opts["path"] = path
+		}
+		if mode := p.q("mode"); mode != "" {
+			opts["mode"] = mode
+		}
+		if extraRaw := p.q("extra"); extraRaw != "" {
+			exOpts, xerr := xhttpExtraFromQuery(extraRaw)
+			if xerr != nil {
+				return nil, xerr
+			}
+			for k, v := range exOpts {
+				opts[k] = v
+			}
+		}
+		tr = map[string]any{"type": "xhttp", "options": opts}
+	} else {
+		tr, err = transportFrom(nt, p.q("host"), p.q("path"), p.q("serviceName", "service_name"))
+		if err != nil {
+			return nil, err
+		}
 	}
 	if tr != nil {
 		f["transport"] = tr
@@ -476,9 +509,16 @@ func parseVLESS(raw string) (*Node, error) {
 	if tr != nil {
 		if host := p.q("host"); host != "" {
 			fallback = host
-		} else if h, ok := tr["headers"].(map[string]any); ok {
-			if host := cstr(h, "Host", "host"); host != "" {
+		} else if opts := cmap(tr, "options"); opts != nil {
+			if host := cstr(opts, "host"); host != "" {
 				fallback = host
+			}
+		}
+		if fallback == server && nt != "xhttp" && nt != "splithttp" {
+			if h, ok := tr["headers"].(map[string]any); ok {
+				if host := cstr(h, "Host", "host"); host != "" {
+					fallback = host
+				}
 			}
 		}
 	}

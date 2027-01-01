@@ -226,13 +226,16 @@ func TestMasqueNoShareLink(t *testing.T) {
 }
 
 func TestIsMihomoOnlyNode(t *testing.T) {
-	for _, typ := range []string{"snell", "mieru", "masque"} {
+	for _, typ := range []string{"snell", "mieru", "masque", "naive", "sudoku"} {
 		if !IsMihomoOnlyNode(Node{Type: typ}) {
 			t.Errorf("%s should be Mihomo-only", typ)
 		}
 	}
 	if !IsMihomoOnlyNode(Node{Type: "vless", Fields: map[string]any{"encryption": "mlkem768x25519plus"}}) {
 		t.Error("vless encryption should be Mihomo-only")
+	}
+	if !IsMihomoOnlyNode(Node{Type: "vless", Fields: map[string]any{"transport": map[string]any{"type": "xhttp"}}}) {
+		t.Error("vless xhttp should be Mihomo-only")
 	}
 	if IsMihomoOnlyNode(Node{Type: "vless", Fields: map[string]any{"encryption": "none"}}) {
 		t.Error("vless encryption none is not Mihomo-only")

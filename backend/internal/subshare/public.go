@@ -633,6 +633,21 @@ func clashProxy(n sub.Node) map[string]any {
 	fields := publicEmitFields(n)
 	typ := clashType(n.Type)
 	p := map[string]any{"name": n.Tag, "type": typ, "server": n.Server, "port": n.ServerPort}
+	if n.Type == "naive" || n.Type == "sudoku" || n.Type == "mieru" {
+		for k, v := range fields {
+			if k == "ech_opts" {
+				p["ech-opts"] = publicECHOpts(v)
+				continue
+			}
+			p[strings.ReplaceAll(k, "_", "-")] = v
+		}
+		if n.Type == "mieru" {
+			if pr, _ := fields["port_range"].(string); strings.TrimSpace(pr) != "" {
+				delete(p, "port")
+			}
+		}
+		return p
+	}
 	if n.Type == "masque" {
 		masqueClashFields(p, fields)
 	}
@@ -787,6 +802,22 @@ func clashProxy(n sub.Node) map[string]any {
 				if len(ho) > 0 {
 					p["http-opts"] = ho
 				}
+			case "xhttp", "splithttp":
+				p["network"] = "xhttp"
+				opts := map[string]any{}
+				if o, ok := tr["options"].(map[string]any); ok {
+					for k, v := range o {
+						opts[k] = v
+					}
+				} else {
+					for k, v := range tr {
+						if k == "type" || k == "options" {
+							continue
+						}
+						opts[k] = v
+					}
+				}
+				p["xhttp-opts"] = opts
 			}
 		}
 	}
@@ -809,6 +840,33 @@ func clashProxy(n sub.Node) map[string]any {
 		}
 	}
 	return p
+}
+
+func publicECHOpts(v any) any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	out := map[string]any{}
+	for k, val := range m {
+		switch k {
+		case "enabled", "enable":
+			if b, ok := val.(bool); ok && b {
+				out["enable"] = true
+			}
+		case "query_server_name", "query-server-name":
+			out["query-server-name"] = val
+		case "config":
+			if list, ok := val.([]any); ok && len(list) == 1 {
+				out["config"] = list[0]
+			} else {
+				out["config"] = val
+			}
+		default:
+			out[strings.ReplaceAll(k, "_", "-")] = val
+		}
+	}
+	return out
 }
 
 func masqueClashFields(p, fields map[string]any) {
