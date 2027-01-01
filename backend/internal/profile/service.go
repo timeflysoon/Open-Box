@@ -51,11 +51,15 @@ type Service struct {
 
 	// Get 的只读缓存:档案没变时省掉每次从 SQLite 读整份 + 合成默认值(实测约 2ms CPU)。
 	// 任何 profile 写入都会通过 Store 的写入监听清缓存;Get 每次返回深拷贝,调用方照旧可改。
-	cacheMu      sync.Mutex
-	cacheEnabled bool
-	cacheGen     uint64
-	cacheValid   bool
-	cacheEff     map[string]any
+	cache *profileCache
+}
+
+// profileCache 单独放堆上:ReplaceTx 会浅拷贝 Service 换 tx,不能把带锁的缓存随结构体拷走。
+type profileCache struct {
+	mu    sync.Mutex
+	gen   uint64
+	valid bool
+	eff   map[string]any
 }
 
 // SetNameGuard 设置保存前的出站名冲突检查。为空时不检查(测试/没有订阅服务的场景)。
@@ -87,18 +91,19 @@ func New(st *store.Store, c Core, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	svc := &Service{st: st, core: c, log: log, cacheEnabled: true}
+	svc := &Service{st: st, core: c, log: log}
 	if st != nil {
 		svc.serverSealer = secretseal.New(filepath.Join(st.Dir(), serverSealFileName))
+		svc.cache = &profileCache{}
 		st.AddOnChange(func(name string) {
 			if name != storeName {
 				return
 			}
-			svc.cacheMu.Lock()
-			svc.cacheGen++
-			svc.cacheValid = false
-			svc.cacheEff = nil
-			svc.cacheMu.Unlock()
+			svc.cache.mu.Lock()
+			svc.cache.gen++
+			svc.cache.valid = false
+			svc.cache.eff = nil
+			svc.cache.mu.Unlock()
 		})
 	}
 	return svc
@@ -381,15 +386,15 @@ func isLegacyEmptyRewrite(rw map[string]any) bool {
 // Get 返回完整档案。读到旧版分流 / 旧版测速默认值时迁移并写回。
 func (s *Service) Get(ctx context.Context) (map[string]any, error) {
 	var gen uint64
-	if s.cacheEnabled {
-		s.cacheMu.Lock()
-		if s.cacheValid && s.cacheEff != nil {
-			out := Clone(s.cacheEff).(map[string]any)
-			s.cacheMu.Unlock()
+	if c := s.cache; c != nil {
+		c.mu.Lock()
+		if c.valid && c.eff != nil {
+			out := Clone(c.eff).(map[string]any)
+			c.mu.Unlock()
 			return out, nil
 		}
-		gen = s.cacheGen
-		s.cacheMu.Unlock()
+		gen = c.gen
+		c.mu.Unlock()
 	}
 	s.repairLegacyDefaults()
 	stored := map[string]any{}
@@ -402,13 +407,13 @@ func (s *Service) Get(ctx context.Context) (map[string]any, error) {
 	if migrated || urlFixed || hasRemovedKey(stored) {
 		return s.Patch(ctx, map[string]any{}) // 在锁里重新迁移并落盘
 	}
-	if s.cacheEnabled {
-		s.cacheMu.Lock()
-		if s.cacheGen == gen {
-			s.cacheEff = Clone(eff).(map[string]any)
-			s.cacheValid = true
+	if c := s.cache; c != nil {
+		c.mu.Lock()
+		if c.gen == gen {
+			c.eff = Clone(eff).(map[string]any)
+			c.valid = true
 		}
-		s.cacheMu.Unlock()
+		c.mu.Unlock()
 	}
 	return eff, nil
 }

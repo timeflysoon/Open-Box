@@ -93,6 +93,7 @@ func (s *Service) Replace(ctx context.Context, in map[string]any) (map[string]an
 func (s *Service) ReplaceTx(ctx context.Context, tx *store.Tx, in map[string]any, reserved []string) (map[string]any, error) {
 	cp := *s
 	cp.st = tx
+	cp.cache = nil
 	cp.reservedFunc = func(context.Context) ([]string, error) { return reserved, nil }
 	return cp.Replace(ctx, in)
 }

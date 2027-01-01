@@ -87,11 +87,15 @@ type Service struct {
 	// 用回调而不是直接依赖 mihomo 包,是为了让 nodegroups 不认识「选中项」这件事。
 	onRenamed func(renamed []Renamed)
 
-	cacheMu      sync.Mutex
-	cacheEnabled bool
-	cachePayload *Payload
-	cacheValid   bool
-	cacheGen     uint64
+	cache *payloadCache
+}
+
+// payloadCache 单独放堆上:RestoreTx 会浅拷贝 Service 换 tx,不能把带锁的缓存字段一起拷走。
+type payloadCache struct {
+	mu      sync.Mutex
+	payload *Payload
+	valid   bool
+	gen     uint64
 }
 
 // SetNameInfo 设置站点集名来源(main.go 从档案服务接线)。不设置时只跳过站点集 / 兜底那几条同名检查。
@@ -145,14 +149,14 @@ func (s *Service) SetOnRenamed(fn func(renamed []Renamed)) { s.onRenamed = fn }
 
 // New 创建服务。core 为 nil 时读写都返回 ErrCoreUnavailable;chains 可为 nil。
 func New(st *store.Store, c Core, cat Catalog, chains Chains) *Service {
-	s := &Service{st: st, core: c, cat: cat, chains: chains, cacheEnabled: true}
+	s := &Service{st: st, core: c, cat: cat, chains: chains, cache: &payloadCache{}}
 	if st != nil {
 		st.AddOnChange(func(string) {
-			s.cacheMu.Lock()
-			s.cacheGen++
-			s.cacheValid = false
-			s.cachePayload = nil
-			s.cacheMu.Unlock()
+			s.cache.mu.Lock()
+			s.cache.gen++
+			s.cache.valid = false
+			s.cache.payload = nil
+			s.cache.mu.Unlock()
 		})
 	}
 	return s
@@ -343,27 +347,27 @@ func clonePayload(p *Payload) *Payload {
 // 没变更时复用上一份结果:概览每次刷新都要组/节点/链式代理,直接读库+读档案约为 4ms CPU。
 func (s *Service) Get(ctx context.Context) (*Payload, error) {
 	var gen uint64
-	if s.cacheEnabled {
-		s.cacheMu.Lock()
-		if s.cacheValid && s.cachePayload != nil {
-			p := clonePayload(s.cachePayload)
-			s.cacheMu.Unlock()
+	if c := s.cache; c != nil {
+		c.mu.Lock()
+		if c.valid && c.payload != nil {
+			p := clonePayload(c.payload)
+			c.mu.Unlock()
 			return p, nil
 		}
-		gen = s.cacheGen
-		s.cacheMu.Unlock()
+		gen = c.gen
+		c.mu.Unlock()
 	}
 	p, err := s.getUncached(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if s.cacheEnabled {
-		s.cacheMu.Lock()
-		if s.cacheGen == gen {
-			s.cachePayload = clonePayload(p)
-			s.cacheValid = true
+	if c := s.cache; c != nil {
+		c.mu.Lock()
+		if c.gen == gen {
+			c.payload = clonePayload(p)
+			c.valid = true
 		}
-		s.cacheMu.Unlock()
+		c.mu.Unlock()
 	}
 	return p, nil
 }
@@ -925,6 +929,7 @@ func (s *Service) RestoreTx(ctx context.Context, tx *store.Tx, in []any, nodes [
 	cp.st = tx
 	cp.cat = nil
 	cp.chains = nil
+	cp.cache = nil
 	cp.nameInfo = func(context.Context) (NameInfo, error) { return info, nil }
 	norm, _, err := cp.checkedGroups(ctx, in, func() (map[string]bool, error) { return tagSet, nil })
 	if err != nil {
