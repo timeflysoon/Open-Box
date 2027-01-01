@@ -52,9 +52,9 @@ permissions:
   contents: read
 
 env:
-  # 526 最终基线：随包规则库钉在 v0.1.526 的快照，避免每次发版追 MetaCubeX 分支头漂移。
+  # 530 最终基线：随包规则库钉在 v0.1.530 的快照，避免每次发版追 MetaCubeX 分支头漂移。
   GEODATA_SOURCE: pinned
-  OPENBOX_GEODATA_BASE: https://github.com/liandu2024/Open-Box/releases/download/v0.1.526
+  OPENBOX_GEODATA_BASE: https://github.com/liandu2024/Open-Box/releases/download/v0.1.530
 
 concurrency:
   group: release-backend-${{ github.ref }}
