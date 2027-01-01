@@ -1230,3 +1230,9 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - sing-box 过滤：mihomo 运行时调用 `/api/openbox/config/preview`，4 个 B1TEST 名称计数均为 0（仅限 Mihomo 节点过滤生效）。
 - 回切与恢复：UI 下拉切回 `Sing-Box`，预检通过并 `sing-box 1.14.11-openbox-78` 运行；随后恢复备份 `/root/ob530-b1-backup/backup.tgz`，`router-kernel=sing-box`、`config.json` SHA-256 与备份一致、数据库 26 节点/0 测试节点，health ok、core/panel running、pendingRestart=false、conflicts=[]。
 - 证据：`E:\Projects\openbox-530\reports\530-mihomo-newproto-e2e.json`、`530-mihomo-newproto-ui-preflight.png`、`530-mihomo-newproto-ui-switching.png`、`530-mihomo-newproto-ui-switchback-preflight.png`。
+## 2027-01-01 第 2 批真机验证：面板交互 47 项双机对照 + 修改弹窗内部 + 移动端走查
+
+- `.6`（官方 v0.1.530 / mihomo）同一套 47 项审计：41 PASS / 6 FAIL；失败为官方基线行为：桌面背景 5 滑条禁用、图库 11 项、桌面背景弹窗 Esc 不关、节点检测浮层移出不关、修改分组弹窗 Esc 不关、移动端背景 5 滑条禁用（证据 `reports/530-ui-batch2-official530.json`，不计 main 回归）。
+- `.5`（main / mihomo，Mihomo Meta v1.19.36-openbox.37）：47/47 PASS（`reports/530-ui-batch2-main-mihomo.json`）。补测修改分组/修改订阅内部控件与移动端 sheet：19/19 PASS（`reports/530-ui-batch2-extra-ui.json`）：桌面修改分组 5 种模式控件、修改订阅节点 14 行改名/延时/测速/禁用控件、测速前延时为空、无协议胶囊（按设计）；移动端修改分组/修改订阅 sheet 几何 x=12/w=366/bottomGap=12/grabber、小拖回弹、大拖关闭、触摸切节点 tab（14 行）、`.app-plain-table` 触摸滚动 scrollTop 0→245；console error 0（截图 `reports/530-b2-mobile-*.png`）。
+- 修复 main 缺陷（`64a662ef`，补丁 `E:/Projects/0369-fix-530-mobile-sheet-drag.patch`）：`SubscriptionsPage` 编辑弹窗以 `v-if="editing"` 在打开状态首次挂载，`DialogWrapper` 默认 `watch(isOpen)` 不触发，移动端修改订阅 sheet 抓杆拖动无响应（官方 530 拖动可关闭，证据 `530-ui-batch2-official-mobile-drag.json`）。在 `DialogWrapper` `onMounted` 后对初始打开状态 `nextTick` 补 `bindSheet`，保留原有 Esc/焦点行为。`vue-tsc --build --force`、vite build + precompress 通过；重新部署 `.5` panel dist 后 47/47 与 19/19 复测通过。
+- 回切恢复：`.5` 通过 UI 切回 Sing-Box，`/api/health` ok（v1.1.584），内核 `sing-box version 1.14.11-openbox-78`、core/panel running、pendingRestart=false、conflicts=[]、config.json SHA-256 与备份一致、DB 26 节点/0 合成节点。汇总证据 `reports/530-ui-batch2.json`。
