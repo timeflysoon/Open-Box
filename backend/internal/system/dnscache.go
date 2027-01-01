@@ -15,11 +15,20 @@ import (
 
 // FindProcs 在 procDir(通常是 /proc)里找进程名(comm)恰好等于 comm 的进程号,跳过自己。procDir 不存在返回空。
 func FindProcs(procDir, comm string) []int {
+	return FindProcsFor(procDir, comm)[comm]
+}
+
+// FindProcsFor 一次扫描 /proc 同时找多个 comm,避免系统资源采样每个 comm 都把全部进程读一遍。
+func FindProcsFor(procDir string, comms ...string) map[string][]int {
 	ents, err := os.ReadDir(procDir)
 	if err != nil {
 		return nil
 	}
-	var out []int
+	want := make(map[string]bool, len(comms))
+	for _, c := range comms {
+		want[c] = true
+	}
+	out := map[string][]int{}
 	for _, e := range ents {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil || pid <= 1 || pid == os.Getpid() {
@@ -29,8 +38,9 @@ func FindProcs(procDir, comm string) []int {
 		if err != nil {
 			continue
 		}
-		if strings.TrimSpace(string(b)) == comm {
-			out = append(out, pid)
+		comm := strings.TrimSpace(string(b))
+		if want[comm] {
+			out[comm] = append(out[comm], pid)
 		}
 	}
 	return out

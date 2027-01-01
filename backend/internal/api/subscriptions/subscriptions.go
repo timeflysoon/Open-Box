@@ -460,20 +460,13 @@ func (h *handlers) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// KernelStale 不落盘、也不进 bundle(Record 里 json:"-");列表响应现算后显式带回显式 0。
-	out := make([]any, len(recs))
+	type listEntry struct {
+		subs.Record
+		Stale int `json:"kernelStale"`
+	}
+	out := make([]listEntry, len(recs))
 	for i := range recs {
-		raw, err := json.Marshal(recs[i])
-		if err != nil {
-			httpx.Error(w, http.StatusInternalServerError, "读取订阅失败: "+err.Error())
-			return
-		}
-		var m map[string]any
-		if err := json.Unmarshal(raw, &m); err != nil {
-			httpx.Error(w, http.StatusInternalServerError, "读取订阅失败: "+err.Error())
-			return
-		}
-		m["kernelStale"] = recs[i].KernelStale
-		out[i] = m
+		out[i] = listEntry{Record: recs[i], Stale: recs[i].KernelStale}
 	}
 	httpx.JSONSorted(w, http.StatusOK, map[string]any{"subscriptions": out})
 }
@@ -489,7 +482,7 @@ func (h *handlers) fillKernelStale(ctx context.Context, recs []subs.Record) {
 	if err != nil || deployed == nil {
 		return
 	}
-	names, err := h.s.NodeNamesBySubscription(ctx)
+	names, err := h.s.NodeNamesFor(ctx, recs)
 	if err != nil {
 		return
 	}

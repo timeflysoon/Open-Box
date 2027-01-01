@@ -8,6 +8,7 @@
 package subs
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -105,14 +106,17 @@ func (rec *Record) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return recordTypeError(err)
 	}
-	var legacy struct {
-		NodeDNSAuto *bool `json:"nodeDnsAuto"`
-	}
-	if err := json.Unmarshal(data, &legacy); err != nil {
-		return recordTypeError(err)
-	}
-	if legacy.NodeDNSAuto != nil && !out.NodeDNSManual && out.NodeDNS != nil && !*legacy.NodeDNSAuto {
-		out.NodeDNSManual = true
+	// 只有老数据才可能带 nodeDnsAuto;没有这个键时不必再全量解一遍记录(每条订阅省一次 JSON 解码)。
+	if bytes.Contains(data, []byte(`"nodeDnsAuto"`)) {
+		var legacy struct {
+			NodeDNSAuto *bool `json:"nodeDnsAuto"`
+		}
+		if err := json.Unmarshal(data, &legacy); err != nil {
+			return recordTypeError(err)
+		}
+		if legacy.NodeDNSAuto != nil && !out.NodeDNSManual && out.NodeDNS != nil && !*legacy.NodeDNSAuto {
+			out.NodeDNSManual = true
+		}
 	}
 	*rec = Record(out)
 	return nil
@@ -680,38 +684,52 @@ func (s *Service) loadAllWith(st store.Backend) ([]Record, map[string][]sub.Node
 	return recs, nodes, nil
 }
 
+type subscriptionsWire []Record
+
+// UnmarshalJSON 直接解成 []Record:官方是裸数组,旧版是 {"subscriptions":[...]}。
+// 之前先解成 any 再 Marshal 回字节再 Unmarshal,一次读请求要做两遍全量 JSON。
+func (w *subscriptionsWire) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if bytes.Equal(b, []byte("null")) {
+		*w = nil
+		return nil
+	}
+	if len(b) == 0 {
+		return fmt.Errorf("订阅数据格式不对: 空内容")
+	}
+	switch b[0] {
+	case '[':
+		var out []Record
+		if err := json.Unmarshal(b, &out); err != nil {
+			return err
+		}
+		backfillUsageAt(out)
+		*w = out
+		return nil
+	case '{':
+		var obj struct {
+			Subscriptions []Record `json:"subscriptions"`
+		}
+		if err := json.Unmarshal(b, &obj); err != nil {
+			return err
+		}
+		backfillUsageAt(obj.Subscriptions)
+		*w = obj.Subscriptions
+		return nil
+	default:
+		return fmt.Errorf("订阅数据格式不对: 顶层的格式既不是数组也不是对象")
+	}
+}
+
 func (s *Service) loadSubsWith(st store.Backend) ([]Record, error) {
-	var raw any
-	if _, err := st.Load(fileSubs, &raw); err != nil {
+	var recs subscriptionsWire
+	if _, err := st.Load(fileSubs, &recs); err != nil {
 		return nil, err
 	}
-	switch v := raw.(type) {
-	case nil:
+	if recs == nil {
 		return nil, nil
-	case []any:
-		b, err := json.Marshal(v)
-		if err != nil {
-			return nil, err
-		}
-		var out []Record
-		if err := json.Unmarshal(b, &out); err != nil {
-			return nil, fmt.Errorf("订阅数据格式不对: %w", err)
-		}
-		backfillUsageAt(out)
-		return out, nil
-	case map[string]any:
-		b, err := json.Marshal(v["subscriptions"])
-		if err != nil {
-			return nil, err
-		}
-		var out []Record
-		if err := json.Unmarshal(b, &out); err != nil {
-			return nil, fmt.Errorf("订阅数据格式不对: %w", err)
-		}
-		backfillUsageAt(out)
-		return out, nil
 	}
-	return nil, fmt.Errorf("订阅数据格式不对: 顶层的 %T 既不是数组也不是对象", raw)
+	return []Record(recs), nil
 }
 
 // backfillUsageAt 给老记录补 usage.at:511 的用量时间与记录最近更新时间同源(462 的 pb(a, now)),
@@ -724,27 +742,51 @@ func backfillUsageAt(recs []Record) {
 	}
 }
 
+type nodesWire struct {
+	flat     []sub.Node
+	grouped  map[string][]sub.Node
+	isFlat   bool
+	isObject bool
+}
+
+// UnmarshalJSON 直接解成节点:官方是扁平数组,旧版是 {"nodes":{...}}。
+func (w *nodesWire) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+		return nil
+	}
+	switch b[0] {
+	case '[':
+		if err := json.Unmarshal(b, &w.flat); err != nil {
+			return err
+		}
+		w.isFlat = true
+		return nil
+	case '{':
+		var obj struct {
+			Nodes map[string][]sub.Node `json:"nodes"`
+		}
+		if err := json.Unmarshal(b, &obj); err != nil {
+			return err
+		}
+		w.grouped = obj.Nodes
+		w.isObject = true
+		return nil
+	default:
+		return fmt.Errorf("节点数据格式不对: 顶层的格式既不是数组也不是对象")
+	}
+}
+
 func (s *Service) loadNodesWith(st store.Backend) (map[string][]sub.Node, error) {
-	var raw any
-	if _, err := st.Load(fileNodes, &raw); err != nil {
+	var wire nodesWire
+	if _, err := st.Load(fileNodes, &wire); err != nil {
 		return nil, err
 	}
 	out := map[string][]sub.Node{}
-	switch v := raw.(type) {
-	case nil:
-		return out, nil
-	case []any:
+	if wire.isFlat {
 		// 官方:扁平数组,按 subscriptionId 分组
-		b, err := json.Marshal(v)
-		if err != nil {
-			return nil, err
-		}
-		var flat []sub.Node
-		if err := json.Unmarshal(b, &flat); err != nil {
-			return nil, fmt.Errorf("节点数据格式不对: %w", err)
-		}
 		s.orderMu.Lock()
-		for _, n := range flat {
+		for _, n := range wire.flat {
 			id := n.SubscriptionID
 			if id != "" && !containsString(s.nodeOrder, id) {
 				s.nodeOrder = append(s.nodeOrder, id)
@@ -756,26 +798,20 @@ func (s *Service) loadNodesWith(st store.Backend) (map[string][]sub.Node, error)
 		}
 		s.orderMu.Unlock()
 		return out, nil
-	case map[string]any:
-		// main 旧版:{"nodes":{"<id>":[...]}}
-		b, err := json.Marshal(v["nodes"])
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(b, &out); err != nil {
-			return nil, fmt.Errorf("节点数据格式不对: %w", err)
-		}
-		if out == nil {
-			out = map[string][]sub.Node{}
+	}
+	if wire.isObject {
+		if wire.grouped != nil {
+			return wire.grouped, nil
 		}
 		return out, nil
 	}
-	return nil, fmt.Errorf("节点数据格式不对: 顶层的 %T 既不是数组也不是对象", raw)
+	return out, nil
 }
 
 // List 返回全部订阅(按用户排序),不含节点。
 func (s *Service) List(ctx context.Context) ([]Record, error) {
-	recs, _, err := s.loadAll()
+	// 列表不返回节点,只读订阅记录即可;loadAll 会顺带反序列化整个节点池,概览每次刷新都白读一遍。
+	recs, err := s.loadSubsWith(s.st)
 	if err != nil {
 		return nil, err
 	}
@@ -807,6 +843,23 @@ func (s *Service) List(ctx context.Context) ([]Record, error) {
 		recs[i].Account = cp
 	}
 	return recs, nil
+}
+
+// NodeNamesFor 用调用方已经读到的订阅记录只加载节点池,避免列表接口重复反序列化订阅。
+func (s *Service) NodeNamesFor(ctx context.Context, recs []Record) (map[string][]string, error) {
+	nodes, err := s.loadNodesWith(s.st)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string, len(recs))
+	for _, r := range recs {
+		names := make([]string, 0, len(nodes[r.ID]))
+		for _, n := range nodes[r.ID] {
+			names = append(names, n.Tag)
+		}
+		out[r.ID] = names
+	}
+	return out, nil
 }
 
 // NodeNamesBySubscription 返回每条订阅的节点名列表(用于算「有多少节点还没进内核」)。

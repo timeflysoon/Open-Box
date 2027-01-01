@@ -165,4 +165,13 @@ func TestBuildStatusKernelUnavailable(t *testing.T) {
 	if st := BuildStatus(context.Background(), Plan{}, nil); st.Groups == nil || len(st.Groups) != 0 {
 		t.Errorf("没有组时 groups 是空数组: %+v", st.Groups)
 	}
+	// 没有故障转移计划时状态用不到内核选择,不能每次白查内核 /proxies。
+	called := 0
+	st := BuildStatus(context.Background(), Plan{}, func(context.Context) ([]singbox.KernelProxy, error) {
+		called++
+		return nil, nil
+	})
+	if called != 0 || st.Groups == nil || len(st.Groups) != 0 {
+		t.Fatalf("空计划不该查内核: called=%d st=%+v", called, st)
+	}
 }

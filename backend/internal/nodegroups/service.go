@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/profile"
@@ -85,6 +86,12 @@ type Service struct {
 	// onRenamed 在组名改了之后被调(可为 nil),把选中项快照里的旧组名迁到新组名。
 	// 用回调而不是直接依赖 mihomo 包,是为了让 nodegroups 不认识「选中项」这件事。
 	onRenamed func(renamed []Renamed)
+
+	cacheMu      sync.Mutex
+	cacheEnabled bool
+	cachePayload *Payload
+	cacheValid   bool
+	cacheGen     uint64
 }
 
 // SetNameInfo 设置站点集名来源(main.go 从档案服务接线)。不设置时只跳过站点集 / 兜底那几条同名检查。
@@ -138,7 +145,17 @@ func (s *Service) SetOnRenamed(fn func(renamed []Renamed)) { s.onRenamed = fn }
 
 // New 创建服务。core 为 nil 时读写都返回 ErrCoreUnavailable;chains 可为 nil。
 func New(st *store.Store, c Core, cat Catalog, chains Chains) *Service {
-	return &Service{st: st, core: c, cat: cat, chains: chains}
+	s := &Service{st: st, core: c, cat: cat, chains: chains, cacheEnabled: true}
+	if st != nil {
+		st.AddOnChange(func(string) {
+			s.cacheMu.Lock()
+			s.cacheGen++
+			s.cacheValid = false
+			s.cachePayload = nil
+			s.cacheMu.Unlock()
+		})
+	}
+	return s
 }
 
 // ChainsFromProfile 从档案的 chainProxies 里取启用且有名字的链式代理。
@@ -308,8 +325,50 @@ func enabled(m map[string]any) bool {
 	return !ok || v
 }
 
+// clonePayload 复制顶层切片,避免调用方(如 API 处理器补 bandwidth 字段)改到缓存对象;
+// 组对象本身只读。
+func clonePayload(p *Payload) *Payload {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.Groups = append([]any(nil), p.Groups...)
+	cp.AvailableNodes = append([]AvailableNode(nil), p.AvailableNodes...)
+	cp.Subscriptions = append([]SubRef(nil), p.Subscriptions...)
+	cp.AvailableGroups = append([]string(nil), p.AvailableGroups...)
+	return &cp
+}
+
 // Get 返回 GET /api/openbox/groups 的内容。
+// 没变更时复用上一份结果:概览每次刷新都要组/节点/链式代理,直接读库+读档案约为 4ms CPU。
 func (s *Service) Get(ctx context.Context) (*Payload, error) {
+	var gen uint64
+	if s.cacheEnabled {
+		s.cacheMu.Lock()
+		if s.cacheValid && s.cachePayload != nil {
+			p := clonePayload(s.cachePayload)
+			s.cacheMu.Unlock()
+			return p, nil
+		}
+		gen = s.cacheGen
+		s.cacheMu.Unlock()
+	}
+	p, err := s.getUncached(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.cacheEnabled {
+		s.cacheMu.Lock()
+		if s.cacheGen == gen {
+			s.cachePayload = clonePayload(p)
+			s.cacheValid = true
+		}
+		s.cacheMu.Unlock()
+	}
+	return p, nil
+}
+
+func (s *Service) getUncached(ctx context.Context) (*Payload, error) {
 	groups, err := s.storedAndSeed(ctx)
 	if err != nil {
 		return nil, err

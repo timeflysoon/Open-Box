@@ -123,7 +123,8 @@ func BuildStatus(ctx context.Context, plan Plan, kernel KernelFunc) Status {
 func BuildStatusWith(ctx context.Context, plan Plan, kernel KernelFunc, rt Runtime) Status {
 	now := map[string]string{} // 代理名 → 它当前选中的
 	haveKernel := false
-	if kernel != nil {
+	// 没有故障转移组时状态里用不到内核选择;没必要每次查一遍内核 /proxies 和哈希配置。
+	if len(plan) > 0 && kernel != nil {
 		if ps, err := kernel(ctx); err == nil {
 			haveKernel = true
 			for _, p := range ps {

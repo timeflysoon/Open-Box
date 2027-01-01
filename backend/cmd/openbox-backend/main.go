@@ -1253,22 +1253,42 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	// 列表接口要算「本订阅有多少节点还没进内核」:直接从**已部署的配置文件**解析出站 tag。
 	// 不用 KernelProxies(那个要问正在运行的内核的 Clash API,内核没在跑就读不到,而
 	// 「节点没同步进内核」恰恰就是内核没跟上配置的场景)。
+	var deployedNodesMu sync.Mutex
+	var deployedNodesCache struct {
+		kernel  string
+		file    string
+		modTime int64
+		size    int64
+		names   map[string]struct{}
+	}
 	deployedNodes := func(ctx context.Context) (map[string]struct{}, error) {
 		k, err := system.ReadRouterKernel(cfg.RouterKernelFile())
 		if err != nil {
 			return nil, err
 		}
-		file := cfg.KernelConfigFile()
-		b, err := os.ReadFile(file)
-		if err != nil {
-			return nil, err
-		}
-		out := map[string]struct{}{}
 		// mihomo 是 YAML,结构不同;这里只处理 sing-box 的 JSON 形态,mihomo 下返回空集
 		// 让调用方按「算不出」处理(不误报),等 mihomo 的 tag 提取单独做。
 		if k == system.KernelMihomo {
 			return nil, errors.New("mihomo 配置暂不支持节点名提取")
 		}
+		file := cfg.KernelConfigFile()
+		fi, err := os.Stat(file)
+		if err != nil {
+			return nil, err
+		}
+		deployedNodesMu.Lock()
+		if deployedNodesCache.kernel == k && deployedNodesCache.file == file &&
+			deployedNodesCache.modTime == fi.ModTime().UnixNano() && deployedNodesCache.size == fi.Size() {
+			names := deployedNodesCache.names
+			deployedNodesMu.Unlock()
+			return names, nil
+		}
+		deployedNodesMu.Unlock()
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]struct{}{}
 		var doc struct {
 			Outbounds []struct {
 				Tag string `json:"tag"`
@@ -1282,6 +1302,15 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				out[o.Tag] = struct{}{}
 			}
 		}
+		deployedNodesMu.Lock()
+		deployedNodesCache = struct {
+			kernel  string
+			file    string
+			modTime int64
+			size    int64
+			names   map[string]struct{}
+		}{kernel: k, file: file, modTime: fi.ModTime().UnixNano(), size: fi.Size(), names: out}
+		deployedNodesMu.Unlock()
 		return out, nil
 	}
 	subsapi.Register(srv.Mux(), subsapi.Deps{
@@ -3037,13 +3066,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		},
 		Neighbors:  neighbors,
 		LocalAddrs: sysres.LocalAddrs,
-		// 虚拟终端(路由测试 / 终端测试临时建的那台)不是真终端:按它的 MAC 排掉。
-		VirtualIfMACs: func() []string {
-			if mac := vterm.CurrentMAC(context.Background()); mac != "" {
-				return []string{mac}
-			}
-			return nil
-		},
+		// 虚拟终端的 MAC 固定是 VTermMAC，等于 sysres 已无条件排除的 probeIfMAC；
+		// 之前每次采样都调 vterm.CurrentMAC(exec 一次 ip)是重复工作且每秒白耗 CPU。
 	}
 	sysresapi.Register(srv.Mux(), sysresapi.Deps{Service: sysresSvc})
 
@@ -4310,27 +4334,49 @@ func (b firstLayerBuilder) BuildPatch(ctx context.Context, patch map[string]any)
 	return built, nil
 }
 
+type configMetaCacheEntry struct {
+	modTime int64
+	size    int64
+	value   string
+}
+
+var configMetaCache sync.Map // dir -> configMetaCacheEntry
+
 // configGeneratedAt 读 config.meta.json 的 generatedAt,供故障转移状态和诊断包使用。
+// 元数据文件不变时复用结果:概览页每次刷新都会查 failover/status,
+// 直接整文件反序列化 map 实测每次约 14ms CPU。
 func configGeneratedAt(dir string) string {
 	if dir == "" {
 		return ""
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "config.meta.json"))
+	path := filepath.Join(dir, "config.meta.json")
+	fi, err := os.Stat(path)
+	if err != nil {
+		configMetaCache.Delete(dir)
+		return ""
+	}
+	if v, ok := configMetaCache.Load(dir); ok {
+		if e := v.(configMetaCacheEntry); e.modTime == fi.ModTime().UnixNano() && e.size == fi.Size() {
+			return e.value
+		}
+	}
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}
-	var m map[string]any
+	var m struct {
+		GeneratedAt string `json:"generatedAt"`
+	}
 	if json.Unmarshal(b, &m) != nil {
 		return ""
 	}
-	if s, _ := m["generatedAt"].(string); s != "" {
-		return s
+	val := m.GeneratedAt
+	if val == "" {
+		// 旧部署没有 generatedAt 时用元数据文件的修改时间兜底,保证 511 的 version 不为 null。
+		val = fi.ModTime().UTC().Format(time.RFC3339Nano)
 	}
-	// 旧部署没有 generatedAt 时用元数据文件的修改时间兜底,保证 511 的 version 不为 null。
-	if fi, err := os.Stat(filepath.Join(dir, "config.meta.json")); err == nil {
-		return fi.ModTime().UTC().Format(time.RFC3339Nano)
-	}
-	return ""
+	configMetaCache.Store(dir, configMetaCacheEntry{modTime: fi.ModTime().UnixNano(), size: fi.Size(), value: val})
+	return val
 }
 
 // failoverManagerWithProbes 把故障转移管理器的状态与自动组后台探测调度器的状态合并,

@@ -306,6 +306,33 @@ func TestGetFreshIsDefault(t *testing.T) {
 	}
 }
 
+// Get 的缓存必须返回深拷贝:调用方改了返回值不能污染缓存;profile 写入后缓存要立刻失效。
+func TestGetCacheClonesAndInvalidates(t *testing.T) {
+	svc, st := newSvc(t, nil)
+	ctx := context.Background()
+	a, err := svc.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := svc.Get(ctx)
+	if err != nil || !reflect.DeepEqual(a, b) {
+		t.Fatalf("两次 Get 不一致: %v", err)
+	}
+	a["testUrl"] = "https://changed.example/204"
+	c, err := svc.Get(ctx)
+	if err != nil || c["testUrl"] == "https://changed.example/204" {
+		t.Fatalf("Get 返回值被缓存共享了: %v %v", c["testUrl"], err)
+	}
+	want := "https://example.invalid/204"
+	if err := st.Save(storeName, map[string]any{"testUrl": want}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := svc.Get(ctx)
+	if err != nil || d["testUrl"] != want {
+		t.Fatalf("profile 写入后缓存未失效: got=%v want=%v err=%v", d["testUrl"], want, err)
+	}
+}
+
 // TestBusinessPreferenceIsDropped:业务优选整块下线后,老库里残留的 businessPreference 读到就丢,
 // 第一次读取顺手落盘清掉;旧面板 / 旧备份把它再带回来也不会写进库。
 func TestBusinessPreferenceIsDropped(t *testing.T) {

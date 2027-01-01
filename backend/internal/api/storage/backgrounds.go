@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/httpx"
@@ -92,27 +93,40 @@ type backgroundMutationView struct {
 	OK                  bool                 `json:"ok"`
 }
 
+var (
+	seedItemsOnce    sync.Once
+	seedDefaultID    string
+	seedItemsCached  []backgroundItemView
+	seedItemsLoadErr error
+)
+
 func seedBackgroundItems() (string, []backgroundItemView, error) {
-	defaultID, list, err := panelseed.Backgrounds()
-	if err != nil {
-		return "", nil, err
-	}
-	out := make([]backgroundItemView, 0, len(list))
-	for i, item := range list {
-		data, mime, ok := panelseed.BackgroundData(item.ID)
-		if !ok {
-			continue
+	seedItemsOnce.Do(func() {
+		defaultID, list, err := panelseed.Backgrounds()
+		if err != nil {
+			seedItemsLoadErr = err
+			return
 		}
-		if mime == "" {
-			mime = item.Mime
+		out := make([]backgroundItemView, 0, len(list))
+		for i, item := range list {
+			data, mime, ok := panelseed.BackgroundData(item.ID)
+			if !ok {
+				continue
+			}
+			if mime == "" {
+				mime = item.Mime
+			}
+			out = append(out, backgroundItemView{
+				ID: item.ID, Name: item.Name, Mime: mime, Size: len(data),
+				CreatedAt: seedCreatedAtBase - int64(i),
+				URL:       "/api/background-images/" + item.ID,
+			})
 		}
-		out = append(out, backgroundItemView{
-			ID: item.ID, Name: item.Name, Mime: mime, Size: len(data),
-			CreatedAt: seedCreatedAtBase - int64(i),
-			URL:       "/api/background-images/" + item.ID,
-		})
-	}
-	return defaultID, out, nil
+		seedDefaultID, seedItemsCached = defaultID, out
+	})
+	out := make([]backgroundItemView, len(seedItemsCached))
+	copy(out, seedItemsCached)
+	return seedDefaultID, out, seedItemsLoadErr
 }
 
 func loadGalleryFile(st *store.Store) (backgroundGalleryFile, error) {
@@ -533,17 +547,34 @@ func (h *handlers) backgroundState() (backgroundListView, string, error) {
 	if err := h.ensureBackgroundGallery(); err != nil {
 		return backgroundListView{}, "", err
 	}
-	custom, err := loadGalleryCustom(h.st)
+	f, err := loadGalleryFile(h.st)
 	if err != nil {
 		return backgroundListView{}, "", err
+	}
+	custom := f.Items
+	if custom == nil {
+		custom = []backgroundCustomMeta{}
 	}
 	_, seeds, err := h.visibleSeedItems()
 	if err != nil {
 		return backgroundListView{}, "", err
 	}
-	active, err := h.currentBackgroundID()
-	if err != nil {
-		return backgroundListView{}, "", err
+	active := ""
+	if f.ActiveID != "" {
+		for _, item := range seeds {
+			if item.ID == f.ActiveID {
+				active = f.ActiveID
+				break
+			}
+		}
+		if active == "" {
+			for _, item := range custom {
+				if item.ID == f.ActiveID {
+					active = f.ActiveID
+					break
+				}
+			}
+		}
 	}
 	view := backgroundListView{ActiveID: active, Items: backgroundViewItems(custom, seeds), MaxCount: maxBackgroundImages}
 	customURL := ""

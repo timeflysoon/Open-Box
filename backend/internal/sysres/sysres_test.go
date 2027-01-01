@@ -357,6 +357,30 @@ func TestSnapshotTerminalsSurviveStaleCPU(t *testing.T) {
 	}
 }
 
+// 后台每秒采样只采 CPU/内存,不去问内核连接;活跃终端只在请求 Snapshot 时现算(上游 snapshot() 口径)。
+func TestBackgroundRefreshDoesNotQueryTerminals(t *testing.T) {
+	s, _, _ := fixture(t)
+	calls := 0
+	s.TerminalSources = func(context.Context) ([]TerminalSource, error) {
+		calls++
+		return []TerminalSource{{IP: "192.168.1.9"}}, nil
+	}
+	if _, err := s.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("后台采样不该查内核连接,实际调用 %d 次", calls)
+	}
+	s.serveCache = true
+	snap, err := s.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || snap.ActiveTerminals == nil || *snap.ActiveTerminals != 1 {
+		t.Fatalf("请求时应现算一次: calls=%d terminals=%v", calls, snap.ActiveTerminals)
+	}
+}
+
 // 同名进程里,只有真的在跑本配置的才算进 Open-Box 常驻内存;check / format 这些一次性子命令不算。
 func TestOpenboxMemorySkipsOneShotCommands(t *testing.T) {
 	s, dir, _ := fixture(t)

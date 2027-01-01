@@ -47,6 +47,11 @@ func TestFindProcs(t *testing.T) {
 	if FindProcs(filepath.Join(dir, "none"), "dnsmasq") != nil {
 		t.Fatal("目录不存在应为空")
 	}
+	both := FindProcsFor(dir, "dnsmasq", "sing-box")
+	sort.Ints(both["dnsmasq"])
+	if !reflect.DeepEqual(both["dnsmasq"], []int{100, 200}) || !reflect.DeepEqual(both["sing-box"], []int{400}) {
+		t.Fatalf("一次扫描多个 comm: %v", both)
+	}
 }
 
 func TestFlushDnsmasq(t *testing.T) {

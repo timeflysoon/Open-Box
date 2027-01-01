@@ -145,6 +145,15 @@ type Service struct {
 	rssAt     time.Time
 	hasRSS    bool
 	rssComm   string
+	// 进程号缓存:内核进程不变时不用每 5 秒把 /proc 里一百多个 comm 全读一遍;
+	// 进程退出/换内核会立刻回退到全量扫描,桥接进程最多 60 秒发现一次。
+	pidsComm   string
+	pidsAt     time.Time
+	kernelPids []int
+	bridgePids []int
+	// LocalAddrs 缓存(60 秒):本机地址变化很慢,没必要每秒做一次 net.InterfaceAddrs。
+	localAt time.Time
+	locals  []netip.Addr
 }
 
 const (
@@ -212,20 +221,35 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	hasCache, cached, at := s.hasCache, s.cached, s.cachedAt
 	s.mu.Unlock()
 	if !serving {
-		return s.refresh(ctx)
+		out, err := s.refresh(ctx)
+		if err == nil {
+			out.ActiveTerminals = s.activeTerminals(ctx)
+		}
+		return out, err
 	}
 	if hasCache && s.now().Sub(at) <= cacheTTL {
-		return cached, nil
+		out := cached
+		// 活跃终端是另一条线:上游 snapshot() 每次请求都按当前连接来源现算,
+		// 不跟 CPU/内存缓存走;后台每秒采样也不去问内核连接(没有请求时不该耗这份 CPU)。
+		out.ActiveTerminals = s.activeTerminals(ctx)
+		return out, nil
 	}
 	out := Snapshot{CPU: CPU{Cores: []Core{}}}
-	if srcs, err := s.terminalSources(ctx); err == nil {
-		n := s.countTerminals(ctx, srcs)
-		out.ActiveTerminals = &n
-	}
+	out.ActiveTerminals = s.activeTerminals(ctx)
 	return out, nil
 }
 
+// activeTerminals 现算一次活跃终端数;内核没接或答不出时返回 nil(响应里就不带这个字段)。
+func (s *Service) activeTerminals(ctx context.Context) *int {
+	if srcs, err := s.terminalSources(ctx); err == nil {
+		n := s.countTerminals(ctx, srcs)
+		return &n
+	}
+	return nil
+}
+
 // refresh 采一次并写进缓存。后台循环和「没有后台循环时的请求」都走这里。
+// 只采 CPU / 内存;活跃终端按请求现算,不放进这份每秒缓存。
 func (s *Service) refresh(ctx context.Context) (Snapshot, error) {
 	cpu, err := s.sampleCPU(ctx)
 	if err != nil {
@@ -235,10 +259,6 @@ func (s *Service) refresh(ctx context.Context) (Snapshot, error) {
 	at := now.UnixMilli()
 	out := Snapshot{At: &at, CPU: cpu}
 	out.Memory = s.memory()
-	if srcs, err := s.terminalSources(ctx); err == nil {
-		n := s.countTerminals(ctx, srcs)
-		out.ActiveTerminals = &n
-	}
 	s.mu.Lock()
 	s.cached, s.cachedAt, s.hasCache = out, now, true
 	s.mu.Unlock()
@@ -519,7 +539,8 @@ func (s *Service) readOpenboxBreakdown(comm string) (residentBreakdown, bool) {
 	if v, ok := s.residentOf("self"); ok {
 		bd.panel, found = v, true
 	}
-	for _, pid := range system.FindProcs(s.procDir(), comm) {
+	pids := s.findOpenboxPids(comm)
+	for _, pid := range pids[comm] {
 		if !s.runsOurConfig(pid) {
 			continue
 		}
@@ -529,13 +550,48 @@ func (s *Service) readOpenboxBreakdown(comm string) (residentBreakdown, bool) {
 		}
 	}
 	// 桥接进程(nut-bridge)由上游客户端内核托管;main 不主动拉起,有进程时照实计入,没有时给 0。
-	for _, pid := range system.FindProcs(s.procDir(), "nut-bridge") {
+	for _, pid := range pids["nut-bridge"] {
 		if v, ok := s.residentOf(strconv.Itoa(pid)); ok {
 			bd.bridge += v
 			found = true
 		}
 	}
 	return bd, found
+}
+
+// findOpenboxPids 复用上一次找到的内核/桥接进程号(每次先核对 comm 还是不是它),
+// 进程重启时旧 pid 消失会立刻重扫;桥接进程空闲出现最晚 60 秒被看到。
+func (s *Service) findOpenboxPids(comm string) map[string][]int {
+	now := s.now()
+	dir := s.procDir()
+	s.mu.Lock()
+	if s.pidsComm == comm && !s.pidsAt.IsZero() && now.Sub(s.pidsAt) < time.Minute && len(s.kernelPids) > 0 {
+		kp := append([]int(nil), s.kernelPids...)
+		bp := append([]int(nil), s.bridgePids...)
+		s.mu.Unlock()
+		if pidsHaveComm(dir, kp, comm) && pidsHaveComm(dir, bp, "nut-bridge") {
+			return map[string][]int{comm: kp, "nut-bridge": bp}
+		}
+	} else {
+		s.mu.Unlock()
+	}
+	all := system.FindProcsFor(dir, comm, "nut-bridge")
+	kp := append([]int(nil), all[comm]...)
+	bp := append([]int(nil), all["nut-bridge"]...)
+	s.mu.Lock()
+	s.pidsComm, s.pidsAt, s.kernelPids, s.bridgePids = comm, now, kp, bp
+	s.mu.Unlock()
+	return all
+}
+
+func pidsHaveComm(procDir string, pids []int, comm string) bool {
+	for _, pid := range pids {
+		b, err := os.ReadFile(procDir + "/" + strconv.Itoa(pid) + "/comm")
+		if err != nil || strings.TrimSpace(string(b)) != comm {
+			return false
+		}
+	}
+	return true
 }
 
 // residentOf 是一个进程的常驻内存(字节)。v0.1.523 起优先 RssAnon+RssShmem(不含可回收文件页),
@@ -641,10 +697,26 @@ func (s *Service) identities(ctx context.Context) map[string]string {
 	return ident
 }
 
+func (s *Service) localAddrs() []netip.Addr {
+	now := s.now()
+	s.mu.Lock()
+	if !s.localAt.IsZero() && now.Sub(s.localAt) < identityGap {
+		out := s.locals
+		s.mu.Unlock()
+		return out
+	}
+	s.mu.Unlock()
+	addrs := s.LocalAddrs()
+	s.mu.Lock()
+	s.locals, s.localAt = addrs, now
+	s.mu.Unlock()
+	return addrs
+}
+
 func (s *Service) countTerminals(ctx context.Context, sources []TerminalSource) int {
 	local := map[netip.Addr]bool{}
 	if s.LocalAddrs != nil {
-		for _, a := range s.LocalAddrs() {
+		for _, a := range s.localAddrs() {
 			local[a.Unmap()] = true
 		}
 	}
