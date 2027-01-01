@@ -1641,3 +1641,6 @@ detour 算法实测（改 `dns.proxy` → 部署 → 读 `config.json` → 恢�
 - `profile.clientFakeIpRange`：`.6` 实测允许 `10.1.0.0/16`、`100.64.0.0/16`、`172.16.0.0/16`、`192.168.0.0/16`、`192.0.2.0/24`；仅 `0.0.0.0/8`、`127.0.0.0/8`、`169.254.0.0/16`、`198.19.0.0/16`、`224.0.0.0/4`、`240.0.0.0/4` 被报「保留或内部网段」，与路由器 FakeIP 网段重叠单独报冲突，掩码仅 `/15`～`/24`。保存时 trim 并归一化为网络地址，空白清空回退默认 `198.19.0.0/16`。
 - `servers[].shareToClient`：只有明确 `false` 不出客户端码/配对；非布尔回 `servers[].shareToClient must be a boolean`（`.5`/`.6` 一致）。
 - 已配对设备：`PATCH /api/openbox/client-config/devices/{id}` 与 `client-app/share-devices/{id}` 的 404 均为 `{"error":"device not found"}`；PATCH 成功回 `{"device":{...}}`；设备字段 `clientId/reportedName/deviceModel/platform/appVersion` 只在 App 上报/落库后出现（omitempty），老设备字段集与 `.6` 相同。
+
+
+- **v0.1.530 新协议实测（2027-01-01）**：Clash 解析侧 naive/sudoku/mieru 字段与错误文案、VLESS xhttp 白名单/嵌套 download-settings/自动 skip-cert-verify、`headers.Host` 不参与缺省 SNI；分享侧 `naive+https`、`mierus` 与 `vless extra` camelCase 映射、Sudoku 拒绝文案；订阅分享 `format=clash` 对 mieru 仅 `port-range` 不输出 `port`、xhttp `network:xhttp` + `xhttp-opts`。本机探针与 `.6` 真机逐项对照，`.5` 更新后 preview/node-share 与 `.6`（除 previewToken）一致；详见 `backend/STATUS.md` 2027-01-01 条目与 `reports/newproto-530-device.json`。
