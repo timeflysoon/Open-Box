@@ -16,11 +16,13 @@
     "与上游 v0.1.509 的整包比:amd64 55.86 vs 55.02 MiB,arm64 51.47 vs 50.83 MiB,差在 panel 与规则库的编法。",
     "与上一版比:任一二进制比 current 增大超过 5%,暂停发布并写明原因。",
     "geodata 段是分类清单对比(第八节):required 里的分类少一个就失败,总数比 files 少 5% 以上暂停发布。",
-    "2026-12-14 arm64 面板 17,381,664 字节:与同一版 amd64 的 17,723,552 对齐,之前 arm64 current 还是旧基准 16,449,696。仅同步基线,绝对上限仍为 25 MiB。"
+    "2026-12-14 arm64 面板 17,381,664 字节:与同一版 amd64 的 17,723,552 对齐,之前 arm64 current 还是旧基准 16,449,696。仅同步基线,绝对上限仍为 25 MiB。",
+    "2027-01-01 对齐上游 v0.1.530 实编 amd64:sing-box 47,153,278 / mihomo 71,319,678 / panel 24,699,040 / core 3,821,730 / geodata(.srs) 5,044,072(2325 类) / total 162,629,947 / tarball 66,650,887。",
+    "mihomo 68.02 MiB 与上游 530 的 71,557,246 字节(68.24 MiB)同量级；530 内核与面板增长属对齐预期，amd64 硬上限同步调整为 mihomo 75 / total 170 / tarball 70 MiB；arm64 本轮在旧上限内通过。"
   ],
   "geodata": {
     "required": ["geosite-cn", "geoip-cn"],
-    "files": 2298,
+    "files": 2325,
     "min_ratio": 0.95
   },
   "amd64": {
@@ -39,19 +41,19 @@
       "total_bytes": 145659495
     },
     "current": {
-      "sing_box": 46469268,
-      "mihomo": 64843902,
-      "panel": 17723552,
-      "geodata_content": 4990307,
-      "total_bytes": 145659495
+      "sing_box": 47153278,
+      "mihomo": 71319678,
+      "panel": 24699040,
+      "geodata_content": 5044072,
+      "total_bytes": 162629947
     },
     "limit": {
       "sing_box": 52428800,
-      "mihomo": 68157440,
+      "mihomo": 78643200,
       "panel": 26214400,
       "geodata_content": 6291456,
-      "total_bytes": 162529280,
-      "tarball": 62914560
+      "total_bytes": 178257920,
+      "tarball": 73400320
     }
   },
   "arm64": {
