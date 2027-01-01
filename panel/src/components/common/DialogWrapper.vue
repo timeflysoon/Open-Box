@@ -109,7 +109,7 @@ const dialogStack: Array<() => void> = []
 import { blurIntensity } from '@/store/settings'
 import { acquireSheetViewport, attachSheetDrag } from '@/composables/anchoredDropdown'
 import { XMarkIcon } from '@heroicons/vue/24/outline'
-import { defineComponent, nextTick, onBeforeUnmount, ref, useId, useSlots, watch } from 'vue'
+import { defineComponent, nextTick, onBeforeUnmount, onMounted, ref, useId, useSlots, watch } from 'vue'
 
 const isOpen = defineModel<boolean>()
 defineProps<{
@@ -186,7 +186,7 @@ const onKeydown = (e: KeyboardEvent) => {
   }
 }
 
-watch(isOpen, async (value) => {
+const onOpenChange = async (value: boolean | undefined) => {
   if (value) {
     rendered.value = true
     previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -203,6 +203,14 @@ watch(isOpen, async (value) => {
     if (previouslyFocused?.isConnected) previouslyFocused.focus?.()
     previouslyFocused = null
   }
+}
+watch(isOpen, onOpenChange)
+// 部分弹窗通过 v-if 在打开状态下首次挂载（如修改订阅），此时 watch 不会触发；
+// 挂载后单独补绑移动端抓杆拖动，避免连带改变这类弹窗原有的 Esc/焦点行为。
+onMounted(async () => {
+  if (!isOpen.value) return
+  await nextTick()
+  if (isOpen.value) bindSheet()
 })
 onBeforeUnmount(() => {
   const i = dialogStack.indexOf(close)
