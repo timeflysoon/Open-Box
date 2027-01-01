@@ -1248,4 +1248,17 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - `.5` 当前现场：`/api/health` ok=true pid=22967 version=v1.1.584；内核 `sing-box version 1.14.11-openbox-78` 运行、core/panel running、pendingRestart=false、conflicts=[]；4 个组/26 个节点/2 个订阅；`/opt/open-box/etc/config.json` SHA-256=`c088fec5e50a1bef8d47b778dc8a142690f5d393bafb951f2a9d2655ad9b3a31`（与第 3 批备份一致）。
 - 证据：`E:/Projects/openbox-530/reports/530-b3-failover-load-cpu.json`（含故障转移、内核恢复、10 分钟烟测、网络抓包、CPU before/after、微基准与优化说明）。
 - CI：Backend run `53145170797`（`3071f94e`）completed success（Test / Build amd64 / Build arm64 均 success）。
-- 下一批（未开始，仍按未闭环记）：第 4 批 T5 最新 HEAD 下 sing-box / mihomo 完整并排验收。
+- 下一批（第 4 批已完成，见本节末）：最新 HEAD 下 sing-box / mihomo 双内核完整并排验收。
+
+## 2027-01-02 第 4 批真机验证：刷新 CPU、10 分钟烟测复跑与 T5 双内核完整并排
+
+- 目标：闭环剩余 3 点：`.5` overview 刷新 CPU 绝对值不高于 `.6`；优化后版本重跑 10 分钟有界并发烟测；最新 HEAD 下 sing-box / mihomo 各跑一遍固定清单并排验收。
+- 起点核对：每轮前恢复两机原始备份并同时重启 `openbox` 与 `openbox-panel`；最终 10 分钟烟测起点两机进程数均 174、loadavg `.18` vs `.01`、内核 RSS 56.4MB vs 56.9MB 同量级；面板 RSS 34.4MB vs 53.0MB（main 更低，为版本二进制/运行时基线，重启后稳定复现）。
+- 10 分钟烟测（最终优化版，600s，4 workers/机，9 个概览读接口）：`.5` 18,090 请求/0 错误，panel CPU **26.82s**，PID 不变，RSS 37,844→41,104KB（HWM 43,744KB 不变）；`.6` 18,100 请求/0 错误，panel CPU **37.06s**，PID 不变，RSS 52,204→52,664KB（HWM 57,340→59,712KB）。`.5` CPU 低于 `.6` 27.6%，0 错误；10 分钟为有界烟测，不宣称长期稳定性。
+- 12 次 overview 刷新 CPU（独立 Playwright Chromium，12 轮，每轮每机 12 次 reload，同内核 sing-box、同时重启后同起点）：`.5` 中位 **1.14s**、均值 1.14s（1.09–1.26s）；`.6` 中位 **1.705s**、均值 1.76s（0.99–3.44s）；console error 均 0、PID 不变。12 轮中 11 轮 main 低于官方，中位/均值 main 均低于 530，第 1 点达标。
+- 优化（`9627aa9d`，补丁 `E:/Projects/0373-fix-530-b4-overview-perf.patch`）：缓存 `config.meta.json`/已部署节点名/背景图种子/节点组结果/`profile.Get`（写入即失效）；订阅 JSON 直解、列表只读订阅、`NodeNamesFor` 只读节点池；故障转移空计划跳过内核查询；`sysres` 活跃终端按请求现算（后台每秒采样不再查内核连接）、去掉每秒 `ip` 的虚拟网卡 MAC 调用、进程扫描单次化并缓存 PID、LocalAddrs 60s 缓存；补相应单测。
+- T5 sing-box 段：两机同为 `1.14.11-openbox-78`；13/13 API 200，service running、pendingRestart=false、conflicts=0，站点延迟 4/4 无 error，route-test exit ok，代理探测 5/5（中位 1.356s vs 1.200s 同量级），DNS ok；47 项 UI `.5` **47/47**、`.6` **41/47**（6 项与第 2 批官方 530 基线完全相同）。
+- T5 mihomo 段：两机同为 `v1.19.36-openbox.37`；13/13 API 200、service running、pending=false、conflicts=0，站点延迟 4/4 无 error，route-test exit ok，代理探测 5/5（中位 1.331s vs 1.216s 同量级），DNS ok；47 项 UI `.5` **47/47**、`.6` **41/47**（同为上述 6 项官方基线失败）。mihomo 内核 RSS main 76.4MB vs 官方 101.5MB（main 更低），进程数均 173。
+- UI 说明：`.5` 节点检测悬停浮窗对时序敏感，两段首轮各 1 次未弹出，完整复测均 47/47；`.6` mihomo 首次未设 `AUDIT_KERNEL_LABEL=Mihomo` 多 1 项标签失败，设置后 41/47。
+- 收尾：两段后均恢复原始备份：`.5` sing-box + health v1.1.584；`.6` mihomo + health v0.1.530；`pendingRestart=false`、`conflicts=[]`。
+- 验证：改动包 `go test` 全通过；Windows 全量 `go test ./...` 仅既有 12 项 Windows 环境失败（`internal/mihomo`/`internal/nsprobe`，`reports/go-test-all-530-b4.log`）。证据汇总 `E:/Projects/openbox-530/reports/530-b4-perf-t5.json` 及同目录 `530-b4-loadtest-final.json`、`530-b4-refresh-cpu-final.json`、`530-t5-singbox.json`、`530-t5-mihomo.json`、`530-t5-*-ui.json` 等。
