@@ -1262,3 +1262,4 @@ Backend 工作流(`.github/workflows/backend.yml`)是 main 上唯一的自动验
 - UI 说明：`.5` 节点检测悬停浮窗对时序敏感，两段首轮各 1 次未弹出，完整复测均 47/47；`.6` mihomo 首次未设 `AUDIT_KERNEL_LABEL=Mihomo` 多 1 项标签失败，设置后 41/47。
 - 收尾：两段后均恢复原始备份：`.5` sing-box + health v1.1.584；`.6` mihomo + health v0.1.530；`pendingRestart=false`、`conflicts=[]`。
 - 验证：改动包 `go test` 全通过；Windows 全量 `go test ./...` 仅既有 12 项 Windows 环境失败（`internal/mihomo`/`internal/nsprobe`，`reports/go-test-all-530-b4.log`）。证据汇总 `E:/Projects/openbox-530/reports/530-b4-perf-t5.json` 及同目录 `530-b4-loadtest-final.json`、`530-b4-refresh-cpu-final.json`、`530-t5-singbox.json`、`530-t5-mihomo.json`、`530-t5-*-ui.json` 等。
+- 发布校验：`f3b43e2e` 仅将 profile/nodegroups 缓存锁改为堆上指针，修复 `go vet` copylocks 检查（补丁 `E:/Projects/0375-fix-530-cache-copy-vet.patch`）；Backend run `53210107976`（`f3b43e2e`）completed success（Test / Build arm64 / Build amd64 均 success）。`.5` 已重部署 `f3b43e2e` 构建的 panel 二进制，`/api/health` ok=true / pid=15744 / v1.1.584，当前仍为恢复后的 sing-box 原始档案。
