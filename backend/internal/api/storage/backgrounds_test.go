@@ -106,6 +106,55 @@ func TestBackgroundGallery530API(t *testing.T) {
 	}
 }
 
+func TestBackgroundGalleryPersistsActiveSelection(t *testing.T) {
+	h, st := newHandler(t)
+	// 模拟旧版 main 的库:图库只有自定义列表、没有 activeId,当前背景设置还是空串。
+	if err := st.PutSettingRaw("openbox/background-gallery", `{"items":[]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutSettingRaw("config/custom-background-image", ""); err != nil {
+		t.Fatal(err)
+	}
+	code, body := call(h, "GET", "/api/background-images", "")
+	if code != 200 || body["activeId"] != "bg-seed-06" {
+		t.Fatalf("migrated list=%d %v", code, body)
+	}
+	raw, ok, err := st.SettingRaw("openbox/background-gallery")
+	if err != nil || !ok || !strings.Contains(raw, `"activeId":"bg-seed-06"`) {
+		t.Fatalf("gallery raw=%q ok=%v err=%v", raw, ok, err)
+	}
+	if raw, ok, err := st.SettingRaw("openbox/background-gallery-seeded"); err != nil || !ok || raw != "v1" {
+		t.Fatalf("seeded marker=%q ok=%v err=%v", raw, ok, err)
+	}
+	if raw, ok, err := st.SettingRaw("config/custom-background-image"); err != nil || !ok || raw != "local-image-bg-seed-06" {
+		t.Fatalf("custom background setting=%q ok=%v err=%v", raw, ok, err)
+	}
+	if raw, ok, err := st.SettingRaw("__background_image__"); err != nil || !ok || !strings.HasPrefix(raw, "data:image/jpeg;base64,") {
+		t.Fatalf("legacy background raw prefix ok=%v err=%v", ok, err)
+	}
+	var list map[string]any
+	if code, list = call(h, "GET", "/api/background-images", ""); code != 200 || list["activeId"] != "bg-seed-06" {
+		t.Fatalf("second list=%d %v", code, list)
+	}
+	if code, body = call(h, "PUT", "/api/background-images/bg-seed-01/active", "{}"); code != 200 || body["activeId"] != "bg-seed-01" {
+		t.Fatalf("activate=%d %v", code, body)
+	}
+	raw, _, _ = st.SettingRaw("openbox/background-gallery")
+	if !strings.Contains(raw, `"activeId":"bg-seed-01"`) {
+		t.Fatalf("gallery after activate=%q", raw)
+	}
+	if code, body = call(h, "DELETE", "/api/background-image", ""); code != 200 {
+		t.Fatalf("clear=%d %v", code, body)
+	}
+	raw, _, _ = st.SettingRaw("openbox/background-gallery")
+	if !strings.Contains(raw, `"activeId":""`) {
+		t.Fatalf("gallery after clear=%q", raw)
+	}
+	if _, list = call(h, "GET", "/api/background-images", ""); list["activeId"] != "" {
+		t.Fatalf("cleared list=%v", list)
+	}
+}
+
 func TestBackgroundGalleryValidation(t *testing.T) {
 	h, _ := newHandler(t)
 	for _, tc := range []struct {

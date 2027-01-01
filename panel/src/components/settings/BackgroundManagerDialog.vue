@@ -412,7 +412,9 @@ const fileInputRef = ref<HTMLInputElement | null>(null)
 
 const busy = computed(() => uploading.value || !!deletingId.value || !!selectingId.value)
 const actionDisabled = computed(() => uploading.value || !!deletingId.value || !!selectingId.value)
-const hasBackground = computed(() => !!(customBackgroundEnabled.value && customBackgroundURL.value.trim()))
+const hasBackground = computed(
+  () => !!(customBackgroundEnabled.value && (customBackgroundURL.value.trim() || activeId.value)),
+)
 const remoteURL = computed(() => {
   const value = customBackgroundURL.value.trim()
   if (!value) return ''
@@ -469,13 +471,18 @@ const loadGallery = async () => {
     items.value = data.items
     activeId.value = data.activeId
     maxCount.value = data.maxCount
-    // 旧版 local-image-<时间戳> 在首次打开图库时换成当前图片的真实 ID
-    if (
-      data.activeId &&
-      customBackgroundURL.value.includes(LOCAL_IMAGE) &&
-      !extractBackgroundImageId(customBackgroundURL.value)
-    ) {
-      customBackgroundURL.value = `${LOCAL_IMAGE}-${data.activeId}`
+    // 旧版 local-image-<时间戳> 在首次打开图库时换成当前图片的真实 ID;
+    // 服务端已有 activeId 但本地 customBackgroundURL 为空时也补齐,显示调节才能启用。
+    if (!remoteURL.value) {
+      if (!data.activeId) {
+        customBackgroundURL.value = ''
+      } else if (
+        !customBackgroundURL.value.trim() ||
+        (customBackgroundURL.value.includes(LOCAL_IMAGE) &&
+          !extractBackgroundImageId(customBackgroundURL.value))
+      ) {
+        customBackgroundURL.value = `${LOCAL_IMAGE}-${data.activeId}`
+      }
     }
     dismissNotification(NOTIFICATION_KEY)
   } catch (error) {
