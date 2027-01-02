@@ -277,27 +277,27 @@ const checkRuleLine = (line: string): string | null => {
   const typ = line.slice(0, first).trim().toUpperCase()
   const value = line.slice(first + 1, last).trim()
   const action = line.slice(last + 1).trim().toLowerCase()
-  if (!value) return '值不能为空'
-  if (action !== 'real-ip' && action !== 'fake-ip') return '动作只能是 real-ip 或 fake-ip'
+  // 一行只报一个原因,顺序固定为「格式 → 类型 → 值 → 动作」:改完前一层才会看到后一层。
   if (typ === 'GEOSITE') return '不支持 GEOSITE;请改用 RULE-SET,geosite-<分类>'
   if (!RULE_TYPES.includes(typ)) return `不支持的类型 ${typ}`
+  if (!value) return '值不能为空'
   if (typ === 'DOMAIN-REGEX') {
     try {
       new RegExp(value)
     } catch {
       return '正则无法编译'
     }
-    return null
+  } else if (typ === 'RULE-SET') {
+    if (!/^[A-Za-z0-9._!@-]+$/.test(value)) return '规则集名只能含字母、数字和 ._!@-'
+  } else if (typ === 'DOMAIN-WILDCARD') {
+    if (!hasDomainChar(value)) return '至少要有一个字母或数字'
+  } else if (typ === 'DOMAIN-KEYWORD') {
+    if (/[,\s]/.test(value)) return '关键字不能含逗号或空白'
+  } else if (!DOMAIN_RE.test(value.toLowerCase())) {
+    return `域名 ${value} 不合法`
   }
-  if (typ === 'RULE-SET') {
-    return /^[A-Za-z0-9._!@-]+$/.test(value) ? null : '规则集名只能含字母、数字和 ._!@-'
-  }
-  if (typ === 'DOMAIN-WILDCARD') {
-    return hasDomainChar(value) ? null : '至少要有一个字母或数字'
-  }
-  // DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD
-  if (typ === 'DOMAIN-KEYWORD') return /[,\s]/.test(value) ? '关键字不能含逗号或空白' : null
-  return DOMAIN_RE.test(value.toLowerCase()) ? null : `域名 ${value} 不合法`
+  if (action !== 'real-ip' && action !== 'fake-ip') return '动作只能是 real-ip 或 fake-ip'
+  return null
 }
 
 const checkMarkerLine = (line: string): string | null => {

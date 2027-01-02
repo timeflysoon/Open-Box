@@ -104,8 +104,8 @@
           class="text-warning text-xs"
         >{{ $t('dnsFakeIpFilterNeedFakeIp') }}</p>
 
-        <div class="flex">
-          <div class="border-base-300/60 bg-base-200/40 flex h-64 w-full min-w-0 overflow-hidden rounded-lg border">
+        <div class="border-base-300/60 bg-base-200/40 flex h-64 w-full min-w-0 flex-col overflow-hidden rounded-lg border">
+          <div class="flex min-h-0 min-w-0 flex-1">
             <div
               class="text-base-content/40 border-base-300/60 relative w-10 shrink-0 select-none overflow-hidden border-r"
             >
@@ -118,7 +118,10 @@
                   v-for="n in lineCountTotal"
                   :key="n"
                   class="cursor-pointer"
-                  :class="[(badLineSet.has(n) || selectedLines.has(n)) && 'rounded-sm', wideSet.has(n) && 'text-info font-medium', selectedLines.has(n) && 'text-base-content']"
+                  :class="[
+                    (badLineSet.has(n) || selectedLines.has(n)) && 'rounded-sm',
+                    badLineSet.has(n) ? 'text-error font-medium' : [wideSet.has(n) && 'text-info font-medium', selectedLines.has(n) && 'text-base-content'],
+                  ]"
                   :style="lineBgStyle(n)"
                   @click="toggleLine(n)"
                 >{{ n }}</div>
@@ -146,6 +149,7 @@
                 </div>
               </div>
               <textarea
+                ref="textareaRef"
                 v-model="draft"
                 class="relative h-full w-full min-w-0 resize-none bg-transparent px-2 py-2 font-mono text-xs leading-5 whitespace-pre outline-none"
                 wrap="off"
@@ -158,46 +162,130 @@
               />
             </div>
           </div>
-        </div>
 
-        <!-- 校验错误仍在输入框下方提示；逐行高亮、选中行底色、宽规则行号标蓝全部保留。 -->
-        <div
-          v-if="lineErrors.length || errors.length"
-          class="border-error/30 bg-error/10 text-error max-h-32 overflow-y-auto rounded-lg border p-2 text-xs"
-          :aria-live="lineErrors.length || errors.length ? 'polite' : undefined"
-        >
-          <ul
-            class="flex flex-col gap-1"
-            role="alert"
+          <!-- 输入框内的最底行:有错误才出现,正文区让出这一行,不遮挡内容与光标。 -->
+          <div
+            v-if="hasErrors"
+            class="border-base-300/60 bg-base-100/60 relative flex h-8 shrink-0 items-center gap-1 border-t px-2 text-xs"
+            aria-live="polite"
           >
-            <li
-              v-for="e in lineErrors"
-              :key="`l-${e.line}`"
-              class="break-all"
+            <ExclamationTriangleIcon
+              class="text-error h-4 w-4 shrink-0"
+              aria-hidden="true"
+            />
+            <button
+              ref="errorCountRef"
+              type="button"
+              class="text-error shrink-0 cursor-pointer text-xs whitespace-nowrap hover:underline"
+              aria-haspopup="dialog"
+              :aria-expanded="errorDetailsOpen"
+              @click="errorDetailsOpen = !errorDetailsOpen"
             >
-              第 {{ e.line }} 行：{{ e.message }}
-            </li>
-            <li
-              v-for="(line, i) in errors"
-              :key="`s-${i}`"
-              class="break-all"
-            >{{ line }}</li>
-          </ul>
+              {{ errorCountLabel }}
+            </button>
+            <span
+              class="text-error min-w-0 flex-1 truncate leading-5"
+              :title="currentErrorText"
+            >{{ currentErrorText }}</span>
+            <span
+              v-if="lineIssues.length > 1"
+              class="flex shrink-0 items-center"
+            >
+              <button
+                type="button"
+                class="btn btn-ghost btn-xs btn-square"
+                :disabled="currentErrorIndex <= 0"
+                :aria-label="$t('dnsFakeIpFilterErrorPrev')"
+                @click="prevError"
+              >
+                <ChevronLeftIcon class="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                class="btn btn-ghost btn-xs btn-square"
+                :disabled="currentErrorIndex >= lineIssues.length - 1"
+                :aria-label="$t('dnsFakeIpFilterErrorNext')"
+                @click="nextError"
+              >
+                <ChevronRightIcon class="h-4 w-4" />
+              </button>
+            </span>
+
+            <div
+              v-if="errorDetailsOpen"
+              ref="errorPopoverRef"
+              class="app-plain-table border-base-300 bg-base-100 absolute right-0 bottom-full z-30 mb-2 w-full max-w-xl rounded-xl border p-3 text-xs shadow-lg backdrop-blur-sm"
+              role="dialog"
+              :aria-label="$t('dnsFakeIpFilterErrorsTitle')"
+            >
+              <div class="mb-2 flex items-center justify-between gap-2">
+                <span class="font-semibold">{{ $t('dnsFakeIpFilterErrorsTitle') }}</span>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-xs"
+                  @click="errorDetailsOpen = false"
+                >
+                  {{ $t('close') }}
+                </button>
+              </div>
+              <table class="table-xs table w-full table-fixed">
+                <colgroup>
+                  <col>
+                  <col class="w-14">
+                  <col class="w-32">
+                </colgroup>
+                <thead>
+                  <tr class="border-base-content/10 text-base-content/60 border-b">
+                    <th scope="col" class="py-1 text-start font-medium">{{ $t('dnsFakeIpFilterErrorReason') }}</th>
+                    <th scope="col" class="px-1 py-1 text-end font-medium">{{ $t('dnsFakeIpFilterErrorCount') }}</th>
+                    <th scope="col" class="px-1 py-1 text-end font-medium">{{ $t('dnsFakeIpFilterErrorLines') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="(group, i) in errorGroups"
+                    :key="i"
+                    class="border-base-content/10 align-top border-b last:border-0"
+                  >
+                    <td class="py-1.5 pe-2 break-words">{{ group.message }}</td>
+                    <td class="px-1 py-1.5 text-end tabular-nums">{{ group.count }}</td>
+                    <td class="px-1 py-1.5">
+                      <template v-if="group.ranges.length">
+                        <template
+                          v-for="(range, ri) in group.ranges.slice(0, MAX_ERROR_RANGES)"
+                          :key="`${range.start}-${range.end}`"
+                        >
+                          <span v-if="ri" class="text-base-content/50">{{ lineListSeparator }}</span>
+                          <button
+                            type="button"
+                            class="text-primary cursor-pointer tabular-nums hover:underline"
+                            @click="jumpToErrorLine(range.start)"
+                          >{{ rangeText(range) }}</button>
+                        </template>
+                        <span v-if="group.ranges.length > MAX_ERROR_RANGES" class="text-base-content/50">
+                          {{ $t('dnsFakeIpFilterErrorEtc') }}
+                        </span>
+                      </template>
+                      <span v-else class="text-base-content/50">—</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
 
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex flex-wrap items-center gap-1">
-            <!-- 转换只对规则模式有效:集合模式的输入原样交给内核,没有可转的东西。 -->
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              :disabled="mode !== 'rule'"
-              @click="showConvert = true"
-            >
-              {{ $t('dnsFakeIpFilterConvertButton') }}
-            </button>
-          </div>
-          <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2">
+          <!-- 转换只对规则模式有效:集合模式的输入原样交给内核,没有可转的东西。 -->
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm shrink-0"
+            :disabled="mode !== 'rule'"
+            @click="showConvert = true"
+          >
+            {{ $t('dnsFakeIpFilterConvertButton') }}
+          </button>
+          <div class="ml-auto flex shrink-0 items-center gap-2">
             <span
               class="text-xs tabular-nums"
               :class="overLimit ? 'text-error' : 'text-base-content/50'"
@@ -230,6 +318,7 @@
 <script setup lang="ts">
 import type { OpenboxProfile } from '@/api/openbox'
 import HelpTrigger from '@/components/common/HelpTrigger.vue'
+import { ChevronLeftIcon, ChevronRightIcon, ExclamationTriangleIcon } from '@heroicons/vue/24/outline'
 import { serviceStatus } from '@/composables/kernelService'
 import {
   FAKE_IP_FILTER_MAX_LINES,
@@ -242,7 +331,8 @@ import {
 } from '@/helper/fakeIpFilter'
 import { showNotification } from '@/helper/notification'
 import { DARK_THEME, theme } from '@/store/settings'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import DnsFakeIpFilterConvertDialog from './DnsFakeIpFilterConvertDialog.vue'
 import DnsFakeIpFilterHelpDialog from './DnsFakeIpFilterHelpDialog.vue'
 
@@ -250,6 +340,7 @@ const props = defineProps<{
   profile: OpenboxProfile
   patchProfile: (patch: Record<string, unknown>) => Promise<OpenboxProfile>
 }>()
+const { t, locale } = useI18n()
 
 type Mode = 'blacklist' | 'whitelist' | 'rule'
 
@@ -365,8 +456,12 @@ const overLimit = computed(() => lineCount.value > FAKE_IP_FILTER_MAX_LINES)
 // 与后端 internal/fakeipfilter 同口径(见 helper 里 checkFakeIpFilterLines 的注释)。
 const lineErrors = computed(() => checkFakeIpFilterLines(draft.value, mode.value))
 const hasLineErrors = computed(() => lineErrors.value.length > 0)
-// 错误行的底色:与上游 --app-interactive-hover 一致(亮框框那边也是这两个色值),改主题色时要一起改。
-const errorLineBg = computed(() => (theme.value === DARK_THEME ? '#264b3d' : '#f1ead6'))
+// 错误行的底色沿用全局 error 色,深浅主题自动适配。
+const errorLineBg = computed(() =>
+  theme.value === DARK_THEME
+    ? 'color-mix(in oklab, var(--color-error) 24%, transparent)'
+    : 'color-mix(in oklab, var(--color-error) 12%, transparent)',
+)
 // 有问题的行号集合,给高亮层与行号柱用
 const badLines = computed(() => lineErrors.value.map((e) => e.line))
 const badLineSet = computed(() => new Set(badLines.value))
@@ -376,6 +471,191 @@ const badLineSet = computed(() => new Set(badLines.value))
 const wideSet = computed(() => wideLineSet(draft.value, mode.value))
 // 总行数(含最后一个空行),高亮层要按这个数量画行
 const lineCountTotal = computed(() => Math.max(draft.value.split(String.fromCharCode(10)).length, 1))
+
+// 错误模型:每行只保留一个原因(客户端校验已按 格式→类型→值→动作);服务端报错行也只取第一条。
+interface LineIssue {
+  line: number
+  message: string
+}
+interface LineRange {
+  start: number
+  end: number
+}
+interface ErrorGroup {
+  message: string
+  count: number
+  lines: number[]
+  ranges: LineRange[]
+}
+const parseServerLineError = (part: string): LineIssue | null => {
+  const text = part.trim()
+  if (!text.startsWith('第')) return null
+  const idx = text.indexOf('行')
+  if (idx < 2) return null
+  const line = Number(text.slice(1, idx).trim())
+  if (!Number.isInteger(line) || line <= 0) return null
+  const rest = text.slice(idx + 1).trim()
+  if (!rest || (rest[0] !== ':' && rest[0] !== '：')) return null
+  const message = rest.slice(1).trim()
+  return message ? { line, message } : null
+}
+const lineIssues = computed<LineIssue[]>(() => {
+  const map = new Map<number, string>()
+  for (const e of lineErrors.value) if (!map.has(e.line)) map.set(e.line, e.message.trim())
+  for (const raw of errors.value) {
+    for (const part of raw.split(String.fromCharCode(10))) {
+      const parsed = parseServerLineError(part)
+      if (parsed && !map.has(parsed.line)) map.set(parsed.line, parsed.message)
+    }
+  }
+  return [...map.entries()].map(([line, message]) => ({ line, message })).sort((a, b) => a.line - b.line)
+})
+const unlinedErrors = computed<string[]>(() => {
+  const out: string[] = []
+  for (const raw of errors.value) {
+    for (const part of raw.split(String.fromCharCode(10))) {
+      const text = part.trim()
+      if (text && !parseServerLineError(text)) out.push(text)
+    }
+  }
+  return out
+})
+const toLineRanges = (lines: number[]): LineRange[] => {
+  const out: LineRange[] = []
+  for (const line of lines) {
+    const last = out[out.length - 1]
+    if (last && line === last.end + 1) last.end = line
+    else out.push({ start: line, end: line })
+  }
+  return out
+}
+const errorGroups = computed<ErrorGroup[]>(() => {
+  const groups: ErrorGroup[] = []
+  const add = (rawMessage: string, line?: number) => {
+    const message = rawMessage.trim()
+    if (!message) return
+    let group = groups.find((g) => g.message === message)
+    if (!group) {
+      group = { message, count: 0, lines: [], ranges: [] }
+      groups.push(group)
+    }
+    group.count++
+    if (line !== undefined && !group.lines.includes(line)) group.lines.push(line)
+  }
+  for (const issue of lineIssues.value) add(issue.message, issue.line)
+  for (const message of unlinedErrors.value) add(message)
+  for (const group of groups) {
+    group.lines.sort((a, b) => a - b)
+    group.ranges = toLineRanges(group.lines)
+  }
+  return groups.sort(
+    (a, b) =>
+      b.count - a.count ||
+      (a.lines[0] ?? Number.MAX_SAFE_INTEGER) - (b.lines[0] ?? Number.MAX_SAFE_INTEGER),
+  )
+})
+const hasErrors = computed(() => errorGroups.value.length > 0)
+const totalErrorCount = computed(() => errorGroups.value.reduce((sum, g) => sum + g.count, 0))
+const currentErrorIndex = ref(0)
+const currentLineIssue = computed(() => lineIssues.value[currentErrorIndex.value] ?? null)
+const lineListSeparator = computed(() => (locale.value === 'en-US' ? ', ' : '、'))
+const errorCountLabel = computed(() => {
+  const base = t('dnsFakeIpFilterErrorLinesCount', { count: totalErrorCount.value })
+  return errorGroups.value.length > 1
+    ? `${base}${t('dnsFakeIpFilterErrorTypes', { count: errorGroups.value.length })}`
+    : base
+})
+const currentErrorText = computed(() => {
+  const issue = currentLineIssue.value
+  if (issue) return t('dnsFakeIpFilterErrorCurrent', { line: issue.line, message: issue.message })
+  const first = unlinedErrors.value[0]
+  return first ? `· ${first}` : ''
+})
+const rangeText = (range: LineRange) =>
+  range.start === range.end ? String(range.start) : `${range.start}–${range.end}`
+const MAX_ERROR_RANGES = 5
+watch(lineIssues, (list, oldList) => {
+  if (!list.length || !oldList?.length) {
+    currentErrorIndex.value = 0
+    return
+  }
+  const oldLine = oldList[Math.min(currentErrorIndex.value, oldList.length - 1)]?.line
+  const nextIndex = oldLine === undefined ? -1 : list.findIndex((issue) => issue.line >= oldLine)
+  currentErrorIndex.value = nextIndex >= 0 ? nextIndex : list.length - 1
+})
+// 跳到编辑框对应行:聚焦、光标落到行首并滚动到视野中间。
+const jumpToLine = (line: number) => {
+  const el = textareaRef.value
+  if (!el) return
+  const lines = draft.value.split(String.fromCharCode(10))
+  const target = Math.max(1, Math.min(line, Math.max(lines.length, 1)))
+  let start = 0
+  for (let i = 0; i < target - 1; i++) start += (lines[i]?.length ?? 0) + 1
+  const lineHeight = 20
+  const top = Math.max(0, (target - 1) * lineHeight - el.clientHeight / 2 + lineHeight)
+  el.focus({ preventScroll: true })
+  el.setSelectionRange(start, start)
+  el.scrollTop = top
+  scrollTop.value = el.scrollTop
+}
+const selectError = (index: number) => {
+  const list = lineIssues.value
+  if (!list.length) return
+  const next = Math.max(0, Math.min(list.length - 1, index))
+  currentErrorIndex.value = next
+  jumpToLine(list[next].line)
+}
+const prevError = () => selectError(currentErrorIndex.value - 1)
+const nextError = () => selectError(currentErrorIndex.value + 1)
+const jumpToErrorLine = (line: number) => {
+  const index = lineIssues.value.findIndex((issue) => issue.line === line)
+  if (index >= 0) currentErrorIndex.value = index
+  errorDetailsOpen.value = false
+  jumpToLine(line)
+}
+
+// ---- 错误详情浮层 ----
+const errorDetailsOpen = ref(false)
+const errorCountRef = ref<HTMLElement | null>(null)
+const errorPopoverRef = ref<HTMLElement | null>(null)
+const textareaRef = ref<HTMLTextAreaElement | null>(null)
+watch(hasErrors, async (has) => {
+  if (!has) {
+    errorDetailsOpen.value = false
+    return
+  }
+  // 输入框让出一行后,确保正在编辑的光标仍在可视区里。
+  await nextTick()
+  const el = textareaRef.value
+  if (!el || document.activeElement !== el) return
+  const lineNo = el.value.slice(0, el.selectionStart).split(String.fromCharCode(10)).length
+  const lineTop = (lineNo - 1) * 20
+  const lineBottom = lineTop + 20
+  const pad = 8
+  if (lineTop < el.scrollTop + pad) el.scrollTop = Math.max(0, lineTop - pad)
+  else if (lineBottom > el.scrollTop + el.clientHeight - pad) el.scrollTop = lineBottom - el.clientHeight + pad
+  scrollTop.value = el.scrollTop
+})
+watch(mode, () => {
+  errorDetailsOpen.value = false
+})
+const onDocumentPointerDown = (e: Event) => {
+  if (!errorDetailsOpen.value) return
+  const target = e.target as Node | null
+  if (target && (errorPopoverRef.value?.contains(target) || errorCountRef.value?.contains(target))) return
+  errorDetailsOpen.value = false
+}
+const onDocumentKeydown = (e: KeyboardEvent) => {
+  if (errorDetailsOpen.value && e.key === 'Escape') errorDetailsOpen.value = false
+}
+onMounted(() => {
+  document.addEventListener('pointerdown', onDocumentPointerDown, true)
+  document.addEventListener('keydown', onDocumentKeydown, true)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true)
+  document.removeEventListener('keydown', onDocumentKeydown, true)
+})
 
 // ---- 按行选择(全选 / 反选 / 清空选择)----
 // 选中的是行号集合。只有非空行可选(空行没有内容,选了也没意义)。
