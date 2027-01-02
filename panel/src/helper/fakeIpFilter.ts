@@ -273,12 +273,12 @@ const hasDomainChar = (s: string): boolean => /[a-z0-9_]/.test(s.replace(/[*?]/g
 const checkRuleLine = (line: string): string | null => {
   const first = line.indexOf(',')
   const last = line.lastIndexOf(',')
-  if (first < 0 || first === last) return '格式应为「类型,值,动作」,例如 DOMAIN-SUFFIX,example.com,real-ip'
+  if (first < 0 || first === last) return '格式应为「类型,值,动作」，例如 DOMAIN-SUFFIX,example.com,real-ip'
   const typ = line.slice(0, first).trim().toUpperCase()
   const value = line.slice(first + 1, last).trim()
   const action = line.slice(last + 1).trim().toLowerCase()
   // 一行只报一个原因,顺序固定为「格式 → 类型 → 值 → 动作」:改完前一层才会看到后一层。
-  if (typ === 'GEOSITE') return '不支持 GEOSITE;请改用 RULE-SET,geosite-<分类>'
+  if (typ === 'GEOSITE') return '不支持 GEOSITE；请改用 RULE-SET,geosite-<分类>'
   if (!RULE_TYPES.includes(typ)) return `不支持的类型 ${typ}`
   if (!value) return '值不能为空'
   if (typ === 'DOMAIN-REGEX') {
@@ -301,9 +301,9 @@ const checkRuleLine = (line: string): string | null => {
 }
 
 const checkMarkerLine = (line: string): string | null => {
-  if (line.includes(',')) return '这一行像是「类型,值,动作」的规则写法;当前是域名名单模式,改成「规则模式」才能写动作'
+  if (line.includes(',')) return '这一行像是「类型,值,动作」的规则写法；当前是域名名单模式，改成「规则模式」才能写动作'
   // 空格一律不收(与后端同口径):「Mijia Cloud」不是域名,应写成 Mijia.Cloud。
-  if (/\s/.test(line)) return '域名中不能含空格,请用 . 连接(如 Mijia Cloud 应写成 Mijia.Cloud)'
+  if (/\s/.test(line)) return '域名中不能含空格，请用 . 连接（如 Mijia Cloud 应写成 Mijia.Cloud）'
   if (!MARKER_RE.test(line)) return '域名只能含字母、数字、_ - . 和通配符 * +'
   // 裸 * 在集合模式放行(与后端 parseDomainMarkers 同口径):内核域名树里 * 只占一个标签,
   // 只命中不带点的单标签主机名(nas / router / localhost),正是官方名单那一行的用途。

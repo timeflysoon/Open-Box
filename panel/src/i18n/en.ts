@@ -2925,6 +2925,7 @@ const en = {
   "dnsFakeIpFilterErrorLinesCount": "{count} error lines",
   "dnsFakeIpFilterErrorTypes": " ({count} types)",
   "dnsFakeIpFilterErrorCurrent": "· Line {line}: {message}",
+  "dnsFakeIpFilterErrorDomainSpace": "Domain names cannot contain spaces; use dots instead (write Mijia Cloud as Mijia.Cloud).",
   "dnsFakeIpFilterErrorPrev": "Previous error",
   "dnsFakeIpFilterErrorNext": "Next error",
   "dnsFakeIpFilterErrorReason": "Reason",

@@ -2927,6 +2927,7 @@ const zh: LANG_MESSAGE = {
   "dnsFakeIpFilterErrorLinesCount": "{count} 行有误",
   "dnsFakeIpFilterErrorTypes": "（{count} 类）",
   "dnsFakeIpFilterErrorCurrent": "· 第 {line} 行：{message}",
+  "dnsFakeIpFilterErrorDomainSpace": "域名中不能含空格，请用 . 连接（如 Mijia Cloud 应写成 Mijia.Cloud）",
   "dnsFakeIpFilterErrorPrev": "上一处错误",
   "dnsFakeIpFilterErrorNext": "下一处错误",
   "dnsFakeIpFilterErrorReason": "原因",

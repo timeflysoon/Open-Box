@@ -2927,6 +2927,7 @@ const zhtw: LANG_MESSAGE = {
   "dnsFakeIpFilterErrorLinesCount": "{count} 行有誤",
   "dnsFakeIpFilterErrorTypes": "（{count} 類）",
   "dnsFakeIpFilterErrorCurrent": "· 第 {line} 行：{message}",
+  "dnsFakeIpFilterErrorDomainSpace": "網域中不能含空格，請用 . 連接（如 Mijia Cloud 應寫成 Mijia.Cloud）",
   "dnsFakeIpFilterErrorPrev": "上一處錯誤",
   "dnsFakeIpFilterErrorNext": "下一處錯誤",
   "dnsFakeIpFilterErrorReason": "原因",

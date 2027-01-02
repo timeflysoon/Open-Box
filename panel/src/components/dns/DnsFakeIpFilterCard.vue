@@ -176,7 +176,7 @@
             <button
               ref="errorCountRef"
               type="button"
-              class="text-error shrink-0 cursor-pointer text-xs whitespace-nowrap hover:underline"
+              class="text-error hover:bg-error/10 shrink-0 -mx-1 cursor-pointer rounded px-1 text-xs whitespace-nowrap underline decoration-dotted underline-offset-2 hover:decoration-solid"
               aria-haspopup="dialog"
               :aria-expanded="errorDetailsOpen"
               @click="errorDetailsOpen = !errorDetailsOpen"
@@ -194,16 +194,18 @@
               <button
                 type="button"
                 class="btn btn-ghost btn-xs btn-square"
-                :disabled="currentErrorIndex <= 0"
                 :aria-label="$t('dnsFakeIpFilterErrorPrev')"
                 @click="prevError"
               >
                 <ChevronLeftIcon class="h-4 w-4" />
               </button>
+              <span
+                class="text-base-content/60 min-w-7 shrink-0 px-0.5 text-center text-xs tabular-nums"
+                aria-hidden="true"
+              >{{ currentErrorIndex + 1 }}/{{ lineIssues.length }}</span>
               <button
                 type="button"
                 class="btn btn-ghost btn-xs btn-square"
-                :disabled="currentErrorIndex >= lineIssues.length - 1"
                 :aria-label="$t('dnsFakeIpFilterErrorNext')"
                 @click="nextError"
               >
@@ -487,6 +489,17 @@ interface ErrorGroup {
   lines: number[]
   ranges: LineRange[]
 }
+// 这两条来自前端/后端的固定文案,显示时按当前语言呈现并统一中文全角标点。
+const formatLineErrorMessage = (raw: string): string => {
+  const message = raw.trim()
+  if (
+    message === '域名中不能含空格,请用 . 连接(如 Mijia Cloud 应写成 Mijia.Cloud)' ||
+    message === '域名中不能含空格，请用 . 连接（如 Mijia Cloud 应写成 Mijia.Cloud）'
+  ) {
+    return t('dnsFakeIpFilterErrorDomainSpace')
+  }
+  return message
+}
 const parseServerLineError = (part: string): LineIssue | null => {
   const text = part.trim()
   if (!text.startsWith('第')) return null
@@ -497,11 +510,11 @@ const parseServerLineError = (part: string): LineIssue | null => {
   const rest = text.slice(idx + 1).trim()
   if (!rest || (rest[0] !== ':' && rest[0] !== '：')) return null
   const message = rest.slice(1).trim()
-  return message ? { line, message } : null
+  return message ? { line, message: formatLineErrorMessage(message) } : null
 }
 const lineIssues = computed<LineIssue[]>(() => {
   const map = new Map<number, string>()
-  for (const e of lineErrors.value) if (!map.has(e.line)) map.set(e.line, e.message.trim())
+  for (const e of lineErrors.value) if (!map.has(e.line)) map.set(e.line, formatLineErrorMessage(e.message))
   for (const raw of errors.value) {
     for (const part of raw.split(String.fromCharCode(10))) {
       const parsed = parseServerLineError(part)
@@ -601,7 +614,7 @@ const jumpToLine = (line: number) => {
 const selectError = (index: number) => {
   const list = lineIssues.value
   if (!list.length) return
-  const next = Math.max(0, Math.min(list.length - 1, index))
+  const next = ((index % list.length) + list.length) % list.length
   currentErrorIndex.value = next
   jumpToLine(list[next].line)
 }
