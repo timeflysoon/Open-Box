@@ -371,12 +371,13 @@ func DescribeError(err error, timeout time.Duration) string {
 		return "证书校验失败"
 	}
 	msg := err.Error()
+	lower := strings.ToLower(msg)
 	switch {
 	case errors.Is(err, io.EOF) || strings.Contains(msg, "EOF"):
 		return "连接被中断"
-	case strings.Contains(msg, "connection refused"):
+	case strings.Contains(lower, "connection refused") || strings.Contains(lower, "actively refused it"):
 		return "对方拒绝连接"
-	case strings.Contains(msg, "no such host"):
+	case strings.Contains(lower, "no such host"):
 		return "域名解析失败"
 	}
 	r := []rune(msg)

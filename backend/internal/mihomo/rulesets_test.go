@@ -51,8 +51,8 @@ func TestRuleSetPathFunc(t *testing.T) {
 		"geosite-cn":    "/geo/geosite-cn.srs",
 		"list-0123abcd": "/data/rules/list-0123abcd.srs",
 	} {
-		if got, err := f(tag); err != nil || got != want {
-			t.Errorf("%s: %q %v,想要 %q", tag, got, err, want)
+		if got, err := f(tag); err != nil || got != localPath(want) {
+			t.Errorf("%s: %q %v,想要 %q", tag, got, err, localPath(want))
 		}
 	}
 	for _, bad := range []string{"../x", "a/b", "geosite-..", "", "a b"} {
@@ -67,10 +67,12 @@ func newConverter(fs *memFS, sources map[string]string, calls *[]string) *Conver
 	return &Converter{
 		FS:       fs,
 		RulesDir: "/d/mihomo/rules",
-		SrsPath:  RuleSetPathFunc(geodata.OpenDirStore("/geo"), "/d/rules"),
+		SrsPath:  RuleSetPathFunc(geodata.OpenDirStore(localPath("/geo")), localPath("/d/rules")),
 		Decompile: func(_ context.Context, srs, out string) error {
-			*calls = append(*calls, srs)
-			body, ok := sources[srs]
+			// calls 与 sources 统一用 / 归一化,测试期望不随平台的路径分隔符变化。
+			key := filepath.ToSlash(srs)
+			*calls = append(*calls, key)
+			body, ok := sources[key]
 			if !ok {
 				return errors.New("无法读取现有规则集文件")
 			}
@@ -137,7 +139,7 @@ func TestConverterCachesBySourceFingerprint(t *testing.T) {
 		"/geo/geoip-cn.srs":   `{"version":3,"rules":[{"ip_cidr":["1.0.1.0/24"]}]}`,
 	}
 	for p, body := range sources {
-		if err := fs.WriteFile(p, []byte(body), 0o600); err != nil {
+		if err := fs.WriteFile(localPath(p), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -168,7 +170,7 @@ func TestConverterCachesBySourceFingerprint(t *testing.T) {
 
 	// 只有一个源 .srs 内容变了:只重转它,另一个仍命中缓存。
 	updated := `{"version":3,"rules":[{"domain_suffix":["cn","example.org"]}]}`
-	if err := fs.WriteFile("/geo/geosite-cn.srs", []byte(updated), 0o600); err != nil {
+	if err := fs.WriteFile(localPath("/geo/geosite-cn.srs"), []byte(updated), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sources["/geo/geosite-cn.srs"] = updated

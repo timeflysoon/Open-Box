@@ -17,6 +17,9 @@ import (
 // 喂同一批输入、记下它们的输出(只有输入和输出进了仓库,上游代码没有)。包含 151 条规则集 JSON、30 组兜底 IPv4、72 个入口旁路计划。
 // 要重新生成:按 STATUS 日志 3e-4b-1 里的方法重做即可。
 
+// localPath 把测试里的 POSIX 字面路径换成当前平台的本地路径(Windows 上文件分隔符是 \)。
+func localPath(p string) string { return filepath.FromSlash(p) }
+
 type shapeVal struct {
 	Error string `json:"error"`
 	RuleShape
@@ -167,8 +170,8 @@ type readerEnv struct {
 func newReaderEnv() *readerEnv {
 	e := &readerEnv{fs: &revFS{memFS: newMemFS(), revs: map[string]string{}}, docs: map[string]string{}}
 	e.r = &ShapeReader{
-		FS: e.fs, GeoCacheDir: "/geo", TmpDir: "/data/tmp",
-		SrsPath: RuleSetPathFunc(geodata.OpenDirStore("/geo"), "/user"),
+		FS: e.fs, GeoCacheDir: localPath("/geo"), TmpDir: localPath("/data/tmp"),
+		SrsPath: RuleSetPathFunc(geodata.OpenDirStore(localPath("/geo")), localPath("/user")),
 		Decompile: func(_ context.Context, srs, out string) error {
 			e.decoded++
 			if e.failWith != nil {
@@ -182,8 +185,9 @@ func newReaderEnv() *readerEnv {
 }
 
 func (e *readerEnv) addGeo(tag string, cidrs ...string) {
-	e.fs.files["/geo/"+tag+".srs"] = []byte("srs")
-	e.fs.revs["/geo/"+tag+".srs"] = "r1"
+	p := localPath("/geo/" + tag + ".srs")
+	e.fs.files[p] = []byte("srs")
+	e.fs.revs[p] = "r1"
 	quoted, _ := json.Marshal(cidrs)
 	e.docs[tag] = `{"version":1,"rules":[{"ip_cidr":` + string(quoted) + `}]}`
 }
@@ -207,7 +211,7 @@ func TestShapeReaderCacheAndInvalidation(t *testing.T) {
 	}
 
 	// 文件被换掉(修订号变了):重新读,新内容生效。
-	e.fs.revs["/geo/geoip-cn.srs"] = "r2"
+	e.fs.revs[localPath("/geo/geoip-cn.srs")] = "r2"
 	e.docs["geoip-cn"] = `{"rules":[{"ip_cidr":["9.0.0.0/8"]}]}`
 	s3, _ := e.r.Shape(ctx, "geoip-cn")
 	if e.decoded != 2 || !reflect.DeepEqual(s3.CIDRs, []string{"9.0.0.0/8"}) {
@@ -224,8 +228,8 @@ func TestShapeReaderWhatIsNotCached(t *testing.T) {
 
 	// 用户规则集目录下的不缓存(上游只缓存随包规则库)。
 	e := newReaderEnv()
-	e.fs.files["/user/list-aaaa1111-ip.srs"] = []byte("srs")
-	e.fs.revs["/user/list-aaaa1111-ip.srs"] = "r1"
+	e.fs.files[localPath("/user/list-aaaa1111-ip.srs")] = []byte("srs")
+	e.fs.revs[localPath("/user/list-aaaa1111-ip.srs")] = "r1"
 	e.docs["list-aaaa1111-ip"] = `{"rules":[{"ip_cidr":["1.1.1.1"]}]}`
 	e.r.Shape(ctx, "list-aaaa1111-ip")
 	e.r.Shape(ctx, "list-aaaa1111-ip")

@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -225,7 +227,7 @@ func TestWriteProviderIdempotent(t *testing.T) {
 	if p1.Type != "file" || p1.Behavior != "domain" || p1.Format != "yaml" || !strings.HasPrefix(p1.Path, "./rules/ob-x-") || !strings.HasSuffix(p1.Path, ".yaml") {
 		t.Fatalf("provider=%+v", p1)
 	}
-	full := "/d/mihomo/rules/" + strings.TrimPrefix(p1.Path, "./rules/")
+	full := filepath.Join("/d/mihomo/rules", strings.TrimPrefix(p1.Path, "./rules/"))
 	if string(fs.files[full]) != "payload:\n  - +.a.com\n" || fs.modes[full] != 0o600 {
 		t.Errorf("落盘内容 %q 权限 %v", fs.files[full], fs.modes[full])
 	}
@@ -255,7 +257,8 @@ func TestOSFSWriteFileAtomic(t *testing.T) {
 	}
 	b, _ := fs.ReadFile(p)
 	st, _ := os.Stat(p)
-	if string(b) != "x" || st.Mode().Perm() != 0o600 {
+	// Windows 的 os.Chmod 只支持只读位,权限位没有 0600 语义;权限断言仅在类 Unix 平台有意义。
+	if string(b) != "x" || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Errorf("内容 %q 权限 %v", b, st.Mode())
 	}
 	entries, _ := os.ReadDir(dir)

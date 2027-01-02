@@ -304,12 +304,17 @@ func TestRunRejectsBadInputAndCancel(t *testing.T) {
 
 func TestDescribe(t *testing.T) {
 	s := &Service{Timeout: 5 * time.Second}
-	cases := map[string]string{
-		"context deadline exceeded": "超时(5 秒内没有响应)",
+	cases := []struct {
+		in   error
+		want string
+	}{
+		{context.DeadlineExceeded, "超时(5 秒内没有响应)"},
+		{errors.New("dial tcp 127.0.0.1:1: connect: connection refused"), "对方拒绝连接"},
+		{errors.New("dial tcp 127.0.0.1:1: connectex: No connection could be made because the target machine actively refused it."), "对方拒绝连接"},
 	}
-	for in, want := range cases {
-		if got := s.describe(context.DeadlineExceeded); got != want {
-			t.Errorf("%s → %s", in, got)
+	for _, tc := range cases {
+		if got := s.describe(tc.in); got != tc.want {
+			t.Errorf("%s → %s", tc.in, got)
 		}
 	}
 	long := s.describe(errors.New(strings.Repeat("长", 300)))
