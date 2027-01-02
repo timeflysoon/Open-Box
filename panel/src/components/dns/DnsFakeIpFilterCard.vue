@@ -1,61 +1,66 @@
 <template>
   <!-- 不进 FakeIP 的域名(mihomo fake-ip-filter,仅 Mihomo)。条目是 rule 模式写法,一行一条原样写进配置,存在档案 dns.fakeIpFilter。
        与「指定域名 DNS」是两件事:那张决定用哪个上游解析,这张决定发不发假 IP;与「域名过滤」也无关(那张是拦截)。 -->
-  <!-- sing-box 内核下整张卡片置灰且不可操作(inert:鼠标、键盘焦点、读屏都碰不到)。
+  <!-- sing-box 内核下整张卡片锁死不可操作(inert:鼠标、键盘焦点、读屏都碰不到),开关显示关闭;不置灰。
        这份配置只有 Mihomo 会渲染,sing-box 的装配里根本没有 fake-ip-filter,后台不会跑任何东西;
-       条目与设置原样留在档案里,切回 Mihomo 后恢复。 -->
+       条目与设置原样留在档案里,切回 Mihomo 后恢复原开关状态。 -->
   <div
     class="card bg-base-100 border-base-300/60 border"
-    :class="notMihomo && 'pointer-events-none opacity-50 select-none'"
+    :class="notMihomo && 'pointer-events-none select-none'"
     :inert="notMihomo || undefined"
   >
     <div class="card-body gap-3 p-4 text-sm">
-      <div class="flex flex-col gap-1">
-        <div class="flex flex-wrap items-center gap-2">
-          <h2 class="text-base font-semibold">{{ $t('dnsFakeIpFilterTitle') }}</h2>
-          <span class="text-base-content/50 font-mono text-xs">fake-ip-filter</span>
-          <input
-            type="checkbox"
-            class="toggle toggle-sm shrink-0"
-            :aria-label="$t('dnsFakeIpFilterTitle')"
-            :checked="enabled && !notMihomo"
-            :disabled="saving"
-            @change="toggleMaster"
-          >
-          <span
-            v-if="badge"
-            class="badge badge-sm"
-            :class="badge.cls"
-          >{{ $t(badge.key) }}</span>
-        </div>
-        <p class="text-base-content/60 text-xs leading-relaxed">{{ $t('dnsFakeIpFilterDescription') }}</p>
-
-        <!-- Fake-IP-Filter-Mode:三种语义完全不同,见下面各选项的说明 -->
-        <!-- 标签与下拉一行；模式说明**固定另起一行**。
-             说明文字长短随模式变化，放在同一行会时而行内、时而折行，看起来在跳动。 -->
-        <div class="flex flex-col gap-1">
+      <div class="flex items-start gap-3">
+        <input
+          type="checkbox"
+          class="toggle toggle-sm mt-0.5 shrink-0"
+          :aria-label="$t('dnsFakeIpFilterTitle')"
+          :checked="enabled && !notMihomo"
+          :disabled="saving"
+          @change="toggleMaster"
+        >
+        <div class="flex min-w-0 flex-1 flex-col gap-1">
           <div class="flex flex-wrap items-center gap-2">
-            <label
-              class="text-base-content/70 text-xs"
-              for="fake-ip-filter-mode"
-            >{{ $t('dnsFakeIpFilterMode') }}</label>
-            <select
-              id="fake-ip-filter-mode"
-              :value="mode"
-              class="select select-sm w-auto min-w-32"
-              :disabled="saving"
-              @change="onModePick(($event.target as HTMLSelectElement).value)"
-            >
-              <option value="blacklist">{{ $t('dnsFakeIpFilterModeBlacklist') }}</option>
-              <option value="whitelist">{{ $t('dnsFakeIpFilterModeWhitelist') }}</option>
-              <option value="rule">{{ $t('dnsFakeIpFilterModeRule') }}</option>
-            </select>
+            <h2 class="text-base font-semibold">{{ $t('dnsFakeIpFilterTitle') }}</h2>
+            <span class="text-base-content/50 font-mono text-xs">fake-ip-filter</span>
+            <span
+              v-if="badge"
+              class="badge badge-sm"
+              :class="badge.cls"
+            >{{ $t(badge.key) }}</span>
           </div>
-          <p class="text-base-content/50 min-h-8 text-xs leading-relaxed">{{ $t(modeHintKey) }}</p>
+          <p class="text-base-content/60 text-xs leading-relaxed">{{ $t('dnsFakeIpFilterDescription') }}</p>
         </div>
-        <!-- 全选 / 反选 / 清空选择:按「行」选(点行号也能单行切换),三种模式通用。
-             按钮样式、间距与节点端口弹窗(BulkPick)一致:btn btn-ghost btn-xs + app-inline-gap。 -->
-        <div class="app-inline-gap flex flex-wrap items-center gap-y-1">
+      </div>
+
+      <!-- 模式切换 + 模式说明 + 按行选择。模式切换与名单一起等「保存」提交。 -->
+      <div class="flex flex-wrap items-center gap-2">
+        <div
+          role="tablist"
+          v-segmented
+          class="tabs-box tabs tabs-xs"
+        >
+          <a
+            v-for="m in MODES"
+            :key="m"
+            role="tab"
+            class="tab"
+            :class="[mode === m && 'tab-active', saving && 'tab-disabled']"
+            :aria-selected="mode === m"
+            @click="!saving && onModePick(m)"
+          >
+            {{ $t(MODE_LABEL_KEYS[m]) }}
+          </a>
+        </div>
+        <HelpTrigger
+          aria-haspopup="dialog"
+          :aria-label="$t('dnsFakeIpFilterHelpLabel', { title: $t('dnsFakeIpFilterTitle') })"
+          @click="openHelp"
+        />
+        <div class="ml-auto flex flex-wrap items-center justify-end gap-1">
+          <p class="text-base-content/60 text-xs leading-relaxed">
+            {{ $t('dnsFakeIpFilterSummary', { count: effectiveCount, state: $t(working ? 'dnsFakeIpFilterStateActive' : 'dnsFakeIpFilterStateInactive'), mode: $t(modeLabelKey) }) }}
+          </p>
           <button
             type="button"
             class="btn btn-ghost btn-xs"
@@ -80,14 +85,10 @@
           >
             {{ $t('groupSelectNone') }}
           </button>
-          <p class="text-base-content/60 text-xs leading-relaxed">
-            {{ $t('dnsFakeIpFilterSummary', { count: effectiveCount, state: $t(working ? 'dnsFakeIpFilterStateActive' : 'dnsFakeIpFilterStateInactive'), mode: $t(modeLabelKey) }) }}
-          </p>
-          <!-- 选中了行才出现:选中本身没有用处,要能一键删掉 -->
           <button
             v-if="selectedLines.size"
             type="button"
-            class="btn btn-ghost btn-xs hover:text-error ml-auto"
+            class="btn btn-ghost btn-xs hover:text-error"
             :disabled="saving"
             @click="deleteSelectedLines"
           >
@@ -96,18 +97,15 @@
         </div>
       </div>
 
-      <!-- 内核不是 Mihomo / FakeIP 没开时整块置灰,但仍可编辑,条目保留 -->
-      <div
-        class="flex flex-col gap-2"
-        :class="!working && 'opacity-50'"
-      >
+      <!-- FakeIP 没开时给出提示,条目仍可编辑并保留;内核不是 Mihomo 时整张卡片锁死。 -->
+      <div class="flex flex-col gap-2">
         <p
           v-if="!fakeIpOn && !notMihomo"
           class="text-warning text-xs"
         >{{ $t('dnsFakeIpFilterNeedFakeIp') }}</p>
 
-        <div class="flex items-stretch gap-2">
-          <div class="border-base-300/60 bg-base-200/40 flex h-48 w-2/3 min-w-0 overflow-hidden rounded-lg border">
+        <div class="flex">
+          <div class="border-base-300/60 bg-base-200/40 flex h-64 w-full min-w-0 overflow-hidden rounded-lg border">
             <div
               class="text-base-content/40 border-base-300/60 relative w-10 shrink-0 select-none overflow-hidden border-r"
             >
@@ -160,45 +158,39 @@
               />
             </div>
           </div>
+        </div>
 
-          <!-- 右侧固定 1/3:平时是当前模式的语法速查;有校验错误时整块换成错误列表。
-               固定高度 + overflow-y-auto,错误再多也只是内部滚动,不把卡片撑高。 -->
-          <div
-            class="border-base-300/60 bg-base-200/40 h-48 w-1/3 min-w-0 overflow-y-auto rounded-lg border p-2 text-xs"
-            :aria-live="lineErrors.length || errors.length ? 'polite' : undefined"
+        <!-- 校验错误仍在输入框下方提示；逐行高亮、选中行底色、宽规则行号标蓝全部保留。 -->
+        <div
+          v-if="lineErrors.length || errors.length"
+          class="border-error/30 bg-error/10 text-error max-h-32 overflow-y-auto rounded-lg border p-2 text-xs"
+          :aria-live="lineErrors.length || errors.length ? 'polite' : undefined"
+        >
+          <ul
+            class="flex flex-col gap-1"
+            role="alert"
           >
-            <template v-if="lineErrors.length || errors.length">
-              <ul
-                class="text-error flex flex-col gap-1"
-                role="alert"
-              >
-                <li
-                  v-for="e in lineErrors"
-                  :key="`l-${e.line}`"
-                  class="break-all"
-                >
-                  第 {{ e.line }} 行：{{ e.message }}
-                </li>
-                <li
-                  v-for="(line, i) in errors"
-                  :key="`s-${i}`"
-                  class="break-all"
-                >{{ line }}</li>
-              </ul>
-            </template>
-            <template v-else>
-              <pre class="font-mono leading-5 whitespace-pre-wrap break-all">{{ syntaxBlock }}</pre>
-            </template>
-          </div>
+            <li
+              v-for="e in lineErrors"
+              :key="`l-${e.line}`"
+              class="break-all"
+            >
+              第 {{ e.line }} 行：{{ e.message }}
+            </li>
+            <li
+              v-for="(line, i) in errors"
+              :key="`s-${i}`"
+              class="break-all"
+            >{{ line }}</li>
+          </ul>
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-1">
-            <!-- 转换只对规则模式有效:集合模式的输入原样交给内核,没有可转的东西。
-                 按钮固定在卡片底部,非规则模式置灰不可点。 -->
+            <!-- 转换只对规则模式有效:集合模式的输入原样交给内核,没有可转的东西。 -->
             <button
               type="button"
-              class="btn btn-ghost btn-xs"
+              class="btn btn-ghost btn-sm"
               :disabled="mode !== 'rule'"
               @click="showConvert = true"
             >
@@ -227,6 +219,7 @@
       </div>
     </div>
 
+    <DnsFakeIpFilterHelpDialog v-model="helpOpen" />
     <DnsFakeIpFilterConvertDialog
       v-model="showConvert"
       @append="appendLines"
@@ -236,6 +229,7 @@
 
 <script setup lang="ts">
 import type { OpenboxProfile } from '@/api/openbox'
+import HelpTrigger from '@/components/common/HelpTrigger.vue'
 import { serviceStatus } from '@/composables/kernelService'
 import {
   FAKE_IP_FILTER_MAX_LINES,
@@ -248,9 +242,9 @@ import {
 } from '@/helper/fakeIpFilter'
 import { showNotification } from '@/helper/notification'
 import { DARK_THEME, theme } from '@/store/settings'
-import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { computed, nextTick, ref, watch } from 'vue'
 import DnsFakeIpFilterConvertDialog from './DnsFakeIpFilterConvertDialog.vue'
+import DnsFakeIpFilterHelpDialog from './DnsFakeIpFilterHelpDialog.vue'
 
 const props = defineProps<{
   profile: OpenboxProfile
@@ -261,10 +255,15 @@ type Mode = 'blacklist' | 'whitelist' | 'rule'
 
 // 总开关:与指定域名 DNS 一致,档案里没有这个键算关闭
 const enabled = computed(() => props.profile.dns?.fakeIpFilter?.enabled === true)
-// 模式:老档案没有这个字段时按 rule(里面存的本来就是 rule 写法),新建档案由下面的 ref 给默认 blacklist
+// 模式:新建档案默认第一个「黑名单模式」;老档案没写 mode 但存了旧 entries(rule 写法)时仍按 rule,避免整批报错。
 const savedMode = computed<Mode>(() => {
-  const m = props.profile.dns?.fakeIpFilter?.mode
-  return m === 'blacklist' || m === 'whitelist' ? m : 'rule'
+  const f = props.profile.dns?.fakeIpFilter
+  const m = f?.mode
+  if (m === 'blacklist' || m === 'whitelist' || m === 'rule') return m
+  const hasLegacyEntries =
+    (f?.entries?.length ?? 0) > 0 ||
+    Object.values(f?.entriesByMode ?? {}).some((list) => Array.isArray(list) && list.length > 0)
+  return hasLegacyEntries ? 'rule' : 'blacklist'
 })
 // 三种模式各存各的名单(档案 dns.fakeIpFilter.entriesByMode)。
 // 语法互不通用:集合模式是一行一个域名,规则模式是「类型,值,动作」,
@@ -292,35 +291,21 @@ const byMode = computed<ModeMap>(() => {
 // 当前模式自己那份(已保存的)
 const saved = computed(() => byMode.value[mode.value] ?? [])
 const mode = ref<Mode>(savedMode.value)
-// 下拉框切换会立即落盘,所以这里直接跟随档案即可
+// 模式切换与名单一起等「保存」提交,这里直接跟随档案即可
 watch(savedMode, (m) => {
   mode.value = m
 })
-const hintKey = computed(
-  () => (mode.value === 'rule' ? 'dnsFakeIpFilterHint' : `dnsFakeIpFilterHint_${mode.value}`),
-)
-const modeHintKey = computed(() => `dnsFakeIpFilterModeHint_${mode.value}`)
+const MODES: Mode[] = ['blacklist', 'whitelist', 'rule']
+const MODE_LABEL_KEYS: Record<Mode, string> = {
+  blacklist: 'dnsFakeIpFilterModeBlacklist',
+  whitelist: 'dnsFakeIpFilterModeWhitelist',
+  rule: 'dnsFakeIpFilterModeRule',
+}
 // 占位符要跟当前模式一致:黑名单/白名单是一行一个域名,规则模式才是三段式。
-const LIST_EXAMPLE = [
-  '+.lan',
-  '+.local',
-  'time.*.com',
-  '*.xboxlive.com',
-  'example.com',
-].join('\n')
-const RULE_EXAMPLE = [
-  'DOMAIN,www.example.com,real-ip',
-  'DOMAIN-SUFFIX,example.com,real-ip',
-  'DOMAIN-KEYWORD,stun,real-ip',
-  'DOMAIN-REGEX,^a{2,3}\\.example$,real-ip',
-  'RULE-SET,my-list,real-ip',
-].join('\n')
-const { t } = useI18n()
-const syntaxBlock = computed(() => `${t(hintKey.value)}\n${mode.value === 'rule' ? RULE_EXAMPLE : LIST_EXAMPLE}`)
 const placeholderKey = computed(
   () => (mode.value === 'rule' ? 'dnsFakeIpFilterPlaceholder' : 'dnsFakeIpFilterPlaceholderList'),
 )
-const modeLabelKey = computed(() => `dnsFakeIpFilterMode${{ blacklist: 'Blacklist', whitelist: 'Whitelist', rule: 'Rule' }[mode.value]}`)
+const modeLabelKey = computed(() => MODE_LABEL_KEYS[mode.value])
 const fakeIpOn = computed(() => props.profile.dns?.fakeIpForProxy === true)
 // 内核能力:只有 Mihomo 渲染这份条目;读不到服务状态时先不当成 sing-box,免得一进页面就闪一下灰
 const notMihomo = computed(() => serviceStatus.value?.core?.kernel === 'sing-box')
@@ -340,6 +325,16 @@ const draft = computed({
 const errors = ref<string[]>([])
 const saving = ref(false)
 const showConvert = ref(false)
+const helpOpen = ref(false)
+let helpTrigger: HTMLElement | null = null
+const openHelp = (e: Event) => {
+  helpTrigger = e.currentTarget as HTMLElement
+  helpOpen.value = true
+}
+// 关弹窗后把焦点还给点开它的问号按钮
+watch(helpOpen, (open) => {
+  if (!open) nextTick(() => helpTrigger?.focus({ preventScroll: true }))
+})
 const scrollTop = ref(0)
 
 const dirty = computed(() =>
@@ -437,10 +432,11 @@ const pendingRestartNow = computed(() => {
     : (pending.reasons ?? []).includes('dns')
 })
 
-// 生效状态徽标:只保留有信息量的几种(仅 Mihomo / 需要 FakeIP / 内核未运行 / 已启用)。
+// 生效状态徽标:只保留有信息量的几种(需要 FakeIP / 内核未运行 / 已启用)。
 // 「已关闭」「已启用(无条目)」「待重启生效」与开关、条目数、重启弹窗重复,不再显示。
 const badge = computed<{ key: string; cls: string } | null>(() => {
-  if (notMihomo.value) return { key: 'dnsFakeIpFilterBadgeMihomoOnly', cls: 'badge-warning' }
+  // sing-box 下整张卡片锁死、开关显示关闭，不再显示「仅 Mihomo」徽标。
+  if (notMihomo.value) return null
   if (!enabled.value) return null
   if (!fakeIpOn.value) return { key: 'dnsFakeIpFilterBadgeNeedFakeIp', cls: '' }
   if (pendingRestartNow.value) return null
