@@ -44,30 +44,29 @@
 
 ## 3. 有意例外 A~J
 
-> 原例外 F（cleanup / vterm 记账）已取消：uninstall.sh 的 cleanup 块、cleanup 子命令、internal/cleanup 包、vterm 落盘记账（terminal-net）及其 Recover/Guard 不得补回；虚拟终端保持 main 现有实现，脚本对齐 530。原 G、H 已顺延改为 F、G。
-
 **有意例外（A~J 均为「与上游对齐」的例外，优先于对齐规则；同步上游时不要改回，也不要补回；核对键集时不得当作缺失、多余或错误）**
 
-### A. 键保留，main 有意不引用
-- 激活码类、comingSoon 的键。
-- 教程类的键（tutorialButton / tutorialHint / tutorialChecking / tutorialCheckFailed / tutorialCount / tutorialLatest / tutorialChannelLink / tutorialRefresh / tutorialEmpty）：后端设置页顶部不放「使用教程」按钮（YouTube 图标），也不做教程视频列表相关的面板与后端。
-- marketPromo、aiRelayLabel、aiRelaySubscription、aiRelayOnDemand（上游已不引用，main 也不引用）。
+### A. 不保留（含键）
+- 激活：`activation*` 键、`comingSoon`、`/api/openbox/activation` 接口及调用
+- 教程：`tutorial*` 键、按钮、面板、后端
+- 推广：`marketPromo`、`aiRelay*`
+- 版本号（例外 B）改从内核卡片同源读取
+- 对账不算缺失，再出现即删
 
 ### B. 键保留，但 main 的显示或代码有意不同
 - 链式代理空状态：不显示「安格超市」链接。文案「没有住宅 IP？去 安格超市 买一个」改成「还没有链式代理。」；`ChainProxyManager.vue` 若出现 `chainProxyEmptyHintSuffix` 或该链接，删除这处引用，键保留。
 - 概览页顶部文案：
   - 「机场、VPS 安格超市 | 原生住宅 IP TOPIP」改为「Open-Box <本机安装版本>」，与后端设置内核卡片标题的版本号一致。
   - 「AI 中转站 · 订阅服务 SUPERDOOR | 按需付费 OPENDOOR」改为当前运行内核的版本号，与后端设置内核卡片完全一致。
-- 现状补充：订阅空状态同样不显示安格超市（`subscriptionEmptyHint`）；`subscriptionEmptyHintSuffix`、`marketName` 保留但不引用；`MarketLink.vue` 与 `constant/market.ts` 已删除。`verify-i18n.py` 的 `EMPTY_OK` 对 `chainProxyEmptyHintSuffix` 放行空值检查，`VALUE_DIFF_OK` 登记了 `subscriptionEmptyHint`。
 
 ### C. 整体不做：键、面板、后端、core 全部没有
 - 「业务优选」一切都不要：设置页「业务优选」卡、概览页「业务优选」统计卡、内核按连接证据选路，以及对应的接口、档案字段和三语键。
-- 按前缀识别，上游以后新增同类的键也不补：businessOverview*、businessPreference*、businessSettingsHelp*、businessReliabilityHalfLife、businessPerformanceTtl、bandwidthHelpCurrentBusiness。
-- ipTypeBusiness（商业宽带）与业务优选无关，照常按上游保留。
+- 按前缀识别，上游以后新增同类的键也不补：`businessOverview*`、`businessPreference*`、`businessSettingsHelp*`、`businessReliabilityHalfLife`、`businessPerformanceTtl`、`bandwidthHelpCurrentBusiness`。
+- `ipTypeBusiness`（商业宽带）与业务优选无关，照常按上游保留。
 - 核对键集和引用时，把以上键从「缺失」中剔除。
 
 ### D. 整体移除「客户端下载卡」
-- 范围：组件、接口、i18n 键（含 clientDownloadFastWith）、后端实现，不得有任何相关残留。
+- 范围：组件、接口、i18n 键（含 `clientDownloadFastWith`）、后端实现，不得有任何相关残留。
 - 核对键集和引用时，这些键同样从「缺失」中剔除。
 - 「已配对客户端」「共享给客户端」不属于 D，照常做。
 
@@ -75,19 +74,18 @@
 - 「节点端口」与「不进 FakeIP 的域名 fake-ip-filter」，功能、i18n 键及全部关联实现不得因对齐上游而被删除、覆盖或破坏。
 - 「节点端口」同时适用于 mihomo 与 sing-box 内核，两种内核下均须正常工作。
 - 「不进 FakeIP 的域名 fake-ip-filter」仅适用于 mihomo 内核，切到 sing-box 时卡片置灰。sing-box 配置中不存在对应规则属于预期设计，不是功能缺失，严禁补充。
-- 六条与上游不一致的语义（维护者已确认，不要「修正」）：左右栏一一对应、左栏随订阅实时同步、右栏保存后固定不变、失效节点只是不通、端口持久不按序号重算、监听 0.0.0.0 必须设认证。
 
 ### F. 整体不做：「添加 DNS」按钮（customDnsAdd）
 - 订阅、终端分流、链式代理三处自定义 DNS 保持单条，不加「添加 DNS」按钮、不支持备用 DNS。
-- customDnsAdd 键在简体、繁体、English 三语里都不要。对账时它不算缺失，再出现就删。
-- dnsUpstreamAdd（地区组、「DNS 设置」页）是另一个键，照常保留。
+- `customDnsAdd` 键在简体、繁体、English 三语里都不要。对账时它不算缺失，再出现就删。
+- `dnsUpstreamAdd`（地区组、「DNS 设置」页）是另一个键，照常保留。
 
 ### G. 整体不做：多 WAN 出口管理
 - 范围：上游 v0.1.512 起新增的多 WAN 出口管理整体不做。不实现候选 WAN/接口探测、mwan3/ubus/uci 读取、策略路由表/nftables 标记/Netlink 监听、WAN 出口绑定与自动切换、WAN 出口状态/摘要/事件、内核出口映射及备份导入后的 WAN 出口下发；不新增相关接口、面板、档案/备份字段和三语键。
-- 兼容：上游 profile / 备份带 wanExits、wanExitsConfig、preferredWan 等多 WAN 字段时忽略并剥离，不校验报错、不落库、不导出；现有备份导入不因它们失败。
+- 兼容：上游 profile / 备份带 `wanExits`、`wanExitsConfig`、`preferredWan` 等多 WAN 字段时忽略并剥离，不校验报错、不落库、不导出；现有备份导入不因它们失败。
 - 不属于 G、照常做：订阅代理出口与「无出口」提示胶囊；通用手动测速排队与状态反馈（多 WAN 定时计划/切网除外）；通用连接采集边界修复（多 WAN 出口摘要除外）；v0.1.521 其余性能项（多 WAN Netlink/Reconcile 除外）；现有 mwan3 兼容帮助文案保留，不代表实现多 WAN 管理。
-- 脚本里的无状态多 WAN 清理（openbox_clear_wan_rules）：照抄上游 530。它只删 Open-Box 受管的策略路由、nft 表并还原 sysctl，没有多 WAN 时什么也不做，不算实现多 WAN 管理。openwrt/initd/openbox、debian/bin/openbox-ctl、scripts/uninstall.sh、scripts/update.sh 四处必须逐字一致，并保留等价的一致性校验。G 的 grep 核对范围（panel/src backend core）不包含脚本，不受影响。
-- 核对：grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core 应无多 WAN 管理实现；上游以后出现多 WAN 三语键时加入 verify-i18n.py 的 MISSING_PREFIXES，不补三语。
+- 脚本里的无状态多 WAN 清理（`openbox_clear_wan_rules`）：照抄上游 530。它只删 Open-Box 受管的策略路由、nft 表并还原 sysctl，没有多 WAN 时什么也不做，不算实现多 WAN 管理。`openwrt/initd/openbox`、`debian/bin/openbox-ctl`、`scripts/uninstall.sh`、`scripts/update.sh` 四处必须逐字一致，并保留等价的一致性校验。G 的 grep 核对范围（panel/src backend core）不包含脚本，不受影响。
+- 核对：`grep -rn -E "wan-exits|wanExits|wanExitsConfig|preferredWan|mwan3Detected|mwan3Valid|multiWan|multi-wan" panel/src backend core` 应无多 WAN 管理实现；上游以后出现多 WAN 三语键时加入 `verify-i18n.py` 的 `MISSING_PREFIXES`，不补三语。
 - 原因：没有多 WAN / mwan3 真机可验证，WAN 切换与策略路由由 OpenWrt mwan3 / 系统网络层负责，不属于代理面板核心能力。
 
 ### H. 不设 LICENSE / 签名类强制限制
@@ -95,23 +93,22 @@
 - sha256 等完整性校验照常保留，不属于本条限制。
 - 527 的 Ed25519 验签、528 的验签工具兼容修复整体不做：不安装、不依赖、不提示安装 openssl-util（OpenSSL 3），不移植验签器选择、签名清单校验和“缺验签工具拒绝回退”的分支。
 - 组件按需升级、完整包升级、回退都不得以验签工具为前提，sha256 校验（含完整包的双镜像摘要确认）照常保留，报错文案里不提 openssl-util。
-- 注意：上游 530 的 prepare_go_component_update 里 `[ -n "$RELEASE_VERIFIER" ] || return 1` 这一行不能照抄，否则 main 的组件按需升级会失效。
+- 注意：上游 530 的 `prepare_go_component_update` 里 `[ -n "$RELEASE_VERIFIER" ] || return 1` 这一行不能照抄，否则 main 的组件按需升级会失效。
 - 脚本里的其他改动照常对齐；随包 Node 用的 `OPENSSL_CONF=/dev/null` 与本条无关，保留。
-- 同步上游时这几处不要改回：`.github/workflows/release-backend.yml` 的必备文件清单（不含 LICENSE）、`scripts/bundle-geodata.py` 的断言（不要求 LICENSE）、`backend/packaging/build-geodata.sh` 的 `ensure_license`（只提示不挡）、`backend/internal/api/activation`（无需激活）。
 
 ### I. 内核与 geodata 的实现差异
-- mihomo：上游直接改源码；main 为「官方源码 + 补丁集」（`scripts/kernels/mihomo/`）。
+- mihomo：上游直接改源码；main 为“官方源码 + 补丁集”（`scripts/kernels/mihomo/`）。
 - 业务优选：两个内核均已删除（例外 C）。
 - geodata：main 自行从 MetaCubeX 源码编译，version/date 与上游不同。
 - 其余（含版本、发布/安装/缓存格式）按对齐上游 v0.1.530 处理，另有例外的除外。
 
 ### J. 整体不做：排错工作台与 AnGe-Chrome
 - 范围：「排错」入口与工作台、实测浏览器 (AnGe-Chrome) 及其设置项、四层关联域名检查器、临时换节点、排错代理入站。面板、接口、后端、core、档案/备份字段和三语键全部不做，也不需要部署 AnGe-Chrome 容器。
-- 按前缀识别，上游以后新增同类的键也不补：troubleshoot*、angeChrome*。核对键集和引用时从「缺失」中剔除，并加入 verify-i18n.py 的 MISSING_PREFIXES。
-- 接口：/api/openbox/ange-chrome/*、/api/openbox/troubleshoot/* 不实现。
+- 按前缀识别，上游以后新增同类的键也不补：`troubleshoot*`、`angeChrome*`。核对键集和引用时从「缺失」中剔除，并加入 `verify-i18n.py` 的 `MISSING_PREFIXES`。
+- 接口：`/api/openbox/ange-chrome/*`、`/api/openbox/troubleshoot/*` 不实现。
 - 兼容：上游 profile / 备份带排错或 AnGe-Chrome 字段时忽略并剥离，不报错、不落库、不导出。
 - 527「清洗内部出站标签」：只为排错功能引入的标签不做；main 现有界面或日志也会出现的内部标签，照常对齐。
-- 核对：grep -rn -E "ange-chrome|angeChrome|api/openbox/troubleshoot" panel/src backend core 应无实现。
+- 核对：`grep -rn -E "ange-chrome|angeChrome|api/openbox/troubleshoot" panel/src backend core` 应无实现。
 
 除 A~J 外，main 没有其他自有键，也没有其他有意缺失的键；其余内容全部与上游对齐。
 
