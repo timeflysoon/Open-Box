@@ -35,6 +35,27 @@ func newSvc(t *testing.T) (*Service, string) {
 
 func ts(sec int) string { return time.Unix(1_700_000_000+int64(sec), 0).UTC().Format(time.RFC3339) }
 
+func TestSyncWithProxiesUsesSnapshotWithoutKernelCall(t *testing.T) {
+	s, _ := newSvc(t)
+	kernelCalls := 0
+	s.Kernel = func(context.Context) ([]singbox.KernelProxy, error) {
+		kernelCalls++
+		return nil, errors.New("不该再请求内核")
+	}
+	h, err := s.SyncWithProxies(context.Background(), []singbox.KernelProxy{
+		{Name: "HK", Type: "Shadowsocks", History: []singbox.KernelPoint{{Time: ts(10), Delay: 35}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kernelCalls != 0 {
+		t.Fatalf("SyncWithProxies 不应再调用 Kernel: %d", kernelCalls)
+	}
+	if len(h["HK"]) != 1 || h["HK"][0].Delay != 35 {
+		t.Fatalf("快照里的历史应合入: %+v", h)
+	}
+}
+
 func TestAddMergesSortsDedupsAndCaps(t *testing.T) {
 	s, _ := newSvc(t)
 	ctx := context.Background()

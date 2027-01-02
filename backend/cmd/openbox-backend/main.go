@@ -1593,6 +1593,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		},
 		Log: log,
 	}
+	// 在线热更新换完出站之后,选择可能随着新配置变了(或默认选择变了),让开关文件立刻跟一轮。
+	hotSvc.OnApplied = func(context.Context, hotapply.Result) { flipSync.Trigger() }
 
 	// 上游测试:写临时配置跑 `sing-box tools fetch`,按 462/511 的 fetch 失败文案与耗时返回;
 	// 代理侧的目标分流与节点出站在下面 penetration / generator 建好后接到同一个 Tester 上。
@@ -1933,6 +1935,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 				log.Warn("把选择写回档案默认出口失败", "error", err)
 			}
 		}
+		// 部署 / 热更新提交完选择后,内核此刻的选择可能已经变了:让 DNS 翻面开关立刻对一次。
+		flipSync.Trigger()
 		return nil
 	}
 	// 装配 sing-box 配置时带上内核此刻的节点选择(DNS 解析方向和热切换开关要和连接方向一致)。
@@ -2375,6 +2379,7 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		// 513:自动切换成功后失效旧延迟缓存，下一次自动组探测不再复用切换前的旧结果。
 		OnSwitched: func(_ context.Context, tags []string) {
 			latencyScheduler.InvalidateTags(tags)
+			flipSync.Trigger()
 		},
 	})
 	if p, err := failover.LoadPlan(failoverPlanPath); err != nil {
@@ -2904,7 +2909,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			}
 			return nil
 		},
-		record: func(message string) { deploySvc.Record(singbox.StageVerify, message) },
+		record:       func(message string) { deploySvc.Record(singbox.StageVerify, message) },
+		afterRestart: flipSync.Trigger,
 	}, kernelwatchdog.Options{Log: log})
 	// 部署在进行时在线更新让路(那次部署会把所有改动一起应用)
 	hotDeploying = deploySvc.Busy
@@ -3597,6 +3603,8 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 			// 513:手动切换同样失效相关旧延迟缓存，后续自动组探测不复用切换前结果。
 			latencyScheduler.InvalidateTags(failoverMgr.ExpandTags(tags))
 			failoverMgr.RefreshForTags(tags)
+			// 手动切换成功:让 DNS 方向开关立刻按新的选择翻面(原来靠 3 秒轮询,最长要等 3 秒)。
+			flipSync.Trigger()
 		}()
 		// 内核已经切换成功:立即把选择写入快照并保留同值待生效保护(进行中的热更新旧结果不能覆盖),
 		// 同时写回档案默认出口;2026-526 实测 .5 在 PUT 成功后快照 / 默认出口立刻生效。

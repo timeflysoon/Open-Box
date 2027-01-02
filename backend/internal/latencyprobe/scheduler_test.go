@@ -138,6 +138,19 @@ func TestTickProbesDueMembersAndRecordsHistory(t *testing.T) {
 	}
 }
 
+type snapshotHistory struct {
+	fakeHistory
+	snapshots int
+}
+
+func (f *snapshotHistory) SyncWithProxies(context.Context, []singbox.KernelProxy) (latencyhistory.History, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.syncs++
+	f.snapshots++
+	return latencyhistory.History{}, nil
+}
+
 func TestTickSkipsFreshKernelHistory(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
@@ -167,6 +180,36 @@ func TestTickSkipsFreshKernelHistory(t *testing.T) {
 	}
 	if got := s.DemandPerSec(); got != 0 { // 1/300=0.0033，按 511 保留两位为 0
 		t.Fatalf("demand after register=%v", got)
+	}
+}
+
+func TestTickPassesProxiesSnapshotToHistory(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	raw := `{"outbounds":[{"type":"urltest","tag":"auto","url":"http://test","interval":"300s","outbounds":["a"]}]}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1700000000, 0)
+	proxiesCalls := 0
+	h := &snapshotHistory{}
+	s := New(Options{
+		ConfigFile: func() string { return cfgPath },
+		Kernel:     func() (string, error) { return "sing-box", nil },
+		Proxies: func(context.Context) ([]singbox.KernelProxy, error) {
+			proxiesCalls++
+			return []singbox.KernelProxy{{Name: "a"}}, nil // 没有内核历史 → 到期探测,本轮应复用快照
+		},
+		History: h,
+		Now:     func() time.Time { return now },
+		Probe:   func(context.Context, ProbeRequest) (Outcome, error) { return Outcome{OK: true, Delay: 1, At: now}, nil },
+	})
+	s.Tick(context.Background())
+	if proxiesCalls != 1 {
+		t.Fatalf("一轮只应读一次内核 /proxies: %d", proxiesCalls)
+	}
+	if h.snapshots != 1 || h.syncs != 1 {
+		t.Fatalf("历史应复用本轮快照(snapshots=%d syncs=%d)", h.snapshots, h.syncs)
 	}
 }
 
@@ -203,9 +246,7 @@ func TestTickRecordsAutoGroupSample(t *testing.T) {
 		Kernel:     func() (string, error) { return "sing-box", nil },
 		Proxies: func(context.Context) ([]singbox.KernelProxy, error) {
 			calls++
-			if calls == 1 {
-				return nil, nil
-			}
+			// 本轮开头的快照就带自动组当前选择;探测不会再改组选择,补组样本应复用它。
 			return []singbox.KernelProxy{{Name: "auto", Type: "URLTest", Now: "a"}}, nil
 		},
 		History: h,
@@ -215,6 +256,9 @@ func TestTickRecordsAutoGroupSample(t *testing.T) {
 		},
 	})
 	s.Tick(context.Background())
+	if calls != 1 {
+		t.Fatalf("一轮只应读一次内核 /proxies: %d", calls)
+	}
 	byName := map[string]latencyhistory.Input{}
 	for _, in := range h.adds {
 		byName[in.Name] = in

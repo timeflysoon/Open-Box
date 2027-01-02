@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -339,4 +340,95 @@ func TestFlipSyncerReflowErrorRollsBackAndRetries(t *testing.T) {
 	if f.flushed != 1 {
 		t.Fatalf("成功后才清缓存:flushed=%d", f.flushed)
 	}
+}
+
+// Run 平时不靠高频轮询:选择变化由 Trigger 立刻触发, Interval 只是长远兜底。
+func TestFlipSyncerRunTriggerChecksImmediately(t *testing.T) {
+	dir := t.TempDir()
+	var mu sync.Mutex
+	sel := map[string]any{"a": "b"}
+	flags := map[string]bool{"obflip-aaa": true}
+	builtCh := make(chan int, 8)
+	changedCh := make(chan struct{}, 8)
+	builds := 0
+	s := &FlipSyncer{
+		Selections: func(context.Context) (map[string]any, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			cp := make(map[string]any, len(sel))
+			for k, v := range sel {
+				cp[k] = v
+			}
+			return cp, nil
+		},
+		Build: func(context.Context) (*Built, error) {
+			mu.Lock()
+			n := builds
+			builds++
+			cp := make(map[string]bool, len(flags))
+			for k, v := range flags {
+				cp[k] = v
+			}
+			mu.Unlock()
+			builtCh <- n
+			return &Built{FlipFlags: cp}, nil
+		},
+		Config:      func() (map[string]any, error) { return flipCfg(dir), nil },
+		AfterChange: func(context.Context) { changedCh <- struct{}{} },
+		Interval:    time.Hour, // 确保下面这次重装配只能由 Trigger 触发,等不到定时轮询
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Run(ctx)
+	}()
+	waitBuild := func(want int) {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case got := <-builtCh:
+				if got == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("等待第 %d 次装配超时", want+1)
+			}
+		}
+	}
+	waitChange := func() {
+		t.Helper()
+		select {
+		case <-changedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("等待开关文件重写超时")
+		}
+	}
+	waitBuild(0)
+	waitChange()
+	if readFlag(t, dir, "obflip-aaa.json") != flipFlagOnSource {
+		t.Fatal("第一次应写出开状态")
+	}
+	mu.Lock()
+	sel = map[string]any{"a": "c"}
+	flags = map[string]bool{"obflip-aaa": false}
+	mu.Unlock()
+	s.Trigger()
+	waitBuild(1)
+	waitChange()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run 没有在 ctx 取消后退出")
+	}
+	if readFlag(t, dir, "obflip-aaa.json") != flipFlagOffSource {
+		t.Fatal("Trigger 后应立即按新选择写出关状态")
+	}
+}
+
+func TestFlipSyncerNilTriggerDoesNotPanic(t *testing.T) {
+	var nilSync *FlipSyncer
+	nilSync.Trigger() // 不得 panic
 }

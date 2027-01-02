@@ -100,6 +100,8 @@ type Service struct {
 
 	Track NodeTracker
 	Log   *slog.Logger
+	// OnApplied 在一轮在线更新真正应用成功(OK 且不是 Skipped)之后调用;可为 nil。
+	OnApplied func(ctx context.Context, r Result)
 
 	// Debounce 是攒批时长,默认 1.5 秒(上游 debounceMs;保存一次订阅会连着写好几处)。
 	Debounce time.Duration
@@ -215,6 +217,9 @@ func (s *Service) Run(ctx context.Context) Result {
 			s.log().Warn("[hot] 出站没能在线更新(" + firstNonEmpty(last.Message, last.Reason) + "),要重启内核才生效")
 		}
 		if !s.again.Load() {
+			if last.OK && last.Skipped == "" && s.OnApplied != nil {
+				s.OnApplied(ctx, last)
+			}
 			return last
 		}
 	}

@@ -27,6 +27,8 @@ type kernelWatchdogAdapter struct {
 	fuse func(ctx context.Context) error
 	// record 把熔断结论写回最近一次部署状态。
 	record func(message string)
+	// afterRestart 在自动拉起内核成功后调用(让 DNS 翻面开关和选择快照立刻对齐新内核)。
+	afterRestart func()
 }
 
 func (a kernelWatchdogAdapter) Running(ctx context.Context) (bool, error) {
@@ -56,6 +58,9 @@ func (a kernelWatchdogAdapter) Restart(ctx context.Context) error {
 			return errors.New(res.Stderr)
 		}
 		return errors.New("重启内核失败")
+	}
+	if a.afterRestart != nil {
+		a.afterRestart()
 	}
 	return nil
 }

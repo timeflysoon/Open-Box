@@ -312,59 +312,65 @@ func (s *Scheduler) Tick(ctx context.Context) {
 		resByUnit[coordKey(in.Name, in.URL, in.Expected)] = in
 	}
 	if len(groups) > 0 && len(resByUnit) > 0 {
-		if latest, err := s.opts.Proxies(ctx); err == nil {
-			nowByName := map[string]string{}
-			proxyByName := map[string]singbox.KernelProxy{}
-			for _, p := range latest {
-				nowByName[p.Name] = p.Now
-				proxyByName[p.Name] = p
+		// 复用本轮开头读到的 /proxies 快照(探测不会改选择),不再为补组样本多问一次内核。
+		nowByName := map[string]string{}
+		proxyByName := map[string]singbox.KernelProxy{}
+		for _, p := range proxies {
+			nowByName[p.Name] = p.Now
+			proxyByName[p.Name] = p
+		}
+		for _, g := range groups {
+			if strings.TrimSpace(g.URL) == "" || len(g.Members) == 0 {
+				continue
 			}
-			for _, g := range groups {
-				if strings.TrimSpace(g.URL) == "" || len(g.Members) == 0 {
-					continue
-				}
-				// 内核自己已有该组历史时,后面的 Sync 会带着 url/expected 记一笔,不在这里重复记。
-				if gp, ok := proxyByName[g.Tag]; ok && len(gp.History) > 0 {
-					continue
-				}
-				selected := nowByName[g.Tag]
-				if selected == "" {
-					continue
-				}
-				key := coordKey(selected, g.URL, g.Expected)
-				in, ok := resByUnit[key]
-				if !ok {
-					s.mu.Lock()
-					out, has := s.latest[key]
-					s.mu.Unlock()
-					if has && !out.At.IsZero() {
-						in = latencyhistory.Input{Name: selected, Time: out.At.UTC().Format(time.RFC3339Nano), URL: g.URL, Expected: g.Expected}
-						if out.OK {
-							in.Delay = out.Delay
-						} else {
-							in.Reason = storedReason(out.Reason)
-						}
-					} else if p, hasP := proxyByName[selected]; hasP && len(p.History) > 0 {
-						last := p.History[len(p.History)-1]
-						in = latencyhistory.Input{Name: selected, Time: last.Time, Delay: last.Delay, URL: g.URL, Expected: g.Expected}
-						if last.Delay <= 0 {
-							in.Reason = "timeout"
-						}
+			// 内核自己已有该组历史时,后面的 Sync 会带着 url/expected 记一笔,不在这里重复记。
+			if gp, ok := proxyByName[g.Tag]; ok && len(gp.History) > 0 {
+				continue
+			}
+			selected := nowByName[g.Tag]
+			if selected == "" {
+				continue
+			}
+			key := coordKey(selected, g.URL, g.Expected)
+			in, ok := resByUnit[key]
+			if !ok {
+				s.mu.Lock()
+				out, has := s.latest[key]
+				s.mu.Unlock()
+				if has && !out.At.IsZero() {
+					in = latencyhistory.Input{Name: selected, Time: out.At.UTC().Format(time.RFC3339Nano), URL: g.URL, Expected: g.Expected}
+					if out.OK {
+						in.Delay = out.Delay
 					} else {
-						continue
+						in.Reason = storedReason(out.Reason)
 					}
+				} else if p, hasP := proxyByName[selected]; hasP && len(p.History) > 0 {
+					last := p.History[len(p.History)-1]
+					in = latencyhistory.Input{Name: selected, Time: last.Time, Delay: last.Delay, URL: g.URL, Expected: g.Expected}
+					if last.Delay <= 0 {
+						in.Reason = "timeout"
+					}
+				} else {
+					continue
 				}
-				in.Name = g.Tag
-				in.Node = selected
-				in.URL = g.URL
-				in.Expected = g.Expected
-				results = append(results, in)
 			}
+			in.Name = g.Tag
+			in.Node = selected
+			in.URL = g.URL
+			in.Expected = g.Expected
+			results = append(results, in)
 		}
 	}
 
 	if s.opts.History != nil {
-		_, _ = s.opts.History.Sync(ctx)
+		// 本轮开头已经读过内核 /proxies;直接把这份快照交给延迟历史,不再重复请求一次内核。
+		if ph, ok := s.opts.History.(interface {
+			SyncWithProxies(context.Context, []singbox.KernelProxy) (latencyhistory.History, error)
+		}); ok {
+			_, _ = ph.SyncWithProxies(ctx, proxies)
+		} else {
+			_, _ = s.opts.History.Sync(ctx)
+		}
 		if len(results) > 0 {
 			_, _ = s.opts.History.Add(ctx, results)
 		}

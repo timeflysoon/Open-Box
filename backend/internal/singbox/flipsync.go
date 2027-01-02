@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
@@ -19,7 +20,8 @@ import (
 // 开关却没人翻面——于是连接走代理、域名却仍由直连 DNS 解析,境外域名拿到被污染的真实地址,
 // 终端连过去超时。上游由 Node 端在选择变化时重写开关文件,自研版此前只在部署时写。
 //
-// 做法:每隔 Interval 读一次内核各 selector 组的当前选择(一次本机 GET /proxies,很轻),
+// 做法:平时由选择变化事件(Trigger:代理页手动切换、故障转移自动切换、在线热更新完成)立即触发一次检查;
+// 另外每隔 Interval 做一次兜底检查(防止漏掉外部改选择/内核重启)。检查只读一次本机 GET /proxies,
 // 只在选择和上次不同(或刚启动、内核刚起来)时才重新装配,把新的开关状态写回已部署配置引用的开关文件;
 // 有文件真的变了,再重算 dnsmasq 的转发名单(见 DNSForward)、清一次 DNS 缓存。
 type FlipSyncer struct {
@@ -55,14 +57,16 @@ type FlipSyncer struct {
 	// SnapshotDNS 在改 DNS 转发前捕获接管现场,失败时恢复。
 	SnapshotDNS func(ctx context.Context) (func(context.Context) error, error)
 
-	// Interval 是检查间隔,默认 3 秒;失败后退避 Backoff,默认 30 秒。
+	// Interval 是兜底检查间隔,默认 5 分钟;选择变化由 Trigger 立即触发,失败后退避 Backoff,默认 30 秒。
 	Interval time.Duration
 	Backoff  time.Duration
 	Log      *slog.Logger
 
-	last      string
-	holdUntil time.Time
-	now       func() time.Time // 测试用
+	trigger     chan struct{}
+	triggerOnce sync.Once
+	last        string
+	holdUntil   time.Time
+	now         func() time.Time // 测试用
 }
 
 func (s *FlipSyncer) clock() time.Time {
@@ -88,20 +92,39 @@ func (s *FlipSyncer) hold(msg string, err error) {
 	}
 }
 
+func (s *FlipSyncer) signal() chan struct{} {
+	s.triggerOnce.Do(func() { s.trigger = make(chan struct{}, 1) })
+	return s.trigger
+}
+
+// Trigger 让正在 Run 的同步器尽快做一次检查(非阻塞,多次触发合并成一次)。
+// 选择切换/自动切换/热更新完成时调用;没在 Run 时触发会留给第一次 Run 立刻再检查一次。
+func (s *FlipSyncer) Trigger() {
+	if s == nil {
+		return
+	}
+	select {
+	case s.signal() <- struct{}{}:
+	default:
+	}
+}
+
 // Run 一直运行到 ctx 取消。
 func (s *FlipSyncer) Run(ctx context.Context) {
 	iv := s.Interval
 	if iv <= 0 {
-		iv = 3 * time.Second
+		iv = 5 * time.Minute
 	}
 	t := time.NewTicker(iv)
 	defer t.Stop()
+	trig := s.signal()
 	for {
 		s.Tick(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-trig:
 		}
 	}
 }

@@ -306,6 +306,15 @@ func (s *Service) Sync(ctx context.Context) (History, error) {
 			kernelOK = true
 		}
 	}
+	return s.syncWithProxies(ctx, proxies, kernelOK)
+}
+
+// SyncWithProxies 用调用方刚读到的内核代理快照合入历史,不再单独请求一次内核(后台调度器已经读过)。
+func (s *Service) SyncWithProxies(ctx context.Context, proxies []singbox.KernelProxy) (History, error) {
+	return s.syncWithProxies(ctx, proxies, true)
+}
+
+func (s *Service) syncWithProxies(ctx context.Context, proxies []singbox.KernelProxy, kernelOK bool) (History, error) {
 	var out History
 	type testInfo struct{ url, expected string }
 	trimTest := func(u, exp string) testInfo {
