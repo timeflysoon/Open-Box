@@ -27,6 +27,8 @@ func (s *Service) buildReplaceWithReserved(ctx context.Context, cur, in map[stri
 			file[k] = Clone(v)
 		}
 	}
+	// 例外 G/J：旧备份/上游备份带来的字段一律忽略并剥离，不参与校验也不落库。
+	StripExcludedFields(file)
 	clean := prepare(cur, file)
 	if err := checkLegacyPatch(clean); err != nil {
 		return nil, &ValidationError{Msg: err.Error()}

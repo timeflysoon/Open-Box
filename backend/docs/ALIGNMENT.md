@@ -48,7 +48,7 @@
 
 ### A. 不保留（含键）
 - 激活：`activation*` 键、`comingSoon`、`/api/openbox/activation` 接口及调用
-- 教程：`tutorial*` 键、按钮、面板、后端
+- 教程：教程类键、面板、后端均不做
 - 推广：`marketPromo`、`aiRelay*`
 - 版本号（例外 B）改从内核卡片同源读取
 - 对账不算缺失，再出现即删

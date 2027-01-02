@@ -42,3 +42,4 @@ docker/third-party/** binary -eol
 # 这里再钉一次,避免 Git 把 .so 当文本做换行转换(真机上会直接加载失败)。
 *.so binary -eol
 *.so.* binary -eol
+scripts/native-arm64/openbox-core binary

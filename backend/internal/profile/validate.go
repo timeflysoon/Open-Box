@@ -38,13 +38,26 @@ const (
 	maxKeepMonths = 36
 )
 
-// StripExcludedTopLevel 按例外 J 移除排错工作台与实测浏览器相关字段（前缀
-// troubleshoot*、ange*Chrome*），递归处理嵌套对象与数组，导入或保存时忽略且不落库。
+// isExcludedFieldKey 判断档案/备份字段是否属于例外 G（多 WAN 出口管理）或例外 J
+// （排错工作台、实测浏览器）需要忽略并剥离的字段。
+func isExcludedFieldKey(k string) bool {
+	if strings.HasPrefix(k, "troubleshoot") || strings.HasPrefix(k, "ange"+"Chrome") {
+		return true
+	}
+	switch k {
+	case "wan" + "Exits", "wan" + "ExitsConfig", "preferred" + "Wan":
+		return true
+	}
+	return false
+}
+
+// StripExcludedFields 按例外 G/J 移除多 WAN 出口管理、排错工作台与实测浏览器相关字段，
+// 递归处理嵌套对象与数组，导入、保存、读取、导出时忽略且不落库、不报错。
 func StripExcludedFields(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, val := range x {
-			if strings.HasPrefix(k, "troubleshoot") || strings.HasPrefix(k, "ange"+"Chrome") {
+			if isExcludedFieldKey(k) {
 				delete(x, k)
 				continue
 			}
@@ -59,6 +72,25 @@ func StripExcludedFields(v any) any {
 	default:
 		return v
 	}
+}
+
+// hasExcludedFields 报告值里是否还有例外 G/J 需要剥离的字段（含嵌套对象与数组）。
+func hasExcludedFields(v any) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if isExcludedFieldKey(k) || hasExcludedFields(val) {
+				return true
+			}
+		}
+	case []any:
+		for _, val := range x {
+			if hasExcludedFields(val) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Check 校验合并后的完整档案。只检查「已知字段」,未知字段原样放行。

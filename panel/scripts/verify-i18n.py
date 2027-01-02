@@ -7,7 +7,7 @@
   3. 不许有空值、顶层重复键;
   4. zh-tw 不许混入简体、zh 不许整段是繁体(用特征字计数兜底)。
 
-给了 --upstream 时再比对上游三份语言包,差异必须落在例外 A~I 或 i18n-pending.txt 里,
+给了 --upstream 时再比对上游三份语言包,差异必须落在例外 A~J 或 i18n-pending.txt 里,
 否则以退出码 1 报错——这是防「键集悄悄漂移」的闸门,不是报告工具。比对之前先验上游那三份
 本身(繁简特征 + 不许两份内容相同),避免把解压错的包当成上游基准。
 
@@ -62,7 +62,7 @@ EMPTY_OK = {"chainProxyEmptyHintSuffix"}
 # 例外 E:main 独有,上游没有。
 EXTRA_PREFIXES = ("dnsFakeIpFilter", "nodePort")
 # 例外 B:值有意不同——两处「不显示安格超市」把句子改短了,见 ALIGNMENT 第 3 节 B。
-# 例外 G:apiKeysModules.subscriptions.desc 去掉「多 WAN 出口配置」,见 ALIGNMENT 第 3 节 H。
+# 例外 G:apiKeysModules.subscriptions.desc 去掉「多 WAN 出口配置」,见 ALIGNMENT 第 3 节 G。
 VALUE_DIFF_OK = {"chainProxyEmptyHint", "subscriptionEmptyHint", "apiKeysModules.subscriptions.desc"}
 
 # 语言特征字:用来抓「简中包被繁体覆盖」这类事故。

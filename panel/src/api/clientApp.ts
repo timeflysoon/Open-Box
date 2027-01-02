@@ -405,19 +405,3 @@ export interface OpenboxActivation {
 }
 
 export const fetchActivation = () => requestJson<OpenboxActivation>('/api/openbox/activation')
-
-export const activate = (code: string, left: string, right: string) =>
-  requestJson<OpenboxActivation>('/api/openbox/activation', {
-    method: 'POST',
-    body: JSON.stringify({ code, left, right }),
-  })
-
-// 已经激活时改两边的文字,不用再输激活码
-export const updateActivationText = (left: string, right: string) =>
-  requestJson<OpenboxActivation>('/api/openbox/activation', {
-    method: 'PUT',
-    body: JSON.stringify({ left, right }),
-  })
-
-export const deactivate = () =>
-  requestJson<OpenboxActivation>('/api/openbox/activation', { method: 'DELETE' })

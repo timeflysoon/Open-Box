@@ -185,6 +185,7 @@ func effective(stored map[string]any) map[string]any {
 	normalizeUnlockPolicyFields(eff)
 	renameCustomURL(eff)
 	dropRemovedKeys(eff)
+	StripExcludedFields(eff)
 	return eff
 }
 
@@ -404,7 +405,7 @@ func (s *Service) Get(ctx context.Context) (map[string]any, error) {
 	eff := effective(stored)
 	migrated := s.migrate(ctx, eff)
 	urlFixed := s.fixLegacyTestURL(eff)
-	if migrated || urlFixed || hasRemovedKey(stored) {
+	if migrated || urlFixed || hasRemovedKey(stored) || hasExcludedFields(stored) {
 		return s.Patch(ctx, map[string]any{}) // 在锁里重新迁移并落盘
 	}
 	if c := s.cache; c != nil {
@@ -482,6 +483,11 @@ func normalizeUnlockPolicyFields(eff map[string]any) {
 
 func (s *Service) Patch(ctx context.Context, patch map[string]any) (map[string]any, error) {
 	s.repairLegacyDefaults()
+	if patch == nil {
+		patch = map[string]any{}
+	}
+	patch = Clone(patch).(map[string]any)
+	StripExcludedFields(patch)
 	// 530 routing 乐观并发:expectedRevision 只用于比较，不写进档案。
 	expectedRevision := ""
 	if rm, ok := patch["routing"].(map[string]any); ok {

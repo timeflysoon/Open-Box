@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,6 +147,55 @@ func TestImportReplacesExistingAndAppendKeepsIt(t *testing.T) {
 	recs, _, _ = dst.subs.Dump(ctx)
 	if len(recs) != 1 || recs[0].Name != "来自备份" {
 		t.Fatalf("覆盖后只该剩备份里的订阅: %+v", recs)
+	}
+}
+
+func TestBackupImportStripsExcludedProfileFieldsAndExportClean(t *testing.T) {
+	ctx := context.Background()
+	e := newRealEnv(t)
+	file := &ImportFile{
+		Format: Format, Version: f64(1),
+		Profile: map[string]any{
+			"ipv6":          true,
+			"wan" + "Exits": []any{map[string]any{"wanId": "wan1"}},
+			"wan" + "ExitsConfig": map[string]any{
+				"enabled": true,
+				"nodeOverrides": []any{map[string]any{
+					"match": map[string]any{"tag": "n1"}, "preferred" + "Wan": "wan1",
+				}},
+			},
+			"dns": map[string]any{
+				"mode":            "hijack",
+				"troubleshoot":    map[string]any{"enabled": true},
+				"ange" + "Chrome": map[string]any{"url": "http://example.invalid"},
+				"list":            []any{map[string]any{"troubleshootA": 1, "preferred" + "Wan": "wan2", "keep": true}},
+			},
+		},
+		Groups: []any{},
+	}
+	res, err := e.svc.Import(ctx, file, subs.RestoreReplace)
+	if err != nil {
+		t.Fatalf("带排除字段的备份导入不应报错: %v", err)
+	}
+	if !res.OK || !res.Imported.Profile {
+		t.Fatalf("导入结果不对: %+v", res)
+	}
+	got, err := e.svc.Export(ctx, Options{Subscriptions: true, ChainProxies: true, ClientRoutes: true, Servers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := jsonOf(t, got)
+	for _, k := range []string{"wan" + "Exits", "wan" + "ExitsConfig", "preferred" + "Wan", "troubleshoot", "ange" + "Chrome"} {
+		if strings.Contains(text, `"`+k) {
+			t.Errorf("导入后再导出仍有字段 %q 残留: %s", k, text)
+		}
+	}
+	dns := got.Profile["dns"].(map[string]any)
+	if dns["mode"] != "hijack" {
+		t.Fatalf("普通字段应保留: %v", dns)
+	}
+	if item := dns["list"].([]any)[0].(map[string]any); item["keep"] != true {
+		t.Fatalf("普通嵌套字段应保留: %v", item)
 	}
 }
 

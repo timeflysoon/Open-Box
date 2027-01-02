@@ -44,6 +44,7 @@ func (s *Service) updateProfileStorage(dst *map[string]any, fn func() error) err
 		if err := fn(); err != nil {
 			return err
 		}
+		StripExcludedFields(*dst)
 		sealed := Clone(*dst).(map[string]any)
 		if err := s.sealServersInPlace(sealed); err != nil {
 			return err
@@ -71,6 +72,7 @@ func (s *Service) updateProfileStorageIfChanged(dst *map[string]any, fn func() (
 			if err != nil || !changed {
 				return false, err
 			}
+			StripExcludedFields(*dst)
 			sealed := Clone(*dst).(map[string]any)
 			if err := s.sealServersInPlace(sealed); err != nil {
 				return false, err
@@ -87,6 +89,9 @@ func (s *Service) updateProfileStorageIfChanged(dst *map[string]any, fn func() (
 			return err
 		}
 		out = changed
+		if changed {
+			StripExcludedFields(*dst)
+		}
 		return nil
 	})
 	return out, err

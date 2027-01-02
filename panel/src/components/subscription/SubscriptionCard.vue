@@ -359,7 +359,7 @@ const usageInfo = computed(() => {
 
 // 521:标题行优先保障订阅名称的显示宽度。用隐藏的 sizer 量名称自然宽,
 // 给名称 span 设 minWidth=min(自然宽,64px);窄屏时操作按钮那行才单独换行占满。
-// 上游 521 同时会在空间不足时隐藏多 WAN 出口胶囊,那属于例外 H(多 WAN 出口管理),
+// 上游 521 同时会在空间不足时隐藏多 WAN 出口胶囊,那属于例外 G(多 WAN 出口管理),
 // 这里不引入任何多 WAN 字段/UI,只保留通用的名称宽度保护。
 const NAME_FLOOR_PX = 64
 const titleRowRef = ref<HTMLElement>()

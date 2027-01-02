@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# 例外 A~G 里「上游引用、main 有意不引用」的键。标签必须写准:2026-12-10 自查时
+# 例外 A~J 里「上游引用、main 有意不引用」的键。标签必须写准:2026-12-10 自查时
 # 脚本把 clientDownload 也标成「例外C」、A 类的 activation/tutorial 干脆不标,
 # 结果人工照抄标签,把 A 算进「缺键」、把 C 数成 46、D 漏掉。分类错了比不分类更坏。
 REF_EXCEPTIONS = (
@@ -29,7 +29,9 @@ REF_EXCEPTIONS = (
     ("C", ("businessOverview", "businessPreference", "businessSettingsHelp",
            "businessReliabilityHalfLife", "businessPerformanceTtl", "bandwidthHelpCurrentBusiness")),
     ("D", ("clientDownload",)),
-    ("G", ("customDnsAdd",)),
+    ("F", ("customDnsAdd",)),
+    ("G", ("wanExit",)),
+    ("J", ("troubleshoot", "angeChrome")),
 )
 
 

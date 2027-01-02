@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/timeflysoon/Open-Box/backend/internal/nodegroups"
+	"github.com/timeflysoon/Open-Box/backend/internal/profile"
 	"github.com/timeflysoon/Open-Box/backend/internal/store"
 	"github.com/timeflysoon/Open-Box/backend/internal/sub"
 	"github.com/timeflysoon/Open-Box/backend/internal/subs"
@@ -188,6 +189,10 @@ func (s *Service) Export(ctx context.Context, opts Options) (*Backup, error) {
 	prof, err := s.Profiles.Get(ctx)
 	if err != nil {
 		return nil, wrap("档案", err)
+	}
+	if prof != nil {
+		prof = profile.Clone(prof).(map[string]any)
+		profile.StripExcludedFields(prof)
 	}
 	groups, err := s.Groups.Groups(ctx)
 	if err != nil {

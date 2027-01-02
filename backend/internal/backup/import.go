@@ -177,6 +177,11 @@ func (s *Service) Import(ctx context.Context, f *ImportFile, mode subs.RestoreMo
 	if err := checkFile(f, mode); err != nil {
 		return nil, err
 	}
+	// 例外 G/J：备份里的多 WAN、排错、AnGe-Chrome 字段导入时忽略并剥离。
+	if f.Profile != nil {
+		f.Profile = profile.Clone(f.Profile).(map[string]any)
+		profile.StripExcludedFields(f.Profile)
+	}
 	if len(f.ContentFilter) > 0 {
 		if s.ContentFilter == nil {
 			return nil, bad("内容过滤:内容过滤未接入")
