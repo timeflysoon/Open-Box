@@ -3025,6 +3025,21 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 	}
 	// 虚拟终端的实例(sysres 要按它的 MAC 把测试用的假终端排掉,terminal-test 也用它)
 	vterm := &system.VTermNet{Run: system.ExecRunner}
+	// 活跃终端缓存只包住 sysres 的 /connections 来源：1 秒 TTL、并发合并。
+	// 路由测试、站点延迟等仍直接调 kctl.Connections，保持实时取。
+	terminalSourcesCache := sysres.NewTerminalSourceCache(0, func(ctx context.Context) ([]sysres.TerminalSource, error) {
+		snap, err := kctl.Connections(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]sysres.TerminalSource, 0, len(snap.Conns))
+		for _, c := range snap.Conns {
+			out = append(out, sysres.TerminalSource{
+				IP: c.Source, MAC: c.SourceMAC, Inbound: c.Inbound, InboundName: c.InboundName,
+			})
+		}
+		return out, nil
+	})
 
 	// 口径照上游的采集器:后台每秒采一次,请求拿缓存(CPU 使用率的窗口就是这 1 秒;按请求现算时窗口会变成
 	// 前端 2 秒的轮询间隔,尖峰被摊平一倍)。ConfigFile 让「Open-Box 常驻内存」只算真的在跑本配置的那个内核进程,
@@ -3051,21 +3066,10 @@ func newApp(cfg system.Config, log *slog.Logger) (*server.Server, func(ctx conte
 		},
 		// 完整版:带上入站名与连接自带的来源 MAC。上游按入站名排掉面板自己的连接(panel-in)
 		// 和路由测试的探针连接(openbox-probe*),并按 MAC 把同一台设备的 IPv4 / IPv6 合成一台。
-		TerminalSources: func(ctx context.Context) ([]sysres.TerminalSource, error) {
-			snap, err := kctl.Connections(ctx)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]sysres.TerminalSource, 0, len(snap.Conns))
-			for _, c := range snap.Conns {
-				out = append(out, sysres.TerminalSource{
-					IP: c.Source, MAC: c.SourceMAC, Inbound: c.Inbound, InboundName: c.InboundName,
-				})
-			}
-			return out, nil
-		},
-		Neighbors:  neighbors,
-		LocalAddrs: sysres.LocalAddrs,
+		// 只给 sysres 的活跃终端加 1 秒缓存并合并并发请求；路由测试/站点延迟仍实时取。
+		TerminalSources: terminalSourcesCache.Get,
+		Neighbors:       neighbors,
+		LocalAddrs:      sysres.LocalAddrs,
 		// 虚拟终端的 MAC 固定是 VTermMAC，等于 sysres 已无条件排除的 probeIfMAC；
 		// 之前每次采样都调 vterm.CurrentMAC(exec 一次 ip)是重复工作且每秒白耗 CPU。
 	}
