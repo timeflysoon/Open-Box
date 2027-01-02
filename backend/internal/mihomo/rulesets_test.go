@@ -362,3 +362,49 @@ func TestProvidersLoadedByMihomo(t *testing.T) {
 		}
 	}
 }
+
+func TestConverterReturnsRuleShape(t *testing.T) {
+	fs := newMemFS()
+	var calls []string
+	c := newConverter(fs, map[string]string{
+		"/geo/geoip-cn.srs":   `{"version":3,"rules":[{"ip_cidr":["1.0.1.0/24","240e::/18"]}]}`,
+		"/geo/geosite-cn.srs": `{"version":3,"rules":[{"domain_suffix":["cn","qq.com"]}]}`,
+	}, &calls)
+	res, err := c.Convert(context.Background(), []string{"geoip-cn", "geosite-cn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip, ok := res.Shapes["geoip-cn"]
+	if !ok || len(ip.CIDRs) != 2 || ip.CIDRs[0] != "1.0.1.0/24" || ip.CIDRs[1] != "240e::/18" {
+		t.Errorf("geoip-cn 形状不对: %+v (存在=%v)", ip, ok)
+	}
+	geo, ok := res.Shapes["geosite-cn"]
+	if !ok || len(geo.CIDRs) != 0 || len(geo.DomainKeys) != 1 || geo.DomainKeys[0] != "domain_suffix" {
+		t.Errorf("geosite-cn 形状不对: %+v (存在=%v)", geo, ok)
+	}
+}
+
+func TestShapeWithPreloadedSkipsBase(t *testing.T) {
+	baseCalls := 0
+	base := func(context.Context, string) (RuleShape, error) {
+		baseCalls++
+		return RuleShape{CIDRs: []string{"9.9.9.0/24"}, DomainKeys: []string{}, OtherKeys: []string{}}, nil
+	}
+	pre := map[string]RuleShape{
+		"geoip-cn": {CIDRs: []string{"1.0.1.0/24"}, DomainKeys: []string{}, OtherKeys: []string{}},
+	}
+	f := shapeWithPreloaded(base, pre)
+	sh, err := f(context.Background(), "geoip-cn")
+	if err != nil || len(sh.CIDRs) != 1 || sh.CIDRs[0] != "1.0.1.0/24" || baseCalls != 0 {
+		t.Errorf("应命中预载形状且不调 base: %+v err=%v baseCalls=%d", sh, err, baseCalls)
+	}
+	sh, err = f(context.Background(), "geoip-other")
+	if err != nil || len(sh.CIDRs) != 1 || sh.CIDRs[0] != "9.9.9.0/24" || baseCalls != 1 {
+		t.Errorf("未知 tag 应回退 base: %+v err=%v baseCalls=%d", sh, err, baseCalls)
+	}
+	if f2 := shapeWithPreloaded(nil, pre); f2 != nil {
+		if _, err := f2(context.Background(), "geoip-other"); err == nil || !strings.Contains(err.Error(), "没有取规则集形状的方法") {
+			t.Errorf("base 为空应报没有形状方法: %v", err)
+		}
+	}
+}

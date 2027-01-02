@@ -127,10 +127,13 @@ type providerCacheEntry struct {
 	target      string
 }
 
-// Converted 是 Convert 的结果:每个规则集名对应的 provider,和它的类别(domain / ipcidr)。
+// Converted 是 Convert 的结果:每个规则集名对应的 provider、它的类别(domain / ipcidr),
+// 以及本次由还原源码顺手算出的规则集形状(Shapes)。入口旁路要用同一份形状时直接复用,
+// 不再对同一份 .srs 再跑一次 `sing-box rule-set decompile`。
 type Converted struct {
 	Providers map[string]Provider
 	Kinds     map[string]string
+	Shapes    map[string]RuleShape
 }
 
 func randomHex(n int) string {
@@ -145,7 +148,7 @@ func randomHex(n int) string {
 // 不认得的名字报「mihomo 不支持规则集 X」,转换失败报「mihomo 规则集 X 转换失败:原因」;出错即停。
 // 还原用的临时 JSON 放在 RulesDir 下的隐藏文件里,无论成败都会删掉。
 func (c *Converter) Convert(ctx context.Context, tags []string) (*Converted, error) {
-	out := &Converted{Providers: map[string]Provider{}, Kinds: map[string]string{}}
+	out := &Converted{Providers: map[string]Provider{}, Kinds: map[string]string{}, Shapes: map[string]RuleShape{}}
 	if err := c.FS.MkdirAll(c.RulesDir); err != nil {
 		return nil, err
 	}
@@ -157,48 +160,56 @@ func (c *Converter) Convert(ctx context.Context, tags []string) (*Converted, err
 		if !ok {
 			return nil, fmt.Errorf("mihomo 不支持规则集 %s", tag)
 		}
-		p, err := c.convertOne(ctx, tag, kind)
+		p, shape, err := c.convertOne(ctx, tag, kind)
 		if err != nil {
 			return nil, fmt.Errorf("mihomo 规则集 %s 转换失败：%w", tag, err)
 		}
 		out.Providers[tag] = p
 		out.Kinds[tag] = kind
+		if shape != nil {
+			out.Shapes[tag] = *shape
+		}
 	}
 	return out, nil
 }
 
-func (c *Converter) convertOne(ctx context.Context, tag, kind string) (Provider, error) {
+func (c *Converter) convertOne(ctx context.Context, tag, kind string) (Provider, *RuleShape, error) {
 	srs, err := c.SrsPath(tag)
 	if err != nil {
-		return Provider{}, err
+		return Provider{}, nil, err
 	}
 	fp := sourceFingerprint(c.FS, srs)
 	if fp != "" {
 		if p, ok := c.cachedProvider(tag, fp); ok {
-			return p, nil
+			return p, nil, nil
 		}
 	}
 	tmp := filepath.Join(c.RulesDir, "."+randomHex(16)+".json")
 	defer func() { _ = c.FS.Remove(tmp) }()
 	if err := c.Decompile(ctx, srs, tmp); err != nil {
-		return Provider{}, err
+		return Provider{}, nil, err
 	}
 	raw, err := c.FS.ReadFile(tmp)
 	if err != nil {
-		return Provider{}, err
+		return Provider{}, nil, err
 	}
 	src, err := ParseSource(raw)
 	if err != nil {
-		return Provider{}, err
+		return Provider{}, nil, err
+	}
+	// 形状只用于入口旁路;解析不出来不影响 provider 转换本身(上游同样不会因此让整次转换失败)。
+	var shape *RuleShape
+	if sh, serr := ExtractShape(raw); serr == nil {
+		shape = &sh
 	}
 	p, err := WriteProviderEncoded(c.FS, c.RulesDir, tag, src, kind, c.MRS)
 	if err != nil {
-		return Provider{}, err
+		return Provider{}, nil, err
 	}
 	if fp != "" {
 		c.storeProvider(tag, fp, p)
 	}
-	return p, nil
+	return p, shape, nil
 }
 
 // sourceFingerprint 对应 526 的 sourceFileCacheFingerprint:源 .srs 内容没变就复用缓存。

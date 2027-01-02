@@ -484,22 +484,33 @@ func WriteProviderEncoded(fs FS, rulesDir, tag string, src Source, kind string, 
 	if err != nil {
 		return Provider{}, err
 	}
-	payload := yamlPayload(items)
-	ext, format, data := "yaml", "yaml", []byte(payload)
-	if behavior == "classical" {
-		text := strings.Join(items, "\n") + "\n"
-		ext, format, data = "txt", "text", []byte(text)
-	} else if enc != nil {
-		b, err := enc(behavior, payload)
-		if err != nil {
-			return Provider{}, err
+	// 纯文本载荷:classical 直接写 .txt,.mrs 让内核算成二进制;只有没有 mrs 编码器的
+	// 测试/降级路径才需要 YAML。这样大规则集不用为每个条目做 YAML 引号转义(对齐上游 530
+	// 的 `convert-ruleset <behavior> text <in.txt> <out.mrs>` 形状)。
+	text := strings.Join(items, "\n") + "\n"
+	ext, format := "txt", "text"
+	if behavior != "classical" {
+		if enc != nil {
+			ext, format = "mrs", "mrs"
+		} else {
+			ext, format = "yaml", "yaml"
 		}
-		ext, format, data = "mrs", "mrs", b
 	}
-	hashPayload := strings.Join(items, "\n") + "\n"
-	name := ProviderFile(tag, behavior, hashPayload, ext)
+	name := ProviderFile(tag, behavior, text, ext)
 	full := filepath.Join(rulesDir, name)
 	if !fs.Exists(full) {
+		data := []byte(text)
+		switch {
+		case behavior == "classical":
+		case enc != nil:
+			b, err := enc(behavior, text)
+			if err != nil {
+				return Provider{}, err
+			}
+			data = b
+		default:
+			data = []byte(yamlPayload(items))
+		}
 		if err := fs.WriteFile(full, data, 0o600); err != nil {
 			return Provider{}, err
 		}

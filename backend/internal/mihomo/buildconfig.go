@@ -155,6 +155,23 @@ type BuildResult struct {
 	Subscriptions []map[string]any `json:"-"`
 }
 
+// shapeWithPreloaded 把本轮转换规则集时已经还原出的形状放在入口旁路形状查询的最前面,
+// 命中的 tag 不再走下一次 `sing-box rule-set decompile`。
+func shapeWithPreloaded(base ShapeFunc, preloaded map[string]RuleShape) ShapeFunc {
+	if len(preloaded) == 0 {
+		return base
+	}
+	return func(ctx context.Context, tag string) (RuleShape, error) {
+		if sh, ok := preloaded[tag]; ok {
+			return sh.Clone(), nil
+		}
+		if base == nil {
+			return RuleShape{}, errors.New("没有取规则集形状的方法")
+		}
+		return base(ctx, tag)
+	}
+}
+
 // BuildConfig 对应上游 di:装配整份配置。
 func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult, error) {
 	platform := in.Platform
@@ -292,7 +309,7 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 	if in.DeployedProviders != nil && !in.AllowNewRuleProviders && len(newTags) > 0 {
 		return nil, fmt.Errorf("已部署的规则集缺少 %s", newTags[0])
 	}
-	converted := &Converted{Providers: map[string]Provider{}, Kinds: map[string]string{}}
+	converted := &Converted{Providers: map[string]Provider{}, Kinds: map[string]string{}, Shapes: map[string]RuleShape{}}
 	if len(newTags) > 0 {
 		if d.Converter == nil {
 			return nil, errors.New("mihomo: 需要转换规则集,但没给 Converter")
@@ -378,9 +395,12 @@ func BuildConfig(ctx context.Context, in BuildInput, d BuildDeps) (*BuildResult,
 			return nil, err
 		}
 	}
+	bypassDeps := d.Bypass
+	// 入口旁路要的形状直接取本轮转换规则集时已经还原出来的那份(上游同一趟装配不再二次解码)。
+	bypassDeps.Shape = shapeWithPreloaded(bypassDeps.Shape, converted.Shapes)
 	entryDeps := EntryDirectDeps{
 		FS: d.FS, RulesDir: rulesDir, MihomoDir: mihomoDir,
-		Bypass: d.Bypass, Deployed: in.DeployedProviders,
+		Bypass: bypassDeps, Deployed: in.DeployedProviders,
 		MRS: converterMRS(d),
 	}
 	entryDeps.Bypass.FakeIPPools = bypassPoolsForProfile(profile)

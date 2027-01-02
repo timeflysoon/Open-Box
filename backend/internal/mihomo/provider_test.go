@@ -3,6 +3,7 @@ package mihomo
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -267,5 +268,54 @@ func TestOSFSWriteFileAtomic(t *testing.T) {
 	}
 	if err := fs.Remove(p); err != nil || fs.Exists(p) {
 		t.Errorf("删除失败: %v", err)
+	}
+}
+
+func TestWriteProviderEncodedMRSUsesTextPayload(t *testing.T) {
+	fs := newMemFS()
+	gotBehavior, gotPayload := "", ""
+	enc := func(behavior, payload string) ([]byte, error) {
+		gotBehavior, gotPayload = behavior, payload
+		return []byte("MRS-BYTES"), nil
+	}
+	src := NewSource(3, Rule{Strs("domain_suffix", "cn", "qq.com")})
+	p, err := WriteProviderEncoded(fs, "/d/mihomo/rules", "geosite-cn", src, "domain", enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotBehavior != "domain" || gotPayload != "+.cn\n+.qq.com\n" {
+		t.Errorf("编码器应收到纯文本域名载荷: behavior=%q payload=%q", gotBehavior, gotPayload)
+	}
+	if p.Format != "mrs" || p.Behavior != "domain" || !strings.HasSuffix(p.Path, ".mrs") {
+		t.Errorf("provider 不对: %+v", p)
+	}
+	want := ProviderFile("geosite-cn", "domain", "+.cn\n+.qq.com\n", "mrs")
+	if p.Path != "./rules/"+want {
+		t.Errorf("path %q,想要 ./rules/%s", p.Path, want)
+	}
+	if string(fs.files[filepath.Join(localPath("/d/mihomo/rules"), want)]) != "MRS-BYTES" {
+		t.Errorf("写入内容不对")
+	}
+}
+
+func TestWriteProviderEncodedSkipsEncoderWhenFileExists(t *testing.T) {
+	fs := newMemFS()
+	src := NewSource(3, Rule{Strs("ip_cidr", "1.0.1.0/24")})
+	first, err := WriteProviderEncoded(fs, "/d/mihomo/rules", "geoip-cn", src, "ipcidr", func(string, string) ([]byte, error) {
+		return []byte("MRS"), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := 0
+	second, err := WriteProviderEncoded(fs, "/d/mihomo/rules", "geoip-cn", src, "ipcidr", func(string, string) ([]byte, error) {
+		called++
+		return nil, errors.New("已存在的 provider 不应再调用编码器")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if called != 0 || second.Type != first.Type || second.Behavior != first.Behavior || second.Format != first.Format || second.Path != first.Path {
+		t.Errorf("文件已存在时应直接复用: called=%d first=%+v second=%+v", called, first, second)
 	}
 }
