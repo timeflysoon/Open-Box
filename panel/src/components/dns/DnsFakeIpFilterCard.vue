@@ -337,9 +337,8 @@ watch(helpOpen, (open) => {
 })
 const scrollTop = ref(0)
 
-const dirty = computed(() =>
-  mode.value !== savedMode.value || linesToEntries(draft.value).join(NL) !== saved.value.join(NL),
-)
+// 只有当前模式的输入内容与已保存名单不同才算改动;单纯切换模式不点亮「保存」。
+const dirty = computed(() => linesToEntries(draft.value).join(NL) !== saved.value.join(NL))
 // 每个模式第一次显示时用档案填一次;之后只有该模式没改动时才跟随档案,
 // 避免覆盖用户正在写的内容。
 // (旧写法用 `if (!dirty) 回填`,首次 draft 为空、saved 有数据时 dirty 已是 true,
