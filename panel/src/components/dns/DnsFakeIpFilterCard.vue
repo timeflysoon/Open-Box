@@ -152,6 +152,7 @@
                 ref="textareaRef"
                 v-model="draft"
                 class="relative h-full w-full min-w-0 resize-none bg-transparent px-2 py-2 font-mono text-xs leading-5 whitespace-pre outline-none"
+                :style="{ paddingBottom: errorDetailsOpen ? '12rem' : undefined }"
                 wrap="off"
                 spellcheck="false"
                 autocomplete="off"
@@ -216,7 +217,7 @@
             <div
               v-if="errorDetailsOpen"
               ref="errorPopoverRef"
-              class="app-plain-table border-base-300 bg-base-100 absolute right-0 bottom-full z-30 mb-2 w-full max-w-xl rounded-xl border p-3 text-xs shadow-lg backdrop-blur-sm"
+              class="border-base-300 bg-base-100 absolute right-0 bottom-full z-30 mb-2 w-full max-w-xl rounded-xl border p-3 text-xs shadow-lg backdrop-blur-sm"
               role="dialog"
               :aria-label="$t('dnsFakeIpFilterErrorsTitle')"
             >
@@ -230,49 +231,30 @@
                   {{ $t('close') }}
                 </button>
               </div>
-              <table class="table-xs table w-full table-fixed">
-                <colgroup>
-                  <col>
-                  <col class="w-14">
-                  <col class="w-32">
-                </colgroup>
-                <thead>
-                  <tr class="border-base-content/10 text-base-content/60 border-b">
-                    <th scope="col" class="py-1 text-start font-medium">{{ $t('dnsFakeIpFilterErrorReason') }}</th>
-                    <th scope="col" class="px-1 py-1 text-end font-medium">{{ $t('dnsFakeIpFilterErrorCount') }}</th>
-                    <th scope="col" class="px-1 py-1 text-end font-medium">{{ $t('dnsFakeIpFilterErrorLines') }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="(group, i) in errorGroups"
-                    :key="i"
-                    class="border-base-content/10 align-top border-b last:border-0"
-                  >
-                    <td class="py-1.5 pe-2 break-words">{{ group.message }}</td>
-                    <td class="px-1 py-1.5 text-end tabular-nums">{{ group.count }}</td>
-                    <td class="px-1 py-1.5">
-                      <template v-if="group.ranges.length">
-                        <template
-                          v-for="(range, ri) in group.ranges.slice(0, MAX_ERROR_RANGES)"
-                          :key="`${range.start}-${range.end}`"
-                        >
-                          <span v-if="ri" class="text-base-content/50">{{ lineListSeparator }}</span>
-                          <button
-                            type="button"
-                            class="text-primary cursor-pointer tabular-nums hover:underline"
-                            @click="jumpToErrorLine(range.start)"
-                          >{{ rangeText(range) }}</button>
-                        </template>
-                        <span v-if="group.ranges.length > MAX_ERROR_RANGES" class="text-base-content/50">
-                          {{ $t('dnsFakeIpFilterErrorEtc') }}
-                        </span>
-                      </template>
-                      <span v-else class="text-base-content/50">—</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+              <div class="max-h-28 overflow-y-auto overscroll-contain pe-1">
+                <div
+                  v-for="(group, i) in errorGroups"
+                  :key="i"
+                  :class="i > 0 && 'border-base-content/10 mt-2.5 border-t pt-2.5'"
+                >
+                  <div class="flex items-start justify-between gap-2">
+                    <span class="min-w-0 flex-1 leading-5 break-words">{{ group.message }}</span>
+                    <span
+                      class="text-base-content/60 shrink-0 text-xs leading-5 whitespace-nowrap tabular-nums"
+                    >{{ $t('dnsFakeIpFilterErrorGroupCount', { count: group.count }) }}</span>
+                  </div>
+                  <div v-if="group.ranges.length" class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <button
+                      v-for="range in group.ranges"
+                      :key="'range-' + range.start + '-' + range.end"
+                      type="button"
+                      class="border-base-300 bg-base-200 hover:bg-base-300 focus-visible:outline-primary cursor-pointer rounded-md border px-1.5 font-mono text-xs leading-5 tabular-nums transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2"
+                      @click="jumpToErrorLine(range.start)"
+                    >{{ rangeText(range) }}</button>
+                  </div>
+                  <span v-else class="text-base-content/50">—</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -342,7 +324,7 @@ const props = defineProps<{
   profile: OpenboxProfile
   patchProfile: (patch: Record<string, unknown>) => Promise<OpenboxProfile>
 }>()
-const { t, locale } = useI18n()
+const { t } = useI18n()
 
 type Mode = 'blacklist' | 'whitelist' | 'rule'
 
@@ -571,7 +553,6 @@ const hasErrors = computed(() => errorGroups.value.length > 0)
 const totalErrorCount = computed(() => errorGroups.value.reduce((sum, g) => sum + g.count, 0))
 const currentErrorIndex = ref(0)
 const currentLineIssue = computed(() => lineIssues.value[currentErrorIndex.value] ?? null)
-const lineListSeparator = computed(() => (locale.value === 'en-US' ? ', ' : '、'))
 const errorCountLabel = computed(() => {
   const base = t('dnsFakeIpFilterErrorLinesCount', { count: totalErrorCount.value })
   return errorGroups.value.length > 1
@@ -586,7 +567,6 @@ const currentErrorText = computed(() => {
 })
 const rangeText = (range: LineRange) =>
   range.start === range.end ? String(range.start) : `${range.start}–${range.end}`
-const MAX_ERROR_RANGES = 5
 watch(lineIssues, (list, oldList) => {
   if (!list.length || !oldList?.length) {
     currentErrorIndex.value = 0
@@ -605,7 +585,19 @@ const jumpToLine = (line: number) => {
   let start = 0
   for (let i = 0; i < target - 1; i++) start += (lines[i]?.length ?? 0) + 1
   const lineHeight = 20
-  const top = Math.max(0, (target - 1) * lineHeight - el.clientHeight / 2 + lineHeight)
+  const lineTop = (target - 1) * lineHeight
+  let top = Math.max(0, lineTop - el.clientHeight / 2 + lineHeight)
+  if (errorDetailsOpen.value && errorPopoverRef.value) {
+    // 浮层盖住编辑框底部:把目标行滚到浮层上方的可见区域,低于浮层时再向上滚。
+    const popTop = errorPopoverRef.value.getBoundingClientRect().top - el.getBoundingClientRect().top
+    const visibleBottom = popTop > lineHeight ? Math.min(el.clientHeight, popTop - 4) : el.clientHeight
+    const pad = 8
+    top = el.scrollTop
+    if (lineTop - pad < top) top = Math.max(0, lineTop - pad)
+    else if (lineTop + lineHeight + pad > top + visibleBottom) {
+      top = Math.max(0, lineTop + lineHeight + pad - visibleBottom)
+    }
+  }
   el.focus({ preventScroll: true })
   el.setSelectionRange(start, start)
   el.scrollTop = top
@@ -623,7 +615,6 @@ const nextError = () => selectError(currentErrorIndex.value + 1)
 const jumpToErrorLine = (line: number) => {
   const index = lineIssues.value.findIndex((issue) => issue.line === line)
   if (index >= 0) currentErrorIndex.value = index
-  errorDetailsOpen.value = false
   jumpToLine(line)
 }
 
@@ -632,6 +623,11 @@ const errorDetailsOpen = ref(false)
 const errorCountRef = ref<HTMLElement | null>(null)
 const errorPopoverRef = ref<HTMLElement | null>(null)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
+// 浮层打开时给正文底部留出滚动余量,末尾的行也能滚到浮层上方;关闭后同步被夹紧的滚动位置。
+watch(errorDetailsOpen, async () => {
+  await nextTick()
+  if (textareaRef.value) scrollTop.value = textareaRef.value.scrollTop
+})
 watch(hasErrors, async (has) => {
   if (!has) {
     errorDetailsOpen.value = false
